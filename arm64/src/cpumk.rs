@@ -22,7 +22,6 @@ use crate::puts;
 
 type Link = Chan<CpuMk, { haiku_cpu::pkg::MSG }, 2>;
 const N: usize = crate::smp::CPUS;
-const DTB: usize = 0x4000_0000;
 
 macro_rules! id_reg {
     ($r:literal) => {{
@@ -83,10 +82,7 @@ fn dec(v: u32) {
 /// Le CPU del device tree, al massimo `dt::MAX_DT_CPUS`. Vuoto se non c'è. Dopo `heap::init`.
 pub fn dt_cpus() -> Vec<DtCpu> {
     let mut v = alloc::vec![DtCpu::default(); dt::MAX_DT_CPUS];
-    // SAFETY: il DTB sta all'inizio della RAM (QEMU virt), mappato; lunghezza dall'intestazione.
-    let n = haiku_mk::fdt::total_size(unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) })
-        .filter(|n| *n <= 1 << 20)
-        .map_or(0, |n| dt::cpus(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }, &mut v));
+    let n = dt::cpus(crate::board::dtb(), &mut v);
     v.truncate(n);
     v
 }

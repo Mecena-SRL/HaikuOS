@@ -1,7 +1,7 @@
 //! I programmi di un disegno: quello dei vertici e quello dei pixel dell'app, messi insieme come li vuole il motore 3D ([`Fase`]).
 //!
 //! La tavola di un disegno, dopo ciò che c'è in quella di un calcolo, dice dove stanno i dati dei vertici: [`FILA`] parole per ogni fila.
-use crate::calcolo::{dalla_tavola, Legami, Tavola, TAVOLA};
+use crate::calcolo::{dalla_tavola, Legami, Note, Tavola, TAVOLA};
 use crate::modulo::{Errore, Esito};
 use crate::programma::{Numero, Programma, Risorsa, Sfuma};
 use crate::traduci::{Figura, Memoria, Mondo, Quale};
@@ -46,6 +46,7 @@ pub struct Disegno<'p> {
     vertici: &'p Programma<'p>,
     pixel: Option<&'p Programma<'p>>,
     legami: &'p Legami,
+    note: &'p Note,
     /// Per `Location`.
     attributi: &'p BTreeMap<u32, Attributo>,
     /// Immagini su cui si disegna.
@@ -55,14 +56,14 @@ pub struct Disegno<'p> {
     errore: Cell<Option<Errore>>,
 }
 impl<'p> Disegno<'p> {
-    pub fn nuovo(vertici: &'p Programma<'p>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32) -> Disegno<'p> {
+    pub fn nuovo(vertici: &'p Programma<'p>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, note: &'p Note, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32) -> Disegno<'p> {
         let chi = |n: Numero| (n.interno, n.posto);
         // Ciò che i pixel leggono dei vertici, e le distanze da chi taglia: quelle si guardano sempre.
         let letti = pixel.iter().flat_map(|p| p.entrano()).map(chi).filter(|c| matches!(c.0, None | Some((TAGLIO | ESCLUSO | PRIMITIVA, _))));
         let mut passano: Vec<Chi> = letti.chain(vertici.escono().map(chi).filter(|c| matches!(c.0, Some((TAGLIO | ESCLUSO, _))))).collect();
         passano.sort_unstable();
         passano.dedup();
-        Disegno { vertici, pixel, legami, attributi, uscite, passano, errore: Cell::new(None) }
+        Disegno { vertici, pixel, legami, note, attributi, uscite, passano, errore: Cell::new(None) }
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
     pub fn colora(&self, quale: u32) -> bool {
@@ -82,7 +83,7 @@ impl Fase for Disegno<'_> {
         self.passano.len() as u32
     }
     fn vertice<'a>(&self, v: &Vertice<'a>) -> ([F<'a>; 4], Vec<F<'a>>) {
-        let tavola = Tavola { ferma: v.mem, viva: v.viva, da: v.costanti, legami: self.legami };
+        let tavola = Tavola { ferma: v.mem, viva: v.viva, da: v.costanti, legami: self.legami, note: self.note };
         let esce = self.vertici.scrivi(v.g, &Vertici { v, attributi: self.attributi, tavola }).map_or_else(
             |e| {
                 self.errore.set(Some(e));
@@ -103,7 +104,7 @@ impl Fase for Disegno<'_> {
             self.copre(p);
         }
         let Some(programma) = self.pixel else { return Tinta::default() };
-        let tavola = Tavola { ferma: p.mem, viva: p.viva, da: p.costanti, legami: self.legami };
+        let tavola = Tavola { ferma: p.mem, viva: p.viva, da: p.costanti, legami: self.legami, note: self.note };
         let (esce, butta) = programma.scrivi(g, &Pixels { p, passano: &self.passano, tavola }).unwrap_or_else(|e| {
             self.errore.set(Some(e));
             (Vec::new(), g.k(0))

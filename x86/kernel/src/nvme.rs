@@ -96,6 +96,10 @@ pub struct Nvme {
     prp_lists: Dma,
     cid: u16,
     pci: pci::Dev,
+    /// Comando e BAR0: S3 li cancella.
+    cfg: [u32; 3],
+    /// `blkdev::sleeps()` visto all'ultimo avvio del controller.
+    slept: u32,
     /// Attesa massima per accendere o spegnere il controller (CAP.TO), µs.
     to: u64,
     /// Richieste inviate e non ancora completate.
@@ -196,6 +200,8 @@ impl Nvme {
             prp_lists,
             cid: 0,
             pci,
+            cfg: pci::save(pci),
+            slept: blkdev::sleeps(),
             to,
             flying: 0,
             offline: false,
@@ -255,8 +261,16 @@ impl Recover for Nvme {
     fn in_flight(&self) -> bool {
         self.flying > 0
     }
+    fn stale(&self) -> bool {
+        self.slept != blkdev::sleeps()
+    }
     fn reset(&mut self) -> bool {
-        blkdev::warn("nvme: il disco non risponde, azzero il controller");
+        if self.stale() {
+            pci::restore(self.pci, self.cfg);
+            self.slept = blkdev::sleeps();
+        } else {
+            blkdev::warn("nvme: il disco non risponde, azzero il controller");
+        }
         self.enable().and_then(|_| self.create_io()).is_ok()
     }
     fn shut(&mut self) {
@@ -264,6 +278,7 @@ impl Recover for Nvme {
             blkdev::no_dma(&self.pci);
         }
         self.offline = true;
+        forget(self.regs);
         blkdev::warn("nvme: disco fuori servizio");
     }
 }
@@ -271,9 +286,35 @@ impl Recover for Nvme {
 /// Prima di liberare code e pagine il controller deve essere fermo.
 impl Drop for Nvme {
     fn drop(&mut self) {
+        forget(self.regs);
         if self.disable().is_err() {
             blkdev::no_dma(&self.pci);
         }
+    }
+}
+
+/// Controller in servizio, per avvisarli prima di togliere corrente. Solo dal core di avvio.
+static mut LIVE: [Option<Mmio>; 4] = [None; 4];
+
+fn live() -> &'static mut [Option<Mmio>; 4] {
+    // SAFETY: usata solo dal core di avvio, fuori dagli interrupt (avvio, sospensione, guasti).
+    unsafe { &mut *core::ptr::addr_of_mut!(LIVE) }
+}
+
+fn forget(regs: Mmio) {
+    for l in live().iter_mut().filter(|l| l.is_some_and(|r| r.0 == regs.0)) {
+        *l = None;
+    }
+}
+
+/// Spegnimento normale di ogni controller: tutti insieme, poi si aspetta (al massimo 5 s in tutto).
+pub fn sleep() {
+    for r in live().iter().flatten() {
+        r.w32(nvme::REG_CC, nvme::cc_shutdown(r.r32(nvme::REG_CC)));
+    }
+    let done = || live().iter().flatten().all(|r| nvme::shutdown_done(r.r32(nvme::REG_CSTS)));
+    if !wait_until(blkdev::IO_TIMEOUT_US, done) {
+        blkdev::warn("nvme: spegnimento non confermato dal disco");
     }
 }
 
@@ -421,6 +462,9 @@ pub fn probe() -> u32 {
         let apple = pci::read(d.bus, d.dev, d.func, 0) == 0x2005_106B;
         match Nvme::init(Mmio(bar), apple, *d) {
             Ok(nv) => {
+                if let Some(l) = live().iter_mut().find(|l| l.is_none()) {
+                    *l = Some(nv.regs);
+                }
                 blkdev::register(Box::new(nv));
                 ready += 1;
             }

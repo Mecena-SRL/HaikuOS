@@ -58,6 +58,8 @@ pub(crate) struct Win {
     frozen: BTreeMap<i32, (u64, u64)>,
     /// Com'è finito ogni thread, finché si ricorda (`ENDED`).
     ended: BTreeMap<i32, u32>,
+    /// Chiamate in coda per un thread (`QueueUserAPC`): le fa lui, alla prima attesa che le lascia passare.
+    apc: BTreeMap<i32, Vec<[u64; 2]>>,
 }
 
 /// Le funzioni che ci sono, in ordine (`build.rs`).
@@ -727,6 +729,7 @@ impl Session {
                 if a[0] as u32 != 0 {
                     win.ended.insert(tid, a[0] as u32);
                 }
+                win.apc.remove(&tid);
                 if win.ended.len() > ENDED {
                     win.ended.pop_first();
                 }
@@ -1364,8 +1367,29 @@ impl Session {
             }
             // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
             "CreateMutexW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), a[2]),
-            "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
-                let many = name.starts_with("WaitForM");
+            "QueueUserAPC" => {
+                let id = match obj!(a[1]) {
+                    Some(Obj::Thread(id)) => id,
+                    _ if a[1] == BAD - 1 => tid,
+                    _ => fail!(6, 0),
+                };
+                let q = win.apc.entry(id).or_default();
+                if q.len() < 4096 { q.push([a[0], a[2]]); }
+                1
+            }
+            "HaikuApc" => match win.apc.get_mut(&tid).map(|q| q.remove(0)) {
+                Some([f, x]) => {
+                    win.apc.retain(|_, q| !q.is_empty());
+                    put!(a[0], &pack(&[(f, 8), (x, 8)]));
+                    1
+                }
+                None => 0,
+            },
+            "HaikuWaitOne" if a[2] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "HaikuWaitMany" if a[4] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "HaikuSleep" if a[1] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "WaitForSingleObject" | "HaikuWaitOne" | "WaitForMultipleObjects" | "HaikuWaitMany" => {
+                let many = matches!(name.as_str(), "WaitForMultipleObjects" | "HaikuWaitMany");
                 let (list, all, ms) = if many {
                     let n = (a[0] as u32 as u64).min(64);
                     (self.m(t)?.get(a[1], n * 8)?.chunks(8).map(|c| le(c, 0, 8)).collect(), a[2] as u32 != 0, a[3])
@@ -1393,8 +1417,8 @@ impl Session {
                 }
                 ready[0] as u64
             }
-            "Sleep" | "SleepEx" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
-            "Sleep" | "SleepEx" | "SwitchToThread" => {
+            "Sleep" | "HaikuSleep" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
+            "Sleep" | "HaikuSleep" | "SwitchToThread" => {
                 self.pass = true;
                 (name == "SwitchToThread") as u64
             }
@@ -2083,6 +2107,11 @@ impl Session {
                     },
                     None => String::new(),
                 };
+                // Queste `kernel32` non le ha, stanno solo in `api-ms-win-core-synch`: c'è chi (VLC) se le trova prende una strada che
+                // su Windows nessuno ha mai provato.
+                if matches!(n.as_str(), "WaitOnAddress" | "WakeByAddressSingle" | "WakeByAddressAll") && win.system.iter().any(|d| d.1 == a[0] && d.0.starts_with("kernel32")) {
+                    fail!(127, 0);
+                }
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
                 let it = win.modules.iter().position(|m| m.base == a[0] && m.base != win.base);

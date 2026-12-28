@@ -82,6 +82,7 @@ fn sleep(name: &[u8; 4]) {
 
 /// Spegne la macchina (stato S5). Torna solo se ACPI manca o rifiuta.
 pub fn poweroff() {
+    crate::blkdev::sleep();
     sleep(b"_S5_");
 }
 
@@ -152,6 +153,8 @@ pub fn suspend() -> bool {
     }
     crate::usbhid::sleep();
     crate::snd::sleep();
+    // Dopo unimem, che può ancora scrivere sul disco di scambio. Al risveglio ripartono al primo uso.
+    crate::blkdev::sleep();
     crate::smp::arm();
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
@@ -192,6 +195,7 @@ pub fn suspend() -> bool {
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
     crate::ar9271::halt();
+    crate::blkdev::sleep();
     unsafe {
         outb(0xCF9, 0x06);
         outb(0x64, 0xFE);

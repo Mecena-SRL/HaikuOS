@@ -83,6 +83,7 @@ impl Node {
             Kind::Video { .. } => "Filmato",
             Kind::Text(_) if self.name.ends_with(".ics") => "Calendario iCalendar",
             Kind::Text(_) if self.name.ends_with(".vcf") => "Contatti vCard",
+            Kind::Text(_) if self.name.ends_with(".diapason") => "Brano di Diapason",
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",

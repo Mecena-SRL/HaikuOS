@@ -51,7 +51,9 @@ in una cartella sua con le sue librerie, per chi parla ancora X11. Chi disegna i
 (`org.freedesktop.Platform.GL.default`), solo la parte che usa il processore: è dove entrerà il nostro motore. Chi prende il suo programma da un
 altro sito (`[Extra Data]`: Spotify, Discord) lo scarica da lì, controlla l'impronta scritta su Flathub e lo apre col suo `apply_extra`, nel cantiere e
 senza rete. Le parti in più che l'app o il runtime
-prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Un pezzo di
+lingua abbandonato con una firma SHA-1 (GIMP) si salta: la firma debole non si accetta mai. Chi è fatto con Electron chiede a Flatpak una
+sandbox per ogni pagina (`zypak-helper`): qui il suo posto lo prende uno script, perché l'app intera è già chiusa. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
 con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
 
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
@@ -168,13 +170,15 @@ casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per
 file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
 o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
-**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS o Inno Setup **non si esegue**: `scarta/` lo legge e ne prende i file, il
+**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS, Inno Setup o RAR **non si esegue**: `scarta/` lo legge e ne prende i file, il
 nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
 chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
-riconoscono dalla forma). Confrontati file per file con `msiextract`, 7-Zip e `innoextract`, o con le impronte scritte nel setup: 7-Zip 24.09,
-Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60. **Non ancora:** setup chiusi con una password, divisi in più
+riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre. Confrontati file per file con `msiextract`,
+7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
+Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
+WinRAR 7.23, VLC 3.0.24. **Non ancora:** setup chiusi con una password, divisi in più
 file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
 
 **Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
@@ -198,11 +202,13 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
    (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`),
-   fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`). Finestre dentro la finestra (`mdi.rs`), una alla volta e
+   anche come procedura guidata (Indietro, Avanti, Fine), fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`), la
+   casella ricca (`RichEdit`, `rich.rs`): un colore e un carattere per tutto il testo, niente RTF. Finestre dentro la finestra (`mdi.rs`), una alla volta e
    sempre grandi quanto il posto che c'è; chi vuole sapere le cose prima degli altri (`SetWindowsHookEx`, `hook.rs`), solo dentro il suo programma.
    Di `gdiplus` immagini e figure coi bordi sfumati (`plus.rs`; i file li legge Prisma). COM, tabelle e valori, versioni e impronte stanno in
    `apps/hcrt/src/{ole,ver,hash}.rs`.
    Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
+   Chi si fa da sé l'albero delle cartelle chiede a `IShellFolder` (`folder.rs`): la cartella della persona, «Questo computer» e il disco.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -261,6 +267,8 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
+| VLC 3.0.24 (quello ufficiale, dal suo `.msi`) | un video e una canzone, col suono a tempo; schermo intero, menu col tasto destro, scelta dei file, preferenze; in italiano. I video li disegna il processore. Nel kernel in QEMU: installato, aperto, un video scelto con «Apri file» (a scatti: l'emulatore è lento) |
+| WinRAR 7.23 in italiano (quello ufficiale, dal suo setup) | archivio RAR e ZIP creati e riaperti, uno ZIP fatto altrove, «Estrai in» con l'albero delle cartelle, parola chiave (quella sbagliata è rifiutata), vedere un file e cercarci dentro, Assistente, configurazione; dal Terminale anche `Rar.exe`. L'avviso della versione di prova è una pagina web: per ora la sua finestra esce bianca, col solo «Ok». Nel kernel in QEMU: installato, aperto, un archivio creato |
 | LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
 | mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Installato e aperto anche nel kernel in QEMU |
 | mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
@@ -269,8 +277,8 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
 Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
-Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
-(`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari e le figure di un trascinamento;
+di `RichEdit` i colori e i caratteri diversi nello stesso testo. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
 `finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, `SUONO=file.wav` salva quello che si sente, `RETE=porta` manda le pagine `http` a un server di prova su questo computer), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
@@ -315,16 +323,27 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 | Giochi 3D (col processore) | OpenArena (una partita a schermo intero, con mouse e tasti), 0 A.D., Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: gli altri fino al menu, velocità non misurata |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
+| Da Flathub vero (23/12/2026, solo sul banco) | GIMP 3.2, Blender 5.3 (un minuto prima di disegnare), FreeCAD, LibreOffice, Firefox, Thunderbird, Telegram, VLC, Obsidian, VSCodium, Godot 4, Komikku, Foliate, Wike, Fragments, Amberol, Secrets, Podcast; SuperTuxKart (una corsa vera), Luanti |
+| Steam a 64 bit | la finestra, anche nella scrivania dopo Installa, fino alla pagina «Accedi» |
 | Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
 
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (anche Steam com'è oggi; la sua versione a 64 bit è in prova da Valve); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
+impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
+32 bit, Proton (i giochi Windows), e una casa su disco per giochi da molti GB (oggi i file di un'app stanno in memoria).
+
+**Cosa non parte:** i programmi a 32 bit; Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
+Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
   finestre (libffi) e LibreOffice. Una pagina resta o scrivibile o eseguibile, mai tutte e due insieme.
+- **Processi come descrittori** (`pidfd`, `SO_PEERPIDFD`), **sigilli** dei file in memoria, `signalfd`, pipe con un nome, lucchetti che
+  avvisano se chi li tiene muore: senza, si fermano Telegram, Firefox, GIMP e Steam. Una domanda a cui non si sa rispondere dà un errore,
+  mai uno 0: GIMP lo prendeva per il descrittore 0 e lo chiudeva.
+- **Chi avvia e se ne va** (VS Code): se il primo processo finisce bene senza aver mai aperto una finestra, l'app è il figlio che resta.
 - **SDL 2 senza scheda video** (`apps/hgtk/src/sdl.rs`): SDL su Wayland mostra le immagini solo con OpenGL; qui passano dalla nostra memoria.
 - **Consigliati col nome dell'app** (`openttd-opengfx`) e **impostazioni copiate da `ucf`**: senza, OpenTTD è senza grafica e LibreOffice non parte.
 - Un'app può chiedere **una cartella intera** (portale versione 3): si apre la finestra File, e vede solo quella.

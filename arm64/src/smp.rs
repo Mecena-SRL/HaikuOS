@@ -72,7 +72,7 @@ extern "C" {
 extern "C" fn ap_main(id: u64) -> ! {
     let me = id as usize + 1;
     // Timer di questo core verso il GIC: interrompe le app in EL0 (il kernel resta con IRQ mascherati).
-    crate::gic::cpu_init(crate::timer::IRQ);
+    crate::gic::cpu_init(crate::timer::irq());
     crate::mmu::cfi_init(crate::cfi_key());
     UP[id as usize].store(true, Ordering::SeqCst);
     loop {

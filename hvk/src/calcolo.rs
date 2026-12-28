@@ -6,7 +6,8 @@ use crate::modulo::{Errore, Esito};
 use crate::programma::{Numero, Programma, Risorsa};
 use crate::traduci::{Figura, Memoria, Mondo, Quale};
 use crate::{F, U};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
+use core::cell::RefCell;
 use haiku_gpu::typed::{Buf, Shader, Writer};
 
 /// Gruppi di descrittori, e descrittori che si spostano a ogni lancio.
@@ -28,30 +29,48 @@ pub struct Legami {
     pub robusta: bool,
 }
 
+/// Com'è fatta un'immagine e come la si legge sta in memoria: un programma che non lo sa deve guardare ogni volta, e prepararsi a tutto.
+/// Di quelle che nomina una per una, chi disegna può dirglielo prima.
+#[derive(Default)]
+pub struct Note {
+    /// Quali servono: il gruppo, e la parola del gruppo dove c'è il posto dell'immagine (la prima di un descrittore) o di chi dice come
+    /// leggerla (la terza).
+    pub servono: RefCell<BTreeSet<(u32, u32)>>,
+    /// Quelle che si sanno: [`h3d::immagini::come`] o [`h3d::immagini::Lettura::stato`].
+    pub valori: BTreeMap<(u32, u32), u32>,
+}
+
 /// La tavola vista da un programma.
 pub(crate) struct Tavola<'a, 'l> {
     pub ferma: Buf<'a>,
     pub viva: Buf<'a>,
     pub da: U<'a>,
     pub legami: &'l Legami,
+    pub note: &'l Note,
 }
 impl<'a> Tavola<'a, '_> {
-    /// Da che parola comincia un descrittore, e quale spostamento gli si somma: ogni elemento di una fila ha il suo.
-    fn descrittore(&self, r: &Risorsa, quale: Quale<'a>) -> Esito<(U<'a>, Option<u32>)> {
+    /// Da che parola del suo gruppo comincia un descrittore senza contare ciò che si sa solo mentre gira, da che parola della memoria,
+    /// e quale spostamento gli si somma: ogni elemento di una fila ha il suo.
+    fn descrittore(&self, r: &Risorsa, quale: Quale<'a>) -> Esito<(u32, U<'a>, Option<u32>)> {
         let (primo, mobile) = *self.legami.posti.get(&(r.gruppo, r.legame)).filter(|_| r.gruppo < GRUPPI).ok_or(Errore::Rotto("risorsa non legata"))?;
-        let d = self.ferma.at(self.da + r.gruppo) + (primo + quale.fisso * DESCRITTORE);
-        Ok((quale.mobile.map_or(d, |q| d + q * DESCRITTORE), mobile.map(|m| GRUPPI + m + quale.fisso)))
+        let primo = primo + quale.fisso * DESCRITTORE;
+        let d = self.ferma.at(self.da + r.gruppo) + primo;
+        Ok((primo, quale.mobile.map_or(d, |q| d + q * DESCRITTORE), mobile.map(|m| GRUPPI + m + quale.fisso)))
     }
     pub fn memoria(&self, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>> {
-        let (d, mobile) = self.descrittore(r, quale)?;
+        let (_, d, mobile) = self.descrittore(r, quale)?;
         let sposta = mobile.map(|m| self.ferma.at(quale.mobile.map_or(self.da, |q| self.da + q) + m));
         let da = self.ferma.at(d);
         Ok(Memoria { ferma: self.ferma, viva: self.viva, da: sposta.map_or(da, |s| da + s), lunga: self.ferma.at(d + 1) })
     }
     /// Un'immagine (`pezzo` 0) o come leggerla (2).
     pub fn figura(&self, r: &Risorsa, quale: Quale<'a>, pezzo: u32) -> Esito<Figura<'a>> {
-        let (d, _) = self.descrittore(r, quale)?;
-        Ok(Figura { ferma: self.ferma, viva: self.viva, posto: self.ferma.at(d + pezzo), nota: None })
+        let (primo, d, _) = self.descrittore(r, quale)?;
+        let nota = quale.mobile.is_none().then_some((r.gruppo, primo + pezzo)).and_then(|chi| {
+            self.note.servono.borrow_mut().insert(chi);
+            self.note.valori.get(&chi).copied()
+        });
+        Ok(Figura { ferma: self.ferma, viva: self.viva, posto: self.ferma.at(d + pezzo), nota })
     }
     pub fn zero(&self) -> Option<U<'a>> {
         self.legami.robusta.then(|| (self.da + (TAVOLA - 2)) << 2)
@@ -87,15 +106,15 @@ pub(crate) use dalla_tavola;
 pub const PARAMETRI: usize = 7;
 
 /// Un programma di calcolo. Memorie: 0 e 1 quella dell'app, da leggere e da scrivere.
-pub fn calcolo(p: &Programma, legami: &Legami) -> Esito<Shader> {
-    fn corpo(g: &Writer, p: &Programma, legami: &Legami) -> Esito<()> {
+pub fn calcolo(p: &Programma, legami: &Legami, note: &Note) -> Esito<Shader> {
+    fn corpo(g: &Writer, p: &Programma, legami: &Legami, note: &Note) -> Esito<()> {
         let [tavola, nx, ny, nz, bx, by, bz] = g.params::<PARAMETRI>();
-        let tavola = Tavola { ferma: g.buf(0), viva: g.buf(1), da: tavola, legami };
+        let tavola = Tavola { ferma: g.buf(0), viva: g.buf(1), da: tavola, legami, note };
         p.scrivi(g, &Calcolo { tavola, blocco: p.blocco(), quanti: [nx, ny, nz], primo: [bx, by, bz] }).map(|_| ())
     }
     let [x, y, z] = p.blocco();
     let mut esito = Ok(());
-    let s = Shader::write(x.saturating_mul(y).saturating_mul(z), |g| esito = corpo(g, p, legami));
+    let s = Shader::write(x.saturating_mul(y).saturating_mul(z), |g| esito = corpo(g, p, legami, note));
     esito.map(|_| s)
 }
 

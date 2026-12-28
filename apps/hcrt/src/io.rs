@@ -253,6 +253,13 @@ c! {
         });
         c & 255
     }
+    fn ungetwc(c: u16, f: *mut File) -> u16 {
+        if c == 0xFFFF { return c; }
+        narrow(&[c]).iter().rev().for_each(|&b| { ungetc(b as i32, f); });
+        c
+    }
+    fn _getmaxstdio() -> i32 { 512 }
+    fn _setmaxstdio(n: i32) -> i32 { n }
     fn putc(c: i32, f: *mut File) -> i32 { if with!(f, f.put(&(c as u8), 1)) { c & 255 } else { -1 } }
     fn fputc(c: i32, f: *mut File) -> i32 { putc(c, f) }
     fn _fputc_nolock(c: i32, f: *mut File) -> i32 { putc(c, f) }
@@ -332,6 +339,9 @@ c! {
         let s = alloc::format!("C:\\tmp\\t{:x}.{:x}\0", GetTickCount64(), N.fetch_add(1, Ordering::Relaxed));
         string::strcpy(if b.is_null() { (&raw mut NAME).cast() } else { b }, s.as_ptr())
     }
+    /// Un nome nuovo nella cartella dei file provvisori, che lo dica o no chi chiama.
+    fn _tempnam(_dir: *const u8, _pre: *const u8) -> *mut u8 { give(bytes(tmpnam(core::ptr::null_mut())).iter().chain(&[0]).copied().collect::<Vec<u8>>().as_slice()) }
+    fn _wtempnam(_dir: *const u16, _pre: *const u16) -> *mut u16 { give(&wide(bytes(tmpnam(core::ptr::null_mut())))) }
     fn tmpfile() -> *mut File { fopen(tmpnam(core::ptr::null_mut()), c"w+b".as_ptr().cast()) }
     fn tmpfile_s(f: *mut *mut File) -> i32 { *f = tmpfile(); (*f).is_null() as i32 }
 }

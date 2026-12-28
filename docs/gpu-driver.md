@@ -49,7 +49,7 @@ Regole:
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | Intel dall'8ª alla 12ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (15 modelli) e strumento Intel, mai su scheda vera |
-| AMD RDNA 1 e 2: Radeon RX 5000 e 6000, MacBook Pro 16", Steam Deck, Ryzen da 6000 a 9000 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (13 modelli), firmware veri aperti in QEMU, mai su scheda vera |
+| AMD dalle Vega alle RDNA 2: Radeon RX Vega, 5000 e 6000, MacBook Pro, Steam Deck, Ryzen dal 2000 al 9000 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (22 modelli), firmware veri aperti in QEMU, mai su scheda vera |
 | NVIDIA Maxwell 2 e Pascal, da GTX 950 a GTX 1080 Ti ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (8 modelli), firmware veri, mai su scheda vera |
 | Adreno 320 ([gpu-adreno.md](gpu-adreno.md)) | tutto; per le altre 3xx solo il traduttore | tablet finto che controlla ogni passo (4 stati), microcodici veri, mai su un tablet vero |
 

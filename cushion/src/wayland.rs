@@ -270,7 +270,8 @@ struct Surface {
 #[derive(Default)]
 pub(crate) struct Way {
     clients: Vec<Client>,
-    last: u32,
+    /// Il numero dell'ultima finestra: 0 se non se n'è mai aperta una.
+    pub(crate) last: u32,
     /// La tastiera, scritta una volta sola.
     keymap: Option<(File, u32)>,
     /// Gli appunti offerti ai programmi, e quante volte sono cambiati.

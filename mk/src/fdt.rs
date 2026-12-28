@@ -1,7 +1,7 @@
-//! Lettura minima del device tree (FDT): quanta RAM c'è. Serve all'autoconfigurazione su ARM64
+//! Lettura minima del device tree (FDT): RAM, GIC, seriale, PSCI. Serve all'avvio su ARM64
 //! (QEMU virt, telefoni, schede). Solo lettura, nessuna allocazione; blob rotto → `None`.
 
-const MAGIC: u32 = 0xd00d_feed;
+pub const MAGIC: u32 = 0xd00d_feed;
 const BEGIN: u32 = 1;
 const END: u32 = 2;
 const PROP: u32 = 3;
@@ -16,103 +16,451 @@ pub fn total_size(head: &[u8]) -> Option<usize> {
     (be32(head, 0)? == MAGIC).then(|| be32(head, 4).map(|n| n as usize))?
 }
 
-/// Somma delle zone `reg` dei nodi `memory*` sotto la radice, in byte.
-/// Celle di indirizzo e dimensione dalla radice (default 2 e 1, come da specifica).
-pub fn ram_bytes(b: &[u8]) -> Option<u64> {
+/// Zona di indirizzi fisici: inizio e lunghezza in byte.
+pub type Area = (u64, u64);
+
+/// Lista corta senza heap: quello che non ci sta si perde, `full` lo dice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Few<T, const N: usize> {
+    v: [T; N],
+    n: usize,
+    pub full: bool,
+}
+
+impl<T: Copy, const N: usize> Few<T, N> {
+    pub const fn new(empty: T) -> Self {
+        Few { v: [empty; N], n: 0, full: false }
+    }
+    pub fn push(&mut self, t: T) {
+        match self.v.get_mut(self.n) {
+            Some(p) => (*p, self.n) = (t, self.n + 1),
+            None => self.full = true,
+        }
+    }
+}
+
+impl<T, const N: usize> core::ops::Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.v[..self.n]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gic {
+    pub v3: bool,
+    pub dist: Area,
+    /// Interfaccia CPU (v2, una zona) o ridistributori (v3).
+    pub cpu: Few<Area, 8>,
+}
+
+/// La scheda vista dal kernel ARM64: dove stanno RAM, GIC, seriale e il resto che serve all'avvio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Board {
+    pub ram: Few<Area, 16>,
+    /// Zone da non mappare affatto (`/reserved-memory` con `no-map`: firmware sicuro).
+    pub hidden: Few<Area, 32>,
+    pub gic: Option<Gic>,
+    /// Seriale PL011: quella di `stdout-path`, se no la prima. Base e numero dell'interrupt.
+    pub uart: Option<(u64, u32)>,
+    /// Interrupt del timer virtuale.
+    pub timer: Option<u32>,
+    /// PSCI con `smc` (vero) o `hvc`.
+    pub psci_smc: Option<bool>,
+    pub virtio: Few<u64, 64>,
+    pub fwcfg: Option<u64>,
+}
+
+impl Board {
+    pub const fn new() -> Self {
+        Board {
+            ram: Few::new((0, 0)),
+            hidden: Few::new((0, 0)),
+            gic: None,
+            uart: None,
+            timer: None,
+            psci_smc: None,
+            virtio: Few::new(0),
+            fwcfg: None,
+        }
+    }
+    pub fn ram_bytes(&self) -> u64 {
+        self.ram.iter().fold(0, |s, a| s.saturating_add(a.1))
+    }
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Un nodo aperto. Le proprietà vengono sempre prima dei figli (formato FDT), quindi un nodo è
+/// completo quando ne comincia un altro o quando finisce.
+#[derive(Clone, Copy)]
+struct Node<'a> {
+    name: &'a [u8],
+    compat: &'a [u8],
+    kind: &'a [u8],
+    method: &'a [u8],
+    reg: &'a [u8],
+    irq: &'a [u8],
+    ranges: Option<&'a [u8]>,
+    /// Celle di indirizzo e dimensione dei figli.
+    ac: usize,
+    sc: usize,
+    irq_cells: usize,
+    redist: usize,
+    off: bool,
+    no_map: bool,
+    seen: bool,
+}
+
+const NODE: Node = Node {
+    name: &[],
+    compat: &[],
+    kind: &[],
+    method: &[],
+    reg: &[],
+    irq: &[],
+    ranges: None,
+    ac: 2,
+    sc: 1,
+    irq_cells: 3,
+    redist: 1,
+    off: false,
+    no_map: false,
+    seen: false,
+};
+
+/// Livelli di nodi seguiti; quelli più in fondo si saltano.
+const DEPTH: usize = 8;
+
+fn cstr(b: &[u8]) -> &[u8] {
+    &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]
+}
+
+fn cells(v: &[u8], at: usize, n: usize) -> Option<u64> {
+    (0..n).try_fold(0u64, |s, i| Some(s << 32 | be32(v, (at + i) * 4)? as u64))
+}
+
+impl Node<'_> {
+    fn is(&self, what: &[&[u8]]) -> bool {
+        self.compat.split(|c| *c == 0).any(|c| what.contains(&c))
+    }
+}
+
+/// La zona numero `i` di `reg` del nodo `at`, tradotta attraverso le `ranges` dei bus sopra.
+fn area(path: &[Node], at: usize, i: usize) -> Option<Area> {
+    let up = path.get(at.checked_sub(1)?)?;
+    let (n, v) = (up.ac + up.sc, path[at].reg);
+    let (mut a, len) = (cells(v, i * n, up.ac)?, cells(v, i * n + up.ac, up.sc)?);
+    for k in (1..at).rev() {
+        let (bus, out) = (&path[k], &path[k - 1]);
+        // Senza `ranges` gli indirizzi dei figli non sono della CPU.
+        let r = bus.ranges?;
+        if r.is_empty() {
+            continue;
+        }
+        let n = bus.ac + out.ac + bus.sc;
+        a = (0..r.len() / (n * 4).max(4)).find_map(|e| {
+            let (from, to) = (cells(r, e * n, bus.ac)?, cells(r, e * n + bus.ac, out.ac)?);
+            let size = cells(r, e * n + bus.ac + out.ac, bus.sc)?;
+            (a >= from && a - from < size).then(|| to.checked_add(a - from))?
+        })?;
+    }
+    a.checked_add(len)?;
+    Some((a, len))
+}
+
+/// Il percorso `want` (`/soc/serial@1000`) è quello dei nodi aperti?
+fn same_path(path: &[Node], want: &[u8]) -> bool {
+    let mut w = want.split(|c| *c == b'/').filter(|p| !p.is_empty());
+    path[1..].iter().all(|n| w.next() == Some(n.name)) && w.next().is_none()
+}
+
+/// Visita il blob: `node(percorso)` per ogni nodo acceso, quando le sue proprietà ci sono tutte;
+/// `prop(percorso, nome, valore)` per ogni proprietà. `None` se il blob è rotto.
+fn walk<'a>(b: &'a [u8], prop: &mut dyn FnMut(&[Node<'a>], &'a [u8], &'a [u8]), node: &mut dyn FnMut(&[Node<'a>])) -> Option<()> {
     if be32(b, 0)? != MAGIC {
         return None;
     }
-    let (st, strs) = (be32(b, 8)? as usize, be32(b, 12)? as usize);
-    let (mut ac, mut sc) = (2usize, 1usize);
-    let (mut at, mut depth, mut in_mem, mut total) = (st, 0usize, false, 0u64);
+    let (mut at, strs) = (be32(b, 8)? as usize, be32(b, 12)? as usize);
+    let (mut path, mut depth) = ([NODE; DEPTH], 0usize);
+    let mut done = |path: &mut [Node<'a>; DEPTH], depth: usize| {
+        if (1..=DEPTH).contains(&depth) && !path[depth - 1].seen {
+            path[depth - 1].seen = true;
+            if !path[..depth].iter().any(|n| n.off) {
+                node(&path[..depth]);
+            }
+        }
+    };
     loop {
         let tok = be32(b, at)?;
         at += 4;
         match tok {
             BEGIN => {
-                let name_end = at + b.get(at..)?.iter().position(|c| *c == 0)?;
+                done(&mut path, depth);
+                let name = b.get(at..)?;
+                let name = &name[..name.iter().position(|c| *c == 0)?];
+                at = (at + name.len() + 4) & !3;
+                if depth < DEPTH {
+                    path[depth] = Node { name, ..NODE };
+                }
                 depth += 1;
-                in_mem = depth == 2 && b[at..name_end].starts_with(b"memory");
-                at = (name_end + 4) & !3;
             }
             PROP => {
                 let (len, off) = (be32(b, at)? as usize, be32(b, at + 4)? as usize);
-                let val = b.get(at + 8..at + 8 + len)?;
-                let name = b.get(strs + off..)?;
-                let name = &name[..name.iter().position(|c| *c == 0)?];
-                let cell = |v: &[u8], i: usize| be32(v, i * 4).map(|x| x as u64);
-                if depth == 1 && name == b"#address-cells" {
-                    ac = cell(val, 0)?.min(4) as usize;
-                } else if depth == 1 && name == b"#size-cells" {
-                    sc = cell(val, 0)?.min(4) as usize;
-                } else if in_mem && name == b"reg" && ac + sc > 0 {
-                    for e in val.chunks_exact((ac + sc) * 4) {
-                        total = total.checked_add((0..sc).try_fold(0u64, |s, i| Some(s << 32 | cell(e, ac + i)?))?)?;
-                    }
-                }
+                let v = b.get(at + 8..at.checked_add(8)?.checked_add(len)?)?;
+                let name = cstr(b.get(strs.checked_add(off)?..)?);
                 at = (at + 8 + len + 3) & !3;
+                let Some(n) = depth.checked_sub(1).and_then(|d| path.get_mut(d)) else { continue };
+                let num = be32(v, 0).unwrap_or(0) as usize;
+                match name {
+                    b"compatible" => n.compat = v,
+                    b"device_type" => n.kind = cstr(v),
+                    b"method" => n.method = cstr(v),
+                    b"reg" => n.reg = v,
+                    b"interrupts" => n.irq = v,
+                    b"ranges" => n.ranges = Some(v),
+                    b"#address-cells" => n.ac = num.min(4),
+                    b"#size-cells" => n.sc = num.min(4),
+                    b"#interrupt-cells" => n.irq_cells = num.clamp(1, 8),
+                    b"#redistributor-regions" => n.redist = num.max(1),
+                    b"status" => n.off = !matches!(cstr(v), b"okay" | b"ok"),
+                    b"no-map" => n.no_map = true,
+                    _ => {}
+                }
+                prop(&path[..depth], name, v);
             }
             END => {
+                done(&mut path, depth);
                 depth = depth.checked_sub(1)?;
-                in_mem = false;
+                if depth == 0 {
+                    return Some(());
+                }
             }
             NOP => {}
-            _ => return (total > 0).then_some(total), // FDT_END o fine
+            _ => return None,
         }
     }
 }
 
+/// Numero dell'interrupt `i` di `v` per il GIC: gli SPI partono da 32, i privati (PPI) da 16.
+fn irq(v: &[u8], i: usize, cells: usize) -> Option<u32> {
+    let (kind, n) = (be32(v, i * cells * 4)?, be32(v, (i * cells + 1) * 4)?);
+    match kind {
+        0 if n < 988 => Some(n + 32),
+        1 if n < 16 => Some(n + 16),
+        _ => None,
+    }
+}
+
+/// Legge la scheda dal device tree. `None` se il blob è rotto o non dice dov'è la RAM.
+pub fn board(b: &[u8]) -> Option<Board> {
+    // La console di `/chosen`: un percorso o un alias, con le opzioni dopo i due punti.
+    let (mut out, mut alias): (&[u8], &[u8]) = (&[], &[]);
+    walk(
+        b,
+        &mut |p, name, v| {
+            if p.len() == 2 && p[1].name == b"chosen" && name == b"stdout-path" {
+                out = cstr(v).split(|c| *c == b':').next().unwrap_or(&[]);
+            }
+        },
+        &mut |_| {},
+    )?;
+    if !out.is_empty() && out[0] != b'/' {
+        walk(
+            b,
+            &mut |p, name, v| {
+                if p.len() == 2 && p[1].name == b"aliases" && name == out {
+                    alias = cstr(v);
+                }
+            },
+            &mut |_| {},
+        )?;
+        out = alias;
+    }
+    let mut r = Board::new();
+    let (mut uart, mut console, mut timer, mut icells): (Option<(u64, &[u8])>, bool, &[u8], usize) = (None, false, &[], 3);
+    walk(b, &mut |_, _, _| {}, &mut |p| {
+        let at = p.len() - 1;
+        let n = &p[at];
+        // Al più 64 zone per nodo; una zona vuota non conta.
+        let areas = (0..64).map_while(|i| area(p, at, i)).filter(|a| a.1 > 0);
+        if at == 1 && n.kind == b"memory" {
+            areas.for_each(|a| r.ram.push(a));
+        } else if at == 2 && p[1].name == b"reserved-memory" {
+            if n.no_map {
+                areas.for_each(|a| r.hidden.push(a));
+            }
+        } else if n.is(&[b"arm,gic-v3", b"arm,cortex-a15-gic", b"arm,cortex-a7-gic", b"arm,cortex-a9-gic", b"arm,gic-400"]) {
+            let v3 = n.is(&[b"arm,gic-v3"]);
+            if let (None, Some(dist)) = (r.gic, area(p, at, 0)) {
+                let mut cpu = Few::new((0, 0));
+                (1..=if v3 { n.redist } else { 1 }).map_while(|i| area(p, at, i)).for_each(|a| cpu.push(a));
+                icells = n.irq_cells;
+                r.gic = Some(Gic { v3, dist, cpu });
+            }
+        } else if n.is(&[b"arm,pl011", b"arm,sbsa-uart"]) {
+            let named = !out.is_empty() && same_path(p, out);
+            if let (true, Some(a)) = (!console && (named || uart.is_none()), area(p, at, 0)) {
+                uart = Some((a.0, n.irq));
+                console = named;
+            }
+        } else if n.is(&[b"arm,armv8-timer", b"arm,armv7-timer"]) {
+            timer = n.irq;
+        } else if n.is(&[b"arm,psci", b"arm,psci-0.2", b"arm,psci-1.0"]) {
+            r.psci_smc = Some(n.method == b"smc");
+        } else if n.is(&[b"virtio,mmio"]) {
+            if let Some(a) = area(p, at, 0) {
+                r.virtio.push(a.0);
+            }
+        } else if n.is(&[b"qemu,fw-cfg-mmio"]) {
+            r.fwcfg = area(p, at, 0).map(|a| a.0);
+        }
+    })?;
+    r.uart = uart.map(|(a, i)| (a, irq(i, 0, icells).unwrap_or(0)));
+    r.timer = irq(timer, 2, icells); // sicuro, non sicuro, virtuale, hypervisor
+    (!r.ram.is_empty()).then_some(r)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     extern crate std;
     use std::vec::Vec;
 
-    /// Blob minimo: radice con celle 2/2 e `memory@40000000` da 256 MB + 256 MB.
-    fn blob() -> Vec<u8> {
-        let strs = b"#address-cells\0#size-cells\0reg\0";
-        let mut s = Vec::new();
-        let w = |s: &mut Vec<u8>, v: u32| s.extend_from_slice(&v.to_be_bytes());
-        let prop = |s: &mut Vec<u8>, off: u32, val: &[u8]| {
-            w(s, 3);
-            w(s, val.len() as u32);
-            w(s, off);
-            s.extend_from_slice(val);
-            while s.len() % 4 != 0 {
-                s.push(0);
+    /// Scrive un blob FDT.
+    #[derive(Default)]
+    struct W {
+        s: Vec<u8>,
+        names: Vec<u8>,
+    }
+
+    impl W {
+        fn w(&mut self, v: u32) {
+            self.s.extend_from_slice(&v.to_be_bytes());
+        }
+        fn pad(&mut self) {
+            while self.s.len() % 4 != 0 {
+                self.s.push(0);
             }
-        };
-        w(&mut s, 1);
-        s.extend_from_slice(&[0; 4]); // nome radice vuoto
-        prop(&mut s, 0, &2u32.to_be_bytes());
-        prop(&mut s, 15, &2u32.to_be_bytes());
-        w(&mut s, 1);
-        s.extend_from_slice(b"memory@40000000\0");
-        let mut reg = Vec::new();
-        for (base, size) in [(0x4000_0000u64, 256u64 << 20), (0x8000_0000, 256 << 20)] {
-            reg.extend_from_slice(&base.to_be_bytes());
-            reg.extend_from_slice(&size.to_be_bytes());
         }
-        prop(&mut s, 27, &reg);
-        w(&mut s, 2);
-        w(&mut s, 2);
-        w(&mut s, 9);
-        let st = 40u32;
-        let so = st + s.len() as u32;
-        let mut b = Vec::new();
-        for v in [super::MAGIC, so + strs.len() as u32, st, so, 0, 17, 16, 0, strs.len() as u32, s.len() as u32] {
-            w(&mut b, v);
+        fn node(&mut self, name: &str, f: impl FnOnce(&mut W)) {
+            self.w(BEGIN);
+            self.s.extend_from_slice(name.as_bytes());
+            self.s.push(0);
+            self.pad();
+            f(self);
+            self.w(END);
         }
-        b.extend_from_slice(&s);
-        b.extend_from_slice(strs);
-        b
+        fn p(&mut self, name: &str, v: &[u8]) {
+            self.w(PROP);
+            self.w(v.len() as u32);
+            self.w(self.names.len() as u32);
+            self.names.extend_from_slice(name.as_bytes());
+            self.names.push(0);
+            self.s.extend_from_slice(v);
+            self.pad();
+        }
+        fn c(&mut self, name: &str, v: &[u32]) {
+            let v: Vec<u8> = v.iter().flat_map(|x| x.to_be_bytes()).collect();
+            self.p(name, &v);
+        }
+        fn done(mut self) -> Vec<u8> {
+            self.w(9);
+            let (st, so) = (40u32, 40 + self.s.len() as u32);
+            let tot = so + self.names.len() as u32;
+            let mut b: Vec<u8> = [MAGIC, tot, st, so, 0, 17, 16, 0, self.names.len() as u32, self.s.len() as u32].iter().flat_map(|x| x.to_be_bytes()).collect();
+            b.extend_from_slice(&self.s);
+            b.extend_from_slice(&self.names);
+            b
+        }
+    }
+
+    /// Una scheda come quelle vere: periferiche sotto `soc` con `ranges`, console da un alias, due
+    /// zone di ridistributori, interrupt a 4 celle, memoria del firmware nascosta.
+    fn scheda() -> Vec<u8> {
+        let mut w = W::default();
+        w.node("", |w| {
+            w.c("#address-cells", &[2]);
+            w.c("#size-cells", &[2]);
+            w.node("aliases", |w| w.p("serial2", b"/soc/serial@1a0000\0"));
+            w.node("chosen", |w| w.p("stdout-path", b"serial2:1500000n8\0"));
+            w.node("memory@80000000", |w| {
+                w.p("device_type", b"memory\0");
+                w.c("reg", &[0, 0x8000_0000, 0, 0x4000_0000, 8, 0, 1, 0]);
+            });
+            w.node("reserved-memory", |w| {
+                w.c("#address-cells", &[2]);
+                w.c("#size-cells", &[2]);
+                w.p("ranges", b"");
+                w.node("tz@86000000", |w| {
+                    w.c("reg", &[0, 0x8600_0000, 0, 0x20_0000]);
+                    w.p("no-map", b"");
+                });
+                w.node("cma@90000000", |w| w.c("reg", &[0, 0x9000_0000, 0, 0x100_0000]));
+            });
+            w.node("psci", |w| {
+                w.p("compatible", b"arm,psci-1.0\0");
+                w.p("method", b"smc\0");
+            });
+            w.node("timer", |w| {
+                w.p("compatible", b"arm,armv8-timer\0");
+                w.c("interrupts", &[1, 13, 4, 0, 1, 14, 4, 0, 1, 11, 4, 0, 1, 10, 4, 0]);
+            });
+            w.node("soc", |w| {
+                w.p("compatible", b"simple-bus\0");
+                w.c("#address-cells", &[1]);
+                w.c("#size-cells", &[1]);
+                w.c("ranges", &[0, 0, 0xff00_0000, 0x100_0000]);
+                w.node("interrupt-controller@800000", |w| {
+                    w.p("compatible", b"arm,gic-v3\0");
+                    w.c("#interrupt-cells", &[4]);
+                    w.c("#redistributor-regions", &[2]);
+                    w.c("reg", &[0x80_0000, 0x1_0000, 0x90_0000, 0x4_0000, 0xa0_0000, 0x4_0000, 0xb0_0000, 0x1000]);
+                });
+                for (name, reg, st) in [("serial@180000", 0x18_0000, "okay\0"), ("serial@190000", 0x19_0000, "disabled\0"), ("serial@1a0000", 0x1a_0000, "okay\0")] {
+                    w.node(name, |w| {
+                        w.p("compatible", b"arm,pl011\0arm,primecell\0");
+                        w.p("status", st.as_bytes());
+                        w.c("reg", &[reg, 0x1000]);
+                        w.c("interrupts", &[0, reg >> 16, 4, 0]);
+                    });
+                }
+            });
+        });
+        w.done()
     }
 
     #[test]
-    fn ram_da_device_tree() {
-        let b = blob();
-        assert_eq!(super::total_size(&b), Some(b.len()));
-        assert_eq!(super::ram_bytes(&b), Some(512 << 20));
-        assert_eq!(super::ram_bytes(&b[..20]), None);
-        assert_eq!(super::ram_bytes(&[0; 64]), None);
+    fn scheda_da_device_tree() {
+        let b = scheda();
+        assert_eq!(total_size(&b), Some(b.len()));
+        let r = board(&b).unwrap();
+        assert_eq!(&r.ram[..], [(0x8000_0000, 1 << 30), (0x8_0000_0000, 1 << 32)]);
+        assert_eq!(r.ram_bytes(), 5 << 30);
+        assert_eq!(&r.hidden[..], [(0x8600_0000, 0x20_0000)]); // la zona CMA resta RAM
+        let g = r.gic.unwrap();
+        assert_eq!((g.v3, g.dist), (true, (0xff80_0000, 0x1_0000)));
+        assert_eq!(&g.cpu[..], [(0xff90_0000, 0x4_0000), (0xffa0_0000, 0x4_0000)]);
+        assert_eq!(r.uart, Some((0xff1a_0000, 0x1a + 32))); // quella dell'alias, non la prima
+        assert_eq!((r.timer, r.psci_smc, r.fwcfg), (Some(27), Some(true), None));
+        assert!(r.virtio.is_empty());
+    }
+
+    #[test]
+    fn blob_rotti() {
+        let b = scheda();
+        for n in 0..b.len() {
+            let _ = board(&b[..n]); // tagliato: mai un panico
+        }
+        for i in 0..b.len() {
+            let mut c = b.clone();
+            c[i] ^= 0xFF;
+            let _ = board(&c);
+        }
+        assert_eq!((board(&[0; 64]), total_size(&[0; 64])), (None, None));
     }
 }

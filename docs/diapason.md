@@ -83,7 +83,7 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 
 - **Un interruttore solo**, «Suona dal vivo» nel pannello di lato o Ctrl+K, e vale per la traccia scelta: scegliendone un'altra la mano la segue. Sotto c'è il ritardo letto dalla scheda e, se ce ne sono, gli effetti saltati perché farebbero aspettare. Esc smette.
 - **Chi suona**: una tastiera MIDI collegata; i tasti del computer (la fila A S D sono i bianchi, quella sopra i neri, Z X l'ottava, C V la forza, Maiusc più forte); i tasti disegnati in fondo alla finestra, dove più giù si preme e più forte suona. Si accendono tutti nello stesso posto, da qualunque parte arrivi la nota (`Motore::giu`). Per la batteria c'è un riquadro per tamburo. Intanto Spazio, le frecce e le scorciatoie con Ctrl funzionano come sempre.
-- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e un punto accanto al nome della traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
+- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e la R accesa sulla traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
 - **Lo strumento registrato si apre intero** (`Bank::record` con la traccia dal vivo): prima ciò che serve al brano, poi un colpo per ogni tasto, poi le altre forze, cinque secondi per campione. Se la memoria finisce suona con quelli che ha, ogni tasto col più vicino. Resta aperto finché non si suona altro.
 - **Le note del pannello si sentono** premendole, scrivendole, portandole su e giù, e toccando i tasti a sinistra: la traccia si apre per quello e si richiude quattro secondi dopo.
 
@@ -98,7 +98,33 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 - **La voce unica** sono i pezzi della traccia (`Track::regions`), ognuno col numero della prova da cui viene (`Region::prova`). Si sceglie toccando un blocco, il nome di una prova per intero, il numero scritto sul pezzo, o Alt e le frecce, anche mentre suona. I blocchi sono di due battute, o di una se si è suonato poco, e cominciano prima di chi anticipa il tempo (`Song::blocchi`). Il confine fra due prove si trascina ed è uno solo. Una nota ritoccata nella voce unica torna nella sua prova (`custodisci`). Tutto si annulla, e nel file le prove sono righe `cartella` e `prova`.
 - **Quello che hai suonato senza registrare** si può tenere lo stesso, dal menu Brano: dov'era se il brano suonava, alla testina se era fermo (l'ultima frase, fino a una pausa di quattro secondi).
 
-Mancano il microfono, i colori sulle prove e «Rifai solo quelle».
+### Il microfono
+
+`desk/src/apps/diapason/{registra,nastri}.rs`; il suono registrato è un `Nastro` (`suite/src/diapason/nastro.rs`).
+
+- **Una traccia nuova «Voce» o «Chitarra dal vivo»** (il «+» sotto le tracce, il menu Brano o la Cerca), poi il tasto rosso: stessi gesti delle note, stesse prove. La forma d'onda nasce mentre si canta. Senza cuffie ci si registra lo stesso, solo non ci si sente.
+- **Ciò che si registra non è ciò che si ascolta.** L'ascolto salta per restare vicino e tace se fischia; la registrazione legge la scheda per conto suo (`Cosa::Ascolta`, `Voce::raccogli`) e non perde fotogrammi: se ne manca qualcuno ci mette silenzio, così il resto non si sposta. Il posto nel brano viene dall'orologio della scheda, medio su tutte le letture, meno il ritardo dichiarato (nella prova con un microfono finto, entro un millesimo).
+- **Un canale o due lo decide il suono** (`Canali`): uguali, o uno 30 dB sotto l'altro, vuol dire un microfono solo, e resta al centro.
+- **Un file per registrazione**, WAV a 24 bit e 48 kHz, in `Musica/Diapason` di chi registra (`nastri::Casa`; nel kernel `kfs::NASTRI`). Si scrive mentre si canta: se il computer si spegne il file c'è. I giri del ciclo sono prove dello stesso file, da punti diversi; un giro in silenzio, o fermato prima di una battuta, non è una prova. Se cambia il tempo del brano le registrazioni lo seguono.
+- **In memoria stanno intere solo le registrazioni che si sentono**, a 16 bit alzati fin dove si può (chi canta piano non perde niente); delle altre prove solo l'onda. All'apertura si leggono a tratti; un pezzo senza file, o senza memoria, lo dice e tace.
+- **I tagli cadono sul fotogramma**: fra una prova e l'altra un passaggio di 10 ms, due parti dello stesso canto restano attaccate, ai bordi liberi 2 ms perché non scrocchi (`Song::sounds`).
+- **Anche una voce si può tenere senza averla registrata**: degli ultimi sei minuti, se la traccia era accesa.
+
+Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato all'uscita: si registra, si spegne, alla riaccensione la forma d'onda c'è e suona (`x86/scripts/test-registra.sh`).
+
+Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
+
+Mancano la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+
+### L'evidenziatore e «Rifai solo quelle»
+
+`desk/src/apps/diapason/segna.rs`; i colori stanno in `Track::segni` (`suite/src/diapason/segni.rs`), righe `segno` nel file.
+
+- **3 verde (mi piace), 2 giallo (così così), 1 rosso (da rifare)**; lo stesso di nuovo lo toglie. Ogni colore ha la sua altezza, così si legge anche senza distinguere i colori. Il verde va da solo nella voce unica, e con due verdi vale l'ultimo.
+- **A che cosa va il colore** (`da_segnare`): mentre suona, al blocco sentito un movimento fa, perché si preme un attimo dopo; mentre si registra, alla prova che sta nascendo; da fermi, al blocco sotto il puntatore, al pezzo scelto o alla testina. Passando sopra un blocco ci sono anche i tre segni da premere, e col tasto destro si colora una prova intera.
+- **«Rifai solo quelle»** è l'ultima riga della cartella, da quando c'è un colore: tratteggiate, le frasi senza un verde o un giallo (`Song::da_rifare`; due blocchi vicini fanno una frase, fino a quattro battute). Si parte una battuta prima (in cima al brano la conta il metronomo), si registra solo la frase, si passa alla prossima e si ricomincia dalla prima che manca; un tratteggio premuto comincia da quella. Il colore dato nella battuta fra una frase e l'altra è della frase appena finita. Quando non ne manca nessuna si ferma da solo; una frase in silenzio, o lasciata a metà, non è una prova.
+
+Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta dove passi» e il brano in piccolo sopra le prove.
 
 ## 7. Il mixer e gli effetti
 

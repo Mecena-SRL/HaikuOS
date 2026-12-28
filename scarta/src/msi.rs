@@ -1,5 +1,5 @@
 //! I pacchetti `.msi`: un file composto ([MS-CFB]) con dentro le tabelle di una base di dati e gli archivi `.cab`.
-use crate::{ROTTO, cab, giunta, n16, n32, testo, Esito, Voce};
+use crate::{ROTTO, TROPPO, cab, giunta, n16, n32, testo, Esito, Voce};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,7 +12,8 @@ const DI_WINDOWS: [&str; 16] = ["ProgramFiles", "CommonFiles", "LocalAppData", "
 struct Composto(BTreeMap<String, Vec<u8>>);
 
 impl Composto {
-    fn apri(b: &[u8]) -> Option<Self> {
+    /// Gli archivi dentro si copiano: se già chiusi passano `max`, aperti non ci starebbero di sicuro.
+    fn apri(b: &[u8], max: usize) -> Option<Esito<Self>> {
         let lato = 1usize << n16(b, 30).filter(|s| (9..=12).contains(s))?;
         let settore = |s: u32| b.get((s as usize + 1).checked_mul(lato)?..).map(|d| &d[..d.len().min(lato)]);
         let numeri = |d: &[u8]| d.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<_>>();
@@ -47,6 +48,7 @@ impl Composto {
             let (mut s, n) = (n32(v, 116)? as u32, n32(v, 120)?);
             tot += n;
             if tot > b.len() { return None; }
+            if tot > max { return Some(Err(TROPPO)); }
             let mut d = if n >= soglia { catena(s)? } else {
                 let mut o = Vec::new();
                 while s < 0xFFFF_FFFC && o.len() < n {
@@ -59,7 +61,7 @@ impl Composto {
             d.truncate(n);
             m.insert(nome_vero(&nome), d);
         }
-        Some(Composto(m))
+        Some(Ok(Composto(m)))
     }
 }
 
@@ -87,8 +89,8 @@ struct Base {
     colonne: Vec<(usize, usize, usize)>,
 }
 impl Base {
-    fn apri(b: &[u8]) -> Option<Self> {
-        let c = Composto::apri(b)?;
+    fn apri(b: &[u8], max: usize) -> Option<Esito<Self>> {
+        let c = match Composto::apri(b, max)? { Ok(c) => c, Err(e) => return Some(Err(e)) };
         let (indice, dati) = (c.0.get("!_StringPool")?, c.0.get("!_StringData")?);
         let mut parole = alloc::vec![String::new()];
         let (mut i, mut at) = (4, 0usize);
@@ -109,7 +111,7 @@ impl Base {
         let mut v: Vec<_> = (0..n).filter_map(|r| Some((numero(d, r * l, l)?, n16(d, n * l + 2 * r)?, numero(d, n * (l + 2) + r * l, l)?, n16(d, n * (2 * l + 2) + 2 * r)? ^ 0x8000))).collect();
         v.sort();
         s.colonne = v.into_iter().map(|c| (c.0, c.2, c.3)).collect();
-        Some(s)
+        Some(Ok(s))
     }
     fn parola(&self, i: usize) -> &str {
         self.parole.get(i).map_or("", |s| s)
@@ -142,7 +144,7 @@ fn lungo(s: &str) -> &str {
 }
 
 pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
-    let s = Base::apri(b).ok_or(ROTTO)?;
+    let s = Base::apri(b, max).ok_or(ROTTO)??;
     let proprieta = |k: &str| s.righe("Property", ["Property", "Value"]).iter().find(|r| r[0] == k).map_or(String::new(), |r| r[1].into());
     let cartelle: BTreeMap<&str, (&str, &str)> = s.righe("Directory", ["Directory", "Directory_Parent", "DefaultDir"]).iter().map(|r| (r[0], (r[1], r[2]))).collect();
     let dove = |k: &str| {
@@ -167,7 +169,7 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
             return Err("I suoi file stanno in altri archivi: per ora si aprono solo i pacchetti interi.");
         };
         for (k, d) in cab::apri(s.c.0.get(n).ok_or(ROTTO)?, max)? {
-            max = max.checked_sub(d.len()).ok_or(crate::TROPPO)?;
+            max = max.checked_sub(d.len()).ok_or(TROPPO)?;
             if let Some(p) = posti.get(k.as_str()) { v.file.push((p.clone(), d)); }
         }
     }

@@ -10,7 +10,7 @@ use crate::raster::Mask;
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
-use suite::diapason::{gen, monta::Pezzo, name, Body, Kind, Region, Song, Track, BATTUTA, PERC};
+use suite::diapason::{gen, monta::Pezzo, name, nastro::ONDA, Body, Kind, Region, Song, Track, BATTUTA, PERC, TPQ};
 
 /// Quanto è alta una traccia.
 pub const ALTA: i32 = 66;
@@ -31,8 +31,8 @@ pub(super) fn db(v: u8) -> f32 {
     if v == 0 { -120.0 } else { (v as f32 - 80.0) * 0.3 }
 }
 
-/// Le note di un pezzo come maschera, `w` per `h` pixel; `k` è quanto vale un punto.
-fn forma(song: &Song, r: &Region, w: i32, h: i32, k: i32) -> Mask {
+/// Le note di un pezzo, o la sua `onda`, come maschera, `w` per `h` pixel; `k` è quanto vale un punto.
+fn forma(song: &Song, r: &Region, onda: Option<(u32, &[u8])>, w: i32, h: i32, k: i32) -> Mask {
     let (w, h) = (w.clamp(1, 16000), h.max(1));
     let mut a = vec![0u8; (w * h) as usize];
     let x = |t: u32| (t as i64 * w as i64 / r.len.max(1) as i64) as i32;
@@ -53,6 +53,20 @@ fn forma(song: &Song, r: &Region, w: i32, h: i32, k: i32) -> Mask {
             let t = c as i64 * r.len as i64 / w as i64 + r.skip as i64;
             let f = v[((t % giro as i64) * n as i64 / giro as i64) as usize % v.len().max(1)] as i32;
             let m = (f * (h - 4 * k) / 510).max(1);
+            riga(c, c + 1, h / 2 - m, 2 * m, 255);
+        }
+        return Mask::new(0, 0, w, h, a);
+    }
+    if let Body::Audio(f) = &r.body {
+        // Un file registrato: ogni colonna il picco del suo tratto, col guadagno del pezzo.
+        let (hz, v) = onda.unwrap_or((1, &[]));
+        let bpm = if f.flex && f.bpm > 0 { f.bpm as u64 } else { song.bpm as u64 };
+        let posto = |c: i32| ((r.skip as u64 + c as u64 * r.len as u64 / w as u64) * hz as u64 * 60 / (bpm.max(1) * TPQ as u64)) as usize / ONDA;
+        let su = prisma::audio::math::exp2(r.gain as f32 / 12.0);
+        for c in 0..w {
+            let (x, y) = (posto(c).min(v.len()), posto(c + 1).min(v.len()));
+            let f = v[x..y.max((x + 1).min(v.len()))].iter().max().map_or(0.0, |&f| (f as f32 * su).min(255.0));
+            let m = ((f * (h - 4 * k) as f32 / 510.0) as i32).max(k / 2).max(1);
             riga(c, c + 1, h / 2 - m, 2 * m, 255);
         }
         return Mask::new(0, 0, w, h, a);
@@ -106,7 +120,7 @@ pub fn piccolo(song: &Song, p: &mut Painter, r: Rect, th: &Theme) {
             let z = Rect::new(x(g.at), q.y + i as i32 * h, x(g.end()) - x(g.at) - 1, h - 2);
             p.rrect(z, 2, b.pezzo(c).0);
             let d = p.dev(z);
-            p.mask_dev(&Arc::new(forma(song, g, d.w, d.h, 1)), d.x, d.y, b.pezzo(c).1);
+            p.mask_dev(&Arc::new(forma(song, g, None, d.w, d.h, 1)), d.x, d.y, b.pezzo(c).1);
         }
     }
 }
@@ -399,7 +413,7 @@ impl Diapason {
     /// Le note di `g` nel riquadro `z`; già fatte se `chi` (traccia e posto) le ha, se no `fresche` ogni volta.
     pub(super) fn note_di(&self, p: &mut Painter, chi: (usize, usize), g: &Region, z: Rect, c: Color, fresche: bool) {
         let (d, k) = (p.dev(z), p.d(1).max(1));
-        let fai = || Arc::new(forma(&self.song, g, d.w, d.h, k));
+        let fai = || Arc::new(forma(&self.song, g, self.onda(g), d.w, d.h, k));
         let m = if fresche { fai() } else { self.forme.borrow_mut().entry((chi.0, chi.1, d.w, d.h)).or_insert_with(fai).clone() };
         p.mask_dev(&m, d.x, d.y, c);
     }
@@ -412,10 +426,14 @@ impl Diapason {
         // Di una prova si scrive il numero: le note stanno sotto.
         let capo = if g.prova > 0 { 14 } else { 0 };
         self.note_di(p, (t, i), g, Rect::new(z.x, z.y + capo, z.w, z.h - capo), segno, prova.is_some());
+        if let (Some(perche), true) = (self.muto(g), z.w > 90) {
+            p.fit_raw(z.x + 6, z.b() - 18, b.t[0], crate::lang::tr(perche), b.ambra, z.w - 10, Face::Ui, Weight::Regular);
+        }
         if scelto {
             p.stroke(z, 4, 1, b.ink);
         }
         if g.prova > 0 {
+            self.colori(p, b, t, g.prova, (g.at, g.end()), z);
             if z.w < 52 {
                 return;
             }
@@ -446,18 +464,14 @@ impl Diapason {
             zone.push((q, z));
             x -= 23;
         }
-        // R: risponde alle mani, pronta a registrare. Una voce per ora si ascolta soltanto: un punto dice che il
-        // microfono è aperto.
+        // R: risponde alle mani o ascolta il microfono, pronta a registrare.
         let viva = self.dita.su && t == self.viva();
-        if (su || viva) && !super::suona::canta(&self.song, t) {
+        if su || viva {
             let q = Rect::new(x - 20, y + 1, 20, 18);
             b.lettera(p, q, "R", viva.then_some(b.sigillo), su);
             p.nome(q, "Pronta a registrare · Ctrl+K");
             zone.push((q, Zona::Arma(t)));
             x -= 23;
-        } else if viva {
-            p.rrect(Rect::new(x - 9, y + 7, 7, 7), 3, b.accento);
-            x -= 14;
         }
         // Quante prove ha dentro, e la freccia che apre la cartella.
         let n = self.quante(t);

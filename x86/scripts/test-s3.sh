@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 KERNEL_FEATURES="prova-s3 audio-test radio-test" bash scripts/build.sh >/dev/null 2>&1 || exit 1
 fail=0
+# Dischi NVMe e SATA con area di prova: dopo il risveglio si scrive, si rilegge e si verifica.
+for d in nvme sata; do rm -f build/s3-$d.img; truncate -s 64M build/s3-$d.img; python3 scripts/blk-area.py build/s3-$d.img 2048 >/dev/null; done
 # Con 12 core uno è della rete (`nic::start_core`): dopo S3 deve riprenderla.
 for pc in "pc 4" "q35 4" "q35 12"; do
   read -r m n <<<"$pc"
@@ -21,7 +23,9 @@ for pc in "pc 4" "q35 4" "q35 12"; do
   python3 scripts/usb-radio-finta.py build/s3-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw >build/s3-wifi.log 2>&1 & w=$!
   for _ in $(seq 50); do [ -S build/s3-w.sock ] && break; sleep 0.1; done
   timeout 120 qemu-system-x86_64 -M $m -smp $n -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
-    -drive file=build/haikuos.img,format=raw,index=0,media=disk -serial file:build/s3.log \
+    -drive file=build/haikuos.img,format=raw,if=none,id=b -device ide-hd,drive=b,bus=ide.0,bootindex=0 -serial file:build/s3.log \
+    -drive file=build/s3-nvme.img,format=raw,if=none,id=d0,discard=unmap -device nvme,serial=s3,drive=d0 \
+    -drive file=build/s3-sata.img,format=raw,if=none,id=d1,discard=unmap -device ahci,id=ah -device ide-hd,drive=d1,bus=ah.0 \
     -audiodev none,id=a,timer-period=1000 -device ich9-intel-hda -device hda-micro,audiodev=a -device AC97,audiodev=a \
     -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-audio,audiodev=a,bus=x.0,port=1.1 \
     -netdev user,id=n -device usb-net,netdev=n,bus=x.0,port=1.2 \
@@ -55,7 +59,7 @@ except Exception: pass
 os._exit(0)
 PY
   wait $q; rc=$?; kill $w 2>/dev/null
-  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[ok] audio dal vivo dopo S3" build/s3.log && grep -qaF "[acpi] rete ripartita sul suo core" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "$scusa"
+  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && [ "$(sed '1,/risveglio da S3/d' build/s3.log | grep -acE '^\[blk\] (nvme|ahci)[0-9]: area di prova.*verifica ok')" = 2 ] && grep -qaF "[ok] audio dal vivo dopo S3" build/s3.log && grep -qaF "[acpi] rete ripartita sul suo core" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "$scusa"
   then echo "OK    sospensione S3 ($m, $n core)"; else echo "FALLITO sospensione S3 ($m, $n core, uscita $rc)"; tail -5 build/s3.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale

@@ -102,6 +102,12 @@ fn esegui(p: &Shader, params: &[u32], bufs: &[&[u32]], fuori: usize, fili: u32) 
     lento
 }
 
+/// Quanto può sbagliare una lettura. La curva di sRGB la seguono dei polinomi: mai oltre il 6% di un gradino degli 8 bit.
+fn errore(f: &Formato, canale: usize, vero: f64) -> f64 {
+    let gradino = (2.275 * vero.abs().powf(1.4 / 2.4)).max(1.0 / 12.92) / 255.0;
+    vero.abs() * 3e-6 + if f.numeri == Srgb && canale < 3 { 0.06 * gradino } else { 0.0 }
+}
+
 /// Un colore scritto è il più vicino che il formato sa tenere, e si rilegge uguale. I float a 10 e 11 bit si tagliano, come in DirectX
 /// (dopo l'arrotondamento a 16).
 #[test]
@@ -132,7 +138,7 @@ fn formati() {
             for k in 0..4 {
                 let letto = if f.numeri == Uint { w[4 + k] as f64 } else if f.numeri == Sint { w[4 + k] as i32 as f64 } else { f32::from_bits(w[4 + k]) as f64 };
                 let vero = valore(&f, k, &w[..parole as usize]);
-                assert!(letto == vero || (letto - vero).abs() <= vero.abs() * 3e-6 || letto.is_nan() && vero.is_nan(), "{f:?} {k}: legge {letto} invece di {vero}");
+                assert!(letto == vero || (letto - vero).abs() <= errore(&f, k, vero) || letto.is_nan() && vero.is_nan(), "{f:?} {k}: legge {letto} invece di {vero}");
                 let bit = f.canali[k].1 as u32;
                 if bit == 0 || vero.is_infinite() {
                     continue;
@@ -160,7 +166,7 @@ fn formati() {
                         assert!(vero <= v && (salto || lui.is_nan() || lui <= vero || lui > v * (1.0 - 1.0 / 1024.0) - 2f64.powi(-23)), "{f:?} {k}: {v} diventa {vero}, e non {lui}");
                         continue;
                     }
-                    let largo = if f.numeri == Srgb { 2e-5 } else { 1e-7 };
+                    let largo = if f.numeri == Srgb { errore(&f, k, vero) / 3.0 } else { 1e-7 };
                     assert!(salto || lui.is_nan() || lui.is_infinite() || (v - vero).abs() <= (v - lui).abs() + largo, "{f:?} {k}: {v} diventa {vero}, ma {lui} è più vicino");
                 }
             }
@@ -477,7 +483,7 @@ fn letture() {
             let r = if tra_0_e_1 { q.r.clamp(0.0, 1.0) } else { q.r } as f64;
             let passa = |c: &[f64; 4]| passa(come.confronta.unwrap(), r, c[0]);
             // Due numeri quasi uguali possono dare l'uno o l'altro. E una profondità è sempre il primo campo.
-            let uguali = |v: &[(f64, [f64; 4])]| f.canali[0].0 > 0 || v.iter().any(|(_, c)| (c[0] - r).abs() < 1e-5);
+            let uguali = |v: &[(f64, [f64; 4])]| f.canali[0].0 > 0 || v.iter().any(|(_, c)| (c[0] - r).abs() < 1e-5 + errore(&f, 0, c[0]));
             let ombra: f64 = tutti.iter().map(|(p, c)| p * passa(c)).sum();
             assert!(uguali(&tutti) || (num(6) - ombra).abs() <= 0.004, "ombra {} invece di {ombra}: {}", num(6), chi());
             if matches!(forma, Forma::Piana | Forma::Cubo) && !pixel {
@@ -487,7 +493,7 @@ fn letture() {
                 }
                 for (k, d) in [2, 3, 1, 0].into_iter().enumerate() {
                     let c = m.volta(v[d].1)[campo as usize];
-                    assert!((num(7 + k) - c).abs() <= 1e-5 * (1.0 + c.abs()), "raccolto {k}: {} invece di {c}: {}", num(7 + k), chi());
+                    assert!((num(7 + k) - c).abs() <= 1e-5 + errore(&f, m.volta[campo as usize] as usize, c).max(1e-5 * c.abs()), "raccolto {k}: {} invece di {c}: {}", num(7 + k), chi());
                     assert!(uguali(&v) || num(11 + k) == passa(&v[d].1), "confronto {k}: {} per {r} e {:?}: {}", num(11 + k), v[d].1, chi());
                 }
             }
@@ -609,7 +615,7 @@ fn uno_per_volta() {
             dentro += (c[0] != 0.0) as u32;
             for (k, vero) in m.volta(c).into_iter().enumerate() {
                 let letto = if w[k] == 1 && m.volta[k] == 5 || f.numeri == Uint { w[k] as f64 } else if f.numeri == Sint { w[k] as i32 as f64 } else { f32::from_bits(w[k]) as f64 };
-                assert!((letto - vero).abs() <= vero.abs() * 3e-6 || letto.is_nan() && vero.is_nan(), "valore {k}: {letto} invece di {vero}: {}", chi());
+                assert!((letto - vero).abs() <= errore(&f, m.volta[k] as usize, vero) || letto.is_nan() && vero.is_nan(), "valore {k}: {letto} invece di {vero}: {}", chi());
             }
             if q[3] < m.livelli[1] && forma != Forma::Memoria {
                 assert_eq!(w[4..7], lati, "misure: {}", chi());

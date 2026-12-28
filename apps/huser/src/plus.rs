@@ -429,6 +429,21 @@ w! {
         (*g).stroke(&v, &*k)
     }
     fn GdipDrawBezierI(g: *mut Graphics, k: *const Pen, a: i32, b: i32, c: i32, d: i32, e: i32, h: i32, x: i32, y: i32) -> i32 { (*g).stroke(&[Seg::M(f(a), f(b)), Seg::C(f(c), f(d), f(e), f(h), f(x), f(y))], &*k) }
+    fn GdipSetPenStartCap(_p: usize, _c: i32) -> i32 { OK }
+    fn GdipSetPenEndCap(_p: usize, _c: i32) -> i32 { OK }
+    fn GdipSetPenLineJoin(_p: usize, _j: i32) -> i32 { OK }
+    fn GdipAddPathLine(p: *mut Path, a: f32, b: f32, c: f32, d: f32) -> i32 { (*p).join(&[Seg::M(a, b), Seg::L(c, d)]); OK }
+    fn GdipAddPathArc(p: *mut Path, x: f32, y: f32, w: f32, h: f32, from: f32, sweep: f32) -> i32 { (*p).join(&arc([x, y, w, h], from, sweep)); OK }
+    fn GdipDrawLine(g: *mut Graphics, k: *const Pen, a: f32, b: f32, c: f32, d: f32) -> i32 { (*g).stroke(&[Seg::M(a, b), Seg::L(c, d)], &*k) }
+    fn GdipFillPolygon(g: *mut Graphics, b: *const Brush, p: *const (f32, f32), n: i32, _m: i32) -> i32 {
+        let mut v: Vec<Seg> = (0..n as usize).map(|i| { let (x, y) = *p.add(i); if i == 0 { Seg::M(x, y) } else { Seg::L(x, y) } }).collect();
+        v.push(Seg::Z);
+        (*g).fill(&v, (*b).0)
+    }
+    fn GdipFillRectangle(g: *mut Graphics, b: *const Brush, x: f32, y: f32, w: f32, h: f32) -> i32 { (*g).fill(&rect([x, y, w, h]), (*b).0) }
+    fn GdipDrawRectangle(g: *mut Graphics, k: *const Pen, x: f32, y: f32, w: f32, h: f32) -> i32 { (*g).stroke(&rect([x, y, w, h]), &*k) }
+    fn GdipFillEllipse(g: *mut Graphics, b: *const Brush, x: f32, y: f32, w: f32, h: f32) -> i32 { (*g).fill(&ellipse(x, y, x + w, y + h), (*b).0) }
+    fn GdipDrawEllipse(g: *mut Graphics, k: *const Pen, x: f32, y: f32, w: f32, h: f32) -> i32 { (*g).stroke(&ellipse(x, y, x + w, y + h), &*k) }
     fn GdipFillRectangleI(g: *mut Graphics, b: *const Brush, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).fill(&rect([x, y, w, h].map(f)), (*b).0) }
     fn GdipDrawRectangleI(g: *mut Graphics, k: *const Pen, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).stroke(&rect([x, y, w, h].map(f)), &*k) }
     fn GdipFillEllipseI(g: *mut Graphics, b: *const Brush, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).fill(&ellipse(f(x), f(y), f(x + w), f(y + h)), (*b).0) }

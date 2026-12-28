@@ -4,8 +4,8 @@ use crate::modulo::{classe, deco, Errore, Esito, Ingresso, Istr, Modulo, Tipo, R
 use crate::rami::{albero, Nodo};
 use crate::traduci::{Giro, Mondo, Studio, Vuoto};
 use crate::U;
-use alloc::collections::BTreeMap;
-use alloc::{rc::Rc, vec, vec::Vec};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{sync::Arc, vec, vec::Vec};
 use haiku_gpu::typed::{Shader, Writer};
 use haiku_gpu::{cpu, GROUP};
 
@@ -51,12 +51,14 @@ const VARIABILI: u32 = 1 << 16;
 pub struct Programma<'m> {
     pub(crate) m: &'m Modulo,
     pub ingresso: &'m Ingresso,
-    pub(crate) costanti: Vec<Option<Rc<[u32]>>>,
+    pub(crate) costanti: Vec<Option<Arc<[u32]>>>,
     larghi: Vec<u32>,
     pub(crate) alberi: BTreeMap<u32, (usize, Vec<Nodo>)>,
     /// Ciò che entra e ciò che esce, coi posti in cui il programma lo tiene.
     pub(crate) entrano: Vec<(u32, Numero)>,
-    pub(crate) escono: Vec<(u32, Numero)>,
+    escono: Vec<(u32, Numero)>,
+    /// I posti di ciò che esce con un valore già dall'inizio.
+    valgono: BTreeSet<u32>,
     /// Il primo posto delle variabili di tutto il programma, e quanti posti sono.
     pub(crate) posti: BTreeMap<u32, u32>,
     pub(crate) molti: u32,
@@ -77,6 +79,7 @@ impl<'m> Programma<'m> {
             alberi: BTreeMap::new(),
             entrano: Vec::new(),
             escono: Vec::new(),
+            valgono: BTreeSet::new(),
             posti: BTreeMap::new(),
             molti: 1,
             divise: BTreeMap::new(),
@@ -115,8 +118,12 @@ impl<'m> Programma<'m> {
     pub fn entrano(&self) -> impl Iterator<Item = Numero> + '_ {
         self.entrano.iter().filter(|e| self.studio.letto(e.0)).map(|e| e.1)
     }
+    /// Quelli a cui dà un valore: chi scrive un vertice di solito dichiara anche le distanze da chi taglia, e non le tocca.
     pub fn escono(&self) -> impl Iterator<Item = Numero> + '_ {
-        self.escono.iter().map(|e| e.1)
+        self.usciti().map(|e| e.1)
+    }
+    pub(crate) fn usciti(&self) -> impl Iterator<Item = &(u32, Numero)> {
+        self.escono.iter().filter(|e| self.valgono.contains(&e.0) || self.studio.scritto(e.0))
     }
     /// Il programma può buttare dei pixel?
     pub fn butta(&self) -> bool {
@@ -262,6 +269,9 @@ impl<'m> Programma<'m> {
                     let mut numeri = Vec::new();
                     self.numera(t, i.id, &mut numeri)?;
                     let numeri = numeri.into_iter().enumerate().map(|(k, v)| (da + k as u32, v));
+                    if self.m.di(i).len() > 1 {
+                        self.valgono.extend(da..da + n);
+                    }
                     if c == classe::ENTRA { self.entrano.extend(numeri) } else { self.escono.extend(numeri) }
                 }
             }

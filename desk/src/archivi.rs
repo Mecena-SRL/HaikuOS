@@ -11,7 +11,7 @@ use prisma::image::Format;
 /// Oltre questa misura una voce non si estrae, e l'archivio intero non va oltre il doppio: la memoria è poca.
 const MAX: usize = 32 << 20;
 /// Estensioni dei testi e del codice; gli altri file restano byte, come quelli letti dal disco.
-const TESTI: [&str; 10] = ["", "txt", "md", "canvas", "hbase", "csv", "ics", "vcf", "conf", "log"];
+const TESTI: [&str; 11] = ["", "txt", "md", "canvas", "hbase", "diapason", "csv", "ics", "vcf", "conf", "log"];
 const CODICE: [&str; 10] = ["rs", "c", "h", "py", "js", "sh", "toml", "json", "html", "css"];
 
 /// Un archivio ZIP (a byte, letto dal disco o fatto da «Comprimi»).

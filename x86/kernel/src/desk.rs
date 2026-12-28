@@ -151,6 +151,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf });
     haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
+    haiku_desk::apps::diapason::nastri::set_casa(&crate::kfs::NASTRI);
     haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
         machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
         mono: || timer::now_us() * 1000,
@@ -485,7 +486,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
 fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
         let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") || name.ends_with(".md") || name.ends_with(".canvas") || name.ends_with(".hbase") {
+        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") || name.ends_with(".md") || name.ends_with(".canvas") || name.ends_with(".hbase") || name.ends_with(".diapason") {
             let Ok(text) = String::from_utf8(data) else { continue };
             if name.ends_with(".hdoc") { haiku_desk::fs::Kind::Rich(text) } else { haiku_desk::fs::Kind::Text(text) }
         } else {

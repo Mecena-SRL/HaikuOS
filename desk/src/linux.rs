@@ -115,7 +115,7 @@ impl Root {
             // Molti programmi chiedono un numero del computer: è lo stesso per tutti, e non dice chi sei.
             ("machine-id", "6861696b756f736861696b756f736861\n".into()),
             ("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n".into()),
-            ("os-release", "NAME=\"HaikuOS\"\nID=haikuos\nID_LIKE=debian\nPRETTY_NAME=\"HaikuOS\"\n".into()),
+            ("os-release", "NAME=\"HaikuOS\"\nID=haikuos\nID_LIKE=debian\nVERSION_ID=\"0.1\"\nPRETTY_NAME=\"HaikuOS\"\n".into()),
         ] {
             let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
         }

@@ -1,5 +1,5 @@
 //! Lo spazio di indirizzi della scheda: quattro livelli da 512 voci, nella sua memoria. Formato da amdgpu
-//! (Linux, `amdgpu_vm.h` e `gmc_v10_0.c`, Copyright © Advanced Micro Devices, Inc., licenza MIT).
+//! (Linux, `amdgpu_vm.h`, `gmc_v9_0.c` e `gmc_v10_0.c`, Copyright © Advanced Micro Devices, Inc., licenza MIT).
 //!
 //! Da 4 GB la RAM che la scheda usa, a pagine da 4 KB. Da 16 GB la sua memoria, tutta a pagine da 2 MB,
 //! tranne ciò che è solo del driver e del processore di sicurezza.
@@ -39,8 +39,6 @@ const VALID: u64 = 1;
 const HOST: u64 = 1 << 1 | 1 << 2;
 const RUN: u64 = 1 << 4;
 const DATA: u64 = 3 << 5;
-/// Mai in cache: ciò che la CPU scrive si vede subito.
-const PLAIN: u64 = 3 << 48;
 /// Pagina grande, tutta in fila.
 const WIDE: u64 = 1 << 54 | 9 << 7;
 
@@ -48,6 +46,8 @@ pub struct Pages {
     /// Dove comincia il blocco, e dove per le tabelle.
     at: u64,
     real: u64,
+    /// Ciò che dice di non tenere mai in cache la RAM: quello che la CPU scrive si vede subito.
+    plain: u64,
     /// Tabelle della RAM già pronte: si preparano la prima volta che servono.
     ready: u64,
     ram: Space<{ MEMS + 1 }>,
@@ -56,7 +56,8 @@ pub struct Pages {
 impl Pages {
     /// Le tabelle, vuote.
     pub fn new<H: Host, R: Regs>(hw: &mut Hw<H, R>, at: u64) -> Pages {
-        let p = Pages { at, real: hw.real + at, ready: 0, ram: Space::new(RAMS * GB) };
+        let plain = 3 << if hw.model.old() { 57 } else { 48 };
+        let p = Pages { at, real: hw.real + at, plain, ready: 0, ram: Space::new(RAMS * GB) };
         p.clear(hw, TOP, 2 + RAMS + OWNS);
         hw.io.w64(at + TOP, p.real + MID | VALID);
         for (i, gb) in (0..).zip((RAM / GB..).take(RAMS as usize).chain((OWN / GB..).take(OWNS as usize))) {
@@ -93,7 +94,7 @@ impl Pages {
             self.ready += 1;
         }
         for k in 0..n {
-            hw.io.w64(self.at + LAST + 8 * (first + k), bus(k) | VALID | HOST | DATA | PLAIN);
+            hw.io.w64(self.at + LAST + 8 * (first + k), bus(k) | VALID | HOST | DATA | self.plain);
         }
         hw.changed().map(|_| RAM + at)
     }

@@ -51,6 +51,9 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 - Fra due strade `either`, non due `when` di fila. Meglio ancora la stessa strada per tutti: un rettangolo senza buco ne ha uno dove non c'è nessun
   pixel, e nessuno chiede se c'è.
 - `next_if` e `stop_if` stanno bene nel corpo del ciclo. Dentro un `when` spengono i fili, ma il resto del giro si percorre lo stesso.
+- Sul processore ciò che è uguale per tutto il blocco (parametri, numero del blocco, ciò che se ne ricava, la memoria del blocco dove nessuno
+  scrive) si conta una volta per blocco, e un ciclo con la condizione uguale per tutti gira una volta sola: il blocco può scorrere un elenco
+  comune quasi gratis. Chi non serve più lascia il giro con `next_if` alla fine del corpo, non con un `when` che lo avvolge.
 - Due numeri piccoli in una parola: con un bit di guardia fra l'uno e l'altro si sommano, si sottraggono e si confrontano insieme.
 
 ### Che cosa vedono i traduttori
@@ -88,13 +91,18 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 `fills` dice quali buffer il programma riscrive per intero: ciò che c'era prima non va copiato.
 
-**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli; 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
 
 ## 4. Il compilatore per la CPU
 
 Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi programmi in fretta, con le istruzioni migliori che la CPU ha.
 
-- **4 o 8 fili per volta** (SSE, AVX2). Ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga (`plan`).
+- **4 o 8 fili per volta** (SSE, AVX2), un vettore. `pieces.rs` divide il programma in pezzi, `jit.rs` li scrive.
+- **A righe**: ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga.
+- **A blocchi**, se il programma ha barriere o memoria del blocco: ciò che è uguale per il blocco si conta una volta sola, i cicli e i rami che il
+  blocco prende insieme girano una volta sola, il resto lo fa ogni vettore, un pezzo dopo l'altro. Una barriera è la fine di un pezzo e non
+  costa niente. Una lettura comune si fa anche prima di sapere se qualcuno ci arriva: se è fuori posto si nota solo quando qualcuno ci arriva.
+- **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
