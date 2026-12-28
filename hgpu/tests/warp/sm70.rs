@@ -346,6 +346,14 @@ pub fn decode(code: &[u32], new: bool) -> Vec<Ins> {
         assert_eq!(i.gives, matches!(i.name, "bar" | "bsync"));
     }
     assert!(out.last().is_some_and(|i| i.name == "exit" && i.guard == PT), "un programma che non finisce");
+    // Intorno a una barriera si fa come NAK: ciò che si è scritto esce fino a tutta la scheda, e dopo le copie vicine si
+    // dimenticano. A chi usa solo la memoria del blocco basta che lo sappia il gruppo.
+    let far = out.iter().any(|i| matches!(i.name, "ldg" | "stg" | "atom" | "red" | "cas"));
+    let is = |at: usize, name, lo, v| out[at].name == name && out[at].get(lo, 3) == v;
+    for at in (0..out.len()).filter(|at| out[*at].name == "bar") {
+        assert!(is(at - 2, "membar", 76, 2 * far as usize), "{at}: una barriera che non aspetta la memoria");
+        assert!(!far || is(at - 4, "cctl", 87, 7) && is(at + 2, "cctl", 87, 4), "{at}: una barriera con le copie vecchie");
+    }
     // Una copia vicina vale per tutto il lancio: dopo una barriera la memoria può cambiare, anche sotto un altro nome.
     assert!(!out.iter().any(|i| i.name == "bar") || !out.iter().any(|i| i.name == "ldg" && i.get(77, 4) == 4), "una copia vecchia");
     out
@@ -421,7 +429,8 @@ impl Team {
             assert!(self.coming[*r] == 0 && now + early >= self.ready[*r], "{i}: {r} usato prima che arrivi");
         }
         for r in &i.writes {
-            let gone = (PRED..UREG).contains(r) || now >= self.ready[*r] && now >= self.seen[*r] + 1 + (i.pace == Late) as u32;
+            // Un predicato si riscrive dopo due cicli.
+            let gone = if (PRED..UREG).contains(r) { now + 11 >= self.ready[*r] } else { now >= self.ready[*r] && now >= self.seen[*r] + 1 + (i.pace == Late) as u32 };
             assert!(self.coming[*r] == 0 && self.held[*r] == 0 && gone, "{i}: {r} scritto mentre qualcuno lo usa");
             assert!(now > self.seen[*r]);
         }
@@ -616,14 +625,14 @@ impl Warp {
     /// Va avanti fino a una barriera (vero) o alla fine.
     fn run(&mut self, code: &[Ins], m: &mut Ram) -> bool {
         for _ in 0..400_000 {
-            // Chi va avanti lo decide la scheda: chi capita, o sempre la stessa squadra finché può.
+            // Chi va avanti lo decide la scheda: chi capita, o sempre la stessa squadra finché può. In ogni fila a modo suo.
             let free = self.teams.iter().filter(|t| t.wait.is_none()).count();
             if free == 0 {
                 assert!(self.teams.is_empty(), "tutti aspettano qualcuno che non arriva");
                 return false;
             }
             self.dice = self.dice.wrapping_mul(0x915f_77f5).wrapping_add(1);
-            let pick = [self.dice as usize >> 8, 0, free - 1][self.id[1] as usize % 3] % free;
+            let pick = [self.dice as usize >> 8, 0, free - 1][(self.id[0] + self.id[1]) as usize % 3] % free;
             let t = (0..self.teams.len()).filter(|t| self.teams[*t].wait.is_none()).nth(pick).unwrap();
             if self.step(t, code, m) {
                 return true;

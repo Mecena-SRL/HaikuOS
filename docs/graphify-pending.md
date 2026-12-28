@@ -640,3 +640,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: grafico dalla tabella (cartacore/src/table.rs chiedi_grafico, disegnato da desk/src/grafico.rs::su_carta in immagine).
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Traduttore NVIDIA per GTX 16, RTX 20 e RTX 30 (docs/gpu-nvidia.md §2): `hgpu/src/nv/sm70.rs` (`New`: istruzioni da 128 bit, incontri `meet`/`join`), `hgpu/src/nv.rs` (`Arch::{Turing, Ampere}`, `Kernel::{size, args, launch}` coi descrittori 2.2 e 3.0); prove comuni `hgpu/tests/nv/mod.rs`, lanciate da `hgpu/tests/{sm50,sm70}.rs`, simulatore con fili separati `hgpu/tests/warp/sm70.rs`. Manca il driver.

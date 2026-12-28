@@ -521,10 +521,8 @@ impl W<'_, New> {
                 s.push(pred(87));
             }
             SEL => s.push(pred(87)),
-            WIDE => {
-                out.push(d as usize + 1);
-                s.extend((s[2] != RZ as usize).then_some(s[2] + 1));
-            }
+            // La metà alta di ciò che si somma, quando c'è, è già il primo operando.
+            WIDE => out.push(d as usize + 1),
             _ => {}
         }
         let word = self::op(op) | form << 9 | to(d) | (a.unwrap_or(0) as u128) << 24 | rest | more;

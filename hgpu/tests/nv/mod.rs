@@ -32,7 +32,7 @@ pub fn field(q: &[u32; 64], lo: usize, n: u32) -> u32 {
 fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
     let code = decode(k);
     let threads = threads.next_multiple_of(block);
-    let va = |b: usize| (b as u64 + 1) << 36 | 0xffff_f000; // a cavallo dei 32 bit
+    let va = |b: usize| (b as u64 + 1) << 36 | 0xffff_ff80; // a cavallo dei 32 bit
     let mut args = vec![0; k.size()];
     let head = [&[first, first / block], params].concat();
     // Una parola a metà in fondo non conta.
@@ -273,6 +273,29 @@ fn salti() {
     launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 256, 0);
     assert_eq!(got[0], want);
 
+    // Decide il blocco, e in una fila ci stanno più blocchi: dopo il ramo si va avanti insieme, se no il resto si fa
+    // due volte.
+    let mut p = Program::<64>::new();
+    p.block = 16;
+    let (g, b, one, two) = (p.gid(), p.group(), p.konst(1), p.konst(2));
+    let (at, odd, v) = (p.shl(g, two), p.and(b, one), p.reg());
+    p.set(v, g);
+    p.begin_if(odd);
+    p.store(1, at, g);
+    p.end_if();
+    for _ in 0..9 {
+        let w = p.mad(v, at, one);
+        p.set(v, w);
+    }
+    p.store(0, at, v);
+    let (mut got, mut want) = ([vec![0; 256], vec![0; 256]], [vec![0; 256], vec![0; 256]]);
+    let [x, y] = &mut want;
+    cpu::run(&p, &[], &mut [x, y], 256).unwrap();
+    let k = emit(p.code().unwrap()).unwrap();
+    let count = launch(&k, 16, &[], &mut got, 0, 256, 0);
+    // All'incontro ognuno arriva per conto suo.
+    assert!(got == want && count <= 8 * (decode(&k).len() + 1), "{count}");
+
     let make = |n: u32| {
         let mut p = Box::new(Program::<40000>::new());
         let (g, two, one) = (p.gid(), p.konst(2), p.konst(1));
@@ -393,9 +416,10 @@ fn limiti() {
             _ => rng.next() | 1 << (8 + i % 24),
         })
         .collect();
-    // Sei accessi, a due memorie, con un indirizzo di cui non si sa niente o che è di certo intero.
-    for (m, what) in (0..24).map(|k| ([Mem::Buf(1), Mem::Group][k / 12], k % 12)) {
-        let (what, whole) = (what % 6, what > 5);
+    // Sette accessi, a due memorie, con un indirizzo di cui non si sa niente, che è di certo intero e serve ancora
+    // dopo, o che va oltre di una parola sola.
+    for (m, k) in (0..42).map(|k| ([Mem::Buf(1), Mem::Group][k / 21], k % 21)) {
+        let (what, how) = (k % 7, k / 7);
         let mut p = Program::<128>::new();
         p.group = if m == Mem::Group { 64 } else { 0 };
         let (g, two) = (p.gid(), p.konst(2));
@@ -405,45 +429,79 @@ fn limiti() {
             p.gstore(mine, g);
             p.barrier();
         }
-        let mut a = p.load(0, mine);
-        if whole {
-            let words = p.konst(!3);
-            a = p.and(a, words);
-        }
+        let a = match how {
+            0 => p.load(0, mine),
+            1 => {
+                let (a, words) = (p.load(0, mine), p.konst(!3));
+                p.and(a, words)
+            }
+            _ => {
+                let (l, four) = (p.lid(), p.konst(4));
+                p.mad(l, four, four)
+            }
+        };
+        let start = at.clone();
+        let at: Vec<u32> = at.iter().zip(0..).map(|(a, i)| [*a, *a & !3, 4 * i + 4][how]).collect();
         let d = match what {
-            0 => match m {
-                Mem::Buf(b) => p.load(b, a),
-                Mem::Group => p.gload(a),
-            },
+            // Tante letture di fila, ognuna col suo predicato.
+            0 => (0..8).fold(g, |sum, k| {
+                let k = p.konst(4 * k);
+                let a = p.xor(a, k);
+                let w = match m {
+                    Mem::Buf(b) => p.load(b, a),
+                    Mem::Group => p.gload(a),
+                };
+                p.add(sum, w)
+            }),
             1 | 2 => p.atom([AtomOp::Add, AtomOp::Swap][what - 1], m, a, v),
             3 => {
+                // Da istruzioni che ci mettono un tempo loro.
                 let was = p.shr(a, two);
+                let [was, v] = [was, v].map(|r| {
+                    let r = p.utof(r);
+                    p.ftou(r)
+                });
                 p.cas(m, a, was, v)
             }
             // Senza il valore di prima.
-            _ => {
+            4 | 5 => {
                 p.atom([AtomOp::Add, AtomOp::Swap][what - 4], m, a, v);
+                g
+            }
+            _ => {
+                match m {
+                    Mem::Buf(b) => p.store(b, a, v),
+                    Mem::Group => p.gstore(a, v),
+                }
                 g
             }
         };
         p.store(2, mine, d);
+        if how == 1 {
+            p.store(0, mine, a);
+        }
         if m == Mem::Group {
             p.barrier();
             let v = p.gload(mine);
             p.store(1, mine, v);
         }
         let mut words: Vec<u32> = (0..64).collect();
-        let back: Vec<u32> = at.iter().enumerate().map(|(i, a)| {
-            let old = words.get_mut(*a as usize / 4).map_or(0, |w| std::mem::replace(w, match what {
-                0 => *w,
-                1 | 4 => *w + 1000,
+        let back: Vec<u32> = at.iter().zip(0..).map(|(a, i)| {
+            let w = a / 4;
+            let old = words.get_mut(w as usize).map_or(0, |v| std::mem::replace(v, match what {
+                0 => w,
+                1 | 4 => w + 1000,
                 _ => 1000,
             }));
-            if what < 4 { old } else { i as u32 }
+            match what {
+                0 => i + (0..8).filter(|_| w < 64).map(|k| w ^ k).sum::<u32>(),
+                1..4 => old,
+                _ => i,
+            }
         }).collect();
-        let mut bufs = [at.clone(), (0..64).collect(), vec![0; 64]];
+        let mut bufs = [start.clone(), (0..64).collect(), vec![0; 64]];
         launch(&emit(p.code().unwrap()).unwrap(), 64, &[1000], &mut bufs, 0, 64, 0);
-        assert_eq!(bufs[1..], [words, back], "{m:?} {what} {whole}");
+        assert_eq!(bufs, [if how == 1 { at } else { start }, words, back], "{m:?} {what} {how}");
     }
 }
 
