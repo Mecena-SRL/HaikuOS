@@ -209,3 +209,12 @@ fn disegno_largo_e_stretto() {
         assert!(c.ring.is_none());
     }
 }
+
+#[test]
+fn il_fuso_scelto_dice_la_sua_tz() {
+    let tz = |n: &str| CITIES.iter().find(|c| c.name == n).map(City::posix).unwrap();
+    assert_eq!(tz("Roma"), "<+0100>-1:00<+0200>,M3.5.0/2,M10.5.0/3");
+    assert_eq!(tz("Londra"), "<+0000>-0:00<+0100>,M3.5.0/1,M10.5.0/2");
+    assert_eq!(tz("New York"), "<-0500>+5:00<-0400>,M3.2.0/2,M11.1.0/2");
+    assert_eq!(tz("Nuova Delhi"), "<+0530>-5:30");
+}

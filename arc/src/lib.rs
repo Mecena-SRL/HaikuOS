@@ -41,8 +41,45 @@ impl Errore {
 }
 
 pub type Esito<T> = Result<T, Errore>;
-/// I byte dell'archivio, condivisi (nessuna copia).
-pub type Dati = alloc::rc::Rc<[u8]>;
+/// Da dove si legge l'archivio: a intervalli, così non serve averlo tutto in memoria.
+pub trait Sorgente {
+    fn lungo(&self) -> u64;
+    /// Riempie `o` coi byte da `da` (già controllato: stanno dentro).
+    fn in_(&self, da: u64, o: &mut [u8]) -> Esito<()>;
+}
+
+impl Sorgente for Vec<u8> {
+    fn lungo(&self) -> u64 {
+        self.len() as u64
+    }
+    fn in_(&self, da: u64, o: &mut [u8]) -> Esito<()> {
+        o.copy_from_slice(fetta(self, da, o.len() as u64)?);
+        Ok(())
+    }
+}
+
+pub type Dati = alloc::rc::Rc<dyn Sorgente>;
+
+/// `[da, da + n)` sta nell'archivio.
+pub(crate) fn dentro(b: &Dati, da: u64, n: u64) -> Esito<()> {
+    da.checked_add(n).filter(|&f| f <= b.lungo()).map(|_| ()).ok_or(Errore::Rotto)
+}
+
+/// I byte `[da, da + n)`; `Troppo` se non stanno in memoria.
+pub(crate) fn leggi(b: &Dati, da: u64, n: u64) -> Esito<Vec<u8>> {
+    dentro(b, da, n)?;
+    let n = usize::try_from(n).map_err(|_| Errore::Troppo)?;
+    let mut o = Vec::new();
+    o.try_reserve_exact(n).map_err(|_| Errore::Troppo)?;
+    o.resize(n, 0);
+    b.in_(da, &mut o)?;
+    Ok(o)
+}
+
+/// I primi byte, quanti ce ne sono fino a `n`.
+pub(crate) fn inizio(b: &Dati, n: u64) -> Esito<Vec<u8>> {
+    leggi(b, 0, n.min(b.lungo()))
+}
 
 /// Misura massima di un indice o di un'intestazione.
 pub(crate) const MAX_INDICE: usize = 16 << 20;
@@ -101,7 +138,7 @@ pub fn riconosci(b: &[u8], nome: &str) -> Option<Tipo> {
 impl Archivio {
     /// `nome` del file (serve per i file compressi da soli), `max` quanto può uscire da un flusso intero.
     pub fn apri(b: Dati, nome: &str, password: Option<&str>, max: usize) -> Esito<Archivio> {
-        let tipo = riconosci(&b, nome).ok_or(Errore::NonSupportato)?;
+        let tipo = riconosci(&inizio(&b, 512)?, nome).ok_or(Errore::NonSupportato)?;
         let f: Box<dyn Formato> = match tipo {
             Tipo::Origami => Box::new(ori::Origami::apri(b, password)?),
             Tipo::Zip => Box::new(zip::Zip::apri(b, password)?),

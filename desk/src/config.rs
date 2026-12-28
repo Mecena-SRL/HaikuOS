@@ -293,6 +293,13 @@ pub struct Config {
     pub blocco: u32,
     /// Velocità del puntatore in percento.
     pub mouse_pct: i32,
+    /// Ripetizione dei tasti: attesa in ms e quante volte al secondo.
+    pub tasto_ritardo: u32,
+    pub tasto_frequenza: u32,
+    /// Il fuso: indice di `haiku_orologio::CITIES`.
+    pub citta: u32,
+    /// Le app senza biglietto: bit nell'ordine di `desk::SUBITO`.
+    pub muti: u32,
     /// La rotella muove il foglio come un dito (scorrimento naturale).
     pub naturale: bool,
 }
@@ -522,6 +529,10 @@ impl Config {
             quiet: 0,
             blocco: 10,
             mouse_pct: 100,
+            tasto_ritardo: 500,
+            tasto_frequenza: 30,
+            citta: 0,
+            muti: 0,
             naturale: false,
         }
     }
@@ -677,6 +688,9 @@ macro_rules! campi {
                 self.anim_ms = self.anim_ms.min(1000);
                 self.sotto = self.sotto.min(2);
                 self.mouse_pct = self.mouse_pct.clamp(MOUSE.0, MOUSE.1);
+                self.tasto_ritardo = self.tasto_ritardo.clamp(250, 1000);
+                self.tasto_frequenza = self.tasto_frequenza.clamp(10, 30);
+                self.citta = self.citta.min(haiku_orologio::CITIES.len() as u32 - 1);
             }
         }
     };
@@ -684,7 +698,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale);
+    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale tasto_ritardo tasto_frequenza citta muti);
 
 #[cfg(test)]
 mod quiet_tests {

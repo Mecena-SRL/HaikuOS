@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 /// Ogni tag di `x`: dove comincia, dove finisce e il suo nome (con «/» davanti se chiude).
-fn tags(x: &[u8]) -> impl Iterator<Item = (usize, usize, &[u8])> {
+pub(super) fn tags(x: &[u8]) -> impl Iterator<Item = (usize, usize, &[u8])> {
     let mut i = 0;
     core::iter::from_fn(move || {
         let a = i + x.get(i..)?.iter().position(|&b| b == b'<')?;
@@ -16,9 +16,10 @@ fn tags(x: &[u8]) -> impl Iterator<Item = (usize, usize, &[u8])> {
     })
 }
 
-fn attr<'a>(t: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    let p = t.windows(key.len()).position(|w| w == key.as_bytes())? + key.len();
-    let v = t[p..].strip_prefix(b"=\"")?;
+pub(super) fn attr<'a>(t: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    // Il nome intero: `w:line` non è `w:lineRule`.
+    let p = t.windows(key.len() + 2).position(|w| w.starts_with(key.as_bytes()) && &w[key.len()..] == b"=\"")? + key.len() + 2;
+    let v = &t[p..];
     Some(&v[..v.iter().position(|&b| b == b'"')?])
 }
 

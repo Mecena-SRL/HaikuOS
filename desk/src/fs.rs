@@ -175,6 +175,8 @@ pub struct Fs {
     remote: BTreeMap<Id, u64>,
     /// Legge dal volume il contenuto di un file (lo mette il kernel).
     pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
+    /// Come `fetch`, solo i byte da un punto in poi: per gli archivi sul volume, grandi quanto si vuole.
+    pub fetch_at: Option<fn(u64, u64, &mut [u8]) -> Result<(), &'static str>>,
     /// Le copie che stanno ancora arrivando dal volume: il file c'è già, il contenuto un pezzo per giro.
     pub arrivi: Arrivi,
     /// Copie già fatte in Download dei file del volume: (file, copia).
@@ -269,7 +271,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -464,6 +466,17 @@ impl Fs {
     /// Chi è adesso il file di casa numero `h`, se c'è ancora.
     pub fn di_casa(&self, h: u64) -> Option<Id> {
         self.remote.iter().find(|r| *r.1 == h).map(|r| *r.0)
+    }
+
+    /// Sul volume in sola lettura: si legge a pezzi con `pezzo`.
+    pub fn a_pezzi(&self, id: Id) -> bool {
+        self.fetch_at.is_some() && self.is_remote(id) && self.read_only(id)
+    }
+
+    /// Riempie `out` dal byte `at` di un file `a_pezzi`.
+    pub fn pezzo(&self, id: Id, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        let &h = self.remote.get(&id).ok_or("Il file non c'è più")?;
+        self.fetch_at.ok_or("Il disco non risponde")?(h, at, out)
     }
 
     /// Tutto un file di `add_casa`; `None` se `id` non lo è.
@@ -678,6 +691,30 @@ impl Fs {
         let c = self.chain(id);
         let k = c.iter().position(|&x| x == base)?;
         (k + 1 < c.len()).then(|| c[k + 1..].iter().map(|&x| self.node(x).name.as_str()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// Un documento salvato sul disco (`Lavoro/Nota.md`, sotto Documenti): le cartelle si rifanno e
+    /// un documento di esempio con lo stesso nome lascia il posto.
+    pub fn documento(&mut self, name: String, data: Vec<u8>) {
+        let size = data.len() as u64;
+        let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
+        let kind = if testo {
+            let Ok(text) = String::from_utf8(data) else { return };
+            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
+        } else {
+            Kind::Office(data)
+        };
+        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
+        let docs = self.mkdirs(self.docs, &folders, 0);
+        match self.lookup(docs, &name) {
+            Some(id) => {
+                let n = self.node_mut(id);
+                (n.kind, n.size) = (kind, size);
+            }
+            None => {
+                self.add(docs, &name, kind, size, 0);
+            }
+        }
     }
 
     /// Cartella `a/b` sotto `base`, creata dove manca.

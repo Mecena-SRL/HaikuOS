@@ -73,13 +73,13 @@ pub const PANE_WORDS: [&str; 17] = [
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella ripetizione ripeti attesa",
     "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
     "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza blocco blocca schermo inattività",
-    "aggiornamenti sistema versione lingua",
+    "aggiornamenti sistema versione lingua fuso orario data ora",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
@@ -161,7 +161,7 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale"; Keys tasto_ritardo "Attesa prima di ripetere"; Keys tasto_frequenza "Velocità di ripetizione"; Alerts muti "Biglietti per app"; Updates citta "Fuso orario";
     Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
@@ -773,6 +773,18 @@ impl Settings {
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
             182 => c.naturale = !c.naturale,
+            200..=207 => c.muti ^= 1 << (id - 200),
+            210..=213 => c.tasto_ritardo = 250 * (id - 209) as u32,
+            214..=216 => c.tasto_frequenza = 10 * (id - 213) as u32,
+            220 | 221 => {
+                let n = haiku_orologio::CITIES.len() as u32;
+                c.citta = (c.citta + if id == 221 { 1 } else { n - 1 }) % n;
+            }
+            222..=227 => {
+                const PASSI: [i32; 6] = [-86_400, 86_400, -3600, 3600, -60, 60];
+                haiku_orologio::SHIFT.fetch_add(PASSI[(id - 222) as usize], core::sync::atomic::Ordering::Relaxed);
+                return;
+            }
             183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
@@ -1272,6 +1284,13 @@ impl Settings {
                 self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
                 let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
                 self.toggle_at(p, cx, c, cfg.naturale, 182);
+                let g = group!(2);
+                let c = line!(g, 0, "Attesa prima di ripetere", "Tenendo giù un tasto");
+                let r = cfg.tasto_ritardo;
+                self.choice(p, cx, c, &[("Breve", 210, r <= 250), ("Media", 211, r == 500), ("Lunga", 212, r == 750), ("Molto lunga", 213, r >= 1000)]);
+                let c = line!(g, 1, "Velocità di ripetizione", "");
+                let f = cfg.tasto_frequenza;
+                self.choice(p, cx, c, &[("Lenta", 214, f <= 10), ("Media", 215, f == 20), ("Veloce", 216, f >= 30)]);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1310,6 +1329,25 @@ impl Settings {
                 let g = group!(1);
                 let c = line!(g, 0, "Lingua", "");
                 self.lingua(p, cx, c);
+                let g = group!(4);
+                let c = line!(g, 0, "Fuso orario", haiku_orologio::qui().land);
+                let w = c.w.min(200);
+                let (meno, piu) = (Rect::new(c.r() - w, c.cy() - 13, 28, 26), Rect::new(c.r() - 28, c.cy() - 13, 28, 26));
+                ui::button(p, meno, "<", false, &th);
+                ui::button(p, piu, ">", false, &th);
+                p.text_fit(meno.r() + 8, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, haiku_orologio::CITIES[cfg.citta as usize].name, th.text, w - 72, Weight::Regular);
+                self.hit(meno, 220, false);
+                self.hit(piu, 221, false);
+                let t = cx.time;
+                let ora = [("Giorno", format!("{}/{}/{}", t.day, t.month, t.year), 222), ("Ora", format!("{:02}", t.hour), 224), ("Minuti", format!("{:02}", t.min), 226)];
+                for (i, (nome, v, id)) in ora.into_iter().enumerate() {
+                    let c = line!(g, i as i32 + 1, nome, &v, 80);
+                    for (k, segno) in ["−", "+"].iter().enumerate() {
+                        let b = Rect::new(c.r() - 62 + 34 * k as i32, c.cy() - 13, 28, 26);
+                        ui::button(p, b, segno, false, &th);
+                        self.hit(b, id + k as u16, false);
+                    }
+                }
                 // Isola degli aggiornamenti: versione, stato, un solo verbo per stato, ritorno indietro.
                 let slots = self.updates.slots();
                 let g = group!(4);
@@ -1407,6 +1445,13 @@ impl Settings {
                 let q = cfg.quiet;
                 self.choice(p, cx, c, &[("No", 190, q == 0), ("22-7", 191, q == 1), ("21-8", 192, q == 2), ("23-6", 193, q == 3)]);
                 line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs), 0);
+                // Chi può mettere un biglietto sullo schermo; spente, restano nell'elenco.
+                y = gruppo::titolo(p, area.x, y, area.w, "Biglietti per app", &th);
+                let g = group!(crate::desk::SUBITO.len() as i32);
+                for (i, a) in crate::desk::SUBITO.iter().enumerate() {
+                    let c = line!(g, i as i32, a.name(), "", 40);
+                    self.toggle_at(p, cx, c, cfg.muti & 1 << i == 0, 200 + i as u16);
+                }
             }
             Pane::Network => {
                 let schede = crate::net::schede();

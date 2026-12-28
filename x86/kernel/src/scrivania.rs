@@ -93,6 +93,38 @@ fn bytes(va: u64, len: u64) -> Option<&'static [u8]> {
     (off.checked_add(len)? <= total).then(|| unsafe { core::slice::from_raw_parts((mem + off) as *const u8, len) })
 }
 
+/// I documenti salvati, uno dopo l'altro: lunghezza del nome, dei dati, nome, dati. Torna i byte che
+/// servono; scrive in `[va, va+len)` solo se ci stanno tutti.
+fn docs(va: u64, len: u64) -> u64 {
+    let files = crate::kfs::carta_files();
+    let need: usize = files.iter().map(|(n, d)| 8 + n.len() + d.len()).sum();
+    if let Some(mut out) = bytes(va, len).filter(|_| need as u64 <= len).map(|o| o.as_ptr() as *mut u8) {
+        for (n, d) in &files {
+            for part in [&(n.len() as u32).to_le_bytes()[..], &(d.len() as u32).to_le_bytes(), n.as_bytes(), d] {
+                // SAFETY: `need <= len` byte dentro la memoria del processo, fermo in questa chiamata.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(part.as_ptr(), out, part.len());
+                    out = out.add(part.len());
+                }
+            }
+        }
+    }
+    need as u64
+}
+
+/// Salva un documento: `[lunghezza del nome, bit 31 = sostituisci][nome][dati]`.
+fn salva(va: u64, len: u64) -> Option<u64> {
+    let m = bytes(va, len)?;
+    let head = u32::from_le_bytes(m.get(..4)?.try_into().ok()?);
+    let n = (head & 0x7fff_ffff) as usize;
+    let name = core::str::from_utf8(m.get(4..4usize.checked_add(n)?)?).ok()?;
+    let ok = crate::kfs::carta_write(name, &m[4 + n..], head >> 31 != 0);
+    console::puts(if ok { "[scrivania] salvato " } else { "[avviso] scrivania: non salvato " });
+    console::puts(name);
+    console::puts("\n");
+    Some(ok as u64)
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -129,6 +161,8 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             }
             0
         }
+        0x110 => docs(a, b),
+        0x111 => salva(a, b).unwrap_or(0),
         _ => u64::MAX,
     }
 }

@@ -220,6 +220,12 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
             v.file.push((posti[k.as_str()].clone(), d));
         }
     }
+    // Un pacchetto fatto solo per far partire l'altro programma di installazione che ha dentro.
+    if posti.is_empty() {
+        if let Some((_, b)) = s.c.0.iter().find(|(k, b)| k.starts_with("Binary.") && b.starts_with(b"MZ") && crate::riconosci(b)) {
+            return Ok(Voce { nome: v.nome, ..crate::voce(b, max)? });
+        }
+    }
     for r in s.righe("Shortcut", ["Component_", "Target", "Arguments"]) {
         // `[#file]`, `[cartella]\nome`, o il file principale del suo pezzo.
         let p = match r[1].strip_prefix('[').and_then(|t| t.split_once(']')) {
