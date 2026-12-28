@@ -688,6 +688,8 @@ pub struct Ctx<'a> {
     pub menu: bool,
     /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
     pub ctrl: bool,
+    /// C'è un trackpad che conta le dita: le Impostazioni ne mostrano le scelte.
+    pub trackpad: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
