@@ -746,6 +746,7 @@ const EN: &[(&str, &str)] = &[
     ("Gestore di file", "File manager"),
     ("Giallo", "Yellow"),
     ("Gio", "Thu"),
+    ("Giochi", "Games"),
     ("Giorno", "Day"),
     ("Giovedì", "Thursday"),
     ("Giri pronti", "Ready progressions"),
