@@ -31,9 +31,11 @@ Chi la legge usa `Book::read_vcard` (`haiku-phonecore`). Oggi: Telefono (la rile
 Le tiene il sistema (`Contacts.photos`, 96×96, per nome) e le disegna nei ritratti di ogni app. Arrivano dai `.vcf`, dal server, o aprendo un'immagine con Contatti (va alla persona scelta); ☰ «Togli la foto». File op 62, solo Contatti. Per ora restano qui: non vanno nel `.vcf` esportato né sul server (le foto che sono già sul server restano lì).
 
 ## C'è
-Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · etichette Cellulare, Casa, Lavoro (toccando il nome del campo o Ctrl+T) · cognome vero · i biglietti tornano com'erano (UID, soprannome, altri indirizzi: fino a 4 KB a persona) · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti · rubrica di sistema con permesso · CardDAV a due sensi · foto delle persone.
+Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · etichette Cellulare, Casa, Lavoro (toccando il nome del campo o Ctrl+T) · cognome vero · i biglietti tornano com'erano (UID, soprannome, altri indirizzi: fino a 4 KB a persona) · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti (fino a 240×320) · giorno e sera · tastiera · rubrica di sistema con permesso · CardDAV a due sensi · foto delle persone.
 
 ## Manca, in ordine
+L'elenco di Contatti è chiuso: quello che resta si fa insieme alle altre app.
+
 1. «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti», «Al Calendario», persona scelta dal Telefono.
 2. Posta, Messaggi, Calendario e Foto che leggono la rubrica (ognuno nel suo thread).
 

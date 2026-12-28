@@ -72,6 +72,8 @@ dependencies = [
  "haiku-nvgr",
  "haiku-virtio",
  "haudio",
+ "hdraw",
+ "hvideo",
 ]
 
 [[package]]
@@ -113,6 +115,18 @@ dependencies = [
  "haiku-usb",
  "haiku-virtio",
 ]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
+]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "subtle"

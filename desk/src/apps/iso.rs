@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 28] = [
+pub const PROGS: [Prog; 29] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -61,15 +61,18 @@ pub const PROGS: [Prog; 28] = [
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
     // Il DOS (`apps/dos-finestra`): si apre con il file da eseguire.
     Prog { title: "DOS", w: 800, h: 600, kind: AppKind::Dos, vec: true, pix: true },
+    Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
-pub const RAPIDA: u8 = 27;
+pub const RAPIDA: u8 = 28;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
+/// Proiettore: guarda i filmati (`apps/proiettore`).
+pub const PROIETTORE: u8 = 27;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
 /// I PDF di Anteprima.
@@ -357,6 +360,8 @@ struct Pix {
     /// Ultimo tema mandato (`SYS_TEMA`).
     tema: u32,
     ptr: Option<(i32, i32, bool)>,
+    /// Il film a cui la finestra ha già preso le misure.
+    di: Option<Id>,
 }
 
 impl Iso {
@@ -365,7 +370,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -521,7 +526,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
+                let intero = if cx.fs.a_tratti(f) { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
@@ -697,7 +702,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && self.prog == PROIETTORE {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -710,6 +715,12 @@ impl Iso {
             // Anteprima: salva una copia ritoccata dell'immagine `h` (`ritocca.rs`); risposta = il nome.
             let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
             return crate::ritocca::copia(cx.fs, f, d.get(1..)?, cx.now_min).map(String::into_bytes);
+        }
+        if op == 27 && self.prog == PAGINE {
+            // PDF da proteggere: 32 byte casuali, ricavati a senso unico dal seme del kernel e dall'ora.
+            use sha2::Digest;
+            let seed = sha2::Sha256::new().chain_update(b"pdf").chain_update(crate::password_dati::random()).chain_update(cx.now_ms.to_le_bytes());
+            return Some(seed.finalize().to_vec());
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -882,12 +893,21 @@ impl Iso {
             let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
             let stato = d.get(1).copied().unwrap_or(0);
             let playing = track.is_some() && stato & 1 != 0;
+            // Uno alla volta: chi parte ferma chi suonava, e chi è fermo non toglie il posto a un altro.
+            match cx.media.chi.filter(|&c| c != self.prog) {
+                Some(_) if !playing => return Some(alloc::vec::Vec::new()),
+                Some(c) if cx.media.playing => cx.media.basta = Some(c),
+                _ => {}
+            }
+            cx.media.chi = track.map(|_| self.prog);
             (cx.media.casuale, cx.media.ripeti) = (stato & 2 != 0, stato & 4 != 0);
             let (title, artist) = track.map(|f| crate::apps::music::meta(cx.fs, f)).map(|m| (m.0, m.1)).unwrap_or_default();
             let changed = cx.media.track != track || cx.media.playing != playing;
             cx.media.track = track;
             (cx.media.title, cx.media.artist, cx.media.playing, cx.media.pos) = (title, artist, playing, off);
-            cx.media.dur = track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000);
+            // Quanto dura un film lo sa solo chi lo legge.
+            let suo = d.get(2..6).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            cx.media.dur = suo.unwrap_or_else(|| track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000));
             if changed && playing {
                 cx.reqs.push(crate::app::Req::NowPlaying);
             }
@@ -1009,6 +1029,16 @@ impl Iso {
             q.push(k);
         }
     }
+    /// Dice all'app a bitmap quanti pixel veri ha il posto `r`.
+    fn area(&mut self, cx: &Ctx, r: Rect) {
+        self.at = (r.x, r.y, 1);
+        self.pix.scale = cx.scale.max(1);
+        let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
+        if self.d.sys && self.pix.area != area {
+            self.pix.area = area;
+            self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
+        }
+    }
     /// Punto (x, y) della scrivania in pixel dell'area dell'app a bitmap.
     fn at_px(&self, x: i32, y: i32) -> (i32, i32) {
         let (ox, oy, _) = self.at;
@@ -1102,18 +1132,23 @@ impl App for Iso {
             return;
         }
         if self.d.guarda {
-            return self.vis.draw(cx, p, r);
+            let pix = self.info().pix;
+            if pix {
+                self.area(cx, r);
+            }
+            return self.vis.draw(cx, p, r, pix.then_some(&self.pix.foto));
+        }
+        if self.prog == PROIETTORE {
+            // Un film che non si legge, o ancora nessuno.
+            let (t, f) = if self.d.status.is_empty() { ("Nessun filmato", "Apri un filmato da File per guardarlo qui.") } else { (self.d.status.as_str(), "Il formato non è fra quelli che il sistema conosce, o il file è rovinato.") };
+            p.fill(r, th.window);
+            crate::ui::vuoto(p, cx.icons, r, crate::icons::Sym::Play, t, f, None, th);
+            return;
         }
         if self.info().pix {
             // L'app disegna a pixel veri: le si dice la misura dell'area (non quella rimpicciolita
             // dall'animazione di apertura) e la sua bitmap si copia sul posto, ingrandita se è più piccola.
-            self.at = (r.x, r.y, 1);
-            self.pix.scale = cx.scale.max(1);
-            let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
-            if self.d.sys && self.pix.area != area {
-                self.pix.area = area;
-                self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
-            }
+            self.area(cx, r);
             let tema = (th.dark as u32) << 24 | th.accent & 0xFF_FFFF;
             if self.d.sys && self.pix.tema != tema {
                 self.pix.tema = tema;
@@ -1185,6 +1220,9 @@ impl App for Iso {
     fn bare(&self) -> bool {
         self.d.guarda
     }
+    fn sotto_testa(&self) -> Option<i32> {
+        (self.prog == PROIETTORE && self.d.guarda).then(|| self.vis.luce())
+    }
     fn give(&mut self, f: Id) -> bool {
         if !self.files.contains(&f) {
             self.files.push(f);
@@ -1204,10 +1242,10 @@ impl App for Iso {
         true
     }
     fn typing(&self) -> bool {
-        self.info().kind == AppKind::Editor || self.info().pix
+        self.info().kind == AppKind::Editor || self.info().pix && self.prog != PROIETTORE
     }
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        if self.info().pix && self.d.sys && self.ask == 0 {
+        if self.info().pix && self.d.sys && !self.d.guarda && self.ask == 0 {
             let (px, py) = self.at_px(x, y);
             self.pix.ptr = Some((px, py, false));
         }
@@ -1407,7 +1445,7 @@ impl App for Iso {
         }
     }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
-        if self.info().pix && self.d.sys && self.ask == 0 {
+        if self.info().pix && self.d.sys && !self.d.guarda && self.ask == 0 {
             self.pix.ptr = None;
             self.send_ptr(self.at_px(x, y), false);
         }
@@ -1449,7 +1487,7 @@ impl App for Iso {
             }
             return;
         }
-        if self.info().pix {
+        if self.info().pix && !self.d.guarda {
             if self.d.sys {
                 self.pix.ptr = None;
                 self.send_ptr(self.at_px(x, y), true);
@@ -1490,7 +1528,13 @@ impl App for Iso {
         }
         let suona = |m: &crate::app::Media| (m.track, m.playing, m.casuale, m.ripeti, m.pos / 1000);
         let prima = suona(cx.media);
-        if self.prog == MUSICA || self.d.player {
+        let mio = cx.media.chi.is_none_or(|c| c == self.prog);
+        if cx.media.basta == Some(self.prog) {
+            // È partito un altro.
+            cx.media.basta = None;
+            self.send(KEY_MENU | 0xFD00 | 1);
+        }
+        if (self.prog == MUSICA || self.d.player || self.d.guarda) && mio {
             // Player del sistema: play/pausa, successivo, precedente, casuale, ripeti, punto del brano
             // e brano scelto da fuori.
             if let Some(ms) = cx.media.vai.take() {
@@ -1572,7 +1616,7 @@ impl App for Iso {
             self.d = d;
         }
         let dt = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(500);
-        if self.d.player && cx.media.playing {
+        if (self.d.player || self.d.guarda) && mio && cx.media.playing {
             cx.media.pos = (cx.media.pos + dt).min(cx.media.dur);
         }
         let muove = self.player.muove(cx.now_ms) || self.d.guarda && (cx.media.playing || self.vis.muove(false, cx.now_ms));
@@ -1592,6 +1636,11 @@ impl App for Iso {
                 }
             })
         });
+        // Un film nuovo: la finestra prende le sue proporzioni.
+        let forma = (self.pix.foto.w, self.pix.foto.h);
+        if fresh && self.prog == PROIETTORE && core::mem::replace(&mut self.pix.di, cx.media.track) != cx.media.track && forma.0 > 0 {
+            cx.reqs.push(Req::Forma(forma.0 * 256 / self.pix.scale, forma.1 * 256 / self.pix.scale));
+        }
         old != self.px || fresh || muove || self.sent.3.scaduta() || self.d.player && prima != suona(cx.media)
     }
 }

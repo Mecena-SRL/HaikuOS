@@ -250,6 +250,8 @@ pub struct Progetto {
     pub anche: Vec<String>,
     /// I file grandi di un AppImage, e dove si leggono.
     pub lontani: Vec<(String, Nodo, u32)>,
+    /// Si sa già se vive in una finestra o nel Terminale.
+    pub finestre: Option<bool>,
     pub disco: Option<Disco>,
 }
 

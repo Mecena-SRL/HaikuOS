@@ -245,11 +245,12 @@ def disegna(r, d, i):
     soli = int(r.random() < (0.5 if prog.segna else 0.02)); linea = r.randrange(3 - lisci) if fili and not alfa and not campi else 0  # sfumate no: Mesa non sfuma i capi dei tratti, e tocca altri pixel; coi campioni a gradini no: dà a ognuno il suo pixel
     if linea == 2 and quanti > 12: linea = 0  # Mesa non arrotonda i capi: di tante linee a gradini qualcuna finisce un pixel più in là
     tratti = forma == 1 and prog.dritto and not lisci  # in una striscia Mesa butta il resto di ogni linea, e se la taglia ricomincia da capo
+    # L'alfa a uno Mesa lo scrive nell'uscita sbagliata, se il programma dà anche la profondità o la maschera.
     # Ciò che vale, e ciò che fra un comando e l'altro può cambiare senza cadere in una stranezza di Mesa.
     cambia = dict(VIEWPORT=vista, SCISSOR=forbici, BLEND_CONSTANTS=lambda: [r.random() for _ in range(4)], LINE_WIDTH=lambda: 1.0, DEPTH_BIAS=spingi, FACCE=facce, MISCELE=mescola, CULL_MODE=lambda: r.choice([0, 0, 1, 2]), FRONT_FACE=lambda: r.randrange(2),
         DEPTH_WRITE_ENABLE=lambda: r.randrange(2), LOGIC_OP=lambda: r.randrange(16), PROVOKING_VERTEX_MODE=lambda: r.randrange(2) * (not poligono))  # i lati di un contorno li facciamo in un altro ordine
     vale = {**{k: q() for k, q in cambia.items()}, **dict(LINE_WIDTH=larga, PRIMITIVE_TOPOLOGY=forma, PRIMITIVE_RESTART_ENABLE=int(riparte > 0), DEPTH_TEST_ENABLE=prova, DEPTH_COMPARE_OP=confronto, STENCIL_TEST_ENABLE=stampa, RASTERIZER_DISCARD_ENABLE=soli, DEPTH_BIAS_ENABLE=spinge, LOGIC_OP_ENABLE=logica,
-        POLYGON_MODE=poligono, RASTERIZATION_SAMPLES=4 if lisci else 1, SAMPLE_MASK=maschera, ALPHA_TO_COVERAGE_ENABLE=alfa, ALPHA_TO_ONE_ENABLE=int(lisci and forma and prog.alfa and n == 1 and not linea and r.random() < 0.2 and poligono != 2), DEPTH_CLAMP_ENABLE=ferma, DEPTH_CLIP_ENABLE=r.choice([1, 1 - ferma]),
+        POLYGON_MODE=poligono, RASTERIZATION_SAMPLES=4 if lisci else 1, SAMPLE_MASK=maschera, ALPHA_TO_COVERAGE_ENABLE=alfa, ALPHA_TO_ONE_ENABLE=int(lisci and forma and prog.alfa and n == 1 and not linea and r.random() < 0.2 and poligono != 2 and not prog.profondo and not prog.maschera), DEPTH_CLAMP_ENABLE=ferma, DEPTH_CLIP_ENABLE=r.choice([1, 1 - ferma]),
         DEPTH_CLIP_NEGATIVE_ONE_TO_ONE=int(r.random() < 0.1), LINE_RASTERIZATION_MODE=linea, LINE_STIPPLE_ENABLE=int(linea > 0 and tratti and r.random() < 0.5), LINE_STIPPLE=(r.randint(1, 5), r.randrange(1, 1 << 16)))}
     # Quali li dice un comando: nessuno, alcuni, tutti. Quello scritto nella linea di lavoro allora non conta, ed è a caso.
     quota = r.choice([0, 0.3, 1]); mobili = [m for m in SCELTE if r.random() < quota and (n or 'COLOR' not in m)]

@@ -39,7 +39,7 @@ impl Rete<'_> {
         let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
         core::str::from_utf8(&self.0[..n]).unwrap_or("").into()
     }
-    pub fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
-        self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes());
+    pub fn salva_conto(&mut self, indirizzo: &str, dati: &str) -> bool {
+        self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes()).is_some()
     }
 }

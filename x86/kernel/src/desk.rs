@@ -465,6 +465,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         let dir = d.fs.mkdirs(d.fs.music, &cartella, 0);
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
+                    for (nome, h, size) in crate::kfs::film_files() {
+                        let dir = d.fs.movies;
+                        d.fs.add_remote(dir, &nome, Some(h), size, 0);
+                    }
                     crate::usbvol::reset(&mut d.fs);
                     crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
@@ -540,6 +544,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             if d.fs.gen != brani {
                 brani = d.fs.gen;
                 crate::kfs::musica_segui(&d.fs);
+                crate::kfs::film_segui(&d.fs);
             }
             if let Some(t) = d.take_tables_change() {
                 console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
