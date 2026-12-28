@@ -423,6 +423,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -445,6 +446,7 @@ dependencies = [
  "hdraw",
  "hvideo",
  "libc",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -532,6 +534,14 @@ dependencies = [
 [[package]]
 name = "haiku-hid"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
 
 [[package]]
 name = "haiku-linuxfs"

@@ -36,6 +36,8 @@ haiku-calendario = { path = "../apps/calendariocore" }
 haiku-calcolatrice = { path = "../apps/calcolatricecore" }
 haiku-contatti = { path = "../apps/contatticore" }
 haiku-messaggi = { path = "../apps/messaggicore" }
+haiku-ia = { path = "../ia" }
+libm = "0.2"
 # Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
 haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }

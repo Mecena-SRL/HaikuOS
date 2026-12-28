@@ -637,6 +637,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -658,6 +659,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -779,6 +781,14 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "x25519-dalek",
+]
+
+[[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
 ]
 
 [[package]]

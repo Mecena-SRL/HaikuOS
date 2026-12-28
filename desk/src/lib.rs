@@ -53,6 +53,7 @@ pub mod fs;
 pub mod servizio;
 pub mod figure;
 pub mod foto_casa;
+pub mod volti;
 pub mod importa;
 pub mod lato;
 pub mod gruppo;
