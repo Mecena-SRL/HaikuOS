@@ -796,3 +796,4 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
 - 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- 28/12/2026 Android (3): `cushion/src/android.rs` monta `system.img` (ext4, `fs/ext`: `Ext::tree`/`read_at`); ART gira nel kernel x86 in QEMU (`x86/scripts/test-android.sh`, feature `android-test`).

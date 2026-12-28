@@ -140,6 +140,44 @@ pub fn register(name: &'static str, model: String, bus: Bus, dev: Box<dyn BlockD
     st().pending.push(Pending { boot: false, raw: None, name, model, bus, dev });
 }
 
+/// Un disco intero con dentro un volume ext, tolto a Kintsugi prima che lo guardi: per la prova di Android.
+#[cfg(feature = "android-test")]
+pub fn take_ext() -> Option<impl haiku_vol::Disk> {
+    struct Raw(Box<dyn BlockDevice>);
+    impl haiku_vol::Disk for Raw {
+        fn len(&self) -> u64 {
+            self.0.blocks() * BS as u64
+        }
+        fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), haiku_vol::Error> {
+            let mut one = alloc::vec![0; BS];
+            let mut k = 0;
+            while k < buf.len() {
+                let (lba, o) = ((off + k as u64) / BS as u64, ((off + k as u64) % BS as u64) as usize);
+                // I blocchi interi vanno dritti, fino a 64 KB per volta.
+                let whole = ((buf.len() - k) / BS).min(16) * BS;
+                let n = if o == 0 && whole > 0 {
+                    self.0.read(lba, &mut buf[k..k + whole]).map_err(|_| haiku_vol::Error::Io)?;
+                    whole
+                } else {
+                    self.0.read(lba, &mut one).map_err(|_| haiku_vol::Error::Io)?;
+                    let n = (BS - o).min(buf.len() - k);
+                    buf[k..k + n].copy_from_slice(&one[o..o + n]);
+                    n
+                };
+                k += n;
+            }
+            Ok(())
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> Result<(), haiku_vol::Error> {
+            Err(haiku_vol::Error::ReadOnly(haiku_vol::Why::NotYet))
+        }
+        fn flush(&mut self) -> Result<(), haiku_vol::Error> {
+            Ok(())
+        }
+    }
+    Some(Raw(Box::new(BlkDisk::new(crate::blkdev::take_ext()?)?)))
+}
+
 /// Dischi noti (per l'app Dischi): dispositivo condiviso, partizioni di sistema protette.
 pub fn disks() -> &'static [Entry] {
     &st().disks
