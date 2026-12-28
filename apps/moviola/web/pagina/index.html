@@ -17,7 +17,7 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
 </head>
 <body>
 <canvas id="tela" tabindex="0" role="application" aria-label="Moviola"></canvas>
-<input id="scegli" type="file" multiple tabindex="-1" aria-label="Aggiungi filmati" accept="video/*,audio/*,image/*,.mkv,.mxf,.mts,.m2ts,.hkv,.xml,.fcpxml,.otio,.edl,.ale,.aaf,.prproj,.avb,.moviola">
+<input id="scegli" type="file" multiple tabindex="-1" aria-label="Aggiungi filmati" accept="video/*,audio/*,image/*,.mkv,.mxf,.mts,.m2ts,.hkv,.xml,.fcpxml,.otio,.edl,.ale,.aaf,.prproj,.avb,.drp,.drt,.moviola">
 <div id="avviso" role="alert" hidden></div>
 <script>
 {
@@ -71,14 +71,25 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
   });
   addEventListener('paste', e => {
     const s = e.clipboardData.getData('text');
-    if (e.clipboardData.files.length) di({ file: [...e.clipboardData.files] }); else if (s) di({ scrive: s });
+    if (e.clipboardData.files.length) di({ file: [[...e.clipboardData.files]] }); else if (s) di({ scrive: s });
   });
 
   // ---- i file: scelti, o lasciati cadere
-  id('scegli').onchange = e => { di({ file: [...e.target.files] }); e.target.value = ''; tela.focus(); };
+  id('scegli').onchange = e => { di({ file: [[...e.target.files]] }); e.target.value = ''; tela.focus(); };
   let sopra = 0;
   addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('sopra'); clearTimeout(sopra); sopra = setTimeout(() => document.body.classList.remove('sopra'), 200); });
-  addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) di({ file: [...e.dataTransfer.files] }); });
+  // Una cartella si apre: dentro ci sono i filmati di un progetto.
+  const dentro = async v => (await Promise.all(v.map(e => new Promise(si => {
+    if (e.isFile) return e.file(si, () => si([]));
+    const r = e.createReader(), t = [], altri = () => r.readEntries(x => x.length ? (t.push(...x), altri()) : si(dentro(t)), () => si([]));
+    altri();
+  })))).flat().filter(f => f.name[0] !== '.');
+  addEventListener('drop', async e => {
+    e.preventDefault();
+    const d = dove(e), v = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean), f = [...e.dataTransfer.files];
+    // Una cartella va nel materiale, i singoli file anche nel film.
+    di({ file: v.some(x => x.isDirectory) ? [await dentro(v)] : [f, d] });
+  });
 
   // ---- il suono si accende al primo gesto, come vuole il browser
   let ctx;

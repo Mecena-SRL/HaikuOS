@@ -1,10 +1,11 @@
 //! Il guscio di Moviola in una pagina web. Gira in un lavoratore (`pagina/lavora.js`), che gli dà mano, tasti e file e prende
 //! pixel e suono: qui dentro non c'è niente del programma. I testi e i byte passano da un appoggio (`appoggio`).
 use haiku_app_moviola::{
-    materiale::Arrivo,
+    materiale::{e_progetto, Arrivo},
     pellicola::{File, Scheda},
     Modi, Moviola, Uscita,
 };
+use haiku_moviola::film::Ripresa;
 use prisma::{
     container::{Codec, Track},
     Error, Image,
@@ -255,20 +256,45 @@ pub extern "C" fn scrive(n: usize) -> u32 {
 }
 
 /// Arriva il file `id`, lungo `lungo`, che si chiama come gli `n` byte dell'appoggio. `ritrova`: solo se una ripresa lo aspetta.
-/// Torna 1 se è (diventato) una ripresa, 2 se era un progetto, 0 se non si è potuto aprire.
+/// Torna il numero della ripresa, lo stesso ma negativo se aspettava quel file, -1 se era un progetto, 0 se non si è potuto aprire.
 #[no_mangle]
-pub extern "C" fn arriva(id: u32, lungo: f64, n: usize, ritrova: u32) -> u32 {
+pub extern "C" fn arriva(id: u32, lungo: f64, n: usize, ritrova: u32) -> i32 {
     let nome = testo(n);
     let f = Rc::new(Foglio { id, lungo: lungo as u64, blocchi: RefCell::default() });
     con(|g| {
         if ritrova != 0 {
-            return g.m.ritrova_file(&nome, f) as u32;
+            return g.m.ritrova_file(&nome, f) as i32;
         }
         match g.m.arriva_file(&nome, f) {
-            Arrivo::Ripresa(_) => 1,
-            Arrivo::Progetto => 2,
+            Arrivo::Ripresa(id) => id as i32,
+            Arrivo::Ritrovata(id) => -(id as i32),
+            Arrivo::Progetto => -1,
             Arrivo::No => 0,
         }
+    })
+}
+/// Le `n` riprese scritte nell'appoggio erano state lasciate cadere in (x, y).
+#[no_mangle]
+pub extern "C" fn cadono(n: usize, x: i32, y: i32) {
+    let v: Vec<u32> = appoggiati(n * 4).chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    con(|g| g.m.cadono(&v, x, y))
+}
+/// Se il file che si chiama così è un progetto: 1, o 2 se aprirlo qui toglierebbe di mezzo un film già cominciato.
+#[no_mangle]
+pub extern "C" fn progetto(n: usize) -> u32 {
+    let nome = testo(n);
+    if e_progetto(&nome) { 1 + con(|g| g.m.film.tutti::<Ripresa>().next().is_some()) as u32 } else { 0 }
+}
+/// Quante riprese aspettano il loro file.
+#[no_mangle]
+pub extern "C" fn mancano() -> usize {
+    con(|g| g.m.mancano())
+}
+#[no_mangle]
+pub extern "C" fn chiede_i_file() {
+    con(|g| {
+        g.m.chiede_i_file();
+        g.m.ridisegna();
     })
 }
 /// Monta il film di prova, coi suoi file già arrivati.

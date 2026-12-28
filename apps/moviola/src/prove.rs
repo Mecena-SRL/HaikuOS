@@ -156,6 +156,18 @@ fn una_ripresa_portata_dal_materiale_entra_nel_taglio() {
 }
 
 #[test]
+fn i_file_lasciati_sulla_linea_entrano_in_fila() {
+    let (mut m, v, _) = film();
+    let r = m.film.get::<Pezzo>(v[2]).unwrap().fonte;
+    let (x, y) = dove(&m, Cosa::Pezzo(v[1]));
+    m.cadono(&[r, r], x - punti(&m, 2 * S), y);
+    assert_eq!(fila(&m).iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [('1', 0), ('3', 4 * S), ('3', 64 * S), ('2', 124 * S), ('3', 130 * S)]);
+    // Altrove restano solo nel materiale.
+    m.cadono(&[r], 10, 10);
+    assert_eq!(fila(&m).len(), 5);
+}
+
+#[test]
 fn un_numero_si_scrive_e_si_trascina() {
     use crate::aspetto::Che;
     let (mut m, v, _) = film();

@@ -137,6 +137,8 @@ pub struct Moviola {
     /// Dov'è disegnata la testina, e che cosa copre.
     coperto: Option<(Rect, Vec<u32>)>,
     pub(crate) mat_lungo: i32,
+    /// Al prossimo disegno il Materiale scorre fino alla ripresa scelta.
+    pub(crate) mostra: bool,
     pub(crate) asp_lungo: i32,
 
     pub(crate) spia: Option<Spia>,
@@ -227,6 +229,7 @@ impl Moviola {
             rifai: TUTTE,
             coperto: None,
             mat_lungo: 0,
+            mostra: false,
             asp_lungo: 0,
             spia: None,
             quadro: Bitmap { w: 0, h: 0, px: vec![].into() },

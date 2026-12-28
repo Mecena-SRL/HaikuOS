@@ -6,7 +6,7 @@ const PROVA = [['onde', 'Onde'], ['spiaggia', 'Spiaggia 9'], ['tramonto', 'Tramo
   ['citta', 'Città che dorme'], ['sereno', 'Sereno'], ['gabbiani', 'Gabbiani'], ['vento', 'Vento']];
 const lettore = new FileReaderSync(), scrittore = new TextEncoder(), decodifica = new TextDecoder(), ora = () => performance.now();
 let w, modulo, tela, penna, mac = 0, misura = [1410, 870, 256], cursore = 0, grido = '', cadute = [];
-let file = [], eventi = [], atteso = false, cambia = null;
+let file = [], eventi = [], atteso = false, cambia = null, arrivi = [];
 
 const mem = (p, n, T = Uint8Array) => new T(w.memory.buffer, p, n);
 const metti = b => { mem(w.appoggio(b.length), b.length).set(b); return b.length; };
@@ -15,7 +15,7 @@ const dice = s => w.dice(metti(scrittore.encode(s)));
 
 // ---- il deposito: di ogni film il diario in due copie, un pezzo per gesto, e com'era il banco; i filmati sono di tutti
 const deposito = {
-  db: null, film: 1, elenco: [], quanti: [0, 0], visto: '', fra: 0,
+  db: null, film: 1, elenco: [], quanti: [0, 0], visto: '', fra: 0, tenuti: 0,
   /// Il film numero `n`, o l'ultimo aperto: le due copie del suo diario.
   async apri(n) {
     try {
@@ -54,8 +54,10 @@ const deposito = {
   guasto() { setTimeout(() => { dice('Qui non riesco a salvare: tieni una copia del film col menu Moviola'); sveglia(); }); },
   aggiungi(c, b) { this.scrivi(s => s.put(b, [this.film, c, this.quanti[c]++])); },
   riscrivi(c, b) { this.scrivi(s => { s.delete(this.tutto(c)); this.quanti[c] = 1; s.put(b, [this.film, c, 0]); }); },
+  /// Una copia dei filmati, finché sono pochi: il girato di un film vero resta dov'è, e riaprendo si trascina di nuovo.
   async tieni(f) {
-    if (!this.db || f.size > 2 ** 31) return;
+    if (!this.db || this.tenuti + f.size > 4 * 2 ** 30) return;
+    this.tenuti += f.size;
     const { quota = 0, usage = 0 } = await navigator.storage?.estimate?.() ?? {};
     if (quota - usage > f.size * 1.5) await this.chiedi('file', s => { s.put({ nome: f.name, b: f }, [f.name, f.size]); }, 'readwrite').catch(e => console.warn('file', e));
   },
@@ -168,6 +170,7 @@ function arriva(f, ritrova = 0) {
   file.push(f);
   return w.arriva(file.length - 1, f.size, metti(scrittore.encode(f.name)), ritrova);
 }
+const e_progetto = f => w.progetto(metti(scrittore.encode(f.name)));
 const fa = {
   misura(m) { misura = m; tela.width = m[0]; tela.height = m[1]; w.misura(...m); w.ridisegna(); },
   mosso: m => w.mosso(...m), fuori: () => w.fuori(), giu: m => w.giu(...m), su: () => w.su(), rotella: m => w.rotella(...m),
@@ -177,10 +180,41 @@ const fa = {
     if (s) w.scrive(metti(scrittore.encode(s)));
   },
   scrive: s => w.scrive(metti(scrittore.encode(s))),
-  file(v) { for (const f of v) if (arriva(f) === 1) deposito.tieni(f); },
+  // [i file, e dove sono stati lasciati cadere]
+  file([v, dove]) {
+    // Prima i progetti: così i filmati che arrivano insieme trovano chi li aspetta.
+    const p = f => !e_progetto(f);
+    if (v.length) arrivi.push({ v: v.sort((a, b) => p(a) - p(b)), dove, i: 0, mie: [], no: 0 });
+  },
   dice, lascia: () => deposito.ricorda(),
   suono([p, r]) { if (p) suono.attacca(p); suono.ritardo = r; },
 };
+/// Apre il prossimo dei file arrivati: uno per volta, perché una cartella può averne centinaia.
+function apre() {
+  const a = arrivi[0], f = a.v[a.i];
+  // Un progetto si apre accanto al film che c'è, non al suo posto.
+  if (e_progetto(f) === 2) { cambia = 0; return; }
+  a.i++;
+  const id = arriva(f);
+  if (id > 0) a.mie.push(id);
+  if (id > 0 || id < -1) deposito.tieni(f); else if (id) a.progetto = true; else a.no++;
+  if (a.i < a.v.length) { if (a.v.length > 9) dice(`Apro ${a.i + 1} di ${a.v.length}…`); return; }
+  arrivi.shift();
+  if (a.v.length > 9) dice('');
+  if (a.dove && a.mie.length) { metti(new Uint8Array(Uint32Array.from(a.mie).buffer)); w.cadono(a.mie.length, ...a.dove); }
+  if (w.mancano() || !a.no && !a.progetto) w.chiede_i_file();
+  else if (a.no && a.v.length > 1) dice(a.no === 1 ? 'Un file non è di quelli che so leggere: l’ho lasciato fuori' : a.no + ' file non sono di quelli che so leggere: li ho lasciati fuori');
+  if (a.progetto && w.mancano()) ritrova();
+}
+/// I filmati tenuti da parte tornano alle riprese che li aspettano.
+async function ritrova() {
+  if (!deposito.db) return;
+  const v = await deposito.chiedi('file', s => s.getAll()), m = w;
+  deposito.tenuti = v.reduce((n, x) => n + x.b.size, 0);
+  for (const x of v) if (w === m && w.mancano()) arriva(x.b.name ? x.b : new File([x.b], x.nome), 1);
+  if (w === m) w.chiede_i_file();
+  sveglia();
+}
 const canale = new MessageChannel();
 canale.port1.onmessage = passo;
 /// Fra poco un giro: subito, se c'è da fare.
@@ -196,6 +230,7 @@ function passo() {
     v.forEach(([c, x], i) => { if (c !== 'mosso' || v[i + 1]?.[0] !== 'mosso') fa[c](x); });
     const t = ora(), moto = w.in_moto(), quanto = moto ? 24 : 12;
     w.data(Date.now() / 1000);
+    while (arrivi.length && cambia === null && ora() - t < quanto) apre();
     const ancora = w.giro(suono.coda(), quanto);
     if (w.in_moto()) suono.dai();
     const n = w.disegna(), r = mem(w.dove(), n * 4, Int32Array);
@@ -208,7 +243,7 @@ function passo() {
     if (c !== cursore) postMessage({ cursore: CURSORI[cursore = c] });
     if (cambia !== null) return altro(cambia);
     clearTimeout(deposito.fra);
-    if (ancora) sveglia(ora() - t < quanto ? 6 : 0); else deposito.fra = setTimeout(() => deposito.ricorda(), 700);
+    if (ancora || arrivi.length) sveglia(ora() - t < quanto ? 6 : 0); else deposito.fra = setTimeout(() => deposito.ricorda(), 700);
   } catch (e) { caduta(e); }
 }
 onmessage = ({ data }) => {
@@ -237,7 +272,7 @@ async function accendi(n) {
   w.altri(metti(scrittore.encode(altri().map(f => f.nome).join('\n'))));
   passo();
   if (!deposito.elenco.length && !carte[0].length) await prova();
-  else if (deposito.db) for (const x of await deposito.chiedi('file', s => s.getAll())) arriva(x.b.name ? x.b : new File([x.b], x.nome), 1);
+  else if (!arrivi.length) await ritrova();
   sveglia();
 }
 const altri = () => deposito.elenco.filter(f => f.id !== deposito.film);

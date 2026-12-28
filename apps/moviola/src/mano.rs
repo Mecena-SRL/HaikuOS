@@ -207,6 +207,21 @@ impl Moviola {
         let _ = premuto;
         self.sotto = self.dove.and_then(|d| self.trova(d));
     }
+    /// Riprese venute da fuori e lasciate cadere in (x, y): se lì c'è la linea del tempo entrano nel film, una dopo l'altra.
+    pub fn cadono(&mut self, riprese: &[Id], x: i32, y: i32) {
+        let p = self.punto((x, y));
+        if !self.posto(Quale::Tempo).is_some_and(|r| r.contains(p.0, p.1)) {
+            return;
+        }
+        let mut t = self.t_di(x as f64 * 256.0 / self.s as f64).max(0);
+        self.fermate = self.calamite(&[]);
+        for id in riprese {
+            self.posa_ripresa(*id, t, p.1);
+            t = self.v.scelti.first().and_then(|i| self.film.get::<Pezzo>(*i)).map_or(t, |p| p.fine());
+        }
+        self.fermate.clear();
+        self.segna("Porta nel film");
+    }
     /// Lascia perdere ciò che si sta facendo: tutto torna com'era. Vero se c'era qualcosa.
     pub(crate) fn molla(&mut self) -> bool {
         if matches!(self.presa, Presa::No) {
