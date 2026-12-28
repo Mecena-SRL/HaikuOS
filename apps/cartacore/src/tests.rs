@@ -377,3 +377,16 @@ fn barrato_grandezza_interlinea_e_margini_si_salvano() {
     let p = c.pdf([b"t", b"t", b"t"]);
     assert!(p.windows(9).any(|w| w == b"(Testata)"));
 }
+
+#[test]
+fn elenchi_a_livelli() {
+    let mut c = carta("1. uno\n2. due\n3. tre");
+    c.key(K_DOWN);
+    c.key(K_END);
+    c.key(9);
+    assert_eq!(c.t.lines, ["1. uno", "    1. due", "2. tre"]);
+    c.key(13);
+    assert_eq!(c.t.lines[2], "    2. ");
+    c.key(K_SHIFT | 9);
+    assert_eq!(c.t.lines[2..], ["2. ", "3. tre"]);
+}

@@ -47,7 +47,7 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     }
     .ok()?;
     z.truncate(n);
-    let z = carattere::scrivi(z, odt, c)?;
+    let z = elenchi::scrivi(carattere::scrivi(z, odt, c)?, odt, &c.t.lines)?;
     tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
 }
 
