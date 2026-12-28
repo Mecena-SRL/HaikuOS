@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 so=$(uname); case $so in Darwin) so=macOS; dove=target/radice/Library/Audio/Plug-Ins/CLAP; vst=target/radice/Library/Audio/Plug-Ins/VST3 ;; Linux) dove=target/radice; vst=$dove ;; *) so=Windows; dove=target/radice; vst=$dove ;; esac
 # Senza uno schermo se ne prende uno finto.
-[ $so = Linux ] && [ -z "${DISPLAY:-}" ] && exec xvfb-run -a -s "-screen 0 1280x800x24" "$0"
+[ $so = Linux ] && [ -z "${DISPLAY:-}" ] && exec xvfb-run -a -s "-screen 0 1280x800x24" ./prova.sh
 c=target/clap-validator
 [ -d $c ] || git clone -q --depth 1 https://github.com/free-audio/clap-validator $c
 cargo build -q --release --manifest-path $c/Cargo.toml

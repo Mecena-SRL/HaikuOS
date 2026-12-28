@@ -117,7 +117,7 @@ fn scritto(p: &fx::Param, v: f32) -> String {
     if p.unit == "Hz" && v >= 1000.0 {
         return format!("{} kHz", decimale(v / 1000.0));
     }
-    let n = if p.max - p.min > 60.0 { format!("{}", math::round(v) as i32) } else { decimale(v) };
+    let n = decimale(if p.max - p.min > 60.0 { math::round(v) } else { v });
     if p.unit.is_empty() { n } else { format!("{n} {}", crate::lang::tr(p.unit)) }
 }
 pub(super) fn decimale(v: f32) -> String {
@@ -605,8 +605,8 @@ impl Finestra {
         if let Some(k) = soglia(&s.id).and_then(|id| s.index(id)) {
             let at = y(s.vals[k]);
             p.fill(Rect::new(q.x, at, q.w, 1), b.ink);
-            let t = format!("{} {} dB", crate::lang::tr("soglia"), decimale(s.vals[k]));
-            b.destra(p, Rect::new(q.x, at - 16, q.w - 22, 14), 0, &t, b.ink);
+            let t = format!("{} {} dB", crate::lang::tr(s.param(k).map_or("", |p| p.name)), decimale(s.vals[k]));
+            b.destra(p, Rect::new(q.x, if at < q.y + 18 { at + 4 } else { at - 16 }, q.w - 22, 14), 0, &t, b.ink);
             p.rrect(Rect::new(q.r() - 14, at - 8, 8, 16), 3, b.pomo);
             z.push((Rect::new(q.x, at - 6, q.w, 12), Fin::Soglia));
         }
