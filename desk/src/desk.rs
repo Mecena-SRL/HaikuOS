@@ -448,6 +448,8 @@ pub fn days_in(y: u32, m: u32) -> u32 {
 pub const SUBITO: [AppKind; 8] = [AppKind::Messages, AppKind::Mail, AppKind::Phone, AppKind::Calendar, AppKind::Files, AppKind::Settings, AppKind::Installer, AppKind::Disks];
 
 pub struct Desk {
+    /// Messaggi a finestra chiusa: continua a ricevere e ad avvisare.
+    messaggi_bg: Option<Box<apps::messages::Messages>>,
     pub cfg: Config,
     pub th: Theme,
     /// Schermo logico e scala (1/256).
@@ -859,6 +861,7 @@ impl Desk {
         }
         let spaces = cfg.spaces;
         Desk {
+            messaggi_bg: None,
             cfg,
             cfg_def: cfg,
             th,
@@ -1307,7 +1310,7 @@ impl Desk {
             }
             AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
-            AppKind::Preview if apps::iso::preview_for(fs, file) => Box::new(apps::iso::Iso::with_file(12, file)),
+            AppKind::Preview if apps::iso::preview_for(fs, file).is_some() => Box::new(apps::iso::Iso::with_file(apps::iso::preview_for(fs, file).unwrap_or(12), file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
@@ -1411,7 +1414,7 @@ impl Desk {
             return id;
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
-        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
+        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
             if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
@@ -3282,6 +3285,12 @@ impl Desk {
                     d.altra.background(w.min);
                     any |= d.altra.tick(&mut cx);
                 }
+            }
+            // Senza finestra di Messaggi i messaggi arrivano lo stesso (se Messaggi è già stato usato).
+            if self.wins.iter().any(|w| w.app.kind() == AppKind::Messages) || crate::messaggi_dati::text().is_empty() {
+                self.messaggi_bg = None;
+            } else {
+                any |= self.messaggi_bg.get_or_insert_with(Default::default).tick(&mut cx);
             }
             // Un foglio appena chiuso finisce di salvarsi.
             let chiuso = self.closed.iter_mut().filter(|c| now.wrapping_sub(c.1) < 1000).map(|c| &mut c.0.app);
