@@ -1754,9 +1754,20 @@ fn orologio_come_gnome() {
     assert!(d.memo.contains("oro sveglia 450 0 1 10 ") && d.tables_text().contains(&format!("avviso 4 {t} Sveglia delle 07:30")));
     // A Orologio chiuso suona lo stesso: l'avviso è del sistema.
     d.close(id);
+    d.settle();
     d.set_time(at(7, 30));
     d.tick(d.now + 100);
     assert!(d.alarms.is_empty() && d.notifs[0].title == "Sveglia delle 07:30");
+    // Suona e Orologio torna davanti; un tasto (dopo il primo secondo) zittisce.
+    let mut pcm = [0i16; 512];
+    d.voce_pcm(&mut pcm);
+    assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
+    d.tick(d.now + 2000);
+    d.event(Event::Key(Key::Enter, Mods::NONE));
+    assert!(!d.voce_attiva());
+    let id = d.window_ids()[0];
+    d.close(id);
+    d.settle();
     // Riaperto alle 8: la sveglia d'una volta è passata e si è spenta.
     d.set_time(at(8, 0));
     let id = d.open(AppKind::Clock, None);
