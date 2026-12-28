@@ -714,6 +714,7 @@ Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::s
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
 - 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
+- 28/12 Anteprima: togli annotazioni (`Doc::marks/remove`), menu a tendina (`Kind::Choice`), incolla nei PDF (iso.rs batte gli appunti).
 - 2026-12-28 AAC-LC in scrittura: `prisma/src/audio/aac/enc.rs` (`AacEncoder`); `Mdct::forward`; `esporta` scrive MP4 con H.264 e AAC.
 - 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`, `aaf.rs` + `cfb.rs` (AAF in sola lettura); prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
 - 2026-12-28 Consegne: `prisma/src/timecode.rs`, `image/exr.rs` (fotogrammi EXR), `audio::wav::broadcast` (WAV 24 bit con bext/iXML), `container::mp4::mov` (MOV con traccia timecode).
