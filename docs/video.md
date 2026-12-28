@@ -72,6 +72,12 @@ Contro x264 (720p, 3 s, scena mossa con grana, stessa PSNR, 4 processori): file 
 x264 `medium` Baseline, più piccolo di `ultrafast`; circa 70 fotogrammi al secondo (x264 `medium` circa 45 con la lettura). La distanza viene
 da ciò che manca: CABAC, B-frame, blocchi 8×8, più riferimenti. Misura su materiale sintetico, non su riprese vere.
 
+## Scrivere AAC
+
+`prisma::audio::aac::enc`: AAC-LC, mono, stereo e 5.1. Lo leggono il nostro decodificatore e ffmpeg. Blocchi solo lunghi e senza TNS (sui
+colpi secchi si può sentire un leggero anticipo), soglie di mascheramento semplici: per la qualità all'ascolto non è ancora stato confrontato
+con i codificatori maturi.
+
 ## Come si prova
 
 ```sh

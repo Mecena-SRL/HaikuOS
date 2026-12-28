@@ -295,6 +295,8 @@ pub struct Iso {
     doc: usize,
     mio: u64,
     resto: alloc::vec::Vec<u8>,
+    /// L'allegato di Posta che arriva a pezzi (op 42).
+    allegato: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// «Manda a…»: le conversazioni del menu aperto.
@@ -348,7 +350,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -695,11 +697,11 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
-        if matches!(op, 42 | 43) {
-            // Rubrica di sistema (docs/contatti.md): 42 la legge (`off`), col permesso dato dalla persona;
-            // 43 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
+        if matches!(op, 43 | 44) {
+            // Rubrica di sistema (docs/contatti.md): 43 la legge (`off`), col permesso dato dalla persona;
+            // 44 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
             let mia = self.info().kind == AppKind::Contacts;
-            if op == 42 {
+            if op == 43 {
                 return (mia || self.permessi().0 & haiku_caps::Caps::CONTACTS.bits() != 0).then(|| crate::rubrica_dati::read(off as usize, 4096));
             }
             let pezzo = d.get(1 + *d.first()? as usize..)?;
@@ -715,6 +717,21 @@ impl Iso {
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
+        if op == 43 {
+            // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
+            if self.info().kind != AppKind::Mail || off > 32 << 20 {
+                return None;
+            }
+            let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
+            self.allegato.extend_from_slice(d.get(1 + name.len()..)?);
+            if self.allegato.len() >= off as usize {
+                let dati = core::mem::take(&mut self.allegato);
+                let (dir, n) = (cx.fs.downloads, dati.len() as u64);
+                let libero = cx.fs.free_name(dir, name);
+                cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
+            }
+            return Some(alloc::vec::Vec::new());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).

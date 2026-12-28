@@ -51,6 +51,7 @@ pub mod apps;
 pub mod desk;
 pub mod exe;
 pub mod fs;
+pub mod salvate;
 pub mod servizio;
 pub mod figure;
 pub mod foto_casa;
