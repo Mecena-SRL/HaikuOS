@@ -226,9 +226,9 @@ Ogni messaggio Trama ha un numero. Chi riceve conferma la consegna (`✓`) e, se
 
 ### 11.q Cosa c'è e cosa manca rispetto a Signal, Messaggi del Mac, Telegram, WhatsApp (28/12)
 
-**C'è:** chat cifrate a due e di gruppo senza numero di telefono né server centrale; consegna con rinvio e conferme; risposte, reazioni a parole, modifica, cancellazione, inoltro; foto e file fino a 512 KB; ricerca; fissate e cartelle; messaggi che spariscono; silenzia e blocca; avvisi a finestra chiusa; numero di sicurezza; più dispositivi; carte e adesivi; SMS nello stesso elenco.
+**C'è:** chat cifrate a due e di gruppo senza numero di telefono né server centrale; consegna con rinvio e conferme; risposte, reazioni a parole, modifica, cancellazione, inoltro; foto e file fino a 512 KB; messaggi vocali fino a un minuto (WAV μ-law a 8 kHz, qualità telefono, in Documenti/Vocali: al più 64 restano dopo il riavvio; un tocco li fa sentire); ricerca; fissate e cartelle; messaggi che spariscono; silenzia e blocca; avvisi a finestra chiusa; numero di sicurezza; più dispositivi; carte e adesivi; SMS nello stesso elenco.
 
-**Manca:** messaggi vocali; chiamate e videochiamate; file grandi e video; nome e foto del profilo (un contatto nuovo si chiama «Persona nuova» finché non si scrive `/nome`); emoji (le porta il lavoro su Caratteri); copia di sicurezza e ripristino (passare a un dispositivo nuovo con `/collega` porta solo gli ultimi 30 messaggi per chat); «sta scrivendo»; QR a schermo da inquadrare; l'ora del messaggio è quella di arrivo; nei gruppi da 8 in su niente conferme né azioni; gli allegati si rinviano solo finché chi manda resta acceso.
+**Manca:** chiamate e videochiamate; file grandi e video; nome e foto del profilo (un contatto nuovo si chiama «Persona nuova» finché non si scrive `/nome`); emoji (le porta il lavoro su Caratteri); copia di sicurezza e ripristino (passare a un dispositivo nuovo con `/collega` porta solo gli ultimi 30 messaggi per chat); «sta scrivendo»; QR a schermo da inquadrare; l'ora del messaggio è quella di arrivo; nei gruppi da 8 in su niente conferme né azioni; gli allegati si rinviano solo finché chi manda resta acceso.
 
 **Scelto di non fare:** numero di telefono come identità, elenco centrale degli utenti, «ultimo accesso», storie, canali pubblici e bot, copie di sicurezza in chiaro nel cloud.
 

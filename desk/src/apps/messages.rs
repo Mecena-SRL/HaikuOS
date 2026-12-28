@@ -8,11 +8,14 @@ use crate::fs::Fs;
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
+use crate::suono::{Cosa, Nastro, Stato, Voce};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
+use prisma::audio::Stream;
 
 const DAL_2000_AL_2026_MIN: u32 = 9497 * 1440;
 
@@ -39,6 +42,10 @@ pub struct Messages {
     thumbs: Vec<(u32, crate::paint::Bitmap)>,
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Il microfono mentre si registra un vocale, e ciò che è entrato (stereo).
+    mic: Option<(Box<dyn Voce>, Vec<i32>)>,
+    /// Il vocale che si sta ascoltando: chiave, file, nastro e millisecondo.
+    ascolto: Option<(u32, Stream<Vec<u8>>, Nastro, u32)>,
 }
 
 impl Default for Messages {
@@ -66,7 +73,7 @@ impl Messages {
     }
 
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default(), mic: None, ascolto: None };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -372,6 +379,11 @@ impl App for Messages {
         }
         // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF), il resto in Documenti.
         for (name, data) in core::mem::take(&mut self.c.inbox) {
+            if haiku_messaggi::is_voice(&name) {
+                save_voice(cx.fs, cx.office_store, &name, data);
+                changed = true;
+                continue;
+            }
             // Una voce di Password mandata da un contatto: entra come voce nuova (mai sopra le mie).
             if name.ends_with(".hpw") {
                 let n = crate::password_dati::receive_shared(&data);
@@ -404,6 +416,8 @@ impl App for Messages {
                 changed = true;
             }
         }
+        changed |= self.voice(cx);
+        self.play(cx.fs);
         self.phone.poll();
         let news: Vec<_> = self.phone.sms.iter().skip(self.seen).filter(|s| s.incoming).map(|s| (s.peer.clone(), s.text.clone())).collect();
         self.seen = self.phone.sms.len();
@@ -504,6 +518,103 @@ impl App for Messages {
             self.to_clip(cx);
         }
     }
+}
+
+impl Messages {
+    /// Registra il vocale in corso e, quando si invia, lo spedisce. Vero se c'è da ridisegnare.
+    fn voice(&mut self, cx: &mut Ctx) -> bool {
+        let Some(shown) = self.c.voice else { return self.mic.take().is_some() };
+        if self.mic.is_none() {
+            let Some(mic) = crate::suono::apri(Cosa::Ascolta(VOICE_HZ)) else {
+                (self.c.voice, self.c.note) = (None, "Nessun microfono".into());
+                return true;
+            };
+            self.mic = Some((mic, Vec::new()));
+        }
+        let Some((mic, heard)) = &mut self.mic else { return false };
+        mic.raccogli(heard);
+        let secs = (heard.len() as u32 / 2 / VOICE_HZ).min(VOICE_MAX);
+        if !self.c.voice_done && secs < VOICE_MAX {
+            self.c.voice = Some(secs);
+            return secs != shown;
+        }
+        let wav = voice_wav(heard);
+        (self.mic, self.c.voice, self.c.voice_done) = (None, None, false);
+        // Meno di mezzo secondo è un tocco per sbaglio.
+        let name = alloc::format!("Vocale-{}-{}.wav", cx.now_min, cx.time.sec);
+        if wav.len() > 44 + VOICE_HZ as usize / 2 && self.c.attach(&name, &wav) {
+            save_voice(cx.fs, cx.office_store, &name, wav);
+        }
+        true
+    }
+
+    /// Fa sentire il vocale toccato; toccarlo di nuovo lo ferma.
+    fn play(&mut self, fs: &Fs) {
+        if let Some(k) = self.c.play.take() {
+            let same = self.ascolto.take().is_some_and(|a| a.0 == k);
+            let file = find_voice(fs, k).and_then(|b| Stream::open(b).ok());
+            match file {
+                _ if same => {}
+                Some(s) => self.ascolto = Some((k, s, Nastro::default(), 0)),
+                None => self.c.note = "Il vocale non c'è più".into(),
+            }
+        }
+        let Some((_, file, tape, at)) = &mut self.ascolto else { return };
+        tape.a(*at);
+        match tape.passo(Some(file), *at, true, 0, |s| s.and_then(crate::suono::voce_di)) {
+            Stato::Qui(ms) => *at = ms,
+            end => {
+                if end == Stato::Muto {
+                    self.c.note = "Nessuna uscita audio".into();
+                }
+                self.ascolto = None;
+            }
+        }
+    }
+}
+
+const VOICE_HZ: u32 = 8000;
+/// Un minuto sta nei 512 KB di un allegato.
+const VOICE_MAX: u32 = 60;
+const VOICE_DIR: &str = "Vocali";
+
+/// Ciò che è entrato (stereo, Q31) come WAV mono μ-law a 8 kHz.
+pub fn voice_wav(stereo: &[i32]) -> Vec<u8> {
+    let n = (stereo.len() / 2).min((VOICE_HZ * VOICE_MAX) as usize);
+    let mut w = Vec::with_capacity(44 + n);
+    let fmt: [u16; 8] = [7, 1, VOICE_HZ as u16, 0, VOICE_HZ as u16, 0, 1, 8];
+    w.extend_from_slice(b"RIFF");
+    w.extend((36 + n as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt \x10\0\0\0");
+    w.extend(fmt.iter().flat_map(|x| x.to_le_bytes()));
+    w.extend_from_slice(b"data");
+    w.extend((n as u32).to_le_bytes());
+    w.extend(stereo.chunks_exact(2).take(n).map(|p| {
+        let s = ((p[0] >> 1) + (p[1] >> 1)) >> 16;
+        let (sign, m) = (if s < 0 { 0x80 } else { 0 }, s.unsigned_abs().min(32635) + 132);
+        let e = 24 - m.leading_zeros();
+        !(sign | (e << 4) | ((m >> (e + 3)) & 15)) as u8
+    }));
+    w
+}
+
+/// I byte del vocale con quella chiave.
+pub fn find_voice(fs: &Fs, k: u32) -> Option<Vec<u8>> {
+    let dir = fs.lookup(fs.docs, VOICE_DIR)?;
+    fs.children(dir).into_iter().find_map(|id| match &fs.node(id).kind {
+        // Il file system riconosce un WAV come brano.
+        crate::fs::Kind::Audio { dati, .. } if haiku_messaggi::att_key(&fs.node(id).name, dati.len()) == k => Some(dati.to_vec()),
+        _ => None,
+    })
+}
+
+/// Un vocale mio o ricevuto sta in Documenti/Vocali.
+pub fn save_voice(fs: &mut Fs, store: Option<OfficeStore>, name: &str, data: Vec<u8>) {
+    let path = alloc::format!("{VOICE_DIR}/{name}");
+    if let Some(save) = store {
+        save(&path, &data, false);
+    }
+    fs.documento(path, data);
 }
 
 /// Un file ricevuto che non è una foto va in Documenti e sul disco. Il nome viene da fuori: solo l'ultimo pezzo, mai

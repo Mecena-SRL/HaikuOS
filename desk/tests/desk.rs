@@ -7931,3 +7931,20 @@ fn un_sito_diventa_un_app() {
     }
     assert!(d.app_of(w).is_none(), "la finestra si chiude");
 }
+
+#[test]
+fn messaggi_un_vocale_si_scrive_e_si_rilegge() {
+    // Mezzo secondo di onda quadra, stereo Q31: il WAV μ-law torna quasi uguale.
+    let heard: Vec<i32> = (0..8000).map(|i| if i / 40 % 2 == 0 { 1 << 29 } else { -(1 << 29) }).collect();
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    assert_eq!(wav.len(), 44 + 4000);
+    let mut s = prisma::audio::Stream::open(wav).unwrap();
+    assert_eq!((s.rate, s.channels), (8000, 1));
+    let first = s.next_q31().unwrap()[0];
+    assert!((first - (1 << 29)).abs() < 1 << 25, "{first}");
+    let mut d = desk(800, 500);
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    let k = haiku_messaggi::att_key("Vocale-1-2.wav", wav.len());
+    haiku_desk::apps::messages::save_voice(&mut d.fs, None, "Vocale-1-2.wav", wav.clone());
+    assert_eq!(haiku_desk::apps::messages::find_voice(&d.fs, k), Some(wav));
+}

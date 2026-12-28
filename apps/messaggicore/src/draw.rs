@@ -230,7 +230,10 @@ impl Messaggi {
             }
             voci.extend([(101, "Copia"), (102, "Inoltra")]);
             if vivo && m.mine {
-                voci.extend([(103, "Modifica"), (104, "Elimina per tutti")]);
+                if m.att == 0 {
+                    voci.push((103, "Modifica"));
+                }
+                voci.push((104, "Elimina per tutti"));
             }
             voci.push((105, "Elimina per me"));
             let largo = |s: &str| self.m.largo(s, sm as i32) + 24;
@@ -402,6 +405,14 @@ impl Messaggi {
     pub(crate) fn composi(&self, o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, [x, y, w, h]: [i32; 4], trama: bool) -> i32 {
         let d = if self.m.dito { 44 } else if self.m.h < 320 { 28 } else { 32 };
         let (riga, bx, bw) = (self.m.fs * 3 / 2, x + 10, w - 20);
+        if let Some(s) = self.voice {
+            let by = y + h - d - 16;
+            rect(o, [bx, by, bw, d + 8], 14, INCAVO);
+            hits.push((tondo(o, [bx + 4, by + 4, d], S_CESTINO, TONDO_NUDO, "Butta il vocale"), Hit::Annulla));
+            label(o, bx + d + 12, by + (d + 8 - riga) / 2, bw - 2 * d - 24, self.m.fs as u8, TEXT, 0, &format!("Sto registrando {}:{:02}", s / 60, s % 60));
+            hits.push((tondo(o, [bx + bw - 4 - d, by + 4, d], S_INVIA, TONDO_PIENO, "Invia il vocale"), Hit::Send));
+            return by;
+        }
         let righe = |w: i32| self.m.a_capo(&self.compose, w - 2 * NUDO[0] - 2, self.m.fs).len() as i32;
         let da = if trama { d + 6 } else { 6 };
         let sola = bw - da - d - 8;
@@ -418,7 +429,13 @@ impl Messaggi {
             hits.push((tondo(o, [bx + 4, cy, d], S_ALLEGA, TONDO_NUDO, "Allega una foto"), Hit::Allega));
         }
         let vuoto = self.compose.trim().is_empty();
-        hits.push((tondo(o, [bx + bw - 4 - d, cy, d], S_INVIA, if vuoto { TONDO_SPENTO } else { TONDO_PIENO }, "Invia"), Hit::Send));
+        // A campo vuoto, in una chat cifrata, al posto di «Invia» c'è il microfono.
+        let (segno, stile, nome, hit) = match (vuoto, trama) {
+            (true, true) => (S_MICRO, TONDO_NUDO, "Registra un vocale", Hit::Micro),
+            (true, false) => (S_INVIA, TONDO_SPENTO, "Invia", Hit::Send),
+            _ => (S_INVIA, TONDO_PIENO, "Invia", Hit::Send),
+        };
+        hits.push((tondo(o, [bx + bw - 4 - d, cy, d], segno, stile, nome), hit));
         by
     }
 
