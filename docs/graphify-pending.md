@@ -603,3 +603,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
 - 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
+- File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).

@@ -41,3 +41,38 @@ fn intervallo_rinomina_ed_elimina() {
     assert!(!d.fs.exists(f[2]));
     assert!(d.fs.trash_items().iter().all(|&i| i != f[2]));
 }
+
+#[test]
+fn stesso_nome_si_tengono_entrambi_o_si_sostituisce() {
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    tasto(&mut d, Key::Enter, Mods::NONE);
+    let (da, a) = (d.fs.mkdir(d.fs.docs, "Da", 0), d.fs.mkdir(d.fs.docs, "A", 0));
+    let nuovo = d.fs.add(da, "n.txt", haiku_desk::fs::Kind::Text("nuovo".into()), 1, 0);
+    let vecchio = d.fs.add(a, "n.txt", haiku_desk::fs::Kind::Text("vecchio".into()), 1, 0);
+    let id = d.open(AppKind::Files, Some(da));
+    d.zoom(id);
+    d.settle();
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    tasto(&mut d, Key::Home, Mods::NONE);
+    tasto(&mut d, Key::Char('c'), ctrl);
+    tasto(&mut d, Key::Up, Mods { alt: true, ..Mods::NONE });
+    d.type_text("A");
+    tasto(&mut d, Key::Enter, Mods::NONE);
+    tasto(&mut d, Key::Char('v'), ctrl);
+    let copia = d.fs.lookup(a, "n 2.txt").expect("tenuti entrambi");
+    assert!(d.fs.exists(nuovo) && d.fs.exists(vecchio));
+    // L'immagine per la prova a occhio, se la si chiede.
+    let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+    d.frame(&mut buf, d.dw as usize);
+    if let Ok(f) = std::env::var("HAIKU_FOTO") {
+        std::fs::write(f, buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect::<Vec<_>>()).unwrap();
+    }
+    d.drag_mouse(862, 668, 862, 668);
+    d.settle();
+    assert_eq!(d.fs.node(copia).name, "n.txt", "Sostituisci");
+    assert!(d.fs.nel_cestino(vecchio));
+    tasto(&mut d, Key::Char('z'), ctrl);
+    tasto(&mut d, Key::Char('z'), ctrl);
+    assert_eq!((d.fs.node(copia).name.as_str(), d.fs.node(vecchio).parent), ("n 2.txt", a));
+}

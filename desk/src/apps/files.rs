@@ -218,6 +218,8 @@ pub struct Files {
     /// Avviso in basso con «Annulla» dopo il Cestino.
     toast: Option<(String, u32)>,
     toast_r: Rect,
+    /// (arrivato, c'era già): tenuti entrambi, il biglietto offre «Sostituisci».
+    doppi: Vec<(Id, Id)>,
     /// Pannello Informazioni: pallini, stelle e commento del file mostrato.
     tag_r: Vec<(Rect, u8)>,
     star_r: Vec<(Rect, u8)>,
@@ -307,6 +309,7 @@ impl Files {
             redo: Vec::new(),
             toast: None,
             toast_r: Rect::default(),
+            doppi: Vec::new(),
             tag_r: Vec::new(),
             star_r: Vec::new(),
             note_r: Rect::default(),
@@ -755,6 +758,7 @@ impl Files {
         if !moved.is_empty() {
             let t = if moved.len() == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
             self.toast = Some((t, cx.now_ms));
+            self.doppi.clear();
             self.record(Op::Trash(moved));
         }
     }
@@ -798,6 +802,7 @@ impl Files {
         };
         self.pane_mut().sel = ids;
         self.toast = None;
+        self.doppi.clear();
         inv
     }
 
@@ -818,16 +823,19 @@ impl Files {
     /// Copia o sposta in `dir` (Incolla, rilascio, Maiusc+F5/F6) e lo ricorda per Ctrl+Z.
     fn transfer(&mut self, cx: &mut Ctx, ids: &[Id], dir: Id, copy: bool) -> Vec<Id> {
         let (mut out, mut moved) = (Vec::new(), Vec::new());
+        self.doppi.clear();
         for &id in ids {
             if !cx.fs.exists(id) || (!copy && cx.fs.node(id).parent == dir) {
                 continue;
             }
             let from = cx.fs.node(id).parent;
+            let gia = cx.fs.lookup(dir, &cx.fs.node(id).name).filter(|_| from != dir);
             let r = if copy { cx.fs.copy_to(id, dir, cx.now_min) } else { cx.fs.move_to(id, dir).map(|_| id) };
             match r {
                 Ok(n) => {
                     out.push(n);
                     moved.push((n, from));
+                    self.doppi.extend(gia.map(|g| (n, g)));
                 }
                 Err(e) => self.err = Some((e.into(), cx.now_ms)),
             }
@@ -835,7 +843,39 @@ impl Files {
         if !out.is_empty() {
             self.record(if copy { Op::Made(out.clone()) } else { Op::Move(moved) });
         }
+        if let Some(&(_, g)) = self.doppi.first() {
+            let t = if self.doppi.len() == 1 { format!("«{}» c'era già: tenuti entrambi", cx.fs.label(g)) } else { format!("{} c'erano già: tenuti entrambi", self.doppi.len()) };
+            self.toast = Some((t, cx.now_ms));
+        }
         out
+    }
+
+    /// Il vecchio va nel Cestino e il nuovo prende il suo nome: Ctrl+Z, due volte, rimette tutto.
+    fn sostituisci(&mut self, cx: &mut Ctx) {
+        let (mut vecchi, mut nomi) = (Vec::new(), Vec::new());
+        for (nuovo, vecchio) in core::mem::take(&mut self.doppi) {
+            if !cx.fs.exists(nuovo) || !cx.fs.exists(vecchio) {
+                continue;
+            }
+            let nome = cx.fs.node(vecchio).name.clone();
+            if let Err(e) = cx.fs.trash_it(vecchio) {
+                self.err = Some((e.into(), cx.now_ms));
+                continue;
+            }
+            vecchi.push(vecchio);
+            let era = cx.fs.node(nuovo).name.clone();
+            match cx.fs.rename(nuovo, &nome) {
+                Ok(()) => nomi.push((nuovo, era)),
+                Err(e) => self.err = Some((e.into(), cx.now_ms)),
+            }
+        }
+        if !vecchi.is_empty() {
+            self.record(Op::Trash(vecchi));
+        }
+        if !nomi.is_empty() {
+            self.record(Op::Rename(nomi));
+        }
+        self.toast = None;
     }
 
     fn paste(&mut self, cx: &mut Ctx) {
@@ -1681,7 +1721,7 @@ impl App for Files {
             return self.trash_sel(cx);
         }
         let new = self.transfer(cx, ids, dir, copia);
-        if !new.is_empty() {
+        if !new.is_empty() && self.doppi.is_empty() {
             self.toast = Some((crate::desk::spostati(new.len(), copia), cx.now_ms));
         }
         if self.pane().dir == dir {
@@ -2106,7 +2146,11 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::biglietto(p, main, t, true, &th);
+            self.toast_r = if self.doppi.is_empty() {
+                ui::biglietto(p, main, t, true, &th)
+            } else {
+                ui::biglietto_verbo(p, main, t, Some(crate::lang::tr("Sostituisci")), &th)
+            };
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
@@ -2120,7 +2164,11 @@ impl App for Files {
         self.mouse = (x, y);
         self.now = cx.now_min;
         if self.toast_r.contains(x, y) {
-            self.undo(cx);
+            if self.doppi.is_empty() {
+                self.undo(cx);
+            } else {
+                self.sostituisci(cx);
+            }
             return;
         }
         if self.tipo_giu(x, y) {
