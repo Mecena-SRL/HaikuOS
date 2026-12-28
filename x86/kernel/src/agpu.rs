@@ -3,7 +3,7 @@
 //! driver è `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda
 //! vera: QEMU non ne imita nessuna.
 
-use alloc::{boxed::Box, format, vec::Vec};
+use alloc::{boxed::Box, format};
 use core::cell::OnceCell;
 use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
@@ -67,14 +67,6 @@ impl Regs for Mmio {
     }
 }
 
-/// L'archivio coi firmware di una generazione: `rdna1/navi14_sos.bin` sta in `rdna1.tar.lzma`.
-fn unpack(file: &str) -> Vec<u8> {
-    fwbox::open(fwbox::AMD, file.split('/').next().unwrap_or(file)).unwrap_or_else(|e| {
-        kprintln!(&format!("[amd] firmware {e}"));
-        Vec::new()
-    })
-}
-
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x1002, "amd", |d, name| {
@@ -87,8 +79,9 @@ pub fn init() -> bool {
         let (regs, bytes) = if last.1 > 0 { last } else { second };
         let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(second.0, 4096)) else { return Err(Error::Unsupported) };
         pci::wake(d);
+        // Un archivio per generazione: `rdna1/navi14_sos.bin` sta in `rdna1.tar.lzma`.
         let tar = OnceCell::new();
-        let firmware = |file: &str| fwbox::find(tar.get_or_init(|| unpack(file)), file);
+        let firmware = |file: &str| fwbox::find(tar.get_or_init(|| gpus::unpack(fwbox::AMD, file.split('/').next().unwrap_or(file))), file);
         let card = Card { name, device: (cfg(0) >> 16) as u16, revision: cfg(8) as u8, screen: gpus::screen(ram), firmware: &firmware };
         Ok(Box::new(Amd::new(Kern, Mmio { regs, bells, ram, open: 0 }, &gpus::LINES, card)?))
     })
