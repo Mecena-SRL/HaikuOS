@@ -23,11 +23,13 @@ apri() { # che cosa
   if "$pv" --strictness-level 5 --sample-rates 48000 --block-sizes 64,512 --validate "$1" > target/pluginval.txt 2>&1; then echo "$1: le finestre si aprono"; else grep -v "^$" target/pluginval.txt | tail -40; return 1; fi
 }
 
+ex=target/release/examples
+[ $so = macOS ] && export CARGO_BUILD_TARGET=aarch64-apple-darwin && ex=target/$CARGO_BUILD_TARGET/release/examples
 cargo build -q --release --example ospite
 mkdir -p target/foto
-for e in $(cargo run -q --release --example elenco -- nomi); do target/release/examples/ospite "$e" 1.5 > /dev/null; done
+for e in $(cargo run -q --release --example elenco -- nomi); do $ex/ospite "$e" 1.5 > /dev/null; done
 echo "la mano arriva in tutte le finestre"
-target/release/examples/ospite compressore 8 & o=$!
+$ex/ospite compressore 8 & o=$!
 sleep 6
 case $so in
 macOS) screencapture -x target/foto/macOS.png ;;

@@ -31,7 +31,9 @@ P
 case "$(uname)" in
 Darwin)
   export MACOSX_DEPLOYMENT_TARGET=10.13
-  for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --features fuori --target $t; done
+  # Anche l'elenco, più sotto, usa ciò che è già compilato.
+  export CARGO_BUILD_TARGET=aarch64-apple-darwin
+  for t in $CARGO_BUILD_TARGET x86_64-apple-darwin; do cargo build --release --features fuori --target $t; done
   n=0
   metti() { # dove: lo stesso programma ovunque
     lipo -create -output "$1/Contents/MacOS/Diapason" target/{aarch64,x86_64}-apple-darwin/release/libdiapason.dylib

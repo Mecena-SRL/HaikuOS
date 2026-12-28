@@ -571,7 +571,7 @@ impl Finestra {
                     etichetta(p, r.r() - 78, r.y + 6 + 16 * k as i32, ["Bassi", "Medi", "Acuti"][k]);
                     p.fill(Rect::new(r.r() - 92, r.y + 12 + 16 * k as i32, 10, 2), c);
                 }
-                etichetta(p, r.x + 8, r.b() - 18, &format!("{} s", decimale(lungo)));
+                etichetta(p, r.r() - 38, r.b() - 38, &format!("{} s", decimale(lungo)));
             }
             "eco" => {
                 // Le ripetizioni sulla griglia del brano, ognuna più piccola della precedente.
