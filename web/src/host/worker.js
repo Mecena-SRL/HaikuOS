@@ -46,8 +46,8 @@ class Client {
     read(this, { id: `${id}`, url, type: "window", frameType: "top-level" });
   }
   postMessage(data, o) {
-    const mail = (text) => $.mail(+this.id, text);
-    mail(letter(data, o, mail));
+    const mail = (b) => $.mail(+this.id, b);
+    mail(letter(data, o, mail, "Client"));
   }
 }
 class WindowClient extends Client {
@@ -59,7 +59,7 @@ class WindowClient extends Client {
     return this;
   }
   async navigate(url) {
-    $.mail(+this.id, JSON.stringify({ g: $.resolve(`${url}`) }));
+    $.mail(+this.id, $.pack($.resolve(`${url}`), [], [], ""));
     return this;
   }
 }
@@ -111,8 +111,8 @@ const run = (e) => (dispatchEvent(e), left(e));
 return {
   swInstall: () => run(new ExtendableEvent("install")),
   swActivate: () => run(new ExtendableEvent("activate")),
-  async swLetter(from, text) {
-    const m = unseal(text, (t) => $.mail(from, t));
+  async swLetter(from, b) {
+    const m = unseal($.unpack(b, []), (t) => $.mail(from, t));
     if (m) await run(new ExtendableMessageEvent("message", { ...m, source: client(from), origin: location.origin }));
   },
   async swFetch(from, method, url, h, body, mode, destination, credentials) {

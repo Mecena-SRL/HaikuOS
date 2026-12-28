@@ -784,6 +784,13 @@ return {
   files: function () {
     return filesOf(this);
   },
+  // com'è fatto un file, per chi lo copia (`js/clone.rs`)
+  "<Blob": (b) => [raw(b), b.type],
+  ">Blob": (b, type) => new Blob([b], { type }),
+  "<File": (f) => [raw(f), f.name, f.type, f.lastModified],
+  ">File": (b, name, type, lastModified) => new File([b], name, { type, lastModified }),
+  "<FileList": (v) => [...v],
+  ">FileList": (...v) => $.fileList(v),
   blobUrl(b) {
     if (!(b instanceof Blob)) throw new T("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
     return $.blobPut(b.type, raw(b));
