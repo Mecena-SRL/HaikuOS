@@ -3,7 +3,7 @@
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
 # Bluetooth trova e abbina una tastiera e un mouse LE, una tastiera classica e delle cuffie, che tornano da soli dopo spento, stacco e
-# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
+# riavvio; è un Intel che vuole due programmi al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
 # dal loro microfono un'altra, a 16 kHz (pacchetti grandi con l'Intel, piccoli col Realtek) e a 8 kHz dopo lo stacco. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
@@ -41,7 +41,7 @@ timeout 280 qemu-system-x86_64 -smp ${SMP:-2} -m 512M -display none -device VGA,
   -qmp unix:build/uw-qmp.sock,server,nowait >/dev/null 2>build/usb-radio-qemu.log &
 vm=$!
 }
-accendi $L $W $B Intel
+accendi $L $W $B Lunar
 aspetta() { # $1 testo, $2 volte, $3 secondi
   local c; for _ in $(seq $(($3 * 5))); do c=$(grep -caE "$1" $L 2>/dev/null); [ "${c:-0}" -ge "$2" ] && return 0; sleep 0.2; done; return 1
 }
@@ -57,8 +57,9 @@ EOF2
 }
 MB="2097152 byte giusti"
 aspetta "prova wifi Studio:.*byte" 1 170
-c "firmware intero, 801016 byte" "Bluetooth: firmware di un Intel" $B
-c "bluetooth: firmware ibt-20-1-3.sfi" "Bluetooth: caricato"
+c "firmware intero, 58024 byte" "Bluetooth: primo programma di un Intel in due tempi" $B
+c "firmware intero, 812724 byte" "Bluetooth: secondo programma" $B
+c "bluetooth: firmware ibt-0190-0041-usb.sfi" "Bluetooth: caricato"
 c "bluetooth: a0:02:03:04:05:06, HCI 12, produttore 10" "Bluetooth dietro un hub: acceso"
 c "firmware intero, 51008 byte" "Wi-Fi: firmware caricato" $W
 c "chip 140 rev 1, MAC 00:22:33:44:55:66" "Wi-Fi: chip ed EEPROM"

@@ -21,7 +21,7 @@ Gli altri build (test, programmi a parte, ARM) includono il file come con `inclu
 - Pacco mancante o rovinato: messaggio a schermo e fermo; lo slot in prova non viene confermato.
 
 ## Limiti
-- Pacco fino a 34 MB (oggi 17): in memoria sta fra il kernel e il loader (76 MB).
+- Pacco fino a 34 MB (oggi 22, con 4,5 di firmware Bluetooth): in memoria sta fra il kernel e il loader (76 MB).
 - Tutto in RAM dall'avvio, come prima. I file più grossi (modelli dell'IA) sono qui sotto.
 
 ## File grandi, letti solo quando servono

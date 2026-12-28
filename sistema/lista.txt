@@ -49,3 +49,11 @@ fonts/Liberation/Serif-Bold.ttf
 fonts/Liberation/Serif-Italic.ttf
 fonts/Liberation/Serif-BoldItalic.ttf
 apps/bin/ia-x86_64.elf
+firmware/bluetooth/pacco/intel-0190.tar.lzma
+firmware/bluetooth/pacco/intel-02a2.tar.lzma
+firmware/bluetooth/pacco/intel-ax211.tar.lzma
+firmware/bluetooth/pacco/intel-be201.tar.lzma
+firmware/bluetooth/pacco/mt7668.tar.lzma
+firmware/bluetooth/pacco/mt7902.tar.lzma
+firmware/bluetooth/pacco/mt7920.tar.lzma
+firmware/bluetooth/pacco/qualcomm-2.tar.lzma
