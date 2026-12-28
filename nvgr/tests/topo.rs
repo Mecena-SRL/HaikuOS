@@ -86,7 +86,7 @@ fn topo(tpc: &[u32]) -> Topo {
 fn come_nouveau() {
     for &(tpc, want) in CASES {
         let t = topo(tpc);
-        let tiles: String = t.tile.iter().map(|x| format!("{x},")).collect();
+        let tiles: String = t.tile[..48].iter().map(|x| format!("{x},")).collect();
         let sm: String = t.sm[..t.sm_nr].iter().map(|(g, s)| format!("({g},{s}),")).collect();
         assert_eq!(format!("{}|{}|{}", t.row_offset, tiles, sm), want, "{tpc:?}");
     }

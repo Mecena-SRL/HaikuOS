@@ -41,7 +41,8 @@ pub(crate) fn byte_cow(fs: &Fs, f: Id) -> Cow<'_, [u8]> {
             };
             Cow::Owned(crate::importa::file_of(fs, f, fmt).unwrap_or_default())
         }
-        _ => Cow::Borrowed(&[]),
+        // Un file grande lasciato sul disco di casa.
+        _ => fs.dal_disco(f).and_then(Result::ok).map_or(Cow::Borrowed(&[][..]), Cow::Owned),
     }
 }
 

@@ -74,6 +74,20 @@ unsafe impl GlobalAlloc for A {
         LIBERI.fetch_sub(l.size().next_multiple_of(16), core::sync::atomic::Ordering::Relaxed);
         a as *mut u8
     }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        {
+            let _d = entra();
+            if (*core::ptr::addr_of_mut!(H)).grow(p as usize, l.size(), n) {
+                return p;
+            }
+        }
+        let q = self.alloc(Layout::from_size_align_unchecked(n, l.align()));
+        if !q.is_null() {
+            core::ptr::copy_nonoverlapping(p, q, l.size().min(n));
+            self.dealloc(p, l);
+        }
+        q
+    }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let _d = entra();
         (*core::ptr::addr_of_mut!(H)).dealloc(p as usize, l.size());
