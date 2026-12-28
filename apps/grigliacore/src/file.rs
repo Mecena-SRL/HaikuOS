@@ -40,7 +40,7 @@ pub fn write(b: &Book, name: &str) -> Result<Vec<u8>, Bad> {
 
 /// Il csv non tiene fogli né formati: basta solo se non ce ne sono.
 pub fn fits_csv(b: &Book) -> bool {
-    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].cells.values().all(|c| c.style == Style::default())
+    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].cells.values().all(|c| c.style == Style::default() && c.note.is_none())
 }
 
 /// Separatore «,», o «;» se nella prima riga ce ne sono di più (i csv di Excel in italiano).
@@ -748,6 +748,20 @@ fn ods_styles(xml: &str) -> (BTreeMap<String, Style>, BTreeMap<String, u16>) {
     (cells, cols)
 }
 
+/// I minuti dal 1/1/2026 come li vogliono i file, e il contrario (0: non si sa).
+fn stamp(q: u32) -> String {
+    let (y, m, d) = numfmt::civil(20454 + (q / 1440) as i64);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:00", q / 60 % 24, q % 60)
+}
+
+fn minutes(s: &str) -> u32 {
+    let n: Vec<i64> = s.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+    match n[..] {
+        [y, m, d, h, mi, ..] if (2026..3000).contains(&y) => ((numfmt::days(y, m, d) - 20454) * 1440 + h * 60 + mi) as u32,
+        _ => 0,
+    }
+}
+
 fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
     let xml = part(data, "content.xml").ok_or(Bad)?;
     let (styles, widths) = ods_styles(&xml);
@@ -757,6 +771,9 @@ fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
     // La cella in lettura: ripetizioni, stile, formula, valore, testo.
     let (mut rep, mut style, mut form, mut val, mut txt, mut ty) = (1u32, String::new(), None, None, String::new(), String::new());
     let (mut in_p, mut paragraphs, mut skip, mut row_cells) = (false, 0, 0u32, Vec::new());
+    // Il commento della cella in lettura, e a chi va il prossimo testo (1 chi, 2 quando, 3 che cosa).
+    let (mut voci, mut meta): (Vec<crate::Voce>, u8) = (Vec::new(), 0);
+    let mut notes: Vec<(u32, u32, Vec<crate::Voce>)> = Vec::new();
     let count = |a: &str, k: &str| attr(a, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
     for node in Xml(&xml) {
         match node {
@@ -795,6 +812,10 @@ fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
                         c = c.saturating_add(rep);
                     }
                 }
+                "text:p" if skip > 0 => {
+                    if let Some(v) = voci.last_mut().filter(|v| !v.testo.is_empty()) { v.testo.push('\n'); }
+                    in_p = !empty;
+                }
                 "text:p" => {
                     if paragraphs > 0 { txt.push('\n'); }
                     paragraphs += 1;
@@ -802,14 +823,33 @@ fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
                 }
                 "text:s" => txt.extend(core::iter::repeat_n(' ', count(a, "text:c").min(1024) as usize)),
                 "text:tab" => txt.push('\t'),
-                "office:annotation" if !empty => skip += 1,
+                "office:annotation" if !empty => {
+                    in_p = false;
+                    skip += 1;
+                    voci.push(crate::Voce::default());
+                }
+                "dc:creator" if !empty => meta = 1,
+                "dc:date" if !empty => meta = 2,
                 _ => {}
             },
-            Node::Text(x) => if in_p && skip == 0 { txt.push_str(&unescape(x)) },
+            Node::Text(x) => {
+                if skip == 0 {
+                    if in_p { txt.push_str(&unescape(x)); }
+                } else if let Some(v) = voci.last_mut() {
+                    match meta {
+                        1 => v.chi = unescape(x),
+                        2 => v.quando = minutes(x),
+                        _ if in_p => v.testo.push_str(&unescape(x)),
+                        _ => {}
+                    }
+                }
+            }
             Node::Close(tag) => match tag {
                 "text:p" => in_p = false,
+                "dc:creator" | "dc:date" => meta = 0,
                 "office:annotation" => skip = skip.saturating_sub(1),
                 "table:table-cell" | "table:covered-table-cell" => {
+                    if !voci.is_empty() { notes.push((r, c, core::mem::take(&mut voci))); }
                     row_cells.push((c, rep, style.clone(), form.take(), val.take(), core::mem::take(&mut txt), ty.clone()));
                     c = c.saturating_add(rep);
                 }
@@ -863,6 +903,9 @@ fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
                         }
                     }
                     r = r.saturating_add(rows);
+                    for (row, column, v) in notes.drain(..) {
+                        if row < MAXR && column < MAXC as u32 { sheet.cells.entry((row, column as u16)).or_default().note = Some(alloc::rc::Rc::new(v)); }
+                    }
                 }
                 _ => {}
             },
@@ -943,9 +986,16 @@ fn write_ods(b: &Book) -> Result<Vec<u8>, Bad> {
                 if let Some(k) = styles.get(&cell.style) { body.push_str(&format!(" table:style-name=\"ce{k}\"")); }
                 if cell.expr.is_some() { body.push_str(&format!(" table:formula=\"{}\"", esc(&to_odf(&cell.input)))); }
                 let v = b.value(i, r, c);
+                let mut note = String::new();
+                for n in cell.note.iter().flat_map(|n| n.iter()) {
+                    note.push_str(&format!("<office:annotation><dc:creator>{}</dc:creator>", esc(&n.chi)));
+                    if n.quando > 0 { note.push_str(&format!("<dc:date>{}</dc:date>", stamp(n.quando))); }
+                    for line in n.testo.split('\n') { note.push_str(&format!("<text:p>{}</text:p>", esc(line))); }
+                    note.push_str("</office:annotation>");
+                }
                 let text = match &v {
                     Value::Empty => {
-                        body.push_str("/>");
+                        if note.is_empty() { body.push_str("/>"); } else { body.push_str(&format!(">{note}</table:table-cell>")); }
                         continue;
                     }
                     Value::Num(n) => {
@@ -974,6 +1024,7 @@ fn write_ods(b: &Book) -> Result<Vec<u8>, Bad> {
                     }
                 };
                 body.push('>');
+                body.push_str(&note);
                 for line in text.split('\n') {
                     body.push_str(&format!("<text:p>{}</text:p>", esc(line)));
                 }
@@ -983,7 +1034,7 @@ fn write_ods(b: &Book) -> Result<Vec<u8>, Bad> {
         }
         body.push_str("</table:table>");
     }
-    let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\"";
+    let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"";
     let content = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content {ns} office:version=\"1.3\"><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:use-regular-expressions=\"false\" table:use-wildcards=\"true\"/>{body}</office:spreadsheet></office:body></office:document-content>");
     let mime = "application/vnd.oasis.opendocument.spreadsheet";
     pack(&[
