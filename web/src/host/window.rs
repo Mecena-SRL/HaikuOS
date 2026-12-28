@@ -184,13 +184,15 @@ fn page(u: &str) -> &str {
 
 impl Host {
     /// Il testo del foglio di un `<style>` o `<link>`; `None` = non è ancora arrivato.
-    pub fn sheet_text(&self, n: NodeId) -> Option<String> {
-        match self.doc.sheets.get(&n) {
-            Some(s) => Some(s.clone()),
-            None if self.is_html(n, "link") => self.show.linked.get(&n)?.iter().find(|p| p.main)?.text.as_deref().map(|t| t.into()),
-            None if n != Document::ROOT => Some(self.doc.text_content(n)),
-            None => Some(String::new()),
-        }
+    pub fn sheet_text(&self, n: NodeId) -> Option<Str> {
+        Some(match self.doc.sheets.get(&n) {
+            Some(s) => s.clone(),
+            None if self.is_html(n, "link") => {
+                let t = self.show.linked.get(&n)?.iter().find(|p| p.main)?.text.as_deref()?;
+                if self.doc.fits(t.len()) { t.into() } else { Str::default() }
+            }
+            None => self.doc.text_content(n).into(),
+        })
     }
     pub fn origin(&self) -> String {
         Url::parse(&self.url).map_or("null".into(), |u| u.origin())
@@ -201,6 +203,10 @@ impl Host {
     }
     /// Uno script ha scritto `document.cookie`.
     pub fn set_cookie(&mut self, s: &str) {
+        // come gli altri browser: 4 KB l'uno e non più di 180
+        if s.len() > 8192 || s.split(';').next().is_some_and(|c| c.len() > 4096) {
+            return;
+        }
         let mut parts = s.split(';').map(|p| p.trim());
         let first = parts.next().unwrap_or("");
         let name = first.split('=').next().unwrap_or("").trim().to_string();
@@ -212,8 +218,10 @@ impl Host {
         if !off {
             all.push(first);
         }
-        self.cookies = all.join("; ");
-        self.baked.push(s.into());
+        self.cookies = all[all.len().saturating_sub(180)..].join("; ");
+        if self.baked.len() < 1000 {
+            self.baked.push(s.into());
+        }
     }
 }
 
@@ -229,7 +237,7 @@ impl Interp {
     }
     /// La pagina chiede di andare a un indirizzo. Se cambia solo il frammento resta qui.
     pub fn navigate(&mut self, to: &str, replace: bool) -> Result<(), Value> {
-        let Some(u) = self.host.resolve(to.trim()) else { return self.dom_error("SyntaxError", &format!("'{to}' is not a valid URL.")) };
+        let Some(u) = self.host.resolve(to.trim()) else { return self.dom_error("SyntaxError", &brief!("'{to}' is not a valid URL.")) };
         let to = u.as_string();
         if let Some(code) = to.strip_prefix("javascript:") {
             if self.host.mute {
@@ -327,16 +335,16 @@ impl Interp {
 
 // ── Per le classi scritte in JavaScript ───────────────────────────────────────────────────────
 
-/// I byte di un argomento.
-fn bytes(it: &mut Interp, a: &[Value], i: usize) -> Vec<u8> {
-    it.bytes_of(arg(a, i)).unwrap_or_default()
+/// I byte di un argomento, copiati.
+fn bytes(it: &mut Interp, a: &[Value], i: usize) -> Result<Vec<u8>, Value> {
+    it.room(it.bytes_of(arg(a, i)).map_or(0, |b| b.len()), "memoria esaurita")?;
+    Ok(it.bytes_of(arg(a, i)).map_or(Vec::new(), |b| b.to_vec()))
 }
-fn strings(it: &mut Interp, v: &Value) -> Result<Vec<String>, Value> {
-    let mut out = Vec::new();
-    for x in it.list(v)? {
-        out.push(it.to_str(&x)?.as_str().into());
-    }
-    Ok(out)
+/// Un testo di nomi e valori codificati (`+` è uno spazio).
+fn unform(it: &mut Interp, s: &str) -> Res {
+    it.room(s.len() * 8, "memoria esaurita")?;
+    let b = percent_decode(&s.replace('+', " "));
+    Ok(inside(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())).into())
 }
 pub static TOOLS: &[Def] = &[
     // nomi globali e pezzi che si caricano dopo
@@ -379,37 +387,54 @@ pub static TOOLS: &[Def] = &[
     Def("task", 1, |it, _, a| { it.set_timer(0.0, arg(a, 0).clone(), a.get(1..).unwrap_or(&[]).to_vec(), None); Ok(Value::Undef) }),
     // rete
     Def("send", 7, |it, _, a| {
-        let (method, url, h) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?, strings(it, arg(a, 2))?);
+        let (method, url) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?);
         let Value::Obj(to) = arg(a, 6) else { return Ok(Value::Undef) };
-        let headers = h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect();
-        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3), sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)) };
+        let mut headers = Vec::new();
+        for h in it.list(arg(a, 2))?.chunks_exact(2) {
+            let (k, v) = (it.to_str(&h[0])?, it.to_str(&h[1])?);
+            it.fits(k.bytes() + v.bytes())?;
+            headers.push((k.as_str().into(), v.as_str().into()));
+        }
+        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3)?, sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)) };
         Ok(it.send_js(f, *to).into())
     }),
     Def("abort", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; it.cancel(n as u32); Ok(Value::Undef) }),
     Def("encode", 1, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(it.new_view(typed::U8, outside(s.as_str().into()).into_bytes())) }),
     Def("decode", 2, |it, _, a| {
-        let (b, set) = (bytes(it, a, 0), if arg(a, 1).is_undef() { "utf-8".into() } else { it.arg_str(a, 1)? });
+        let set = if arg(a, 1).is_undef() { "utf-8".into() } else { it.arg_str(a, 1)? };
+        let b = it.bytes_of(arg(a, 0)).unwrap_or(&[]);
+        // un byte può diventare un carattere di tre
+        let n = b.len() * if core::str::from_utf8(b).is_ok() { 2 } else { 8 };
+        it.room(n, "memoria esaurita")?;
+        let b = it.bytes_of(arg(a, 0)).unwrap_or(&[]);
         // un carattere per byte
-        if set.as_str() == "x-user-defined-bytes" {
-            return Ok(b.iter().map(|b| *b as char).collect::<String>().into());
-        }
-        Ok(inside(&decode(&b, Some(set.as_str()))).into())
+        let one = set.as_str() == "x-user-defined-bytes";
+        Ok(if one { b.iter().map(|b| *b as char).collect::<String>() } else { inside(decode(b, Some(set.as_str()))) }.into())
     }),
     Def("charset", 1, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(label(s.as_str()).map_or(Value::Undef, Value::from)) }),
     // i campi di un indirizzo (`a=1&b=2`), letti e scritti: nomi e valori in fila
     Def("readForm", 1, |it, _, a| {
         let s = outside(it.arg_str(a, 0)?.as_str().into());
-        let clean = |s: &str| Value::from(inside(&String::from_utf8_lossy(&percent_decode(&s.replace('+', " ")))));
-        let v = s.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).flat_map(|(k, v)| [clean(k), clean(v)]).collect();
-        Ok(it.new_array(v))
+        let mut out = Vec::new();
+        for p in s.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            it.more(&out)?;
+            out.push(unform(it, k)?);
+            it.more(&out)?;
+            out.push(unform(it, v)?);
+        }
+        Ok(it.new_array(out))
     }),
     Def("writeForm", 1, |it, _, a| {
         let mut out = String::new();
-        for (i, s) in strings(it, arg(a, 0))?.into_iter().enumerate() {
+        for (i, x) in it.list(arg(a, 0))?.into_iter().enumerate() {
+            let s = it.to_str(&x)?;
+            it.tick()?;
+            it.fits(out.len() + s.bytes() * 3 + 1)?;
             if i > 0 {
                 out.push(if i % 2 == 0 { '&' } else { '=' });
             }
-            form_urlencode(&mut out, &outside(s));
+            form_urlencode(&mut out, &outside(s.as_str().into()));
         }
         Ok(out.into())
     }),
@@ -425,11 +450,13 @@ pub static TOOLS: &[Def] = &[
         Ok(Value::Undef)
     }),
     Def("blobPut", 2, |it, _, a| {
-        let (kind, b, own) = (it.arg_str(a, 0)?, bytes(it, a, 1), it.host.origin());
+        let (kind, b, own) = (it.arg_str(a, 0)?, bytes(it, a, 1)?, it.host.origin());
         Ok(it.keep_blob(&own, kind.as_str(), b).into())
     }),
     Def("blobGet", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
+        let n = it.host.blobs.get(s.as_str()).map_or(0, |b| b.1.len());
+        it.room(n, "memoria esaurita")?;
         let Some((kind, b)) = it.host.blobs.get(s.as_str()).cloned() else { return Ok(Value::Undef) };
         let b = it.new_view(typed::U8, b);
         Ok(it.new_array(alloc::vec![kind.into(), b]))
@@ -462,7 +489,7 @@ pub static TOOLS: &[Def] = &[
     // finestra
     Def("media", 1, |it, _, a| {
         let (s, v) = (it.arg_str(a, 0)?, it.host.viewport);
-        Ok((s.as_str().trim().is_empty() || media_matches(&parse_values(s.as_str()), Viewport { width: v.0, height: v.1 })).into())
+        Ok((s.as_str().trim().is_empty() || media_matches(&parse_values(it.host.css(s.as_str())), Viewport { width: v.0, height: v.1 })).into())
     }),
     Def("supports", 1, style::supports),
     Def("size", 0, |it, _, _| { let v = it.host.viewport; Ok(it.new_array(alloc::vec![Value::num(v.0 as f64), Value::num(v.1 as f64)])) }),
@@ -471,8 +498,11 @@ pub static TOOLS: &[Def] = &[
         let (state, replace) = (arg(a, 0).clone(), truthy(arg(a, 2)));
         let u = if arg(a, 1).is_nil() { Url::parse(&it.host.url).ok() } else { let s = it.arg_str(a, 1)?; it.host.resolve(s.as_str()) };
         match u {
-            Some(u) if u.origin() == it.host.origin() => it.new_spot(u.as_string(), state, replace),
-            u => return it.dom_error("SecurityError", &format!("Failed to execute '{}' on 'History': A history state object with URL '{}' cannot be created in a document with origin '{}' and URL '{}'.", if replace { "replaceState" } else { "pushState" }, u.map_or_else(|| arg(a, 1).str().map_or(String::new(), |s| s.as_str().into()), |u| u.as_string()), it.host.origin(), it.host.url)),
+            Some(u) if u.origin() == it.host.origin() => {
+                it.room(u.size() * 3, "memoria esaurita")?;
+                it.new_spot(u.as_string(), state, replace);
+            }
+            u => return it.dom_error("SecurityError", &brief!("Failed to execute '{}' on 'History': A history state object with URL '{}' cannot be created in a document with origin '{}' and URL '{}'.", if replace { "replaceState" } else { "pushState" }, u.map_or_else(|| arg(a, 1).str().map_or(String::new(), |s| s.as_str().into()), |u| u.as_string()), it.host.origin(), it.host.url)),
         }
         Ok(Value::Undef)
     }),
@@ -482,7 +512,7 @@ pub static TOOLS: &[Def] = &[
     Def("ownScroll", 1, |it, _, a| { if let Some(v) = a.first() { it.host.own_scroll = truthy(v) } Ok(it.host.own_scroll.into()) }),
     Def("random", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; let b = random(it, n as usize); Ok(it.new_view(typed::U8, b)) }),
     Def("uuid", 0, |it, _, _| Ok(uuid(it).into())),
-    Def("digest", 2, |it, _, a| { let (s, b) = (it.arg_str(a, 0)?, bytes(it, a, 1)); Ok(sha::digest(s.as_str(), &b).map_or(Value::Undef, |b| it.new_view(typed::U8, b))) }),
+    Def("digest", 2, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(sha::digest(s.as_str(), it.bytes_of(arg(a, 1)).unwrap_or(&[])).map_or(Value::Undef, |b| it.new_view(typed::U8, b))) }),
     // il testo scelto in un campo (`null` = non è un campo), e come cambiarlo
     Def("marked", 1, |it, _, a| Ok(match it.node_of(arg(a, 0)).filter(|n| it.host.doc.element(*n).is_some_and(crate::field::typed)) {
         Some(n) if it.host.doc.element(n).is_some_and(|e| crate::field::kind(e) == "password") => "".into(),
@@ -529,9 +559,10 @@ pub static TOOLS: &[Def] = &[
     // un contorno come punti in fila; fra un pezzo e l'altro due NaN
     Def("flatPath", 1, |it, _, a| {
         let n = it.arg_node(a, 0)?;
-        let path = it.drawn(n, false).and_then(|d| d.2).or_else(|| it.host.attr(n, "d").map(crate::svg::path::parse));
+        let path = it.drawn(n, false).and_then(|d| d.2).or_else(|| it.host.attr(n, "d").map(|d| crate::svg::path::parse(d, it.host.limit))).unwrap_or_default();
+        it.room(path.cost() * 6, "path too long")?;
         let mut v: Vec<Value> = Vec::new();
-        for p in path.unwrap_or_default().flatten(64.0) {
+        for p in path.flatten(64.0) {
             if !v.is_empty() {
                 v.extend([Value::Num(f64::NAN), Value::Num(f64::NAN)]);
             }
@@ -541,7 +572,13 @@ pub static TOOLS: &[Def] = &[
     }),
     // elementi della pagina con una classe loro
     Def("define", 5, |it, _, a| {
-        let (name, attrs, v, base) = (it.arg_str(a, 0)?, strings(it, arg(a, 3))?, it.list(arg(a, 2))?, it.arg_str(a, 4)?);
+        let (name, v, base) = (it.arg_str(a, 0)?, it.list(arg(a, 2))?, it.arg_str(a, 4)?);
+        let mut attrs = Vec::new();
+        for x in it.list(arg(a, 3))? {
+            let s = it.to_str(&x)?;
+            it.fits(s.bytes())?;
+            attrs.push(s.as_str().into());
+        }
         let Value::Obj(ctor) = arg(a, 1) else { return Ok(Value::Undef) };
         let call = |i: usize| v.get(i).cloned().unwrap_or_default();
         it.host.custom.insert(name.as_str().into(), node::Custom { base: base.as_str().into(), ctor: *ctor, calls: [call(0), call(1), call(2)], attrs });
@@ -556,26 +593,33 @@ pub static TOOLS: &[Def] = &[
         let n = it.node_of(arg(a, 0)).unwrap_or(Document::ROOT);
         if a.len() > 1 {
             let s = it.arg_str(a, 1)?;
-            it.host.doc.sheets.insert(n, s.as_str().into());
+            it.host.doc.sheets.insert(n, s);
             it.host.touch();
             return Ok(Value::Undef);
         }
-        Ok(it.host.sheet_text(n).map_or(Value::Undef, |t| t.into()))
-    }),
-    // aggiunge una regola in fondo a un foglio, e torna il testo intero
-    Def("sheetAdd", 2, |it, _, a| {
-        let (n, s) = (it.arg_node(a, 0)?, it.arg_str(a, 1)?);
-        let t = it.host.doc.sheets.remove(&n).or_else(|| it.host.sheet_text(n)).unwrap_or_default() + s.as_str();
-        let v = t.as_str().into();
-        it.host.doc.sheets.insert(n, t);
-        it.host.touch();
-        Ok(v)
+        let Some(t) = it.host.sheet_text(n) else { return Ok(Value::Undef) };
+        // resta da parte: uno script lo chiede a ogni regola che guarda
+        it.host.doc.sheets.insert(n, t.clone());
+        Ok(t.into())
     }),
     Def("fonting", 0, |it, _, _| { it.host.layout(); Ok((it.host.load.fonting() || !it.host.show.images.fonts.wanted().is_empty()).into()) }),
     Def("rules", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
-        let v = rules(s.as_str()).into_iter().flat_map(|(p, b)| [Value::from(p), b.map_or(Value::Null, Value::from)]).collect();
+        it.fits(s.bytes() * 2)?;
+        it.host.doc.toil(s.units() / 8);
+        let s = s.as_str();
+        let v = rules(s).flat_map(|(a, b, c)| [clean(&s[a..b.unwrap_or(c)]).into(), b.map_or(Value::Null, |b| s[b + 1..c].trim().into())]).collect();
         Ok(it.new_array(v))
+    }),
+    // il testo di un foglio con una regola in più al posto `i`, o senza quella che c'è
+    Def("ruled", 3, |it, _, a| {
+        let (s, i) = (it.arg_str(a, 0)?, arg(a, 1).as_num().unwrap_or(0.0) as usize);
+        let new = arg(a, 2).str().cloned();
+        it.fits((s.bytes() + new.as_ref().map_or(0, |n| n.bytes())) * 2)?;
+        it.host.doc.toil(s.bytes() / 32);
+        let s = s.as_str();
+        let (from, to) = rules(s).nth(i).map_or((s.len(), s.len()), |r| (r.0, (r.2 + 1).min(s.len())));
+        Ok([&s[..from], new.as_ref().map_or("", |n| n.as_str()), &s[if new.is_some() { from } else { to }..]].concat().into())
     }),
     // chiama una funzione a ogni cambio dello `style` di un elemento
     Def("watchStyle", 2, |it, _, a| {
@@ -585,12 +629,16 @@ pub static TOOLS: &[Def] = &[
         it.set_slot(o, "rule", arg(a, 1).clone());
         Ok(Value::Undef)
     }),
-    Def("fontFace", 1, |it, _, a| { let s = it.arg_str(a, 0)?; it.host.show.faces += s.as_str(); it.host.show.renew = true; it.host.touch(); Ok(Value::Undef) }),
+    Def("fontFace", 1, |it, _, a| { let s = it.arg_str(a, 0)?; it.fits(it.host.show.faces.len() + s.bytes())?; it.host.show.faces += s.as_str(); it.host.show.renew = true; it.host.touch(); Ok(Value::Undef) }),
     // documenti e pezzi di HTML letti da un testo
     Def("parse", 2, |it, _, a| {
         let (s, xml) = (it.arg_str(a, 0)?, truthy(arg(a, 1)));
         it.fits(s.units() * 8)?;
-        let mut tmp = crate::html::parse(s.as_str());
+        let (mut tmp, work) = crate::html::read(s.as_str(), false, it.limit().free);
+        it.host.doc.toil(work);
+        if tmp.short {
+            it.stop(FULL)?;
+        }
         let top = tmp.find("body").filter(|_| xml).unwrap_or(Document::ROOT);
         let v = node::adopt(&mut tmp, top, &mut it.host.doc);
         it.host.quiet(&v);
@@ -599,7 +647,7 @@ pub static TOOLS: &[Def] = &[
     Def("fragment", 2, |it, _, a| {
         let (s, ctx) = (it.arg_str(a, 0)?, it.node_of(arg(a, 1)));
         it.fits(s.units() * 8)?;
-        let v = it.parse_html(ctx.unwrap_or(Document::ROOT), s.as_str());
+        let v = it.parse_html(ctx.unwrap_or(Document::ROOT), s.as_str())?;
         Ok(it.loose(v, NodeData::DocumentFragment, "DocumentFragment"))
     }),
     Def("html", 1, |it, _, a| { let n = it.arg_node(a, 0)?; let mut s = String::new(); node::serialize(&it.host.doc, n, &mut s); Ok(s.into()) }),
@@ -645,53 +693,55 @@ fn uuid(it: &mut Interp) -> String {
     format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..])
 }
 
-/// Le regole in cima a un foglio: quello che sta prima della graffa e quello che c'è dentro (`None` per le regole
-/// senza graffe, come `@import`).
-fn rules(css: &str) -> Vec<(String, Option<String>)> {
-    let (b, mut out) = (css.as_bytes(), Vec::new());
-    let (mut i, mut from, mut deep, mut open) = (0, 0, 0, 0);
-    let clean = |s: &str| {
-        let mut t = String::new();
-        let mut rest = s;
-        while let Some(i) = rest.find("/*") {
-            t += &rest[..i];
-            rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
+/// Le regole in cima a un foglio: dove comincia ognuna, dove si apre la graffa (`None` per chi non ne ha, come `@import`)
+/// e dove si chiude. In fondo al testo si chiude tutto da sé.
+fn rules(css: &str) -> impl Iterator<Item = (usize, Option<usize>, usize)> + '_ {
+    let (b, mut i) = (css.as_bytes(), 0);
+    core::iter::from_fn(move || {
+        let (from, mut deep, mut open, mut head) = (i, 0, None, 0);
+        while i < b.len() {
+            let c = b[i];
+            i += 1;
+            if c == b'/' && b.get(i) == Some(&b'*') {
+                i = css[i + 1..].find("*/").map_or(b.len(), |e| i + e + 3);
+                continue;
+            }
+            if head == 0 && !c.is_ascii_whitespace() {
+                head = c;
+            }
+            match c {
+                b'\\' => i += 1,
+                b'"' | b'\'' => {
+                    while i < b.len() && b[i] != c {
+                        i += 1 + (b[i] == b'\\') as usize;
+                    }
+                    i += 1;
+                }
+                b'{' => {
+                    open = open.or(Some(i - 1));
+                    deep += 1;
+                }
+                b'}' if deep > 0 => {
+                    deep -= 1;
+                    if deep == 0 {
+                        return Some((from, open, i - 1));
+                    }
+                }
+                b';' if deep == 0 && head == b'@' => return Some((from, None, i - 1)),
+                _ => {}
+            }
         }
-        (t + rest).trim().to_string()
-    };
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b'/' if b.get(i + 1) == Some(&b'*') => i = css[i + 2..].find("*/").map_or(b.len(), |e| i + e + 3),
-            q @ (b'"' | b'\'') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += 1 + (b[i] == b'\\') as usize;
-                }
-            }
-            b'{' => {
-                if deep == 0 {
-                    open = i;
-                }
-                deep += 1;
-            }
-            b'}' if deep > 0 => {
-                deep -= 1;
-                if deep == 0 {
-                    out.push((clean(&css[from..open]), Some(css[open + 1..i].trim().to_string())));
-                    from = i + 1;
-                }
-            }
-            b';' if deep == 0 => {
-                let p = clean(&css[from..i]);
-                if !p.is_empty() {
-                    out.push((p, None));
-                }
-                from = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
+        i = b.len();
+        (open.is_some() || head == b'@').then_some((from, open, i))
+    })
+}
+
+/// Senza commenti e spazi intorno.
+fn clean(s: &str) -> String {
+    let (mut t, mut rest) = (String::new(), s);
+    while let Some(i) = rest.find("/*") {
+        t += &rest[..i];
+        rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
     }
-    out
+    (t + rest).trim().to_string()
 }

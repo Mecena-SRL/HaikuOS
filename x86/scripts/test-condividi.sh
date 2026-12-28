@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Diapason consegna una canzone nel kernel, in QEMU: «Condividi il brano», l'MP3 scritto sul disco a pezzetti
-# (build/condividi-1*.png). Secondo avvio, stesso disco: la canzone è ancora in Musica, con la sua copertina
+# Diapason consegna una canzone nel kernel, in QEMU: il brano finito, la tavola della consegna, poi «Condividi il
+# brano», l'MP3 scritto sul disco a pezzetti (build/condividi-1*.png). Secondo avvio, stesso disco: la canzone è ancora in Musica, con la sua copertina
 # (build/condividi-2*.png). Passa se il registro dice tutte e due le cose.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -33,6 +33,8 @@ keys("ret"); time.sleep(4)
 if n == "1":
     keys("meta_l"); write("diapason"); keys("ret"); time.sleep(5)
     [keys("right") for _ in range(5)]; keys("ret"); time.sleep(4)
+    keys("meta_l"); write("brano finito"); time.sleep(2); keys("ret"); time.sleep(45); shot("f")
+    keys("meta_l"); write("consegna"); time.sleep(2); keys("ret"); time.sleep(4); shot("g")
     keys("meta_l"); write("condividi il"); time.sleep(2); shot("a"); keys("ret"); time.sleep(8); shot("b")
     keys("ret"); time.sleep(10); shot("c")
     log("[musica] scritto", 600); time.sleep(3); shot("d"); time.sleep(8)

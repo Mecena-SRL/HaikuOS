@@ -396,6 +396,8 @@ pub struct Song {
     pub autore: String,
     /// Un numero d'ordine fra le copertine pronte, o il posto di un'immagine.
     pub copertina: String,
+    /// La tavola di quello che si consegna: quale mix (una colonna) di quale parte, vuota se è tutto il brano.
+    pub tavola: Vec<(u8, String)>,
     /// Il testo da cantare, una frase dopo l'altra.
     pub versi: Vec<parole::Verso>,
     /// Ciclo in battute [da, a) e se è attivo.
@@ -429,6 +431,7 @@ impl Default for Song {
             titolo: String::new(),
             autore: String::new(),
             copertina: String::new(),
+            tavola: vec![(0, String::new())],
             markers: Vec::new(),
             versi: Vec::new(),
             cycle: (0, 4),
@@ -614,6 +617,12 @@ impl Song {
         for (k, v) in [("titolo", &self.titolo), ("autore", &self.autore), ("copertina", &self.copertina)] {
             if !v.is_empty() {
                 s += &format!("{k} {v}\n");
+            }
+        }
+        if self.tavola != [(0, String::new())] {
+            s += "tavola\n";
+            for (c, parte) in &self.tavola {
+                s += &format!("consegna {c} {parte}\n");
             }
         }
         for m in &self.markers {
@@ -814,6 +823,11 @@ impl Song {
                 "titolo" => song.titolo = rest.into(),
                 "autore" => song.autore = rest.into(),
                 "copertina" => song.copertina = rest.into(),
+                "tavola" => song.tavola.clear(),
+                "consegna" => {
+                    let (c, parte) = rest.split_once(' ').unwrap_or((rest, ""));
+                    song.tavola.push((c.parse().map_err(|_| bad(l))?, parte.into()));
+                }
                 "verso" => {
                     let mut it = rest.splitn(3, ' ');
                     let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
@@ -1041,7 +1055,7 @@ fn old(s: &str) -> Result<Song, String> {
         let v: Vec<u32> = l.trim_start_matches("bpm").split_whitespace().map(|x| x.parse().map_err(|_| format!("riga rotta / bad line: {l}"))).collect::<Result<_, _>>()?;
         match v[..] {
             [b] if l.starts_with("bpm") => song.bpm = b.clamp(30, 300),
-            [at, len, key, vel] => notes.push(Note::new((at * 6 * G) as i64, (len * 6 * G) as i64, key as i64, vel as i64)),
+            [at, len, key, vel] => notes.push(Note::new(at as i64 * (6 * G) as i64, len as i64 * (6 * G) as i64, key as i64, vel as i64)),
             _ => return Err(format!("riga rotta / bad line: {l}")),
         }
     }

@@ -69,9 +69,8 @@ impl Measures {
         self.pair[0] / sqrt(self.pair[1] * self.pair[2]).max(1e-9)
     }
 
-    /// Il tono, una riga per altezza da 20 Hz a 20 kHz con passi uguali all'orecchio, in dB. Fa la media
-    /// degli ultimi tre secondi, comunque spesso la si chieda.
-    pub fn tone(&mut self, out: &mut [f32]) {
+    /// L'energia di adesso per altezza, da 20 Hz a 20 kHz con passi uguali all'orecchio: tutta, e quella ai lati.
+    pub fn bands(&mut self, out: &mut [(f32, f32)]) {
         let n = out.len();
         for (i, z) in self.z.iter_mut().enumerate() {
             let x = self.ring[(self.at + i) % N];
@@ -79,20 +78,31 @@ impl Measures {
             *z = (x[0] * w, x[1] * w);
         }
         fft(&mut self.z, &self.tw);
-        let keep = exp(-(self.fresh as f32) / (3.0 * self.rate));
-        self.fresh = 0;
-        let first = self.mean.len() != n;
-        if first {
-            self.mean = vec![0.0; n];
-        }
         let edge = |i: usize| 20.0 * pow(1000.0, i as f32 / n as f32) * N as f32 / self.rate;
-        for (i, (m, o)) in self.mean.iter_mut().zip(out).enumerate() {
+        // Una nota a 0 dB vale 0 dB; dove le righe sono larghe una nota sola le riempie per intero.
+        let unit = 16.0 / (6.0 * N as f32 * N as f32);
+        for (i, o) in out.iter_mut().enumerate() {
             let (a, b) = (edge(i), edge(i + 1));
             let (lo, hi) = ((a as usize).max(1), (b as usize).clamp(a as usize + 1, N / 2));
-            let e: f32 = (lo..hi.max(lo + 1)).map(|k| self.z[k.min(N / 2)]).zip((lo..hi.max(lo + 1)).map(|k| self.z[N - k.min(N / 2)])).map(|(a, b)| a.0 * a.0 + a.1 * a.1 + b.0 * b.0 + b.1 * b.1).sum();
-            // Una nota a 0 dB vale 0 dB; dove le righe sono larghe una nota sola le riempie per intero.
-            let e = e * 16.0 / (6.0 * N as f32 * N as f32);
-            *m = if first { e } else { e + (*m - e) * keep };
+            // Destra viaggia nella parte immaginaria: le due righe gemelle dicono la somma e quanto sono uguali.
+            let (e, same) = (lo..hi.max(lo + 1)).map(|k| (self.z[k.min(N / 2)], self.z[N - k.min(N / 2)])).fold((0.0, 0.0), |(e, s), (a, b)| {
+                (e + a.0 * a.0 + a.1 * a.1 + b.0 * b.0 + b.1 * b.1, s + a.0 * b.1 + a.1 * b.0)
+            });
+            *o = (e * unit, (e * 0.5 - same).max(0.0) * unit);
+        }
+    }
+    /// Il tono in dB: la media degli ultimi tre secondi, comunque spesso la si chieda.
+    pub fn tone(&mut self, out: &mut [f32]) {
+        let n = out.len();
+        let mut now = vec![(0.0, 0.0); n];
+        self.bands(&mut now);
+        let keep = exp(-(self.fresh as f32) / (3.0 * self.rate));
+        self.fresh = 0;
+        if self.mean.len() != n {
+            self.mean = now.iter().map(|e| e.0).collect();
+        }
+        for ((m, e), o) in self.mean.iter_mut().zip(now).zip(out) {
+            *m = e.0 + (*m - e.0) * keep;
             *o = 3.0103 * log2(*m + 1e-12);
         }
     }

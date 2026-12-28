@@ -1,4 +1,5 @@
-"""Un controller Bluetooth che si accende senza programma: finché non lo riceve intero e giusto non è un controller."""
+"""Un controller Bluetooth che si accende senza programma: finché non lo riceve intero e giusto non è un controller.
+Quello dei Mac il programma ce l'ha dentro: di diverso ha come si presenta."""
 import lzma, struct, tarfile
 
 
@@ -73,3 +74,24 @@ class Realtek:
                 s.say("firmware intero,", len(s.got), "byte"); s.up = True
             done(bytes([0, p[0]]))
         else: s.die(f"comando {op:04x} senza firmware")
+
+
+class Apple:
+    """BCM20702 dei MacBook Pro del 2013 (05ac:8289): il controller e la sua interfaccia si dicono «del produttore», e
+    ce ne sono altre due (diagnosi e aggiornamento) da lasciare stare. È Bluetooth 4.0: rifiuta i comandi venuti dopo."""
+    VID, PID, CLASS = 0x05AC, 0x8289, (0xFF, 1, 1)
+    # Classe ed endpoint delle interfacce dopo quella della voce.
+    MORE = [((0xFF, 0xFF, 0xFF), [(0x84, 2, 0, 32), (0x04, 2, 0, 32)]), ((0xFE, 1, 1), [])]
+
+    def __init__(s, event, bulk, say, die): s.event, s.die, s.up = event, die, True
+
+    def reset(s): pass
+
+    def data(s, b): s.die("dati senza firmware")
+
+    def command(s, op, p):
+        done = lambda ret: s.event(0x0E, struct.pack("<BH", 1, op) + ret)
+        if op >> 10 == 63: s.die(f"comando {op:04x} di un altro produttore")
+        elif op == 0x1001: done(struct.pack("<BBHBHH", 0, 6, 0x1467, 6, 15, 0x410E))
+        elif op in (0x0C7A, 0x0C63, 0x100B) or 0x2020 <= op < 0x2100: done(b"\1")
+        else: return True

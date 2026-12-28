@@ -410,7 +410,7 @@ fn regex(p: &str, ere: bool, icase: bool) -> Result<Regex, String> {
     }
     // Un'emoji nel modello è un carattere solo.
     let far = s.contains(|c| c > '\u{ffff}');
-    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }).map_err(|e| format!("espressione non valida: {e}"))
+    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }, web::mem::Limit::new(0, super::web::libera())).map_err(|e| format!("espressione non valida: {e}"))
 }
 
 /// Conto intero di `$((...))` ed `expr`: + - * / % ( ) e confronti.

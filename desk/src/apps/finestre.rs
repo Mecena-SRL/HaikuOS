@@ -76,8 +76,9 @@ struct Programma {
     prese: Vec<u32>,
     /// Il fotogramma dell'ultimo turno: i fogli sono tanti, il turno uno.
     ora: Option<u32>,
-    /// Da quando non ha finestre.
+    /// Da quando non ha finestre, e se ne ha mai avuta una.
     senza: u32,
+    vista: bool,
     /// La sua finestra col fuoco (0: nessuna).
     davanti: u32,
     /// Dove la persona ha scelto l'ultimo file per lui.
@@ -287,7 +288,7 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
@@ -406,7 +407,12 @@ impl Finestra {
         let tr = crate::lang::tr;
         match &g.fine {
             Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
-            None if self.scelta.is_none() && g.run.as_ref().is_some_and(|r| !r.asks_net()) && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+            None if self.scelta.is_none() && g.run.as_ref().is_some_and(|r| !r.asks_net()) => match (g.vista, ora.wrapping_sub(g.senza)) {
+                // Un programma grande su un computer lento ci mette un po'.
+                (false, 800..20_000) => tr("Si sta aprendo…").into(),
+                (_, 3000..) => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+                _ => String::new(),
+            },
             _ => String::new(),
         }
     }
@@ -519,8 +525,10 @@ impl App for Finestra {
         g.prese.retain(|p| nuove.iter().any(|n| n.0 == *p));
         let nuove: Vec<_> = nuove.into_iter().filter(|n| !g.prese.contains(&n.0)).collect();
         g.prese.extend(nuove.iter().map(|n| n.0));
+        g.vista |= !nuove.is_empty();
         if self.id != 0 && g.finestra(self.id).is_none() {
-            (self.id, g.senza) = (0, cx.now_ms);
+            // Il fuoco era suo: quella che prende il suo posto in questo foglio lo deve ancora sapere.
+            (self.id, self.fuoco, g.senza) = (0, false, cx.now_ms);
         }
         drop(g);
         for n in nuove {

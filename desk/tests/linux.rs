@@ -568,6 +568,10 @@ fn finestra_mac() {
     let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
     tasto(&mut t, Key::Char('x'));
     titolo(&mut t, "tasto x");
+    // Con AltGr, premuto e lasciato prima che il programma legga.
+    t.text("@");
+    schermo(&mut t);
+    titolo(&mut t, "tasto @");
     // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
     let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
     let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
@@ -1437,6 +1441,11 @@ fn finestra_installa() {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
+    // Con `CON=file` ce n'è uno in più in Musica, da aprire; alla fine si dice che cosa c'è lì (e con `FOTO` si salva).
+    let musica = d.fs.music;
+    if let Ok(f) = std::env::var("CON") {
+        d.fs.add(musica, f.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&f).unwrap()), 0, 0);
+    }
     let id = d.open(AppKind::Installer, deb);
     let mut t = T(d, id, 1000);
     let n = std::cell::Cell::new(0);
@@ -1489,6 +1498,11 @@ fn finestra_installa() {
         t.wait(1500);
         foto(&mut t);
         println!("{p}: {:?}", titoli(&mut t));
+    }
+    for i in t.0.fs.children(musica) {
+        let Some(b) = haiku_desk::linux::body(&t.0.fs, i) else { continue };
+        println!("{} {}", t.0.fs.path(i), b.len());
+        if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
 }
 

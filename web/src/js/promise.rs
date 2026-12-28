@@ -44,7 +44,7 @@ pub enum Job {
 /// Una reazione pronta a partire.
 pub struct React1(React);
 
-fn mark_react(r: &React, st: &mut Vec<O>) {
+fn mark_react(r: &React, st: &mut Marks) {
     match r {
         React::Then(a, b, c) => {
             vm::mark(a, st);
@@ -64,13 +64,13 @@ fn mark_react(r: &React, st: &mut Vec<O>) {
 }
 
 impl Prom {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         vm::mark(&self.v, st);
         self.then.iter().for_each(|r| mark_react(r, st));
     }
 }
 impl Job {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         match self {
             Job::React(r, _, v) => {
                 mark_react(&r.0, st);
@@ -181,7 +181,7 @@ impl Interp {
         }
         if !self.is_ctor(c) {
             let t = self.show(c);
-            return self.fail("TypeError", &format!("{t} is not a constructor"));
+            return self.fail("TypeError", &brief!("{t} is not a constructor"));
         }
         let ex = self.new_clos("", 2, executor, alloc::vec![Value::Undef, Value::Undef]);
         let p = self.construct(c, &[ex.into()], None)?;
@@ -223,9 +223,9 @@ impl Interp {
             let Some(j) = self.jobs.pop_front() else { break };
             let base = self.temps.len();
             self.nest += 1;
-            let mut st = Vec::new();
+            let mut st = Marks::default();
             j.mark(&mut st);
-            self.temps.append(&mut st);
+            self.temps.append(&mut st.st);
             match j {
                 Job::React(React1(React::Wake(g, ret)), ok, v) => self.wake(g, ok, v, ret),
                 Job::React(React1(React::Then(f, g, cap)), ok, v) => {
@@ -300,7 +300,7 @@ fn new_prom(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let Some(nt) = it.nt else { return it.fail("TypeError", "Promise constructor cannot be invoked without 'new'") };
     if !it.is_callable(arg(a, 0)) {
         let t = it.show(arg(a, 0));
-        return it.fail("TypeError", &format!("Promise resolver {t} is not a function"));
+        return it.fail("TypeError", &brief!("Promise resolver {t} is not a function"));
     }
     let proto = it.proto_from(nt, |p| p.promise)?;
     let p = it.new_promise();
@@ -314,7 +314,7 @@ fn new_prom(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 fn then(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let Some(p) = t.obj().filter(|o| matches!(it.heap[*o].kind, Kind::Promise(_))) else {
         let s = it.show(t);
-        return it.fail("TypeError", &format!("Method Promise.prototype.then called on incompatible receiver {s}"));
+        return it.fail("TypeError", &brief!("Method Promise.prototype.then called on incompatible receiver {s}"));
     };
     let c = it.species(t, |p| p.promise_ctor)?;
     let cap = it.cap(&c)?;

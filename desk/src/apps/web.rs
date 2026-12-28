@@ -21,13 +21,14 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security};
 use web::dom::NodeId;
 use web::host::input::{Act, Ask, Mods as Insieme};
 use web::host::window::Go;
+use web::mem::Free;
 use web::http::{Client, Connector, HttpError, Stream};
 use web::js::Interp;
 use web::layout::Item;
@@ -64,6 +65,8 @@ pub struct Motore {
     pub ora: fn() -> f64,
     /// Prepara l'interprete di ogni pagina: fuso orario, numeri a caso, memoria libera, pila.
     pub prepara: fn(&mut Interp),
+    /// Contatore dei byte liberi.
+    pub libera: fn() -> &'static AtomicUsize,
 }
 
 static MOTORE: AtomicPtr<Motore> = AtomicPtr::new(core::ptr::null_mut());
@@ -75,6 +78,11 @@ pub fn set_motore(m: &'static Motore) {
 fn motore() -> Option<&'static Motore> {
     // SAFETY: arriva solo da `set_motore`, con un riferimento `'static`.
     unsafe { MOTORE.load(Ordering::Relaxed).as_ref() }
+}
+
+/// La memoria che resta a chi legge pagine e disegni.
+pub fn libera() -> Free {
+    motore().map_or(Free::default(), |m| Free((m.libera)()))
 }
 
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
@@ -396,7 +404,7 @@ impl Web {
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0),
             film: false,
-            pages: Pages::default(),
+            pages: Pages::paced(2),
             gen: 0,
             zero: None,
             giro: 0,
@@ -1705,6 +1713,9 @@ impl App for Web {
                     self.found();
                 }
                 redraw = true;
+            }
+            if self.pages.more() && !self.bg.0 {
+                (self.film, redraw) = (true, true);
             }
             if self.url() != prima {
                 (self.slim, self.hover, self.pick) = (false, None, None);

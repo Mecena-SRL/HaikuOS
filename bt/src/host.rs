@@ -361,7 +361,7 @@ impl Host {
         self.conns.iter().find(|c| c.who == *who).map_or((false, None), |c| {
             let c = &mut c.link.b.borrow_mut().classic;
             c.want = want;
-            (want && c.playing(), c.late.map(|l| l as u32 * 100))
+            (want && c.hears(), c.late.map(|l| l as u32 * 100))
         })
     }
 

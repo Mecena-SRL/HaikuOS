@@ -59,7 +59,7 @@ fn acceso(k: usize, i: usize) -> bool {
 
 impl Song {
     /// Da dove comincia la fila nell'uscita, se c'è.
-    fn fila(&self) -> Option<usize> {
+    pub fn fila(&self) -> Option<usize> {
         let v = &self.master.fxs;
         let da = v.len().checked_sub(FILA.len())?;
         v[da..].iter().zip(FILA).all(|(s, f)| s.id == f).then_some(da)
@@ -85,6 +85,24 @@ impl Song {
             }
         }
         self.master.fxs.extend(v);
+    }
+    /// Dove sta un effetto della fila nell'uscita: l'ultimo che c'è, acceso, o uno nuovo al suo posto.
+    pub fn rifinisce(&mut self, id: &str) -> Option<usize> {
+        let v = &mut self.master.fxs;
+        if let Some(i) = v.iter().rposition(|s| s.id == id) {
+            v[i].on = true;
+            return Some(i);
+        }
+        let posto = |id: &str| FILA.iter().position(|f| *f == id).unwrap_or(1);
+        let i = v.iter().position(|s| posto(&s.id) > posto(id)).unwrap_or(v.len());
+        v.insert(i, Slot::new(id)?);
+        Some(i)
+    }
+    /// Il brano senza gli effetti dell'uscita.
+    pub fn grezzo(&self) -> Song {
+        let mut s = self.clone();
+        s.master.fxs.clear();
+        s
     }
     /// Il brano com'era prima di dargli un carattere, da sentire accanto.
     pub fn senza_carattere(&self) -> Option<Song> {

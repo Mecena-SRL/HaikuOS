@@ -71,6 +71,9 @@ c! {
     fn __umodti3(a: u128, b: u128) -> u128 { a.checked_rem(b).unwrap_or(0) }
     fn __divti3(a: i128, b: i128) -> i128 { if b == 0 { 0 } else { a.wrapping_div(b) } }
     fn __modti3(a: i128, b: i128) -> i128 { if b == 0 { 0 } else { a.wrapping_rem(b) } }
+    fn __lshrti3(a: u128, n: u32) -> u128 { a.wrapping_shr(n) }
+    fn __ashlti3(a: u128, n: u32) -> u128 { a.wrapping_shl(n) }
+    fn __ashrti3(a: i128, n: u32) -> i128 { a.wrapping_shr(n) }
 }
 also! { "llround" lround; "llroundf" lroundf; "llrint" lrint; "llrintf" lrintf; "scalbn" ldexp; "scalbnf" ldexpf; "gamma" lgamma; "drem" remainder; }
 

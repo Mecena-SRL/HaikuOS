@@ -421,7 +421,8 @@ impl Font {
         let (c, p) = (self.t(T::Colr), self.t(T::Cpal));
         let (at, list) = (c.u32(4)? as usize, c.u32(8)? as usize);
         let i = search(c.u16(2)? as usize, |i| Some(gid.cmp(&c.u16(at + 6 * i)?)))?;
-        let (first, n) = (c.u16(at + 6 * i + 2)? as usize, c.u16(at + 6 * i + 4)? as usize);
+        // Un'emoji ha qualche decina di strati.
+        let (first, n) = (c.u16(at + 6 * i + 2)? as usize, c.u16(at + 6 * i + 4)?.min(1024) as usize);
         let colors = p.u32(8)? as usize + 4 * p.u16(12)? as usize;
         (first..first + n).map(|l| {
             let k = c.u16(list + 4 * l + 2)?;

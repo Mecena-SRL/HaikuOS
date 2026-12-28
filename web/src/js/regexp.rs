@@ -1,5 +1,5 @@
 //! `RegExp`: il costruttore, `exec`, e i metodi che `String` chiama quando riceve un'espressione.
-use super::regex::Regex;
+use super::regex::{Regex, MAX_STEPS};
 use super::string::{cut, expand, glue, push};
 use super::value::*;
 use super::*;
@@ -24,7 +24,7 @@ impl Interp {
     fn make_regex(&mut self, p: &Value, f: &Value) -> Result<Rc<Regex>, Value> {
         let mut text = |v: &Value| if v.is_undef() { Ok("".into()) } else { self.to_str(v) };
         let (p, f) = (text(p)?, text(f)?);
-        Regex::new(p.as_str(), f.as_str()).map(Rc::new).map_err(|e| self.err("SyntaxError", &e))
+        Regex::new(p.as_str(), f.as_str(), self.limit()).map(Rc::new).map_err(|e| self.err("SyntaxError", &e))
     }
     /// Un'espressione da un valore qualunque, per `"a".match("b")`.
     pub fn regex_from(&mut self, p: &Value, flags: &str) -> Res {
@@ -50,7 +50,11 @@ impl Interp {
         ok.then(|| r.clone())
     }
     fn regex_at(&mut self, r: &Rc<Regex>, s: &Str, at: usize) -> Result<Option<Caps>, Value> {
-        match r.exec(s, at) {
+        let mut steps = MAX_STEPS;
+        let m = r.exec(s, at, &mut steps);
+        self.host.doc.toil((MAX_STEPS - steps) / 4);
+        self.tick()?;
+        match m {
             Ok(None) => Ok(None),
             Ok(Some(m)) => {
                 self.last_match = Some((r.clone(), s.clone(), m[0].map_or(0, |m| m.0)));
@@ -132,7 +136,7 @@ impl Interp {
     /// I gruppi dell'ultima ricerca riuscita: si rifà la ricerca da dove aveva trovato.
     fn last_caps(&self) -> Option<(Str, Caps)> {
         let (r, s, at) = self.last_match.as_ref()?;
-        Some((s.clone(), r.exec(s, *at).ok()??))
+        Some((s.clone(), r.exec(s, *at, &mut MAX_STEPS.clone()).ok()??))
     }
 }
 
@@ -142,7 +146,7 @@ fn need(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
         Value::Obj(o) if matches!(it.heap[*o].kind, Kind::Regex(_)) => Ok(*o),
         _ => {
             let s = it.show(t);
-            it.fail("TypeError", &format!("Receiver is not a RegExp: RegExp.prototype.{name} called on {s}"))
+            it.fail("TypeError", &brief!("Receiver is not a RegExp: RegExp.prototype.{name} called on {s}"))
         }
     }
 }
@@ -150,7 +154,7 @@ fn need(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
 fn object(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
     match t {
         Value::Obj(o) => Ok(*o),
-        _ => it.fail("TypeError", &format!("RegExp.prototype.{name} called on incompatible receiver")),
+        _ => it.fail("TypeError", &brief!("RegExp.prototype.{name} called on incompatible receiver")),
     }
 }
 fn flags_of(it: &mut Interp, t: &Value) -> Result<Str, Value> {
@@ -302,6 +306,7 @@ fn match_(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
             if x.units() == 0 {
                 it.advance(o, &s, uni(&f))?;
             }
+            it.more(&v)?;
             v.push(x.into());
         }
     }
@@ -517,8 +522,9 @@ fn split(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 /// `RegExp.escape`: il testo da cercare così com'è.
 fn escape(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let Value::Str(s) = arg(a, 0) else { return it.fail("TypeError", "RegExp.escape requires a string") };
-    let mut out = String::with_capacity(s.units() + 8);
+    let mut out = String::with_capacity(s.bytes() + 8);
     for n in points(s.as_str()) {
+        it.fits(out.len())?;
         let c = char::from_u32(n).unwrap_or('\0');
         match c {
             _ if out.is_empty() && c.is_ascii_alphanumeric() => out += &format!("\\x{n:02x}"),

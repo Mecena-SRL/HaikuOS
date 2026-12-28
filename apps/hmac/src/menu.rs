@@ -73,7 +73,7 @@ more! { NSMenuItem; - "initWithCoder:"(o, c: Ref) -> Ref {
 /// Un tratto che si può accendere: la striscia se ne accorge solo dai titoli.
 unsafe fn touched(o: Ref) { changed(item(o).menu) }
 class! { NSMenuItem: NSObject, 1 dies gone_item;
-    + "separatorItem"(_c) -> Ref { let i = auto(send!(&raw const NSMenuItem as Ref, "new")); (item(i).line, item(i).off) = (true, true); i } + "usesUserKeyEquivalents"(_c) -> bool { false } + "setUsesUserKeyEquivalents:"(_c, _u: bool) {}
+    + "separatorItem"(c) -> Ref { let i = auto(send!(c, "new")); (item(i).line, item(i).off) = (true, true); i } + "usesUserKeyEquivalents"(_c) -> bool { false } + "setUsesUserKeyEquivalents:"(_c, _u: bool) {}
     - "init"(o) -> Ref { send!(o, "initWithTitle:action:keyEquivalent:", words(""), 0usize, words("")) } - "initWithTitle:action:keyEquivalent:"(o, t: Ref, s: Sel, k: Ref) -> Ref { let i = item(o); copy(&mut i.title, t); copy(&mut i.key, k); i.act = s; i.mods = 0x100000; o }
     - "title"(o) -> Ref { item(o).title } - "setTitle:"(o, t: Ref) { copy(&mut item(o).title, t); touched(o) } - "attributedTitle"(o) -> Ref { item(o).rich } - "setAttributedTitle:"(o, t: Ref) { copy(&mut item(o).rich, t); if t != 0 { copy(&mut item(o).title, send!(t, "string")) } } - "action"(o) -> Sel { item(o).act } - "setAction:"(o, s: Sel) { item(o).act = s } - "target"(o) -> Ref { item(o).to } - "setTarget:"(o, t: Ref) { item(o).to = t } - "tag"(o) -> isize { item(o).tag } - "setTag:"(o, t: isize) { item(o).tag = t } - "keyEquivalent"(o) -> Ref { let k = item(o).key; if k == 0 { words("") } else { k } } - "setKeyEquivalent:"(o, k: Ref) { copy(&mut item(o).key, k) } - "userKeyEquivalent"(_o) -> Ref { words("") } - "keyEquivalentModifierMask"(o) -> usize { item(o).mods } - "setKeyEquivalentModifierMask:"(o, m: usize) { item(o).mods = m }
     - "isEnabled"(o) -> bool { !item(o).off } - "setEnabled:"(o, e: bool) { if item(o).off == e { item(o).off = !e; touched(o) } } - "isHidden"(o) -> bool { item(o).hidden } - "isHiddenOrHasHiddenAncestor"(o) -> bool { item(o).hidden } - "setHidden:"(o, h: bool) { if item(o).hidden != h { item(o).hidden = h; touched(o) } } - "state"(o) -> isize { item(o).state } - "setState:"(o, s: isize) { item(o).state = s } - "isSeparatorItem"(o) -> bool { item(o).line } - "menu"(o) -> Ref { item(o).menu } - "setMenu:"(o, m: Ref) { item(o).menu = m } - "submenu"(o) -> Ref { item(o).sub } - "hasSubmenu"(o) -> bool { item(o).sub != 0 } - "setSubmenu:"(o, s: Ref) { let i = item(o); if i.sub == s { return; } if i.sub != 0 { menu(i.sub).up = 0; } objc_storeStrong(&mut i.sub, s); if s != 0 { menu(s).up = i.menu; } touched(o) } - "parentItem"(o) -> Ref { let m = item(o).menu; if m == 0 || menu(m).up == 0 { return 0; } menu(menu(m).up).items.iter().copied().find(|&i| item(i).sub == m).unwrap_or(0) }
@@ -267,8 +267,10 @@ unsafe fn follow(m: Ref) -> bool {
 unsafe fn pop(m: Ref, w: Ref, at: Point) -> bool {
     if m == 0 || w == 0 || win(w).pane == 0 || !(*&raw const OPEN).is_empty() { return false; }
     let r = view::inner(w);
-    (SINCE, FROM) = (clock(), (0, usize::MAX));
+    FROM = (0, usize::MAX);
     open(m, win(w).pane, at.x, r.size.h + win(w).bar - at.y);
+    // Da quando si vede: se disegnarlo è lento, il clic che lo ha aperto non deve anche scegliere.
+    SINCE = clock();
     follow(m)
 }
 
@@ -353,8 +355,9 @@ pub unsafe fn strip_press(w: Ref) -> bool {
     if HOVER.0 != w || w == 0 { return false; }
     if HOVER.1 == usize::MAX || modal() != 0 && modal() != w { return true; }
     if view::KEY != w { send!(w, "makeKeyWindow" => ()); }
-    (SINCE, FROM) = (clock(), HOVER);
+    FROM = HOVER;
     drop_down();
+    SINCE = clock();
     follow(main_menu());
     FROM = (0, usize::MAX);
     again(w);

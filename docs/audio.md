@@ -12,7 +12,9 @@
 | Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
+| Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
+| virtio-sound | `haudio/src/virtio.rs` | Macchine virtuali, su PCI o su indirizzi fissi (ARM): fino a 384 kHz e 32 bit. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
@@ -174,8 +176,9 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 |---|---|---|
 | Scheda finta | tutto | host |
 | Intel HDA | uscite e ingressi, fino a 8 canali e 192 kHz, 16-32 bit, prese che si collegano e si tolgono | codec finto tipo Realtek ALC892 sull'host, QEMU (`hda-output`, `hda-micro`); mai su un PC vero |
+| Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
-| virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
+| virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC. Su ARM64 c'è ancora solo un tono (`arm64/src/vsound.rs`) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
@@ -227,8 +230,19 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Ampli | valvole in fila, circuito dei toni calcolato dai componenti, cinque casse, tre microfoni, stanza | i toni sono quelli del circuito risolto nodo per nodo, entro 0,05 dB |
 | Intonazione | trova la nota, taglia la voce onda per onda e la ricuce (PSOLA): cambia la nota, non chi canta; sette scale, vibrato, robot | con una voce finta: nota giusta entro 3 centesimi, timbro fermo entro 0,8 dB spostando di sette semitoni; sulla voce del lettore di schermo la nota va dove si chiede entro 3 centesimi da -7 a +12 semitoni, con 1-2 dB in meno verso l'acuto; consonanti e respiri passano identici; ritardo 42 ms (26 per la voce acuta) |
 | Pulizia | per ogni altezza stima quanto è sporco e quanto è voce; impara lo sporco da un silenzio (anche con `sound`); ronzio trovato da solo, a 50 o 60 Hz anche un po' storti: ne impara forza e fase e lo sottrae, così la voce resta intera; colpetti rifatti da ciò che hanno accanto | con una voce finta, nelle pause: fruscio -17 dB, ronzio -29, stanza -12, vento -32; un colpetto torna silenzioso in 68 posti su 70 dell'onda, nei 2 dove copre proprio il colpo di voce si dimezza soltanto; una voce già pulita non cambia (-62 dB di differenza); sulla voce del lettore di schermo il ronzio passa da 17 a 31 dB sotto la voce; ritardo 43 ms, 63 con i colpetti |
-| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
+| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | `bands` dà anche quanto sta ai lati per altezza; accordatore entro 1,5 centesimi da 31 a 1046 Hz |
 
 Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria. Un brano intero a quattro tracce, strumenti compresi, a 44,1 kHz: dal 2,6 al 5,8% di un processore, 10% con tre amplificatori per chitarra; coi vecchi effetti, più semplici, era fra il 2 e il 4%.
+
+### Negli altri programmi
+
+`effetti/` porta gli stessi quattordici effetti in Logic, GarageBand, Cubase, Reaper, Bitwig e gli altri: ogni effetto è un plugin CLAP e `clap-wrapper` (MIT/Apache, dentro c'è il VST3 di Steinberg, MIT) ne fa VST3 e Audio Unit. Per AAX (Pro Tools) serve un contratto con Avid: non c'è.
+
+- **Dove si prende:** la release `effetti-N`. Sul Mac è un installatore solo (Intel e Apple, da macOS 10.13); su Windows `Diapason.vst3` va in `C:\Program Files\Common Files\VST3`, `Diapason.clap` in `…\Common Files\CLAP`; su Linux in `~/.vst3` e `~/.clap`. Non è firmato: la prima volta il Mac lo blocca e si apre da Impostazioni › Privacy e sicurezza.
+- **Un comando si riconosce dal nome** (`soglia`, `2.soglia`, `cornice.quanto`): il numero che vede il programma è l'impronta del nome, e il progetto salvato è una riga per comando. Cambiare il nome di un comando rompe i progetti; aggiungerne uno no. Le frequenze e i tempi si girano a ottave.
+- **Chi suona non chiede memoria.** I comandi che allungano il giro del suono (`pesa` in `comandi.rs`, che la prova confronta coi cuori) li prepara il filo della finestra; il nuovo effetto si riempie in silenzio ed entra in dissolvenza. Se cambia il ritardo si chiede al programma di ripartire. Finché lavora i numeri minuscoli valgono zero: costano dieci volte tanto.
+- **Audio Unit** tiene quattro effetti per file: cinque file, uno per famiglia, dallo stesso sorgente (`FAMIGLIA`).
+- **Si prova** con `effetti/pacchi.sh && effetti/prova.sh`: controllo ufficiale di CLAP, di Steinberg per VST3 (Linux), di Apple per Audio Unit (Mac). Il workflow `effetti` lo fa sui tre sistemi a ogni PR che tocca la cartella; alzando `effetti/VERSIONE` esce la release.
+- **Manca:** la nostra finestra (oggi i comandi li disegna il programma), la firma di Apple, i modelli pronti.
 
 **Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia sono provate sulla voce del lettore di schermo (pezzi di parlato), non ancora su una persona che canta o parla in una stanza. All'ascolto prima e dopo (22/12/2026) per Ivan vanno tutti bene; il giudizio vero lo dà nel sistema, su registrazioni e non su note. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

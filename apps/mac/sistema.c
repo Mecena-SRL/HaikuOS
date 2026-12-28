@@ -42,13 +42,19 @@ static void signals(void) {
     T(!munmap(p, 8192)); a.sa_sigaction = hello; sigaction(SIGUSR1, &a, 0); kill(getpid(), SIGUSR1); T(got == SIGUSR1);
 }
 
+// Le forme di prima del 10.6, che le app Intel vecchie chiamano ancora: 120 byte invece di 144, voci col numero a 32 bit.
+int fstat_old(int, void *) D("fstat"); struct { unsigned ino; unsigned short len; unsigned char kind, n; char name[256]; } *readdir_old(DIR *) D("readdir");
+static void before(void) {
+    int64_t s[17]; s[15] = s[16] = 77; int n = 0, f = open("/", 0); T(!fstat_old(f, s) && (((unsigned short *)s)[4] & 0170000) == 0040000 && s[15] == 77 && s[16] == 77); close(f);
+    DIR *d = opendir("mac-prova"); T(d); for (__typeof__(readdir_old(d)) e; (e = readdir_old(d));) if (!strcmp(e->name, "è.txt")) n = e->n == 6 && e->kind == 8; closedir(d); T(n);
+}
 static void files(void) {
     struct stat s; char b[2048], r[1024]; int n = 0, seen = 0, f;
     T(!mkdir("mac-prova", 0755) && !stat("mac-prova", &s) && (s.st_mode & 0170000) == 0040000);
     T((f = open("mac-prova/è.txt", O_RDWR | O_CREAT | O_EXCL, 0640)) >= 0 && write(f, "ciao", 4) == 4 && !fstat(f, &s) && s.st_size == 4 && (s.st_mode & 0600) == 0600 && s.st_mtimespec.tv_sec > 1700000000);
     T(open("mac-prova/è.txt", O_RDWR | O_CREAT | O_EXCL, 0640) == -1 && errno == 17);
     char *p = mmap(0, 4096, 1, 1, f, 0); T(p != (void *)-1 && !memcmp(p, "ciao", 5)); munmap(p, 4096); close(f);
-    DIR *d = opendir("mac-prova"); T(d); for (struct dirent *e; (e = readdir(d));) { n++; if (!strcmp(e->d_name, "è.txt")) seen = e->d_namlen == 6 && e->d_type == 8; } closedir(d); T(n == 3 && seen);
+    DIR *d = opendir("mac-prova"); T(d); for (struct dirent *e; (e = readdir(d));) { n++; if (!strcmp(e->d_name, "è.txt")) seen = e->d_namlen == 6 && e->d_type == 8; } closedir(d); T(n == 3 && seen); before();
     T(!chdir("mac-prova") && getcwd(b, sizeof b) && !strcmp(strrchr(b, '/'), "/mac-prova") && realpath("../mac-prova/è.txt", r) && !strncmp(r, b, strlen(b)) && !chdir(".."));
     T(rmdir("mac-prova") == -1 && errno == 66 && !unlink("mac-prova/è.txt") && !rmdir("mac-prova"));
 }
