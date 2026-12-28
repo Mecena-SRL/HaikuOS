@@ -316,7 +316,7 @@ fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
 fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
     let mut c = carta("prima");
     c.key(K_END);
-    let i = figure::Immagine { jpg: vec![0xFF, 0xD8, 1, 2, 3], w: 200, h: 100, largo: 0 };
+    let i = figure::Immagine { jpg: vec![0xFF, 0xD8, 1, 2, 3], w: 200, h: 100, largo: 0, grafico: None };
     assert!(c.inserisci_figura(i.clone()));
     assert_eq!(c.t.lines, ["prima", "\u{F000}", ""]);
     let d = Carta::from_hdoc(&c.hdoc());
@@ -389,4 +389,29 @@ fn elenchi_a_livelli() {
     assert_eq!(c.t.lines[2], "    2. ");
     c.key(K_SHIFT | 9);
     assert_eq!(c.t.lines[2..], ["2. ", "3. tre"]);
+}
+
+#[test]
+fn collegamenti_note_e_sommario() {
+    let mut c = carta("Capitolo\nguarda qui\n");
+    c.paint(&mut Vec::new());
+    c.key(K_MENU | 41);
+    c.key(K_DOWN);
+    c.key(K_CTRL | 'k' as u32);
+    keys(&mut c, "haiku.org\n");
+    assert_eq!(c.t.side.link, ["haiku.org"]);
+    c.key(K_END);
+    c.key(K_MENU | 153);
+    keys(&mut c, "Una nota\n");
+    assert_eq!(c.t.side.piedini, ["Una nota"]);
+    c.key(K_DOWN);
+    c.key(K_MENU | 154);
+    c.paint(&mut Vec::new());
+    assert_eq!(c.piedi.len(), 1);
+    assert!(c.lay.iter().any(|v| v.voce == 1));
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!((&d.t.lines, &d.t.side.runs, &d.t.side.link, &d.t.side.piedini), (&c.t.lines, &c.t.side.runs, &c.t.side.link, &c.t.side.piedini));
+    let p = c.pdf([b"t", b"t", b"t"]);
+    let ha = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(ha(b"(1. Una nota)") && ha(b"(Capitolo)"));
 }

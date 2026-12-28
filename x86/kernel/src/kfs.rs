@@ -10,6 +10,8 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::{ata, blkdev, rtc, timer};
+use haiku_desk::servizio::{Modo, Servizio};
+use kintsugi::service::Mode;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -117,12 +119,10 @@ struct State {
     brani: Vec<String>,
     /// Le foto di casa che la scrivania conosce (`photo_files`).
     foto: Vec<String>,
-    #[cfg(feature = "scrivania-fuori")]
     files: kintsugi::service::Files,
 }
 
 static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(),
-    #[cfg(feature = "scrivania-fuori")]
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -1486,25 +1486,43 @@ fn carta_dir() -> String {
     st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
 }
 
-/// Il servizio dei file (docs/servizio-file.md) per chi sta fuori dal kernel.
-#[cfg(feature = "scrivania-fuori")]
-pub fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
+/// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
+pub const SERVIZIO: Servizio = Servizio {
+    apri: file_open,
+    leggi: |h, off, buf| {
+        let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
+        buf[..got.len()].copy_from_slice(&got);
+        Some(got.len())
+    },
+    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
+    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
+    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
+    spazio: || files(|_, p, _| p.space()),
+};
+
+fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
     let s = st();
     Some(f(&mut s.files, s.pool.as_mut()?, s.fs))
 }
 
-/// Apre un documento dell'utente a pezzi: `rel` sta sotto Documenti e non ne esce.
-#[cfg(feature = "scrivania-fuori")]
-pub fn file_open(rel: &str, mode: kintsugi::service::Mode) -> Option<usize> {
+/// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
+fn file_open(path: &str, modo: Modo) -> Option<u64> {
+    let rel = path.strip_prefix("casa:/")?;
     if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
         return None;
     }
-    let path = format!("{}/{}", carta_dir(), rel);
+    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let mode = match modo {
+        Modo::Leggi => Mode::Read,
+        Modo::Nuovo => Mode::New,
+        Modo::Sostituisci => Mode::Replace,
+        Modo::Modifica => Mode::Modify,
+    };
     files(|f, p, ds| {
-        if matches!(mode, kintsugi::service::Mode::New | kintsugi::service::Mode::Replace) {
+        if matches!(mode, Mode::New | Mode::Replace) {
             p.mkdir_all(ds, path.rsplit_once('/')?.0).ok()?;
         }
-        f.open(p, ds, &path, mode).ok()
+        f.open(p, ds, &path, mode).ok().map(|h| h as u64)
     })?
 }
 
@@ -1922,6 +1940,8 @@ pub fn home(name: &str, op: HomeOp) -> Home {
         Ok(k) => {
             kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
             // Un solo utente alla volta: la casa di prima si richiude.
+            // Le maniglie aperte erano della casa di prima.
+            s.files = kintsugi::service::Files::new();
             if let Some(old) = s.home.replace(dir).filter(|o| *o != format!("/Users/{}", name)) {
                 let _ = p.lock(fs, &old);
             }

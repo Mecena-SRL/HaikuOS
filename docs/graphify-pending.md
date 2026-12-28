@@ -586,6 +586,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-27 Avanzamento delle copie da un volume (barra in alto): `fs::Arrivi`, `Fs::{arriva, arrivi_passo, arrivi_ferma}` in `desk/src/fs.rs`, foglio 0 in `desk/lavori.rs`; prova `desk/tests/copie.rs`.
 - 2026-12-28 Gli effetti di sistema negli altri programmi (docs/audio.md §6): `effetti/` (CLAP: `lib.rs`, `comandi.rs`, `plugin.rs`; VST3 e Audio Unit da clap-wrapper), `effetti/{pacchi,prova}.sh`, workflow `effetti`, release `effetti-N`.
 - Thunderbolt (docs/thunderbolt.md): nuovo crate `tbolt/` (`Nhi`, `pci::assign`), `x86/kernel/src/tbolt.rs`.
+- 2026-12-28 La finestra di Diapason negli altri programmi (docs/audio.md §6): `diapason::finestra::{Finestra, Vede, Vuole}` staccata da `Diapason`, `effetti/src/{vista.rs, vetro/}`, `effetti/examples/ospite.rs`; modelli pronti in `prisma::audio::fx::models` (`MODELS`, `Info::{models, model}`).
 - Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
@@ -633,6 +634,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Nuovi `fs/mac` (HFS+, APFS) e `fs/linux` (Btrfs, XFS); scrittura a pezzi in `fs/ntfs` e `fs/ext`.
 - 2026-12-28 Carta: barrato, carattere, grandezza, interlinea (Segno u32, cartacore/src/rich.rs), intestazione, piè e numeri (cartacore/src/bordi.rs); Word/ODT in desk/src/apps/carattere.rs.
 - 2026-12-28 Edge dal suo setup (docs/compat-layer.md §0.1 e §0.2): nuovi `scarta/src/sette.rs` (7z: `apri`, `bcj2`) e `cromo.rs` (setup come quello di Chrome), `lzma::esatti`, prova `scarta/tests/cromo.py`; `cushion/src/win/pe.rs` (`con_finestre`: chi carica `winmm` o `shell32` a programma avviato ha anche `huser`); `desk/src/apps/finestre.rs` (`CROMO` anche per Edge, `Programma::parole`, `Finestra::go`: le parole scritte nel Terminale); in `apps/hcrt` un centinaio di funzioni (`ws.rs`: `alla_vecchia`, `con_porta`; `timeGetTime` ora sta in `k32.rs`).
+- 2026-12-28 Giochi in finestra, rifiniti: cartella «Giochi» nell'Indice (`desk/src/desk/indice.rs`); messaggio di tema `SYS_TEMA` alle app a pixel (`desk/src/apps/iso.rs`); `apps/gioco.rs` (`Gioco::{tema, barra, voce, stato}`); `games/chess` (`Tinte`, `App::ospite`, `Layout::con`).
 - 2026-12-28 Kintsugi: record dei file con Zstd (`kintsugi/src/zs.rs`, `COMP_ZSTD`, dipende da `compcol`).
 - 2026-12-28 Sospensione: `Gpu::sleep`/`wake` (`hgpu/src/hal.rs`, `gpudrv/src/board.rs`, `fusion/src/team.rs`), pannello Intel riacceso dopo S3 (`gpudrv/src/intel/screen.rs`), `gpus::{wakes,sleep,wake}`, `acpi::can_suspend`, modo video delle macchine virtuali (`fb::{mode,set_mode}`), docs/power.md.
 - Servizio dei file: `kintsugi/src/service.rs` (`Files`, `Mode`), `kintsugi/tests/service.rs`, `kfs::{files,file_open}`, `x86/kernel/src/scrivania.rs` (0x120-0x124).
@@ -644,3 +646,8 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
 - 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
+- Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
+- 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
+- 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
+- 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
+- Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.

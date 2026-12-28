@@ -271,7 +271,7 @@ impl Studio {
                     self.area = a;
                     self.fit();
                 }
-            } else if k & SYS_PTR != 0 {
+            } else if k & SYS_PTR != 0 && k & 1 << 30 == 0 {
                 // Puntatore e tasto sinistro, in pixel dell'area: alla misura del disegno.
                 let (x, y) = ((k >> 12 & 0xFFF) as i32 * self.size.0 / self.area.0.max(1), (k & 0xFFF) as i32 * self.size.1 / self.area.1.max(1));
                 let o = self.sh.mouse(x, y, k & PTR_LEFT != 0);
