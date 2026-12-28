@@ -129,7 +129,9 @@ pub struct Carta {
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
     press_doc: bool,
     /// Larghezze a 64 punti: carattere dell'interfaccia e titoli con le grazie.
-    adv: [Vec<u16>; 3],
+    adv: Vec<Vec<u16>>,
+    /// Le famiglie installate (le dice il sistema): le larghezze della `n` sono `adv[3 + n]`.
+    famiglie: Vec<String>,
     lay: Vec<Vis>,
     key: (u32, i32, i32, bool, bool, usize),
     doc_h: i32,
@@ -173,7 +175,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], scrive: None, indirizzo: Default::default(), apri_link: None, ordine: Vec::new(), piedi: Vec::new(), grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: alloc::vec![Vec::new(); 3], famiglie: Vec::new(), scrive: None, indirizzo: Default::default(), apri_link: None, ordine: Vec::new(), piedi: Vec::new(), grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -186,7 +188,7 @@ impl Carta {
         let mut c = Carta::new(l, q.tags, q.runs);
         (c.t.side.colori, c.t.side.note, c.t.side.figure) = (q.colori, q.note, q.figure);
         (c.t.side.testa, c.t.side.piede, c.t.side.numeri, c.t.side.foglio) = (q.testa, q.piede, q.numeri, q.foglio);
-        (c.t.side.link, c.t.side.piedini) = (q.link, q.piedini);
+        (c.t.side.link, c.t.side.piedini, c.t.side.caratteri) = (q.link, q.piedini, q.caratteri);
         c
     }
 
@@ -213,7 +215,18 @@ impl Carta {
 
     /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
     pub fn need(&self) -> Option<u8> {
-        (0..3).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
+        let usate = self.t.side.caratteri.iter().filter_map(|n| self.famiglie.iter().position(|f| f == n)).map(|i| 3 + i);
+        (0..3).chain(usate).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
+    }
+
+    /// Le famiglie installate: quando cambiano si rimisura.
+    pub fn installati<'a>(&mut self, nomi: impl Iterator<Item = &'a str> + Clone) {
+        if !nomi.clone().eq(self.famiglie.iter().map(|s| s.as_str())) {
+            self.famiglie = nomi.take(20).map(String::from).collect();
+            self.adv.truncate(3);
+            self.adv.resize(3 + self.famiglie.len(), Vec::new());
+            self.key.0 = u32::MAX;
+        }
     }
 
     /// Larghezze a 64 punti (in 1/64) di `slot_char(i)`.
@@ -310,7 +323,7 @@ impl Carta {
             // Il numerino in alto, a due terzi.
             return format!("{}", self.richiamo(n)).chars().map(|d| self.cw(d, size * 2 / 3, false, faccia)).sum();
         }
-        let t = &self.adv[faccia];
+        let t = &self.adv[faccia.min(self.adv.len() - 1)];
         let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
         base * size / 64 + if bold { size * 64 / 22 } else { 0 }
     }
@@ -324,8 +337,11 @@ impl Carta {
         }
     }
 
-    /// Il carattere di un segno: 0 interfaccia, 1 con le grazie, 2 fisso.
-    fn faccia(k: Segno, head: bool) -> usize {
+    /// Il carattere di un segno: 0 interfaccia, 1 con le grazie, 2 fisso, 3+n la famiglia installata `n`.
+    fn faccia(&self, k: Segno, head: bool) -> usize {
+        if let Some(i) = self.t.side.tipo_di(k).and_then(|n| self.famiglie.iter().position(|f| f == n)) {
+            return 3 + i;
+        }
         match (k & RUN_F) >> 17 {
             0 => head as usize,
             n => n as usize - 1,
@@ -335,7 +351,7 @@ impl Carta {
     /// Larghezza in 1/64 della lettera `j` (`c`) della riga `r`.
     fn larg(&self, r: usize, j: usize, c: char, base: i32, head: bool) -> i32 {
         let k = self.t.side.runs[r].get(j).copied().unwrap_or(0);
-        self.cw(c, self.px(k, base), head || k & RUN_B != 0, Self::faccia(k, head))
+        self.cw(c, self.px(k, base), head || k & RUN_B != 0, self.faccia(k, head))
     }
 
     /// Corpo più grande, altezza delle parole e della riga del pezzo `a..b`.
@@ -390,7 +406,7 @@ impl Carta {
     /// Righe a video di tutto il documento (rifatte solo se cambia qualcosa).
     fn layout(&mut self) {
         let v = self.view();
-        let k = (self.t.ver, v[2], self.zoom_now(), self.paged(), self.t.m.cells, self.adv[0].len() + self.adv[1].len());
+        let k = (self.t.ver, v[2], self.zoom_now(), self.paged(), self.t.m.cells, self.adv.iter().map(Vec::len).sum());
         if k == self.key && !self.lay.is_empty() {
             return;
         }
@@ -721,7 +737,11 @@ impl Carta {
         let k = self.attr();
         let (maschera, v) = match id {
             100 => (RUN_S, !k & RUN_S),
-            104..=107 => (RUN_F, (id - 104) as Segno) ,
+            104..=107 => (RUN_F | RUN_T, ((id - 104) as Segno) << 17),
+            180..=199 => {
+                let Some(n) = self.famiglie.get((id - 180) as usize).cloned() else { return };
+                (RUN_F | RUN_T, self.t.side.tipo(&n))
+            }
             101..=103 => {
                 // Senza grandezza sua, si parte dai 12 punti del testo.
                 let g = (k & RUN_G) >> 19;
@@ -730,7 +750,7 @@ impl Carta {
             }
             _ => return self.interlinea((id - 110) as Segno),
         };
-        let v = v << match id { 101..=103 => 19, 104..=107 => 17, _ => 0 };
+        let v = v << match id { 101..=103 => 19, _ => 0 };
         self.restyle_chars(|k| k & !maschera | v, Some(0));
     }
 
@@ -934,7 +954,7 @@ impl Carta {
             COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             note::COMMENTA => self.commenta(),
             57 => self.chiedi_figura = true,
-            100..=113 => self.act_carattere(id),
+            100..=113 | 180..=199 => self.act_carattere(id),
             130..=133 => self.grafico = Some((id - 130) as u32),
             120 | 121 => self.scrivi_bordo(id - 120),
             150 => self.chiedi_link(),

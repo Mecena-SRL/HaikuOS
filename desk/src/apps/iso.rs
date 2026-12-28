@@ -1592,6 +1592,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
     // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
     let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    let mut scelto = None;
     while let Some(&op) = c.first() {
         match (op, c.len()) {
             (1, 11..) => {
@@ -1782,6 +1783,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
                 c = &c[19..];
             }
+            (26, 2..) => {
+                scelto = Some(c[1]);
+                c = &c[2..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1863,6 +1868,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
                 use crate::text::{Face, Weight};
                 let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let face = scelto.take().map_or(face, Face::File);
                 let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
                 // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.
