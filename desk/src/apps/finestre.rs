@@ -199,8 +199,8 @@ impl Programma {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
         }
-        if origine != haiku_pkg::Origin::Linux {
-            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        if origine == haiku_pkg::Origin::Mac {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema. Quelli di Windows chiedono a `theme.rs`.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
