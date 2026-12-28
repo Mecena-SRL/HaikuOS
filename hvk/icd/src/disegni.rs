@@ -45,6 +45,8 @@ pub struct Stato {
     /// Lo stampo di chi si vede davanti e di chi si vede da dietro.
     timbra: bool,
     stampo: [Stampo; 2],
+    /// Non si disegna niente: contano solo le memorie in cui scrive il programma dei vertici.
+    nulla: bool,
     /// Byte da un vertice all'altro.
     pub passi: [u32; FILE],
 }
@@ -172,13 +174,22 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
         VK_POLYGON_MODE_LINE => (r.lineWidth, Forma::Linee),
         _ => (r.lineWidth, Forma::Triangoli),
     };
-    if let Some(v) = i.pViewportState.as_ref() {
+    // Senza pixel, ciò che segue può non esserci: non si guarda nemmeno.
+    s.nulla = r.rasterizerDiscardEnable != 0;
+    if let Some(v) = i.pViewportState.as_ref().filter(|_| !s.nulla) {
         v.pViewports.as_ref().into_iter().for_each(|v| s.vista(v));
         v.pScissors.as_ref().into_iter().for_each(|v| s.forbici(v));
     }
     let passata = di::<Passata>(i.renderPass);
     let mut modo = Modo { forma: s.fila.forma(), ..Modo::default() };
-    if let Some(p) = i.pDepthStencilState.as_ref() {
+    if let Some(m) = i.pMultisampleState.as_ref().filter(|_| !s.nulla) {
+        let tutti = (1 << m.rasterizationSamples) - 1;
+        modo.lisci = m.rasterizationSamples.trailing_zeros() as u8;
+        modo.ogni = m.sampleShadingEnable != 0 && m.minSampleShading * m.rasterizationSamples as f32 > 1.0;
+        modo.alfa = m.alphaToCoverageEnable != 0;
+        modo.esclusi = m.pSampleMask.as_ref().map_or(0, |v| (!v & tutti) as u8);
+    }
+    if let Some(p) = i.pDepthStencilState.as_ref().filter(|_| !s.nulla) {
         (s.prova, s.scrive, s.confronto) = (p.depthTestEnable != 0, p.depthWriteEnable != 0, p.depthCompareOp as u32);
         s.timbra = p.stencilTestEnable != 0;
         s.stampo = [p.front, p.back].map(|o| {
@@ -192,7 +203,7 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
 
     // I colori.
     let mut uscite = Vec::new();
-    if let Some(c) = i.pColorBlendState.as_ref() {
+    if let Some(c) = i.pColorBlendState.as_ref().filter(|_| !s.nulla) {
         s.fisso = c.blendConstants;
         for (k, a) in fila(c.pAttachments, c.attachmentCount).iter().enumerate() {
             let t = piani(passata.formato(i.subpass, k)).first().map(|t| t.1);
@@ -297,7 +308,7 @@ impl Comandi {
             costanti,
             vista: s.vista,
             limiti: s.limiti,
-            forbici: s.forbici,
+            forbici: if s.nulla { [0; 4] } else { s.forbici },
             facce: facce(s.butta & VK_CULL_MODE_FRONT_BIT != 0, s.butta & VK_CULL_MODE_BACK_BIT != 0, s.orario),
             riparte: s.riparte,
             passa: if s.prova { s.confronto } else { 7 },
@@ -341,7 +352,7 @@ unsafe fn da_memoria(c: VkCommandBuffer, b: VkBuffer, da: u64, n: u32, conta: Op
     let risposta = c.conta;
     let (da, conta, indici) = (((di::<Buffer>(b).da + da) / 4) as u32, conta.map(|(b, a)| ((di::<Buffer>(b).da + a) / 4) as u32), indici.then_some(c.indici));
     c.dentro(move |c| {
-        let Some((tela, modello)) = c.corso.as_ref().map(|c| (c.tela(), c.limita(&modello))) else { return };
+        let Some((tela, modello)) = c.corso.as_ref().map(|c| (c.tela(p), c.limita(&modello))) else { return };
         c.passo(Passo::Ospite(Arc::new(move |d| {
             let mut r = Registro::nuovo(tela.clone(), Misure::default());
             r.conta(risposta);
