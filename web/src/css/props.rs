@@ -11,8 +11,10 @@ use super::syntax::{Cv, Declaration, Tok};
 use super::values::{keyword, parse_color, parse_lp, parse_num, single, split_commas, Color, Lp, UnitCtx};
 use crate::font::Tag;
 use crate::math::{cos, sin};
+use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 macro_rules! props {
@@ -311,51 +313,61 @@ pub struct Decl {
 /// Contesto fittizio per controllare la validità di un valore.
 pub(super) const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0, room: (1000.0, 1000.0) };
 
+/// Dove si provano i valori prima di accettarli: lo stile iniziale e una sua copia da rovinare.
+pub struct Probe(Box<[ComputedStyle; 2]>);
+impl Default for Probe {
+    fn default() -> Self {
+        Self(Box::new([ComputedStyle::initial(), ComputedStyle::initial()]))
+    }
+}
+impl Probe {
+    fn takes(&mut self, id: P, v: &[Cv]) -> bool {
+        let [init, s] = &mut *self.0;
+        let good = global(v) || apply(s, init, id, v, &PROBE).is_some();
+        id.copy(s, init);
+        good
+    }
+    /// Le parti di una forma breve, se sono tutte giuste.
+    fn parts(&mut self, name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
+        expand(name, v).filter(|l| l.iter().all(|(id, v)| self.takes(*id, v)))
+    }
+    /// `@supports (nome: valore)`: la sappiamo leggere?
+    pub fn supported(&mut self, d: &Declaration) -> bool {
+        let name = canonical(&d.name);
+        match P::by_name(&name) {
+            _ if name.starts_with("--") => true,
+            Some(id) => has_var(&d.value) || self.takes(id, &d.value),
+            None if name == "all" => global(&d.value),
+            None => !longhands(&name).is_empty() && (has_var(&d.value) || self.parts(&name, &d.value).is_some()),
+        }
+    }
+}
+
 /// Dichiarazioni del foglio → longhand validi.
 pub fn compile(decls: Vec<Declaration>) -> Vec<Decl> {
-    let init = ComputedStyle::initial();
-    let mut probe = init.clone();
     let mut out = Vec::with_capacity(decls.len());
+    if decls.is_empty() {
+        return out;
+    }
+    let mut probe = Probe::default();
     for d in decls {
-        compile_one(d, &init, &mut probe, &mut out);
+        let (imp, var) = (d.important, has_var(&d.value));
+        if d.name.starts_with("--") {
+            out.push(Decl { id: P::Custom, imp, var, name: d.name, value: Rc::new(d.value) });
+            continue;
+        }
+        let name = canonical(&d.name);
+        let long = |id: P, value: Vec<Cv>| Decl { id, imp, var, name: String::new(), value: Rc::new(value) };
+        match P::by_name(&name) {
+            Some(id) if var || probe.takes(id, &d.value) => out.push(long(id, d.value)),
+            Some(_) => {}
+            None if name == "all" => if global(&d.value) { out.push(long(P::All, d.value)) },
+            None if longhands(&name).is_empty() => {}
+            None if var => out.push(Decl { id: P::Short, imp, var, name: name.into(), value: Rc::new(d.value) }),
+            None => out.extend(probe.parts(&name, &d.value).into_iter().flatten().map(|(id, v)| long(id, v))),
+        }
     }
     out
-}
-
-/// `@supports (nome: valore)`: la sappiamo leggere?
-pub fn supported(d: Declaration) -> bool {
-    let init = ComputedStyle::initial();
-    let mut out = Vec::new();
-    compile_one(d, &init, &mut init.clone(), &mut out);
-    !out.is_empty()
-}
-
-fn compile_one(d: Declaration, init: &ComputedStyle, probe: &mut ComputedStyle, out: &mut Vec<Decl>) {
-    let imp = d.important;
-    if d.name.starts_with("--") {
-        let var = has_var(&d.value);
-        return out.push(Decl { id: P::Custom, imp, var, name: d.name, value: Rc::new(d.value) });
-    }
-    let name = canonical(&d.name);
-    let long = |id: P, var: bool, value: Vec<Cv>| Decl { id, imp, var, name: String::new(), value: Rc::new(value) };
-    if name == "all" {
-        return if global(&d.value) { out.push(long(P::All, false, d.value)) };
-    }
-    if let Some(id) = P::by_name(&name) {
-        if has_var(&d.value) {
-            out.push(long(id, true, d.value));
-        } else if global(&d.value) || apply(probe, init, id, &d.value, &PROBE).is_some() {
-            out.push(long(id, false, d.value));
-        }
-    } else if !longhands(&name).is_empty() {
-        if has_var(&d.value) {
-            out.push(Decl { id: P::Short, imp, var: true, name, value: Rc::new(d.value) });
-        } else if let Some(l) = expand(&name, &d.value) {
-            if l.iter().all(|(id, v)| global(v) || apply(probe, init, *id, v, &PROBE).is_some()) {
-                out.extend(l.into_iter().map(|(id, v)| long(id, false, v)));
-            }
-        }
-    }
 }
 
 fn has_var(v: &[Cv]) -> bool {
@@ -385,7 +397,7 @@ pub fn exists(name: &str) -> bool {
 }
 
 /// Nome senza prefissi né alias, con i lati logici tradotti (testo da sinistra a destra).
-fn canonical(name: &str) -> String {
+fn canonical(name: &str) -> Cow<'_, str> {
     let n = name.strip_prefix("-webkit-").unwrap_or(name);
     let n = match n {
         "word-wrap" => "overflow-wrap",
@@ -418,10 +430,10 @@ fn canonical(name: &str) -> String {
         n => n,
     };
     if !(n.contains("-inline-") || n.contains("-block-")) {
-        return n.to_string();
+        return n.into();
     }
     let n = n.replace("inline-start", "left").replace("inline-end", "right").replace("block-start", "top").replace("block-end", "bottom");
-    n.strip_prefix("inset-").filter(|r| !r.contains('-')).map(String::from).unwrap_or(n)
+    n.strip_prefix("inset-").filter(|r| !r.contains('-')).map(String::from).unwrap_or(n).into()
 }
 
 // --- Shorthand ------------------------------------------------------------------------------------
@@ -1541,6 +1553,8 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         ObjectFit => s.object_fit = match k { "fill" => 0, "contain" => 1, "cover" => 2, "none" => 3, "scale-down" => 4, _ => return None },
         AnimationName | TransitionProperty => {
             let l = layers(v, |l| match single(l)? {
+                // ogni movimento ne tiene una copia
+                Cv::Tok(Tok::Ident(n) | Tok::Str(n)) if n.len() > super::play::LONG => Some(String::new()),
                 Cv::Tok(Tok::Ident(n)) if prop == AnimationName || n.starts_with("--") => Some(n.clone()),
                 Cv::Tok(Tok::Ident(n)) => Some(n.to_ascii_lowercase()),
                 Cv::Tok(Tok::Str(n)) if prop == AnimationName => Some(n.clone()),

@@ -5,15 +5,20 @@ use event::BUBBLES;
 use net::Answer;
 
 /// Tempo di calcolo di un giro, in millisecondi: quello che resta aspetta il prossimo.
-const BUDGET: f64 = 12.0;
+pub(super) const BUDGET: f64 = 12.0;
+/// Una pagina che in un giro spende così tanti passi in stili e impaginazione (più di un decimo di secondo) si rifà più di
+/// rado: intanto il resto del sistema va avanti. Il riposo è tre volte il tempo speso.
+const DEAR: i64 = 1 << 22;
+const REST: f64 = 8192.0;
 
 impl Interp {
     /// Un giro all'ora `now` (millisecondi). Vero = c'è qualcosa di nuovo da disegnare.
     pub fn turn(&mut self, now: f64) -> bool {
-        let dt = (now - self.now_ms).max(0.0);
+        let dt = (now - self.real).max(0.0);
         let base = self.temps.len();
         self.set_clock(now);
-        let end = now + BUDGET;
+        let end = self.clock() + BUDGET;
+        self.host.show.still = self.real < self.calm;
         self.motions();
         while self.halt.is_none_or(|h| h == LATE) && self.clock() < end {
             if self.load_step(false) {
@@ -24,7 +29,13 @@ impl Interp {
                 break;
             }
         }
+        // quello che è servito agli script non toglie niente al fotogramma
+        let used = core::mem::take(&mut self.host.show.spent);
         let new = self.paint(dt as u32);
+        let used = used + core::mem::take(&mut self.host.show.spent);
+        if used > DEAR {
+            self.calm = self.real + used as f64 / REST;
+        }
         self.host.moves.launch();
         if core::mem::take(&mut self.host.moves.ask) {
             self.said(window::JS_DOM, "launched", &[]);
@@ -52,7 +63,8 @@ impl Interp {
                 self.tell(*n, ty, if *n == Document::ROOT { BUBBLES } else { 0 });
             }
         }
-        let film = self.run_media(dt);
+        let gifs = !self.host.hidden && self.host.show.images.advance(dt);
+        let film = self.run_media(dt) || gifs;
         self.host.layout();
         // chi si muove senza rifare la pagina si guarda ogni tanto
         let lit = core::mem::take(&mut self.host.show.lit);
@@ -214,6 +226,6 @@ impl Interp {
         let [status, reason, url, h, body, moved, kind] = &v[..] else { return None };
         let text = |v: &Value| v.str().map_or(String::new(), |s| s.as_str().into());
         let h: Vec<String> = self.list(h).ok()?.iter().map(text).collect();
-        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).unwrap_or_default(), moved: crate::js::truthy(moved), kind: text(kind) })
+        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).map_or(Vec::new(), |b| b.to_vec()), moved: crate::js::truthy(moved), kind: text(kind) })
     }
 }

@@ -324,6 +324,8 @@ pub enum Req {
     Tab(AppKind, String),
     /// Riapre l'ultima scheda chiusa, nel fascicolo di chi lo chiede (Ctrl+Maiusc+T).
     Riapri,
+    /// Svuotare il Cestino: non torna, quindi il sistema chiede prima.
+    Svuota,
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,

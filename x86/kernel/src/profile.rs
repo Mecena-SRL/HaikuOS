@@ -230,6 +230,24 @@ fn put_hex16(v: u16) {
     puts(core::str::from_utf8(&b).unwrap_or("?"));
 }
 
+/// Gradi del processore adesso (sensore digitale Intel: distanza dal massimo). AMD e macchine
+/// virtuali non lo dichiarano.
+fn temperature() -> Option<u32> {
+    use core::arch::x86_64::__cpuid;
+    // «Genu»ineIntel con il sensore (foglia 6).
+    if __cpuid(0).ebx != 0x756E_6547 || __cpuid(6).eax & 1 == 0 {
+        return None;
+    }
+    let msr = |n: u32| {
+        let lo: u32;
+        // SAFETY: registri presenti dove CPUID dichiara il sensore.
+        unsafe { core::arch::asm!("rdmsr", in("ecx") n, out("eax") lo, out("edx") _, options(nomem, nostack)) };
+        lo
+    };
+    let (now, max) = (msr(0x19C), msr(0x1A2) >> 16 & 0xFF);
+    (now & 1 << 31 != 0).then(|| max.saturating_sub(now >> 16 & 0x7F))
+}
+
 /// La macchina per «Informazioni» (`haiku_desk::sysinfo::set`).
 pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
     let s = st();
@@ -250,6 +268,12 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
             d += &alloc::format!(" · cache {} MB", c / 1024);
         } else if c > 0 {
             d += &alloc::format!(" · cache {c} KB");
+        }
+        if let Some(t) = temperature() {
+            d += &alloc::format!(" · {t} °C");
+        }
+        if let Some(rpm) = crate::mac::fan() {
+            d += &alloc::format!(" · ventola {rpm} giri/min");
         }
         out.cpu_detail = d;
         out.gpus = hw.gpus().map(|g| (gpu_name(g), known(g).map_or(0, |f| crate::gpus::speed(f.chip.unwrap_or(f.family.name))))).collect();

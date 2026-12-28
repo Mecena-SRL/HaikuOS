@@ -19,8 +19,9 @@ pub mod sheet;
 pub mod surface;
 pub mod view;
 
-/// Arrotondamento al più vicino (in `core` manca `f32::round`).
+/// Arrotondamento al più vicino (in `core` manca `f32::round`), fin dove le somme di coordinate non traboccano.
 pub fn rnd(v: f32) -> i32 {
+    let v = v.clamp(-5e8, 5e8);
     if v >= 0.0 {
         (v + 0.5) as i32
     } else {

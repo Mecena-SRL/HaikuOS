@@ -322,6 +322,7 @@ fn species_of(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 /// Un array di `a[0]` posti vuoti.
 fn blank(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let n = it.to_len(arg(a, 0))?;
+    it.room(n * 16, "Invalid array length")?;
     Ok(it.new_array(alloc::vec![Value::Undef; n]))
 }
 /// Che cos'è un oggetto, senza chiederlo a lui.
@@ -403,8 +404,21 @@ pub static HELP: &[Def] = &[
     Def("len", 1, array::len), Def("species", 2, array::species), Def("gather", 2, array::gather), Def("sortText", 1, array::sort_text), Def("scatter", 4, array::scatter), Def("list", 1, array::list),
     Def("valid", 1, typed::valid), Def("typedSpecies", 1, typed::species_new), Def("typedCreate", 2, typed::create), Def("sortNum", 1, typed::sort_num), Def("clone", 1, typed::clone), Def("show", 1, show),
     Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("prim", 1, prim), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin), Def("times", 0, times),
-    Def("apply", 3, proxy::r_apply),
+    Def("apply", 3, proxy::r_apply), Def("names", 1, names),
 ];
+/// Quanti elementi di un array si leggono per posizione, poi le altre chiavi visibili.
+fn names(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let Value::Obj(o) = arg(a, 0) else { return Ok(Value::Undef) };
+    let ob = &it.heap[*o];
+    let n = if it.dense(*o) { ob.elems.len() } else { 0 };
+    let mut v = alloc::vec![n.into()];
+    if n > 0 {
+        v.extend(ob.props.iter().filter(|(k, p)| !k.is(SYM) && p.f & E != 0).map(|x| Value::from(x.0.clone())));
+    } else if let Value::Obj(all) = object::list::<0>(it, t, a)? {
+        v.append(&mut it.heap[all].elems);
+    }
+    Ok(it.new_array(v))
+}
 
 impl Interp {
     /// Codice del motore, scritto in JavaScript: torna il valore dell'ultima espressione.
@@ -434,7 +448,7 @@ impl Interp {
         }
         self.run_jobs();
         if let Some(why) = self.halt {
-            return Err(format!("Error: {why}"));
+            return Err(brief!("Error: {why}"));
         }
         r.map_err(|e| self.describe(&e))
     }
@@ -452,17 +466,26 @@ impl Interp {
         match e {
             Value::Obj(_) => self.inspect(e, 0),
             Value::Sym(_) => self.show(e),
-            e => self.to_str(e).map_or(String::new(), |s| s.as_str().into()),
+            e => self.to_str(e).map_or(String::new(), |s| brief!("{s}")),
         }
+    }
+    /// Una riga di console. Chi ne scrive tante perde le prime.
+    fn say(&mut self, s: String) {
+        if self.log.is_empty() || self.logged > 4 << 20 {
+            self.log.clear();
+            self.logged = 0;
+        }
+        self.logged += s.len();
+        self.log.push(outside(s));
     }
     /// Un errore che nessuno ha preso.
     pub fn uncaught(&mut self, e: &Value) {
         let at = self.peek(e, "stack").and_then(|s| s.str().and_then(|s| s.as_str().lines().nth(1).map(|l| l.trim().trim_start_matches("at ").to_string())));
         let m = self.describe(e);
-        self.log.push(outside(match at {
+        self.say(match at {
             Some(at) => format!("Uncaught {m} ({at})"),
             None => format!("Uncaught {m}"),
-        }));
+        });
     }
     /// Un errore delle interfacce web (`DOMException`).
     pub fn dom_error<X>(&mut self, name: &str, msg: &str) -> Result<X, Value> {
@@ -487,11 +510,11 @@ impl Interp {
     /// Un valore come lo mostra la console.
     pub fn inspect(&mut self, v: &Value, depth: u32) -> String {
         let o = match v {
-            Value::Str(s) if depth > 0 => return format!("'{s}'"),
-            Value::Str(s) => return s.as_str().into(),
-            Value::Big(b) => return b.to_string(10) + "n",
+            Value::Str(s) if depth > 0 => return brief!("'{s}'"),
+            Value::Str(s) => return head(s.as_str(), LINE).into(),
+            Value::Big(b) => return self.square(b).to_string(10) + "n",
             Value::Obj(o) => *o,
-            Value::Num(n) if *n == 0.0 => return "-0".into(),
+            Value::Num(n) if *n == 0.0 && n.is_sign_negative() => return "-0".into(),
             v => return self.show(v),
         };
         if self.heap[o].is(CALL) {
@@ -501,50 +524,66 @@ impl Interp {
             return "[…]".into();
         }
         let list = |v: Vec<String>, a: &str, b: &str| if v.is_empty() { format!("{a}{b}") } else { format!("{a} {} {b}", v.join(", ")) };
-        let some = |it: &mut Interp, v: &[Value]| -> Vec<String> {
-            let more = v.len().checked_sub(100).filter(|n| *n > 0).map(|n| format!("… altri {n}"));
-            v.iter().take(100).map(|x| if let Value::Hole = x { "".into() } else { it.inspect(x, depth + 1) }).chain(more).collect()
+        let some = |it: &mut Interp, v: &[Value], all: usize| -> Vec<String> {
+            let (mut out, mut n) = (Vec::new(), 0);
+            for x in v {
+                if n > LINE / 4 {
+                    break;
+                }
+                out.push(if let Value::Hole = x { "".into() } else { it.inspect(x, depth + 1) });
+                n += out[out.len() - 1].len();
+            }
+            if out.len() < all {
+                out.push(format!("… altri {}", all - out.len()));
+            }
+            out
         };
         match &self.heap[o].kind {
             Kind::Array(_) => {
-                let v = self.heap[o].elems.clone();
-                return list(some(self, &v), "[", "]");
+                let e = &self.heap[o].elems;
+                let (v, n) = (e[..e.len().min(100)].to_vec(), e.len());
+                return list(some(self, &v, n), "[", "]");
             }
             Kind::Date(t) => return if t.is_nan() { "Invalid Date".into() } else { date::iso(*t) },
-            Kind::Regex(r) => return format!("/{}/{}", r.source, r.flags),
+            Kind::Regex(r) => return brief!("/{}/{}", r.source, r.flags),
             k @ (Kind::Map(c) | Kind::Set(c)) => {
                 let (map, n) = (matches!(k, Kind::Map(_)), c.len());
                 let v: Vec<(Value, Value)> = c.pairs().take(100).map(|(k, v)| (k.clone(), v.clone())).collect();
-                let v = v.iter().map(|(k, v)| if map { format!("{} => {}", self.inspect(k, depth + 1), self.inspect(v, depth + 1)) } else { self.inspect(k, depth + 1) }).collect();
+                let v = v.iter().map(|(k, v)| if map { brief!("{} => {}", self.inspect(k, depth + 1), self.inspect(v, depth + 1)) } else { self.inspect(k, depth + 1) }).collect();
                 return format!("{}({n}) {}", if map { "Map" } else { "Set" }, list(v, "{", "}"));
             }
             Kind::Prim(x) => {
                 let x = x.clone();
-                return format!("[{}: {}]", self.class_name(o), self.inspect(&x, 1));
+                return brief!("[{}: {}]", self.class_name(o), self.inspect(&x, 1));
             }
             Kind::View(w) => {
                 let w = *w;
                 let v: Vec<Value> = (0..w.len.min(100)).filter_map(|i| self.view_get(&w, i)).collect();
-                return format!("{}({}) {}", self.class_name(o), w.len, list(some(self, &v), "[", "]"));
+                return format!("{}({}) {}", self.class_name(o), w.len, list(some(self, &v, w.len), "[", "]"));
             }
             _ => {}
         }
         if let (Some(Value::Str(n)), Some(Value::Str(m))) = (self.peek(v, "name"), self.peek(v, "message")) {
-            return if m.units() > 0 { format!("{n}: {m}") } else { n.as_str().into() };
+            return if m.units() > 0 { brief!("{n}: {m}") } else { brief!("{n}") };
         }
         let c = self.class_name(o);
         if c == "DOMException" {
-            return self.to_str(v).map_or(c, |s| s.as_str().into());
+            return self.to_str(v).map_or(c, |s| brief!("{s}"));
         }
-        let mut parts = Vec::new();
+        let (mut parts, mut n) = (Vec::new(), 0);
         for i in 0..self.heap[o].props.v.len() {
             let Prop { k: Some(k), v, f } = &self.heap[o].props.v[i] else { continue };
             if f & E == 0 || k.is(PRIV) {
                 continue;
             }
-            let (k, v) = (if k.is(SYM) { format!("[Symbol({k})]") } else { k.as_str().into() }, v.clone());
+            if n > LINE / 4 {
+                parts.push("…".into());
+                break;
+            }
+            let (k, v) = (if k.is(SYM) { brief!("[Symbol({k})]") } else { brief!("{k}") }, v.clone());
             let v = if let Value::Acc(..) = v { "[Getter]".into() } else { self.inspect(&v, depth + 1) };
             parts.push(format!("{k}: {v}"));
+            n += parts[parts.len() - 1].len();
         }
         let body = list(parts, "{", "}");
         if c == "Object" { body } else { format!("{c} {body}") }
@@ -552,23 +591,35 @@ impl Interp {
 
     // ── Timer e ora ───────────────────────────────────────────────────────────────────────
 
-    /// Ora in millisecondi: durante uno script avanza con i passi fatti, così un'attesa a vuoto finisce.
+    /// Ora in millisecondi. Se nessuno dà quella vera, durante uno script avanza con i passi fatti: così un'attesa a
+    /// vuoto finisce.
     pub fn clock(&mut self) -> f64 {
-        self.now_ms + (self.steps - self.turn) as f64 / 16384.0
+        match self.time {
+            Some(t) => t().max(self.now_ms),
+            None => self.now_ms + (self.steps - self.turn) as f64 / 16384.0,
+        }
     }
     /// Chi ospita il motore dà l'ora vera, all'inizio di ogni turno.
     pub fn set_clock(&mut self, now: f64) {
-        self.vclock += (now - self.now_ms).max(0.0);
-        (self.now_ms, self.turn) = (now, self.steps);
+        self.vclock += (now - self.real).max(0.0);
+        (self.real, self.now_ms, self.turn) = (now, now, self.steps);
     }
     /// Comincia un compito nuovo della pagina: il suo tempo riparte da zero. Uno script troppo lungo si ferma e gli
     /// altri vanno avanti, ma dopo qualche volta si fermano tutti.
     pub fn fresh(&mut self) {
+        self.count();
         self.now_ms = self.clock();
-        self.host.free = crate::mem::Free(self.free);
+        self.host.limit = self.limit();
+        self.host.doc.free = self.host.limit.free;
+        self.host.doc.dry.set(false);
+        self.since = self.time.map_or(0.0, |t| t());
         (self.steps, self.turn) = (0, 0);
         if self.halt == Some(LATE) && self.late < 3 {
             (self.halt, self.late) = (None, self.late + 1);
+        }
+        // chi chiama da fuori può aver lasciato roba in giro senza passare dai programmi
+        if self.full() {
+            let _ = self.pause();
         }
     }
     /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`), portando avanti
@@ -605,8 +656,11 @@ impl Interp {
             }
             None => drop(self.timers.swap_remove(i)),
         }
+        // con tanti timer anche cercare il primo costa
+        self.host.doc.toil(self.timers.len() / 8);
         if skip && at > self.vclock {
-            self.set_clock(self.now_ms + at - self.vclock);
+            let d = at - self.vclock;
+            (self.vclock, self.real, self.now_ms, self.turn) = (at, self.real + d, self.now_ms + d, self.steps);
         }
         if let Some(Value::Hole) = args.first() {
             // `requestAnimationFrame`: l'argomento è l'ora del fotogramma
@@ -621,12 +675,15 @@ impl Interp {
     }
 }
 
+/// Byte di un testo che vanno in una riga di console.
+const LINE: usize = 100_000;
+
 /// Testo di una riga di console: `%s`, `%d`, `%o`… nel primo argomento prendono quelli dopo.
 fn line(it: &mut Interp, a: &[Value]) -> String {
     let (mut out, mut n) = (String::new(), 0);
     if let Some(Value::Str(s)) = a.first() {
         n = 1;
-        let mut cs = s.as_str().chars().peekable();
+        let mut cs = head(s.as_str(), LINE).chars().peekable();
         while let Some(c) = cs.next() {
             let k = if c == '%' { cs.peek().copied() } else { None };
             match k {
@@ -652,7 +709,7 @@ fn line(it: &mut Interp, a: &[Value]) -> String {
             }
         }
     }
-    for (i, v) in a.iter().enumerate().skip(n) {
+    for (i, v) in a.iter().enumerate().skip(n).take(100) {
         if i > 0 {
             out.push(' ');
         }
@@ -662,7 +719,7 @@ fn line(it: &mut Interp, a: &[Value]) -> String {
 }
 fn log(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let s = line(it, a);
-    it.log.push(outside(s));
+    it.say(s);
     Ok(Value::Undef)
 }
 fn assert(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
@@ -695,7 +752,9 @@ fn timer<const EVERY: bool>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 fn clear(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let n = it.to_num(arg(a, 0))?;
-    it.timers.retain(|t| t.id as f64 != n);
+    if let Some(i) = it.timers.iter().position(|t| t.id as f64 == n) {
+        it.timers.swap_remove(i);
+    }
     Ok(Value::Undef)
 }
 /// `requestAnimationFrame`: al prossimo fotogramma, tutte alla stessa ora.

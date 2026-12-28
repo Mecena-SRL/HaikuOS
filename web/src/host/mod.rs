@@ -49,11 +49,12 @@ pub mod view;
 pub mod webauthn;
 pub mod window;
 
-use crate::css::selector::{MatchState, Selector};
+use crate::css::selector::{MatchState, Places, Selector};
 use crate::dom::{Document, NodeData, NodeId};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
 use crate::js::*;
+use crate::mem::Free;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -141,6 +142,13 @@ pub struct Host {
     /// Chiavi private: quello che un oggetto della pagina si porta dietro.
     slots: Vec<(&'static str, Str)>,
     sels: Vec<(Str, Rc<Vec<Selector>>)>,
+    /// Le posizioni fra i fratelli per i selettori, finché la forma dell'albero è questa.
+    places: (u32, Places),
+    /// L'ultimo elemento di cui uno script ha toccato lo stile, il testo e le dichiarazioni.
+    inline: (NodeId, String, Vec<crate::css::syntax::Declaration>),
+    /// L'indirizzo da cui partono quelli relativi, e per quale stato della pagina (vedi `base`).
+    from: core::cell::RefCell<(Option<u32>, String, Option<Rc<crate::url::Url>>)>,
+    probe: crate::css::props::Probe,
     watch: Vec<node::Watch>,
     /// Avvisi per gli elementi con una classe loro, da mandare quando la nativa ha finito.
     todo: Vec<node::React>,
@@ -209,6 +217,8 @@ pub struct Host {
     /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
     pub acted: bool,
     pub media: BTreeMap<NodeId, media::Media>,
+    /// Fino a quando i filmati riposano, e i millisecondi passati intanto.
+    pub lull: (f64, u32),
     /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
     pub awake: bool,
     /// Byte a caso dal sistema.
@@ -238,8 +248,10 @@ pub struct Host {
     pub baked: Vec<String>,
     /// `importmap`
     imports: Vec<(String, String)>,
-    /// Quanta memoria resta.
-    pub free: crate::mem::Free,
+    /// Pila e memoria che restano.
+    pub limit: crate::mem::Limit,
+    /// La pagina non ci sta tutta: lo si è già detto.
+    pub short: bool,
 }
 
 impl Host {
@@ -300,7 +312,7 @@ impl Host {
 
     // ── Pulizia ───────────────────────────────────────────────────────────────────────────
 
-    pub fn roots(&self, st: &mut Vec<O>) {
+    pub fn roots(&self, st: &mut Marks) {
         for (n, w) in self.wraps.iter().enumerate() {
             if self.live(n) {
                 st.extend(w);
@@ -317,7 +329,7 @@ impl Host {
         self.hand.mark(st);
     }
     /// Un nodo raggiungibile tiene vivo tutto il suo albero.
-    pub fn mark_tree(&mut self, mut n: NodeId, st: &mut Vec<O>) {
+    pub fn mark_tree(&mut self, mut n: NodeId, st: &mut Marks) {
         while let (0, Some(p)) = (self.mark_of(n) & (LIVE | KEEP), self.doc.parent(n)) {
             n = p;
         }
@@ -332,7 +344,7 @@ impl Host {
             }
         }
     }
-    pub fn mark(&mut self, x: &Ex, st: &mut Vec<O>) {
+    pub fn mark(&mut self, x: &Ex, st: &mut Marks) {
         match x {
             Ex::List(l) => l.mark(self, st),
             Ex::Tokens(n, _) | Ex::Data(n) | Ex::Attrs(n) | Ex::Attr(Some(n), ..) | Ex::Style(n) | Ex::Computed(n, _) => self.mark_tree(*n, st),
@@ -343,9 +355,9 @@ impl Host {
         }
     }
     /// Dopo i segni: gli involucri morti si dimenticano, i nodi che nessuno può più raggiungere lasciano il posto.
-    pub fn sweep(&mut self, heap: &Heap) {
-        self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !heap[o].is(MARK))).for_each(|w| *w = None);
-        let mut st: Vec<O> = Vec::new();
+    pub fn sweep(&mut self, live: &Marks) {
+        self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !live.has(o))).for_each(|w| *w = None);
+        let mut st = Marks::default();
         let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).chain(self.media.iter().filter(|m| m.1.busy()).map(|m| *m.0)).chain(self.moves.nodes()).collect();
         held.into_iter().for_each(|n| self.mark_tree(n, &mut st));
         for n in 0..self.doc.nodes.len() {
@@ -571,7 +583,7 @@ impl Interp {
     pub fn arg_node(&mut self, a: &[Value], i: usize) -> Result<NodeId, Value> {
         match self.node_of(arg(a, i)) {
             Some(n) => Ok(n),
-            None => self.fail("TypeError", &alloc::format!("parameter {} is not of type 'Node'.", i + 1)),
+            None => self.fail("TypeError", &brief!("parameter {} is not of type 'Node'.", i + 1)),
         }
     }
     pub fn arg_str(&mut self, a: &[Value], i: usize) -> Result<Str, Value> {

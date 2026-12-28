@@ -63,8 +63,20 @@ pub(super) struct Run<'a> {
     space: bool,
     /// Ultimo segno del testo in corso: con il prossimo può stare più vicino o più lontano.
     last: Option<Glyph>,
+    /// Non c'è posto per altri pezzi.
+    full: bool,
 }
 
+/// Byte di una parola che si misurano in una volta, quando non ci sta in una riga.
+const LONG: usize = 4096;
+/// Quanti byte di `t` si misurano, o si disegnano, adesso.
+pub fn part(t: &str) -> usize {
+    edge(t, LONG)
+}
+/// Il primo confine fra due segni da `n` in poi.
+fn edge(t: &str, n: usize) -> usize {
+    if t.len() <= n { t.len() } else { (n..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len()) }
+}
 /// In testa a ogni testo ci sono i puntini delle righe accorciate e il trattino di chi va a capo.
 const EXTRA: &str = "…-";
 const DOTS: u32 = 3;
@@ -188,6 +200,10 @@ impl<'a> Layout<'a> {
 
     fn face(&mut self, s: &ComputedStyle) -> usize {
         self.faces.iter().position(|f| f.want.suits(s)).unwrap_or_else(|| {
+            if self.faces.len() == crate::font::FACES {
+                // troppi: vale il primo della stessa famiglia
+                return self.faces.iter().position(|f| f.want.families == s.font_family).unwrap_or(0);
+            }
             self.faces.push(self.i.face(s));
             self.faces.len() - 1
         })
@@ -315,7 +331,7 @@ impl<'a> Layout<'a> {
         }
         let up = self.deco(n);
         let ink = self.ink(n, s, up);
-        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None };
+        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None, full: false };
         if s.display == Display::ListItem && s.list_inside && s.list_style != ListStyle::None && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
             match self.mark(n, s) {
                 Ok(_) => r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.85, ink: 0, brk: false }),
@@ -335,6 +351,10 @@ impl<'a> Layout<'a> {
 
     fn collect(&mut self, r: &mut Run<'a>, n: NodeId, up: u32) {
         let doc = self.i.doc;
+        let grow = |v: usize, size: usize| v * 3 * size;
+        if self.full(100) || !self.room(grow(r.toks.capacity(), size_of::<Tok>()) + grow(r.inks.capacity(), size_of::<Ink>())) {
+            return;
+        }
         let e = match &doc.node(n).data {
             NodeData::Text(t) => return self.words(r, t, up),
             NodeData::Element(e) => e,
@@ -384,12 +404,18 @@ impl<'a> Layout<'a> {
         let ws = s.white_space;
         let (coll, wrap) = (collapses(ws), !matches!(ws, WhiteSpace::Pre | WhiteSpace::Nowrap));
         let lines = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine);
+        if !self.room((r.buf.len() + text.len()) * 3) {
+            return;
+        }
         r.last = None;
         let (mut a, mut col, mut cap, mut prev) = (r.buf.len(), 0usize, true, (' ', ' '));
         for c in text.chars() {
+            if r.full {
+                return;
+            }
             if c == '\n' && lines {
                 self.word(r, &mut a, ink, false);
-                r.toks.push(Tok { k: Tk::Br((false, false), NodeId::MAX), w: 0.0, ink, brk: false });
+                self.tok(r, Tok { k: Tk::Br((false, false), NodeId::MAX), w: 0.0, ink, brk: false });
                 (r.space, r.last, col, cap, prev) = (coll, None, 0, true, (' ', ' '));
                 continue;
             }
@@ -455,13 +481,49 @@ impl<'a> Layout<'a> {
     }
 
     /// Aggiunge il pezzo `k`, il testo di `buf` da `a` in poi.
-    fn text_tok(&self, r: &mut Run<'a>, k: Tk, a: usize, ink: u32, brk: bool) {
+    fn text_tok(&mut self, r: &mut Run<'a>, k: Tk, a: usize, ink: u32, brk: bool) {
         let Ink { s, face, .. } = r.inks[ink as usize];
-        let (near, w) = self.faces[face].width_after(&mut r.last, &r.buf[a..], s.font_size, (s.letter_spacing, s.word_spacing));
+        let (mut near, mut w, mut at) = (0.0, 0.0, a);
+        while at < r.buf.len() {
+            let t = &r.buf[at..];
+            let t = &t[..part(t)];
+            let k = self.faces[face].width_after(&mut r.last, t, s.font_size, (s.letter_spacing, s.word_spacing));
+            if at == a {
+                near = k.0;
+            } else {
+                w += k.0;
+            }
+            (w, at) = (w + k.1, at + t.len());
+        }
         if let Some(t) = r.toks.last_mut().filter(|_| near != 0.0) {
             t.w += near;
         }
-        r.toks.push(Tok { k, w, ink, brk });
+        self.tok(r, Tok { k, w, ink, brk });
+    }
+
+    fn tok(&mut self, r: &mut Run, t: Tok) {
+        r.full |= !self.i.limit.push(&mut r.toks, t);
+        self.short |= r.full;
+    }
+
+    /// Larghezza di quello che resta di una parola spezzata; oltre `most` non serve saperla.
+    fn rest_w(&self, k: &Ink, mut t: &str, most: f32) -> f32 {
+        // quasi sempre bastano le prime lettere
+        let mut n = 64;
+        while n < t.len().min(LONG) {
+            let w = self.text_w(k.face, k.s, &t[..edge(t, n)]);
+            if w > most {
+                return w;
+            }
+            n *= 4;
+        }
+        let mut w = 0.0;
+        while t.len() > LONG && w <= most {
+            let at = part(t);
+            w += self.text_w(k.face, k.s, &t[..at]);
+            t = &t[at..];
+        }
+        if w > most { w } else { w + self.text_w(k.face, k.s, t) }
     }
 
     /// Larghezza minima (pezzo più lungo) e massima (senza a capo) di una sequenza.
@@ -546,7 +608,7 @@ impl<'a> Layout<'a> {
         let mut done = 0usize;
         let mut below = 0.0f32;
         let fair = if s.balance { r.balanced(w, if first { s.text_indent.resolve(w) } else { 0.0 }) } else { f32::MAX };
-        while i < toks.len() {
+        while i < toks.len() && !self.full(100) {
             if let Tk::Block(k) = toks[i].k {
                 let ks = self.style(k);
                 let (mt, mb) = (mar(ks.margin[0], w), mar(ks.margin[2], w));
@@ -617,7 +679,7 @@ impl<'a> Layout<'a> {
                     Tk::Word(a, b) => {
                         (p.a, p.b) = (a + off, b);
                         if off > 0 {
-                            p.w = self.text_w(ink.face, ink.s, &r.buf[p.a as usize..b as usize]);
+                            p.w = self.rest_w(&ink, &r.buf[p.a as usize..b as usize], lw - used);
                         }
                     }
                     Tk::Space(a, b, _) => (p.a, p.b) = (a, b),
@@ -672,7 +734,10 @@ impl<'a> Layout<'a> {
                 }
                 used += p.w;
                 content |= !matches!(t.k, Tk::Open(_) | Tk::Close) && !(matches!(t.k, Tk::Word(a, b) if a == b)) || p.w != 0.0;
-                line.push(p);
+                if !self.i.limit.push(&mut line, p) {
+                    (self.short, last) = (true, true);
+                    break;
+                }
                 (j, off) = (j + 1, 0);
                 if t.brk && (cut.is_none() || !soft(&r, line.last()) || used + self.text_w(ink.face, ink.s, "-") <= lw + 0.02) {
                     cut = Some((line.len(), j));
@@ -981,6 +1046,9 @@ impl<'a> Layout<'a> {
 
     fn flush(&mut self, r: &Run<'a>, txt: &mut Option<(u32, u32, u32, f32, f32, f32)>, extra: f32, bl: f32, lv: &mut Vec<Level>, out: &mut Out) {
         if let Some((ink, a, b, x, w, sh)) = txt.take() {
+            if !self.room((b - a) as usize) {
+                return;
+            }
             let k = r.inks[ink as usize];
             let f = self.word_frag(&k, String::from(&r.buf[a as usize..b as usize]), w, extra);
             put(lv, out, x, bl - sh - k.asc, Rc::new(f));

@@ -3,12 +3,13 @@ use super::array::rel;
 use super::value::*;
 use super::*;
 use alloc::vec::Vec;
+use core::iter::Peekable;
 
 /// Il testo di `this`.
 fn this(it: &mut Interp, t: &Value, name: &str) -> Result<Str, Value> {
     match t {
         Value::Str(s) => Ok(s.clone()),
-        t if t.is_nil() => it.fail("TypeError", &format!("String.prototype.{name} called on null or undefined")),
+        t if t.is_nil() => it.fail("TypeError", &brief!("String.prototype.{name} called on null or undefined")),
         t => it.to_str(t),
     }
 }
@@ -67,7 +68,7 @@ fn from_code_point(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         let n = it.to_num(v)?;
         if !(0.0..=1114111.0).contains(&n) || math::trunc(n) != n {
             let s = it.to_str(v)?;
-            return it.fail("RangeError", &format!("Invalid code point {s}"));
+            return it.fail("RangeError", &brief!("Invalid code point {s}"));
         }
         let c = n as u32;
         if c > 0xffff {
@@ -87,7 +88,9 @@ fn raw(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     for i in 0..n {
         let k = it.idx_key(i);
         let v = it.get_k(r, &k, &r.into())?;
+        it.tick()?;
         s += it.to_str(&v)?.as_str();
+        it.fits(s.len())?;
         if i + 1 < n && i + 1 < a.len() {
             s += it.to_str(&a[i + 1])?.as_str();
         }
@@ -153,7 +156,7 @@ fn concat(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 /// Un testo da cercare: un'espressione regolare qui è un errore.
 fn needle(it: &mut Interp, v: &Value, name: &str) -> Result<Str, Value> {
     if it.is_regexp(v)? {
-        return it.fail("TypeError", &format!("First argument to String.prototype.{name} must not be a regular expression"));
+        return it.fail("TypeError", &brief!("First argument to String.prototype.{name} must not be a regular expression"));
     }
     it.to_str(v)
 }
@@ -210,6 +213,7 @@ fn slice(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 pub fn cut(it: &mut Interp, s: &Str, a: usize, b: usize) -> Value {
     match s.at(a) {
         Some(c) if b == a + 1 => it.char(c),
+        _ if a == b => it.atoms.get("").into(),
         _ => s.sub(a, b).into(),
     }
 }
@@ -232,6 +236,7 @@ fn lower(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     if s.ascii() && !s.as_str().bytes().any(|c| c.is_ascii_uppercase()) {
         return Ok(s.into());
     }
+    it.room(s.bytes() * 6 * !s.ascii() as usize, "Invalid string length")?;
     Ok(s.as_str().to_lowercase().into())
 }
 fn upper(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
@@ -239,6 +244,7 @@ fn upper(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     if s.ascii() && !s.as_str().bytes().any(|c| c.is_ascii_lowercase()) {
         return Ok(s.into());
     }
+    it.room(s.bytes() * 6 * !s.ascii() as usize, "Invalid string length")?;
     Ok(s.as_str().to_uppercase().into())
 }
 fn trim_by(it: &mut Interp, t: &Value, name: &str, f: fn(&str) -> &str) -> Res {
@@ -260,7 +266,7 @@ fn repeat(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let n = it.to_int(arg(a, 0))?;
     if n < 0.0 || n.is_infinite() {
         let v = it.show(arg(a, 0));
-        return it.fail("RangeError", &format!("Invalid count value: {v}"));
+        return it.fail("RangeError", &brief!("Invalid count value: {v}"));
     }
     it.fits((n * s.as_str().len() as f64) as usize)?;
     Ok(if s.units() == 0 { s.into() } else { glue(s.as_str().repeat(n as usize)).into() })
@@ -291,7 +297,12 @@ fn well_formed(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
 }
 fn to_well_formed(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let s = this(it, t, "toWellFormed")?;
-    Ok(if s.ascii() { s.into() } else { inside(&s.well_formed()).into() })
+    if s.whole() {
+        return Ok(s.into());
+    }
+    let mut out = it.text(s.bytes())?;
+    points(s.as_str()).for_each(|c| push_point(&mut out, if char::from_u32(c).is_some() { c } else { 0xfffd }));
+    Ok(out.into())
 }
 fn normalize(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let s = this(it, t, "normalize")?;
@@ -301,61 +312,62 @@ fn normalize(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
         "NFD" => (false, false),
         "NFKC" => (true, true),
         "NFKD" => (false, true),
-        _ => return it.fail("RangeError", &format!("The normalization form should be one of NFC, NFD, NFKC, NFKD.")),
+        _ => return it.fail("RangeError", &brief!("The normalization form should be one of NFC, NFD, NFKC, NFKD.")),
     };
-    Ok(if s.ascii() { s.into() } else { glue(uni::normalize(s.as_str(), compose, compat)).into() })
+    Ok(if s.ascii() { s.into() } else { glue(it.norm(&s, compose, compat)?).into() })
+}
+impl Interp {
+    /// La forma normale di un testo.
+    fn norm(&mut self, s: &Str, compose: bool, compat: bool) -> Result<String, Value> {
+        self.host.doc.toil(s.bytes() / 4);
+        match uni::normalize(s.as_str(), compose, compat, self.limit()) {
+            Some(s) => Ok(s),
+            None => self.fail("RangeError", "Invalid string length"),
+        }
+    }
 }
 
 /// Confronto per le persone: prima le lettere, poi gli accenti, poi le maiuscole; spazi e segni prima dei
 /// numeri, i numeri prima delle lettere. `level`: 1 solo lettere, 2 anche accenti, 3 tutto.
-pub fn collate(a: &str, b: &str, numeric: bool, level: u8) -> Ordering {
-    let split = |s: &str| {
-        let d = if s.is_ascii() { String::from(s) } else { uni::normalize(s, false, false) };
-        let (mut base, mut acc, mut case) = (Vec::new(), Vec::new(), Vec::new());
-        for c in d.chars() {
-            if uni::combining(c) > 0 {
-                acc.push((base.len(), c));
-                continue;
-            }
-            let l = c.to_lowercase().next().unwrap_or(c);
-            let class = if c.is_alphabetic() { 3 } else if c.is_numeric() { 2 } else if is_white(c) { 0 } else { 1 };
-            base.push((class, l));
-            case.push(l != c);
-        }
-        (base, acc, case)
-    };
-    let (x, y) = (split(a), split(b));
-    let mut o = Ordering::Equal;
-    if numeric {
-        // le cifre di fila valgono come un numero
-        let run = |v: &[(u8, char)], i: usize| v[i..].iter().take_while(|c| c.1.is_ascii_digit()).count();
-        let (mut i, mut j) = (0, 0);
-        while o.is_eq() {
-            match (x.0.get(i), y.0.get(j)) {
-                (Some(p), Some(q)) if p.1.is_ascii_digit() && q.1.is_ascii_digit() => {
-                    let (n, m) = (run(&x.0, i), run(&y.0, j));
-                    let cut = |v: &[(u8, char)]| v.iter().map(|c| c.1).skip_while(|c| *c == '0').collect::<Vec<_>>();
-                    let (p, q) = (cut(&x.0[i..i + n]), cut(&y.0[j..j + m]));
-                    o = p.len().cmp(&q.len()).then_with(|| p.cmp(&q));
-                    (i, j) = (i + n, j + m);
-                }
-                (Some(p), Some(q)) => {
-                    o = p.cmp(q);
-                    (i, j) = (i + 1, j + 1);
-                }
-                (p, q) => {
-                    o = p.is_some().cmp(&q.is_some());
-                    break;
-                }
-            }
-        }
-    } else {
-        o = x.0.cmp(&y.0);
-    }
+/// I testi con lettere accentate arrivano già scomposti.
+fn collate(a: &str, b: &str, numeric: bool, level: u8) -> Ordering {
+    let small = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let base = |s| str::chars(s).filter(|c| uni::combining(*c) == 0);
+    let letters = |s| base(s).map(|c| (if c.is_alphabetic() { 3 } else if c.is_numeric() { 2 } else if is_white(c) { 0 } else { 1u8 }, small(c)));
+    let mut o = if numeric { by_number(letters(a).peekable(), letters(b).peekable()) } else { letters(a).cmp(letters(b)) };
     if level > 1 {
-        o = o.then_with(|| x.1.cmp(&y.1));
+        // ogni segno, e dopo quante lettere viene
+        let marks = |s| str::chars(s).scan(0, |n, c| {
+            let mark = uni::combining(c) > 0;
+            *n += !mark as usize;
+            Some((*n, c, mark))
+        }).filter(|x| x.2);
+        o = o.then_with(|| marks(a).cmp(marks(b)));
     }
-    if level > 2 { o.then_with(|| x.2.cmp(&y.2)) } else { o }
+    if level > 2 { o.then_with(|| base(a).map(|c| small(c) != c).cmp(base(b).map(|c| small(c) != c))) } else { o }
+}
+/// Le cifre di fila valgono come un numero.
+fn by_number<I: Iterator<Item = (u8, char)>>(mut x: Peekable<I>, mut y: Peekable<impl Iterator<Item = (u8, char)>>) -> Ordering {
+    let digit = |c: &(u8, char)| c.1.is_ascii_digit();
+    loop {
+        if x.peek().is_some_and(digit) && y.peek().is_some_and(digit) {
+            while x.next_if(|c| c.1 == '0').is_some() {}
+            while y.next_if(|c| c.1 == '0').is_some() {}
+            let mut o = Ordering::Equal;
+            // a parità di cifre decide la prima diversa
+            while let (p @ Some(_), q) | (p, q @ Some(_)) = (x.next_if(digit), y.next_if(digit)) {
+                o = if p.is_some() && q.is_some() { o.then(p.cmp(&q)) } else { return p.is_some().cmp(&q.is_some()) };
+            }
+            if o.is_ne() {
+                return o;
+            }
+            continue;
+        }
+        let (p, q) = (x.next(), y.next());
+        if p != q || p.is_none() {
+            return p.cmp(&q);
+        }
+    }
 }
 fn locale_compare(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let s = this(it, t, "localeCompare")?;
@@ -371,14 +383,18 @@ fn locale_compare(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
             };
         }
     }
-    Ok(Value::Int(if s == x { 0 } else { collate(s.as_str(), x.as_str(), num, level) as i32 }))
+    if s == x {
+        return Ok(Value::Int(0));
+    }
+    let (s, x) = if s.ascii() && x.ascii() { (s, x) } else { (it.norm(&s, false, false)?.into(), it.norm(&x, false, false)?.into()) };
+    Ok(Value::Int(collate(s.as_str(), x.as_str(), num, level) as i32))
 }
 
 /// Passa il lavoro al metodo di un'espressione regolare (`Symbol.match`…), se c'è.
 fn hand(it: &mut Interp, t: &Value, v: &Value, sym: &str, rest: &[Value]) -> Result<bool, Value> {
     if t.is_nil() {
         let n = sym.trim_start_matches('@');
-        return it.fail("TypeError", &format!("String.prototype.{n} called on null or undefined"));
+        return it.fail("TypeError", &brief!("String.prototype.{n} called on null or undefined"));
     }
     if v.obj().is_none() {
         return Ok(false);
@@ -410,7 +426,7 @@ fn need_g(it: &mut Interp, v: &Value, name: &str) -> Result<(), Value> {
     if v.obj().is_some() && it.is_regexp(v)? {
         let f = it.get(v, "flags")?;
         if f.is_nil() || !it.to_str(&f)?.as_str().contains('g') {
-            return it.fail("TypeError", &format!("String.prototype.{name} called with a non-global RegExp argument"));
+            return it.fail("TypeError", &brief!("String.prototype.{name} called with a non-global RegExp argument"));
         }
     }
     Ok(())
@@ -564,15 +580,24 @@ fn iter(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
 }
 
 /// I vecchi metodi che fanno pezzi di HTML: marcatore e attributo.
+fn html(it: &mut Interp, t: &Value, a: &[Value], name: &str, tag: &str, attr: &str) -> Res {
+    let s = this(it, t, name)?;
+    let mut out = format!("<{tag}");
+    if !attr.is_empty() {
+        let v = it.to_str(arg(a, 0))?;
+        out = it.text(v.bytes() + v.as_str().matches('"').count() * 5 + 32)?;
+        out.extend(["<", tag, " ", attr, "=\""]);
+        v.as_str().split_inclusive('"').for_each(|p| out.extend([p.trim_end_matches('"'), if p.ends_with('"') { "&quot;" } else { "" }]));
+        out.push('"');
+    }
+    out.push('>');
+    let s = it.cat(&out.into(), &s)?;
+    Ok(it.cat(&s, &format!("</{tag}>").into())?.into())
+}
 macro_rules! html {
     ($($f:ident $n:literal $tag:literal $attr:literal),*) => {
         $(fn $f(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
-            let s = this(it, t, $n)?;
-            if $attr == "" {
-                return Ok(format!(concat!("<", $tag, ">{}</", $tag, ">"), s).into());
-            }
-            let v = it.to_str(arg(a, 0))?;
-            Ok(format!(concat!("<", $tag, " ", $attr, "=\"{}\">{}</", $tag, ">"), v.as_str().replace('"', "&quot;"), s).into())
+            html(it, t, a, $n, $tag, $attr)
         })*
         pub static HTML: &[Def] = &[$(Def($n, $attr.is_empty() as u8 ^ 1, $f)),*];
     };

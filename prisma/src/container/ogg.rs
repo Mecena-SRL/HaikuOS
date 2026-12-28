@@ -48,10 +48,10 @@ struct St {
     one: bool,
 }
 
-pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
+pub(crate) fn demux(b: &[u8], free: Free) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
     let mut ss: Vec<St> = Vec::new();
     let (mut out, mut meta) = (Vec::new(), Meta::default());
-    let mut p = 0;
+    let (mut p, mut waste) = (0, 0);
     while p + 27 <= b.len() {
         if &b[p..p + 4] != b"OggS" {
             p += 1;
@@ -64,12 +64,21 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
         let mut h = pg.to_vec();
         h[22..26].fill(0);
         if crc(0, &h) != le(pg, 22, 4) as u32 {
+            // pagine finte una sull'altra: non si rifà lo stesso conto all'infinito
+            waste += size;
+            if waste > 4 * b.len() + (1 << 20) {
+                return Err(Error::Corrupt);
+            }
             p += 1;
             continue;
         }
         let (flags, gran, serial) = (pg[5], le(pg, 6, 8) as i64, le(pg, 14, 4) as u32);
         let k = match ss.iter().position(|s| s.t.id == serial) {
             Some(k) => k,
+            None if ss.len() == MOST => {
+                p += size;
+                continue;
+            }
             None => {
                 ss.push(St { t: Track { id: serial, ..Default::default() }, need: 1, ..Default::default() });
                 ss.len() - 1
@@ -82,24 +91,25 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
         s.broken |= flags & 1 != 0 && s.buf.is_empty();
         let mut d = 27 + n;
         for &l in lace {
+            free.grow(&s.buf, l as usize)?;
             s.buf.extend_from_slice(&pg[d..d + l as usize]);
             d += l as usize;
             if l < 255 {
                 let pk = core::mem::take(&mut s.buf);
                 if !core::mem::take(&mut s.broken) {
-                    packet(s, pk, &mut meta);
+                    packet(s, pk, &mut meta, free)?;
                 }
             }
         }
         if gran != -1 {
-            stamp(s, gran, &mut out);
+            stamp(s, gran, &mut out, free)?;
         }
         p += size;
     }
     for s in &mut ss {
         // pacchetti dopo l'ultima granule (file troncato): tempi in avanti
         let e = s.end.unwrap_or(0);
-        stamp(s, i64::MIN, &mut out);
+        stamp(s, i64::MIN, &mut out, free)?;
         s.end = Some(e);
     }
     let tracks = ss.into_iter().filter(|s| s.t.codec != Codec::Unknown || !s.heads.is_empty()).map(|s| s.t).collect();
@@ -107,7 +117,7 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
 }
 
 /// Un pacchetto completo: header (che riconoscono il codec) o dati.
-fn packet(s: &mut St, pk: Vec<u8>, meta: &mut Meta) {
+fn packet(s: &mut St, pk: Vec<u8>, meta: &mut Meta, free: Free) -> Result<()> {
     let t = &mut s.t;
     if s.heads.is_empty() {
         // il primo pacchetto dice il codec e quanti header seguono
@@ -140,19 +150,21 @@ fn packet(s: &mut St, pk: Vec<u8>, meta: &mut Meta) {
                 if pk.first().map(|x| x & 0x7F) == Some(4) {
                     read_comments(&pk[4..], meta);
                 }
+                free.grow(&t.codec_private, pk.len())?;
                 t.codec_private.extend_from_slice(&pk);
             }
             _ => {}
         }
-        s.heads.push(pk);
+        free.push(&mut s.heads, pk)?;
         if s.heads.len() == s.need && matches!(t.codec, Codec::Vorbis | Codec::Theora) {
             let h: Vec<&[u8]> = s.heads.iter().map(|v| &v[..]).collect();
+            free.need(3 * h.iter().map(|v| v.len()).sum::<usize>())?;
             t.codec_private = xiph_join(&h);
             if t.codec == Codec::Vorbis {
                 s.vorbis = Vorbis::new(&s.heads[0], &s.heads[2]);
             }
         }
-        return;
+        return Ok(());
     }
     let dur = match t.codec {
         Codec::Opus => Some(opus_samples(&pk) as i64),
@@ -162,12 +174,12 @@ fn packet(s: &mut St, pk: Vec<u8>, meta: &mut Meta) {
         _ => None,
     };
     let key = !t.video || pk.first().is_some_and(|x| x & 0x40 == 0);
-    s.wait.push((Packet { track: t.id, key, data: pk, ..Default::default() }, dur));
+    free.push(&mut s.wait, (Packet { track: t.id, key, data: pk, ..Default::default() }, dur))
 }
 
 /// Dà il tempo ai pacchetti in attesa sapendo che l'ultimo finisce a `gran`
 /// (`i64::MIN`: granule ignota, si va avanti dalle durate).
-fn stamp(s: &mut St, gran: i64, out: &mut Vec<Packet>) {
+fn stamp(s: &mut St, gran: i64, out: &mut Vec<Packet>, free: Free) -> Result<()> {
     let end = match s.t.codec {
         _ if gran == i64::MIN => None,
         Codec::Opus => Some(gran.wrapping_sub(s.preskip)),
@@ -194,9 +206,10 @@ fn stamp(s: &mut St, gran: i64, out: &mut Vec<Packet>) {
     for (mut p, d) in w {
         (p.pts, p.dts) = (t, t);
         t = t.wrapping_add(d.unwrap_or(step));
-        out.push(p);
+        free.push(out, p)?;
     }
     s.end = end.or(Some(t));
+    Ok(())
 }
 
 /// Per `probe`: (frequenza, canali, durata in ms) dal primo pacchetto e dall'ultima granule.

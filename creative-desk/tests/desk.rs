@@ -452,14 +452,16 @@ fn lock_screen_requires_the_password() {
 
 #[test]
 fn browser_opens_home_and_reports_missing_network() {
-    use haiku_desk::apps::web::Web;
+    use haiku_desk::apps::web::{Net, Web};
     use haiku_desk::app::App;
-    let mut w = Web::new();
+    let (mut w, mut rete) = (Web::new(), web::http::Client::new(Net));
     assert_eq!(w.page_text(), "about:home");
-    assert!(w.app.browser.tab().page.is_some(), "la pagina interna si impagina senza rete");
+    w.app.tick(&mut rete, 1.0);
+    assert!(w.app.browser.tab().page().is_some(), "la pagina interna si impagina senza rete");
     // Senza rete: errore chiaro, nessun panico.
     w.go("http://example.org/");
-    assert!(w.app.browser.tab().page.is_some());
+    w.app.tick(&mut rete, 2.0);
+    assert!(w.app.browser.tab().page().is_some());
     assert_eq!(w.kind(), AppKind::Browser);
     // Nella scrivania: si apre dal lanciatore e si disegna.
     let mut d = desk(1280, 800);

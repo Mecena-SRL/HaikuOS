@@ -30,6 +30,8 @@ pub fn open(b: Vec<u8>, at: &str) -> Option<Face> {
     let style = name(d, 17).or_else(|| name(d, 2)).unwrap_or_else(|| "Regular".into());
     let os = ttf::table(d, b"OS/2").unwrap_or(d.len());
     let weight = match be(d, os + 4) { 0 => 400, w => w as i64 };
+    // Il nostro neretto dice di essere «Regular» come l'altro: chi sceglie per nome prenderebbe l'ultimo dei due.
+    let style = match weight { 700.. if style == "Regular" => "Bold".into(), 600.. if style == "Regular" => "Semibold".into(), _ => style };
     let post = ttf::table(d, b"post").unwrap_or(d.len());
     Some(Face { f, ps: name(d, 6).unwrap_or_else(|| [&*family, "-", &*style].concat().replace(' ', "")), slant: be(d, os + 62) & 1 != 0 || style.contains("Italic"), mono: d.get(post + 12..post + 16).is_some_and(|b| b != [0; 4]), family, style, weight, at: at.into() })
 }

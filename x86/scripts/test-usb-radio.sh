@@ -3,7 +3,7 @@
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
 # Bluetooth trova e abbina una tastiera e un mouse LE e delle cuffie, che tornano da soli dopo spento, stacco e
-# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
+# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
 # dal loro microfono un'altra, a 16 kHz (pacchetti grandi con l'Intel, piccoli col Realtek) e a 8 kHz dopo lo stacco. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
@@ -98,10 +98,10 @@ c "prova nota: ciclo fermo" "Cuffie: la nota parte"
 c "ascolto finito: [0-9]+ pacchetti, buco più lungo [0-9]{1,2} ms, persi 0$" "Cuffie: nessun buco con la scrivania ferma" $B
 c "volume 38" "Cuffie: il volume lo fanno loro" $B
 c "\[bt\] tasto" "Cuffie: un loro tasto arriva"
-intera() { # file, durata, che cosa
-  local n; n=$(ascolta ../x86/build/$1); echo "      $n"; [[ $n =~ "nota di "$2" ms, campioni storti 0"$ ]]; esito $? "$3"
+intera() { # file, durata, che cosa, lunghezza della prima nota se ce n'è un'altra dietro
+  local n; n=$(ascolta ../x86/build/$1 ${4:-}); echo "      $n"; [[ $n =~ "nota di "$2" ms, campioni storti 0"$ ]]; esito $? "$3"
 }
-intera usb-radio-musica-1.sbc "1[23][0-9][0-9]" "Cuffie: la nota arriva intera"
+intera usb-radio-musica-1.sbc "1(29|30|31)[0-9]" "Cuffie: la nota arriva intera" 1300
 M="prova microfono: voce dopo [0-9]{1,3} ms, più forte 1[5-7][0-9]{3}, campioni storti 0\s*$"
 c "microfono a 16 kHz" "Microfono: voce a 16 kHz"
 c "$M" "Microfono: la nota arriva intera, anche con la scrivania ferma"
@@ -128,10 +128,16 @@ aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio
 aspetta "prova dopo il riavvio: tornati" 1 30; esito $? "Bluetooth: dopo il riavvio tornano da soli"
 aspetta "$M" 1 20; esito $? "Microfono coi pacchetti piccoli: la nota arriva intera"
 sleep 1; intera usb-radio-2-voce-1.sbc "[23][0-9]{3}" "Microfono coi pacchetti piccoli: intanto le cuffie suonano"
+kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
+L3=build/usb-radio-3.log; rm -f $L3; accendi $L3 build/usb-wifi-3.log build/usb-bt-3.log Apple
+L=$L3
+aspetta "bluetooth: a0:02:03:04:05:06, HCI 6, produttore 15" 1 60; esito $? "Bluetooth: quello di un Mac"
+aspetta "prova dopo il riavvio: tornati" 1 60; esito $? "Bluetooth di un Mac: tastiera, mouse e cuffie tornano da soli"
+aspetta "$M" 1 20; esito $? "Bluetooth di un Mac: il microfono delle cuffie"
 kill $vm; wait $vm 2>/dev/null
-grep -aE "wifi|bluetooth" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
+for l in $L2 $L3; do grep -aE "wifi|bluetooth" $l; if grep -qaE "PANIC|ECCEZIONE" $l; then echo "FALLITO eccezione al riavvio ($l)"; fail=1; fi; done
 L=$P
 grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 12 $B; grep -v terminating build/usb-radio-qemu.log | head -5
 if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
-if grep -qE "SBAGLIATO|Traceback" $W $B build/usb-*-2.log; then echo "FALLITO radio finta"; fail=1; fi
+if grep -qE "SBAGLIATO|Traceback" $W $B build/usb-*-[23].log; then echo "FALLITO radio finta"; fail=1; fi
 exit $fail

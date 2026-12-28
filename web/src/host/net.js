@@ -80,17 +80,23 @@ class URLSearchParams {
     this.#save();
   }
   delete(k, v) {
-    this.#v = this.#v.filter((e) => e[0] !== `${k}` || (v !== undefined && e[1] !== `${v}`));
+    k = `${k}`;
+    if (v !== undefined) v = `${v}`;
+    this.#v = this.#v.filter((e) => e[0] !== k || (v !== undefined && e[1] !== v));
     this.#save();
   }
   get(k) {
-    return this.#v.find((e) => e[0] === `${k}`)?.[1] ?? null;
+    k = `${k}`;
+    return this.#v.find((e) => e[0] === k)?.[1] ?? null;
   }
   getAll(k) {
-    return this.#v.filter((e) => e[0] === `${k}`).map((e) => e[1]);
+    k = `${k}`;
+    return this.#v.filter((e) => e[0] === k).map((e) => e[1]);
   }
   has(k, v) {
-    return this.#v.some((e) => e[0] === `${k}` && (v === undefined || e[1] === `${v}`));
+    k = `${k}`;
+    if (v !== undefined) v = `${v}`;
+    return this.#v.some((e) => e[0] === k && (v === undefined || e[1] === v));
   }
   set(k, v) {
     put(this.#v, `${k}`, `${v}`);
@@ -316,16 +322,20 @@ class FormData {
     this.#v.push([`${k}`, item(v, name)]);
   }
   delete(k) {
-    this.#v = this.#v.filter((e) => e[0] !== `${k}`);
+    k = `${k}`;
+    this.#v = this.#v.filter((e) => e[0] !== k);
   }
   get(k) {
-    return this.#v.find((e) => e[0] === `${k}`)?.[1] ?? null;
+    k = `${k}`;
+    return this.#v.find((e) => e[0] === k)?.[1] ?? null;
   }
   getAll(k) {
-    return this.#v.filter((e) => e[0] === `${k}`).map((e) => e[1]);
+    k = `${k}`;
+    return this.#v.filter((e) => e[0] === k).map((e) => e[1]);
   }
   has(k) {
-    return this.#v.some((e) => e[0] === `${k}`);
+    k = `${k}`;
+    return this.#v.some((e) => e[0] === k);
   }
   set(k, v, name) {
     put(this.#v, `${k}`, item(v, name));

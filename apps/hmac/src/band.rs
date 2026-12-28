@@ -154,6 +154,7 @@ class! { NSToolbar: NSObject, 1 dies gone_bar;
     - "isVisible"(o) -> bool { !bar(o).hidden } - "setVisible:"(o, v: bool) { bar(o).hidden = !v; if bar(o).win != 0 { view::banded(bar(o).win); } } - "displayMode"(o) -> usize { bar(o).mode } - "setDisplayMode:"(o, m: usize) { bar(o).mode = m; if bar(o).win != 0 { view::banded(bar(o).win); lay(o); } } - "sizeMode"(o) -> usize { bar(o).size } - "setSizeMode:"(o, m: usize) { bar(o).size = m }
     - "allowsUserCustomization"(o) -> bool { bar(o).custom } - "setAllowsUserCustomization:"(o, c: bool) { bar(o).custom = c } - "autosavesConfiguration"(o) -> bool { bar(o).saves } - "setAutosavesConfiguration:"(o, s: bool) { bar(o).saves = s } - "runCustomizationPalette:"(_o, _s: Ref) {} - "customizationPaletteIsRunning"(_o) -> bool { false } - "showsBaselineSeparator"(_o) -> bool { true } - "setShowsBaselineSeparator:"(_o, _s: bool) {}
     - "selectedItemIdentifier"(_o) -> Ref { 0 } - "setSelectedItemIdentifier:"(_o, _i: Ref) {} - "allowsExtensionItems"(_o) -> bool { false } - "setAllowsExtensionItems:"(_o, _a: bool) {} - "centeredItemIdentifier"(_o) -> Ref { 0 } - "setCenteredItemIdentifier:"(_o, _i: Ref) {} - "setCenteredItemIdentifiers:"(_o, _i: Ref) {}
+    - "configurationDictionary"(_o) -> Ref { auto(coll::empty_map()) } - "setConfigurationFromDictionary:"(_o, _d: Ref) {}
     - "validateVisibleItems"(o) { for i in bar(o).items.clone() { let t = tool(i); if t.face != 0 && !view(t.face).hidden && !t.by_hand { send!(i, "validate" => ()); } } }
 }
 // La vista della barra. Campo 4: la barra.

@@ -32,3 +32,4 @@ pub mod speaker;
 pub mod synth;
 pub mod t2;
 pub mod usb;
+pub mod virtio;

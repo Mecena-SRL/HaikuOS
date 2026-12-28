@@ -267,6 +267,10 @@ c! {
     fn dispatch_semaphore_wait(s: Ref, end: u64) -> i64 { thread::down((s + 8) as *mut _, end) }
     fn dispatch_retain(o: Ref) -> Ref { objc_retain(o) }
     fn dispatch_release(o: Ref) { objc_release(o) }
+    // I dati in fila sono gli stessi di CoreFoundation, in un pezzo solo.
+    fn dispatch_data_create(p: *const u8, n: usize, _q: Ref, free: usize) -> Ref { let r = cf::made(cf::Body::Data(if n == 0 { Vec::new() } else { core::slice::from_raw_parts(p, n).to_vec() })); if free != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>((*(free as *const block::Block)).run)(free); } r }
+    fn dispatch_data_get_size(d: Ref) -> usize { cf::CFDataGetLength(d) as usize }
+    fn dispatch_data_create_map(d: Ref, p: *mut *const u8, n: *mut usize) -> Ref { if !p.is_null() { *p = cf::CFDataGetBytePtr(d); } if !n.is_null() { *n = cf::CFDataGetLength(d) as usize; } objc_retain(d) }
 
     fn dispatch_source_create(kind: usize, handle: usize, _mask: usize, q: Ref) -> Ref { let r = make(&raw const OS_dispatch_source.class as *mut _, 0); *state::<Source>(r, 1) = Source { kind: (kind - &raw const TYPES as usize) / 8, handle, queue: if q == 0 { global() } else { objc_retain(q) }, paused: 1, next: u64::MAX, ..Source::default() }; r }
     fn dispatch_source_set_event_handler(r: Ref, b: usize) { let s = state::<Source>(r, 1); (s.on, s.plain) = (block::_Block_copy(b as *mut _) as usize, false); }

@@ -1,6 +1,7 @@
 //! Robustezza: ogni file di prova, troncato o rovinato a caso, passa per tutti i
 //! decodificatori e i separatori (audio, immagini, video, contenitori) senza panic, in tempi e memoria limitati; le "bombe" note
 //! (file minuscoli che chiederebbero gigabyte o minuti) vengono rifiutate in fretta.
+use prisma::mem::Free;
 use prisma::{audio, container, image, probe, video};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -10,15 +11,20 @@ use std::time::{Duration, Instant};
 struct Peak;
 static NOW: AtomicUsize = AtomicUsize::new(0);
 static TOP: AtomicUsize = AtomicUsize::new(0);
+/// Memoria al più per un file, e quella che resta: un filmato la chiede prima di prenderla.
+const MOST: usize = 300 << 20;
+static LEFT: AtomicUsize = AtomicUsize::new(MOST);
 
 unsafe impl GlobalAlloc for Peak {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let n = NOW.fetch_add(l.size(), Relaxed) + l.size();
         TOP.fetch_max(n, Relaxed);
+        LEFT.store(MOST.saturating_sub(n), Relaxed);
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        NOW.fetch_sub(l.size(), Relaxed);
+        let n = NOW.fetch_sub(l.size(), Relaxed) - l.size();
+        LEFT.store(MOST.saturating_sub(n), Relaxed);
         unsafe { System.dealloc(p, l) }
     }
 }
@@ -67,14 +73,14 @@ fn run(b: &[u8]) -> (Duration, usize) {
     if let Ok(mut r) = container::Reader::open(b.len() as u64, &mut read) {
         (0..10_000).map_while(|_| r.next(&mut read).ok().flatten()).for_each(drop);
     }
-    if let Ok(mut m) = video::Movie::open(b) {
+    if let Ok(mut m) = container::demux_within(b, Free(&LEFT)).and_then(|mut d| video::Movie::take(&mut d)) {
         for t in [m.ms, 0, m.ms / 2, u64::MAX / 2] {
             let _ = m.frame(t);
         }
     }
     let _ = video::hkv::demux(b);
     for c in [container::Codec::Vp8, container::Codec::Vp9] {
-        let _ = video::Decoder::new(&container::Track { codec: c, ..Default::default() }).unwrap().decode(b);
+        let _ = video::Decoder::new(&container::Track { codec: c, free: Free(&LEFT), ..Default::default() }).unwrap().decode(b);
     }
     let _ = video::HkvDecoder::new().decode(b);
     (t.elapsed(), TOP.load(Relaxed) - base)
@@ -137,7 +143,7 @@ fn fixtures() {
             let (t, mem) = run(&b);
             assert!(t < Duration::from_secs(3), "{name} #{k}: {t:?}");
             // il tetto dei decodificatori è 1<<26 pixel (256 MB) per immagine
-            assert!(mem < 300 << 20, "{name} #{k}: {} MB", mem >> 20);
+            assert!(mem < MOST, "{name} #{k}: {} MB", mem >> 20);
         }
     }
 }
