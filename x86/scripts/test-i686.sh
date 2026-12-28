@@ -21,10 +21,11 @@ run() { # $1 cpu, $2 log, [$3 screendump]
   # Il menu di avvio aspetta 5 secondi, poi si guarda finché il kernel ha detto la sua.
   while kill -0 "$pid" 2>/dev/null && ! grep -Eqs 'pronto|NON SUPPORTATA' "$2"; do sleep 0.5; done
   [ -n "${3:-}" ] && python3 - "$3" <<'PY'
-import json, socket, sys
+import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect("build/qmp32.sock"); f = s.makefile("rw"); f.readline()
-for c in ({"execute": "qmp_capabilities"}, {"execute": "screendump", "arguments": {"filename": sys.argv[1]}}):
-    f.write(json.dumps(c) + "\n"); f.flush(); f.readline()
+for c in ({"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": "a"}]}},
+          {"execute": "screendump", "arguments": {"filename": sys.argv[1]}}):
+    f.write(json.dumps(c) + "\n"); f.flush(); f.readline(); time.sleep(0.5)
 PY
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   echo "--- seriale ($1) ---"; cat "$2"; echo
@@ -38,6 +39,9 @@ check build/i686_serial.log "\[ok\] paging PAE con NX"
 check build/i686_serial.log "\[ok\] eccezioni"
 check build/i686_serial.log "\[ok\] heap"
 check build/i686_serial.log "\[ok\] framebuffer"
+check build/i686_serial.log "\[ok\] monolite"
+check build/i686_serial.log "\[ok\] timer"
+check build/i686_serial.log "\[ok\] tasto 0000001e"
 check build/i686_serial.log "pronto"
 check build/i686_old.log "CPU NON SUPPORTATA"
 exit $fail

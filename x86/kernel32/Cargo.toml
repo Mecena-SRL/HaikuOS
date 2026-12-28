@@ -16,3 +16,4 @@ panic = "abort"
 
 [dependencies]
 haiku-memcore = { path = "../../memcore" }
+haiku-mk = { path = "../../mk" }

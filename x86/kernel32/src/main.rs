@@ -15,6 +15,7 @@ mod font;
 extern crate alloc;
 
 use core::arch::{asm, global_asm};
+use core::sync::atomic::Ordering::Relaxed;
 
 // Il loader salta qui in modo protetto, paging spento, segmenti piatti.
 // Azzera la BSS (non è nel file), accende SSE (il codice per pentium4 lo usa), chiama kmain.
@@ -170,9 +171,25 @@ extern "C" fn kmain() -> ! {
             serial("[ok] schermo VGA testo\r\n");
         }
     }
+    // Il nucleo comune: le stesse quote del monolite a 64 bit.
+    let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: (mb as u32) << 10, vram_kb: 0 };
+    if haiku_mk::ledger::selftest(total) {
+        serial("[ok] monolite: quote, riserva 10%, revoca\r\n");
+    }
+    unsafe { asm!("sti") };
+    while idt::TICKS.load(Relaxed) < 10 {
+        unsafe { asm!("hlt") };
+    }
+    serial("[ok] timer 100 Hz\r\n");
     serial("pronto\r\n");
     loop {
-        unsafe { asm!("hlt", options(nomem, nostack)) }
+        unsafe { asm!("hlt") };
+        let k = idt::KEY.swap(0, Relaxed);
+        if k != 0 {
+            serial("[ok] tasto ");
+            hex(k);
+            serial("\r\n");
+        }
     }
 }
 
