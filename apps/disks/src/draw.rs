@@ -599,7 +599,7 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.body.y + m.font + m.pad, m.font, "Tutte le partizioni andranno perse.", dl.body.w, Tok::A(11));
             ("Inizializzare il disco?", "Inizializza")
         }
-        Dialog::Report(lines) => {
+        Dialog::Report(lines) | Dialog::Repair(lines, _) => {
             let mut y = dl.body.y;
             for l in lines.iter().skip(1) {
                 if y + m.small > dl.ok.y - 4 {
@@ -608,7 +608,7 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
                 text(c, dl.body.x, y, m.small, l, dl.body.w, INK);
                 y += m.small + 6;
             }
-            ("Primo soccorso", "Fine")
+            ("Primo soccorso", if matches!(app.dialog, Dialog::Repair(..)) { "Ripara" } else { "Fine" })
         }
         Dialog::None => return,
     };

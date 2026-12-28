@@ -1360,6 +1360,12 @@ fn main() {
         d.key(Key::Char('s'), ctrl);
         d.settle();
         sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
+        // PDF con le note (1346), poi senza (1317): si disegnano al giro dopo.
+        for (id, nome, out) in [(1346, "Senza titolo.pdf", "Scena-note.pdf"), (1317, "Senza titolo 2.pdf", "Scena.pdf")] {
+            d.menu_action(id);
+            shot(&mut d, &dir, "scena_pdf");
+            sample(&d, &dir, nome, out);
+        }
         d.key(Key::Esc, Mods::NONE);
         let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").unwrap().0;
         d.right(r.cx() - 500, r.cy() + 150);

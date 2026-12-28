@@ -196,6 +196,8 @@ pub const LINEA: u8 = 4;
 pub const FRECCIA: u8 = 5;
 pub const IMMAGINE: u8 = 6;
 const PRST: [&[u8]; 6] = [b"rect", b"rect", b"roundRect", b"ellipse", b"line", b"line"];
+/// Come si arriva sulla diapositiva: niente, dissolvenza, spinta, tendina.
+pub const PASSAGGI: [&[u8]; 4] = [b"", b"<p:fade/>", b"<p:push dir=\"l\"/>", b"<p:wipe dir=\"r\"/>"];
 /// Un punto della diapositiva di 960×540 in EMU.
 const EMU: i64 = 12700;
 
@@ -356,7 +358,7 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", &[], SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", &[], &[], SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
@@ -371,17 +373,17 @@ pub fn write_pptx_color(slides: &[&[u8]], color: u32, xml: &mut [u8], out: &mut 
 
 /// Come sopra con le note di chi presenta, una per diapositiva (vuota o assente: nessuna nota).
 pub fn write_pptx_notes(slides: &[&[u8]], notes: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
-    write_pptx_objects(slides, notes, &[], color, xml, out)
+    write_pptx_objects(slides, notes, &[], &[], color, xml, out)
 }
 
 /// Come sopra con gli oggetti di ogni diapositiva (immagini, forme, caselle). `xml` non deve contenere le
-/// immagini: vanno dritte in `out`.
-pub fn write_pptx_objects(slides: &[&[u8]], notes: &[&[u8]], objs: &[&[Oggetto]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+/// immagini: vanno dritte in `out`. `trans` è il passaggio di ognuna (`PASSAGGI`).
+pub fn write_pptx_objects(slides: &[&[u8]], notes: &[&[u8]], objs: &[&[Oggetto]], trans: &[u8], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     let images = objs.iter().flat_map(|o| o.iter()).filter(|o| o.forma == IMMAGINE).count();
     if slides.is_empty() || slides.len() > MAX_SLIDES || images > MAX_IMAGES {
         return Err(Error::Full);
     }
-    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), objs, color, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), objs, trans, color, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 fn write_pptx_opt<'a>(
@@ -389,6 +391,7 @@ fn write_pptx_opt<'a>(
     slide_at: impl Fn(usize) -> Option<&'a [u8]>,
     note_at: impl Fn(usize) -> &'a [u8],
     objs: &[&[Oggetto]],
+    trans: &[u8],
     color: u32,
     xml: &mut [u8],
     out: &mut [u8],
@@ -559,7 +562,13 @@ fn write_pptx_opt<'a>(
             for (j, o) in objs_at(k - 1).iter().enumerate() {
                 w.oggetto(o, j, 10 + j)?;
             }
-            w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+            w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>")?;
+            if let Some(t) = trans.get(k - 1).and_then(|&t| PASSAGGI.get(t as usize)).filter(|t| !t.is_empty()) {
+                w.s(b"<p:transition spd=\"med\">")?;
+                w.s(t)?;
+                w.s(b"</p:transition>")?;
+            }
+            w.s(b"</p:sld>")
         });
         let note = note_at(k - 1);
         part!(b"ppt/slides/_rels/slide", k, b".xml.rels", {
@@ -940,6 +949,23 @@ pub fn read_pptx_objects(
     Ok(())
 }
 
+/// Il passaggio di ogni diapositiva (`PASSAGGI`); uno che qui non c'è diventa la dissolvenza.
+pub fn read_pptx_transitions(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) -> Result<(), Error> {
+    let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
+    for (&id, t) in ids[..total].iter().zip(out) {
+        let mut path = [0; 32];
+        let size = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+        let n = zip::extract(pptx, &path[..size], scratch)?;
+        let xml = &scratch[..n];
+        let has = |a: &[u8], x: &[u8]| a.windows(x.len()).any(|w| w == x);
+        *t = xml.windows(13).position(|w| w == b"<p:transition").map_or(0, |i| {
+            let a = &xml[i..xml.len().min(i + 200)];
+            if has(a, b"<p:push") { 2 } else if has(a, b"<p:wipe") { 3 } else { 1 }
+        });
+    }
+    Ok(())
+}
+
 /// Il prossimo `<p:sp>`, `<p:pic>` o `<p:cxnSp>` intero.
 fn element(xml: &[u8]) -> Option<(usize, usize)> {
     const TAGS: [(&[u8], &[u8]); 3] = [(b"<p:sp>", b"</p:sp>"), (b"<p:pic>", b"</p:pic>"), (b"<p:cxnSp>", b"</p:cxnSp>")];
@@ -1071,7 +1097,10 @@ mod section_tests {
         let jpg = [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
         let o = |forma, w, h, testo: &'static [u8], media| Oggetto { forma, x: 100, y: 200, w, h, colore: if forma == IMMAGINE || forma == TESTO { 0 } else { 0x208F5A }, testo, media };
         let objs = [o(TESTO, 300, 60, b"Ciao <tu>\ndue", b""), o(TONDO, 200, 100, b"dentro", b""), o(FRECCIA, -90, -40, b"", b""), o(IMMAGINE, 320, 180, b"", &jpg), o(LINEA, 50, 0, b"", b"")];
-        let n = write_pptx_objects(&[b"Uno", b"Due\nPunto"], &[], &[&[], &objs], SIGILLO, &mut xml, &mut z).unwrap();
+        let n = write_pptx_objects(&[b"Uno", b"Due\nPunto"], &[], &[&[], &objs], &[2, 0], SIGILLO, &mut xml, &mut z).unwrap();
+        let mut t = [9u8; 2];
+        read_pptx_transitions(&z[..n], &mut scratch, &mut t).unwrap();
+        assert_eq!(t, [2, 0]);
         assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(2));
         assert_eq!(&out[..ends[1]], b"UnoDue\nPunto");
         let mut k = 0;
