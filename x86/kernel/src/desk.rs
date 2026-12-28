@@ -228,6 +228,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
+    // SAFETY: un solo thread, prima che la scrivania disegni.
+    unsafe { haiku_desk::ritocca::ARCHIVIO = Some(crate::kfs::photo_write) };
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }

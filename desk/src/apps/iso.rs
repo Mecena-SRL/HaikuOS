@@ -699,6 +699,11 @@ impl Iso {
         if (23..=24).contains(&op) && self.prog == MUSICA {
             return self.m3u(cx, op, h, &d);
         }
+        if op == 19 && self.prog == 12 {
+            // Anteprima: salva una copia ritoccata dell'immagine `h` (`ritocca.rs`); risposta = il nome.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            return crate::ritocca::copia(cx.fs, f, d.get(1..)?, cx.now_min).map(String::into_bytes);
+        }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
             // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.
