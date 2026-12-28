@@ -1168,4 +1168,23 @@ impl<H: Host> Gpu for Team<'_, H> {
         self.finish();
         self.fault.take().map_or(Ok(()), Err)
     }
+
+    fn sleep(&mut self) {
+        while !self.jobs.is_empty() {
+            let _ = self.poll();
+        }
+        self.cards.iter_mut().filter(|c| c.alive).for_each(|c| c.gpu.sleep());
+    }
+
+    /// Chi non si risveglia è perso, e tocca alle altre.
+    fn wake(&mut self) -> Result<(), Error> {
+        for k in 0..self.cards.len() {
+            if self.cards[k].alive {
+                if let Err(e) = self.cards[k].gpu.wake() {
+                    self.lose(k, e);
+                }
+            }
+        }
+        self.cards.iter().any(|c| c.alive).then_some(()).ok_or(Error::Lost)
+    }
 }

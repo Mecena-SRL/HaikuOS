@@ -52,6 +52,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 | Memoria | `intel/pages.rs` | tabelle a 4 livelli solo nostre; la 7ª ha solo la tabella globale, in comune con lo schermo: i primi 256 MB restano com'erano. Dove non c'è niente la scheda trova una pagina a zero |
 | Comandi | `intel.rs` | un contesto (la 7ª non ne ha bisogno), un anello, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 | Copie e schermo | `hgpu/src/kernels.rs` | programmi della nostra lingua, come tutto il resto |
+| Schermo dopo la sospensione | `intel/screen.rs` | il pannello interno di Ivy Bridge, Haswell e Broadwell |
 
 - **Difetti noti della 12ª**, aggirati come fa Linux: un evento può non arrivare mai in memoria (dopo 10 µs lo si legge dai registri), gli indirizzi di partenza si danno prima di passare dal disegno al calcolo, prima di un riavvio si ferma anche chi legge i comandi in anticipo.
 - **Registri portati dai lanci.** La scheda li legge da una cache sua, e un invio poteva trovarci quelli dell'invio di prima: dal 28/12/2026 ogni invio la svuota, come fa Linux. Riguardava tutte le generazioni.
@@ -59,13 +60,14 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 - **Un programma che non finisce** entro 5 secondi fa ripartire la scheda: gli altri lavori si rifanno e l'errore si dice una volta. Dopo tre volte di fila il driver si spegne e resta lo schermo di sempre.
 - **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
+- **Sospensione (S3).** La scheda dimentica tutto tranne la RAM. Prima si leggono i circa 400 registri dello schermo acceso dal firmware, poi al risveglio si riscrivono nell'ordine di i915; da capo si rifà ciò che non si copia: la corrente del pannello, con le sue pause, e l'addestramento del collegamento, in cui il pannello dice quanto forte vuole il segnale. Così non serve scegliere nessun modo video. All'avvio la riga `[intel] pannello: 4 corsie a 2700 Mbit/s, dopo il sonno si riaccende` dice che il pannello è uno di quelli che si sanno rifare; al risveglio `pannello riacceso in N ms, collegamento buono`. Il calcolo riparte su tutte le generazioni.
 - **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
 - **MacBook Pro con due schede grafiche.** Il firmware del Mac spegne la Intel a chi non dice di essere un sistema Apple. Lo dice GRUB prima del kernel, con un programma UEFI di 3 KB (`x86/boot/setos.rs`), solo sugli otto modelli che ne hanno bisogno, fra cui il 16" del 2019, e mai con «grafica di base». Lo schermo resta alla AMD: la Intel aiuta a calcolare. Provato in QEMU con un firmware finto (`x86/scripts/test-setos.sh`), **da verificare sul Mac**.
 
 Da fare, dopo la prima prova su una scheda vera:
 
 - Riposo profondo (RC6): senza, da ferma consuma di più. L'8ª e la 9ª generazione vogliono prima uno stato 3D vuoto (`gen8_renderstate.c` e `gen9_renderstate.c` in i915).
-- Dopo una sospensione la scheda si riprende solo quando scadono i 5 secondi; lo schermo di un PC vero non si riaccende da solo.
+- Schermo dopo la sospensione dalla 9ª generazione grafica in poi (Skylake, 2015) e sulle uscite esterne: dove non torna, il computer non si sospende ([power.md](power.md)).
 - Modi video e cambio di pagina senza strappi: della parte schermo si spegne soltanto la copia compressa, se il firmware l'ha lasciata accesa, perché non si accorge di ciò che la scheda scrive.
 - Cherry Trail chiede la frequenza per un'altra strada: per ora resta quella del firmware. Cannon Lake non parte.
 - La 7ª ha molte cose decise dal ferro, **da verificare**: arrotondamento di `mad`, calcolo senza contesto, 128 thread insieme sulla HD 4000, velocità senza dire al processore quanto correre insieme alla grafica.
@@ -75,8 +77,9 @@ Da fare, dopo la prima prova su una scheda vera:
 
 QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 20 modelli. I registri tacciono se dorme, le voci vecchie delle tabelle restano finché non le si dice di dimenticarle, chi non vede la cache della CPU trova la RAM com'è, gli eventi arrivano tardi; comandi e stati si leggono dai bit e i programmi girano nel simulatore del §3.
 
-- Quattordici prove: le undici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, una scena 3D, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app, buffer vuoti e lunghi), la frequenza, la tabella del firmware, i limiti (tanti registri, blocchi grandi, indirizzi finiti).
-- Guasti messi apposta nel driver, uno per volta (per la 7ª 140): restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
+- Diciassette prove: le dodici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, tre notti di sonno, una scena 3D, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app, buffer vuoti e lunghi), la frequenza, la tabella del firmware, i limiti (tanti registri, blocchi grandi, indirizzi finiti), due per lo schermo.
+- **Il pannello finto** (`tests/intel/screen.rs`) imita sei computer (un Ivy Bridge, tre Haswell, due Broadwell). Si ferma se un passo arriva fuori ordine o troppo presto, risponde male a metà dei messaggi, cambia idea su quanto forte vuole il segnale, a volte rifiuta il collegamento due volte; il firmware può averlo riacceso a modo suo, o il computer non essersi addormentato. 1440 sonni: l'immagine torna sempre, coi registri di prima.
+- Guasti messi apposta nel driver, uno per volta (per la 7ª 140, per lo schermo 200, tutti scoperti): restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
 - Un errore vero, trovato il 22/12/2026 provando la scheda NVIDIA finta e corretto: se un programma fermo da 5 secondi finiva proprio mentre lo si buttava via, il driver poteva credere finiti anche gli invii dopo, e lasciar riusare la loro memoria troppo presto. Ora la scheda finta lo fa sempre.
 - `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.
 

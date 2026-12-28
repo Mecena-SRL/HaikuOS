@@ -6,6 +6,8 @@
 //! `TRACCIA=file` scrive ogni comando e stato letto, da confrontare con le descrizioni di Mesa.
 
 mod banco;
+#[path = "intel/screen.rs"]
+mod screen;
 #[path = "intel/seven.rs"]
 mod seven;
 #[path = "../../hgpu/tests/sim/mod.rs"]
@@ -252,6 +254,20 @@ impl Dev {
             px: &[],
             trace,
         }
+    }
+
+    /// Lo schermo del firmware è RAM, che la tabella globale mostra già.
+    fn show(&mut self, px: &'static [u32]) {
+        let bus = *self.blocks.iter().find(|b| b.1.cpu == px.as_ptr() as usize).unwrap().0;
+        for i in 0..px.len() / 1024 {
+            let (at, v) = (frame(self.k).at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
+            if self.k.ver == 7 {
+                self.table[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(self.k) { 2 } else { 1 << 11 };
+            } else {
+                self.table[2 * at..][..2].copy_from_slice(&[v as u32, (v >> 32) as u32]);
+            }
+        }
+        self.px = px;
     }
 
     /// RAM nuova, con un buco prima della prossima.
@@ -1081,24 +1097,13 @@ impl banco::Fake for Fake {
         Fake::new(&KINDS[kind])
     }
 
-    /// Lo schermo del firmware è RAM, che la tabella globale mostra già.
     fn power(&self, lines: &'static Lines) -> Result<G, Error> {
         let k = self.0.borrow().k;
         let px = self.lend((PITCH as usize * HIGH as usize + 4096) / 4);
         px.fill(7);
-        let bus = self.bus(px.as_ptr() as usize, 4).unwrap();
-        for i in 0..px.len() / 1024 {
-            let (at, v) = (frame(k).at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
-            let t = &mut self.0.borrow_mut().table;
-            if k.ver == 7 {
-                t[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(k) { 2 } else { 1 << 11 };
-            } else {
-                t[2 * at..][..2].copy_from_slice(&[v as u32, (v >> 32) as u32]);
-            }
-        }
-        self.0.borrow_mut().px = px;
+        self.0.borrow_mut().show(px);
         let bar = self.0.borrow().bar();
-        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
+        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, device: 0, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
         assert_eq!((g.info().units as u32, g.info().tick_ps), (k.eus, k.tick));
         Ok(g)
     }
@@ -1138,6 +1143,16 @@ impl banco::Fake for Fake {
     fn silent(&self) -> bool {
         let d = self.0.borrow();
         d.ctx.is_none() && d.asked.is_none() && d.elsp.is_empty() && d.regs[&0x209c] & 1 << 8 != 0
+    }
+
+    /// La tabella globale è di nuovo quella del firmware, con lo schermo rimesso da `Panel`.
+    fn s3(&self) -> bool {
+        let mut d = self.0.borrow_mut();
+        let new = Dev::new(d.k);
+        let old = std::mem::replace(&mut *d, new);
+        (d.now, d.blocks, d.next) = (old.now, old.blocks, old.next);
+        d.show(old.px);
+        true
     }
 
     fn notes(&self) -> Vec<String> {
@@ -1180,10 +1195,18 @@ fn frequenza_e_silenzio() {
         }
         assert_eq!(f.0.borrow().launches, 0);
     }
-    // Una scheda che non si sveglia, e una che non c'è.
+    // Una scheda che non si sveglia dopo S3, una che non si sveglia mai, e una che non c'è.
+    let f = Fake::new(&BIG);
+    let mut g = banco::Fake::power(&f, lines()).unwrap();
+    g.sleep();
+    banco::Fake::s3(&f);
+    f.0.borrow_mut().deaf = true;
+    assert_eq!(g.wake(), Err(Error::Lost));
+    f.0.borrow_mut().deaf = false;
+    assert_eq!((g.wake(), g.poll()), (Err(Error::Lost), Err(Error::Lost)));
     let f = Fake::new(&BIG);
     f.0.borrow_mut().deaf = true;
-    let card = Card { name: BIG.name, gmch: BIG.gmch, bar: 16 << 20, screen: None };
+    let card = Card { name: BIG.name, device: 0, gmch: BIG.gmch, bar: 16 << 20, screen: None };
     assert_eq!(G::new(f.clone(), f.clone(), lines(), card).err(), Some(Error::Lost));
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
 }
