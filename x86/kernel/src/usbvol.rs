@@ -1,6 +1,6 @@
 //! File delle chiavette USB nella scrivania (docs/atomic-protocols.md, §8): colla tra il disco
-//! (`usbhid::with_disk`), i lettori FAT ed exFAT (`haiku-fatfs`), NTFS (`haiku-ntfs`) ed ext (`haiku-ext`)
-//! e l'albero dei file.
+//! (`usbhid::with_disk`), i lettori FAT ed exFAT (`haiku-fatfs`), NTFS (`haiku-ntfs`), ext (`haiku-ext`),
+//! Btrfs e XFS (`haiku-linuxfs`), HFS+ e APFS (`haiku-macfs`), e l'albero dei file.
 //! Sola lettura. Le chiavette si collegano e si staccano a macchina accesa: di una nuova si leggono
 //! nomi e misure, una cartella per giro; il contenuto di un file solo quando lo si apre o lo si
 //! copia (`fetch`). Come l'ingresso, solo dal core 0.
@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use haiku_desk::fs::{mins_of, Fs, Id};
-use haiku_fatfs::{parts, volumes, Blocks, Date, Disk, Entry, Error, Volume};
+use haiku_fatfs::{parts, read_from, volumes, Blocks, Date, Disk, Entry, Error, Volume};
 use haiku_vol::Fs as Vfs;
 
 /// Voci mostrate al massimo per chiavetta, e cartelle una dentro l'altra.
@@ -44,7 +44,7 @@ impl Blocks for Src {
     }
 }
 
-/// Un volume NTFS o ext: una partizione, senza modo di scriverci.
+/// Un volume non FAT: una partizione, senza modo di scriverci.
 struct Part {
     src: Src,
     at: u64,
@@ -75,6 +75,19 @@ impl haiku_vol::Disk for Part {
     }
 }
 
+/// Il primo lettore che riconosce la partizione.
+fn open_other(part: &dyn Fn() -> Part) -> Option<Box<dyn Vfs>> {
+    fn boxed<T: Vfs + 'static, E>(r: Result<T, E>) -> Option<Box<dyn Vfs>> {
+        r.ok().map(|v| Box::new(v) as Box<dyn Vfs>)
+    }
+    boxed(haiku_ntfs::Ntfs::open(part()))
+        .or_else(|| boxed(haiku_ext::Ext::open(part())))
+        .or_else(|| boxed(haiku_linuxfs::btrfs::Btrfs::open(part())))
+        .or_else(|| boxed(haiku_linuxfs::xfs::Xfs::open(part())))
+        .or_else(|| boxed(haiku_macfs::Hfs::open(part())))
+        .or_else(|| boxed(haiku_macfs::Apfs::open(part())))
+}
+
 /// Dove sta un file mostrato.
 enum At {
     Fat(Volume, Entry),
@@ -85,7 +98,7 @@ enum At {
 /// Una chiavetta collegata.
 struct Usb {
     others: Vec<Box<dyn Vfs>>,
-    /// Cartelle dei volumi NTFS ed ext da leggere.
+    /// Cartelle dei volumi non FAT da leggere.
     paths: VecDeque<(usize, String, Id, u8)>,
     disk: Disk<Src>,
     /// Le cartelle dei suoi volumi, e i loro nomi.
@@ -109,9 +122,11 @@ struct State {
     /// I file mostrati, con il numero del loro disco: il posto è il numero che la scrivania dà a
     /// `fetch`. Quelli di una chiavetta staccata diventano `None`; i posti non si riusano.
     files: Vec<Option<(u32, At)>>,
+    /// Dove sta su disco l'ultimo file FAT letto a pezzi (numero, tratti).
+    map: (u64, Vec<(u64, u64)>),
 }
 
-static mut STATE: State = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new() };
+static mut STATE: State = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()) };
 
 fn state() -> &'static mut State {
     // SAFETY: solo il ciclo della scrivania (core 0) arriva qui, e nessuno tiene il riferimento
@@ -157,6 +172,30 @@ impl At {
     }
 }
 
+/// I byte da `at` del file `h`: su FAT la catena dei cluster si percorre una volta sola.
+fn fetch_at(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+    let s = state();
+    let (id, f) = s.files.get(h as usize).and_then(|f| f.as_ref()).ok_or("La chiavetta non c'è più")?;
+    let u = s.usbs.iter_mut().find(|u| u.disk.blocks.id == *id).ok_or("La chiavetta non c'è più")?;
+    match f {
+        At::Fat(v, e) => {
+            let err = |e| match e {
+                Error::Io => "La chiavetta non risponde",
+                _ => "File rovinato",
+            };
+            if s.map.0 != h {
+                s.map = (h, v.map(&mut u.disk, e).map_err(err)?);
+            }
+            read_from(&mut u.disk, &s.map.1, at, out).map_err(err)
+        }
+        At::Path(k, path, _) => match u.others[*k].read(path, at, out) {
+            Ok(n) if n == out.len() => Ok(()),
+            Err(haiku_vol::Error::Io) => Err("La chiavetta non risponde"),
+            _ => Err("File rovinato"),
+        },
+    }
+}
+
 fn load(h: u64) -> Result<Vec<u8>, &'static str> {
     let s = state();
     let (id, f) = s.files.get(h as usize).and_then(|f| f.as_ref()).ok_or("La chiavetta non c'è più")?;
@@ -196,8 +235,9 @@ fn load(h: u64) -> Result<Vec<u8>, &'static str> {
 
 /// Un'altra persona alla scrivania (i nodi di prima sono già stati tolti): si ricomincia.
 pub fn reset(fs: &mut Fs) {
-    *state() = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new() };
+    *state() = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()) };
     fs.fetch = Some(fetch);
+    fs.fetch_at = Some(fetch_at);
 }
 
 /// Un passo per giro: una chiavetta staccata o nuova, le sue partizioni, o una cartella. Rende il
@@ -242,7 +282,7 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
     }
     u.told = true;
     if u.names.is_empty() {
-        return Some(("Chiavetta non leggibile".into(), "Si leggono FAT, exFAT, NTFS ed ext. Non è stata modificata.".into()));
+        return Some(("Chiavetta non leggibile".into(), "Si leggono i formati di Windows, Linux e Mac non cifrati. Non è stata modificata.".into()));
     }
     let names = u.names.join(", ");
     say(&format!("[usb] chiavetta {names}: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
@@ -281,18 +321,12 @@ impl Usb {
         }
     }
 
-    /// NTFS ed ext: ogni partizione si prova con tutti e due; chi non la riconosce non fa nulla.
+    /// Gli altri formati: chi non riconosce la partizione non fa nulla.
     fn other_volumes(&mut self, fs: &mut Fs, now: u32) {
         let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
         for (at, len) in parts(&mut self.disk).unwrap_or_default() {
             let part = || Part { src: Src { id, sector, sectors }, at, len };
-            let mut v: Box<dyn Vfs> = match haiku_ntfs::Ntfs::open(part()) {
-                Ok(v) => Box::new(v),
-                Err(_) => match haiku_ext::Ext::open(part()) {
-                    Ok(v) => Box::new(v),
-                    Err(_) => continue,
-                },
-            };
+            let Some(mut v) = open_other(&part) else { continue };
             let Ok(info) = v.info() else { continue };
             let label = if info.label.is_empty() { info.kind } else { &info.label };
             let node = fs.mount(label, now);

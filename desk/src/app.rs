@@ -1144,6 +1144,11 @@ pub trait App {
     fn attesa(&self) -> bool {
         false
     }
+    /// Il tempo che avanza prima del prossimo fotogramma (al massimo `ns`), per chi fa girare programmi e ha ancora da fare.
+    /// Falso se non gli serve.
+    fn avanza(&mut self, _fs: &mut Fs, _ns: u64) -> bool {
+        false
+    }
     /// L'app aspetta il consenso ai suoi permessi: Invio è di quella domanda.
     fn chiede_permessi(&self) -> bool {
         false

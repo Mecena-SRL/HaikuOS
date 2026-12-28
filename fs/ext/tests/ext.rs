@@ -368,6 +368,52 @@ fn corrente_tolta_a_ogni_settore() {
     }
 }
 
+#[test]
+fn a_pezzi() {
+    fn copy<D: Disk>(fs: &mut Ext<D>, path: &str, data: &[u8], step: usize) -> Result<(), Error> {
+        let h = fs.create(path, true, None)?;
+        for p in data.chunks(step) {
+            fs.append(h, p)?;
+        }
+        fs.close(h, true)
+    }
+    let t = Temp::new("pezzi");
+    let new = content(8, 70_000);
+    for (name, opts) in [("ext4", &["-t", "ext4"][..]), ("1k", &["-t", "ext4", "-b", "1024"])] {
+        let img = on(&mke2fs(&t, 16, opts, &[]), |fs| fs.write("/a", &content(1, 6000)).unwrap());
+        let out = on(&img, |fs| {
+            let free = fs.info().unwrap().free;
+            // Abbandonato: non resta niente; un secondo scrittore aspetta.
+            let h = fs.create("/a", true, None).unwrap();
+            assert_eq!(fs.create("/altro", false, None), Err(Error::Busy));
+            fs.append(h, &new).unwrap();
+            fs.close(h, false).unwrap();
+            assert_eq!(fs.info().unwrap().free, free);
+            assert_eq!(fs.close(h, true), Err(Error::NotFound));
+            assert_eq!(fs.create("/a", false, None), Err(Error::Exists));
+            assert_eq!(all(fs, "/a").unwrap(), content(1, 6000));
+            // Mentre è aperto si fa altro: i suoi blocchi non li prende nessuno.
+            let h = fs.create("/n", false, None).unwrap();
+            fs.append(h, &new[..30_000]).unwrap();
+            fs.mkdir("/d").unwrap();
+            fs.remove("/a").unwrap();
+            fs.append(h, &new[30_000..]).unwrap();
+            fs.close(h, true).unwrap();
+            fs.write("/d/dopo", &content(2, 20_000)).unwrap();
+            assert_eq!(all(fs, "/n").unwrap(), new);
+            for (i, (size, step)) in [(0, 1), (700, 1), (1025, 511), (9000, 4097), (70_000, 513)].into_iter().enumerate() {
+                let p = format!("/pezzi{i}");
+                copy(fs, &p, &new[..size], step).unwrap();
+                assert_eq!(all(fs, &p).unwrap(), new[..size], "{p}");
+            }
+        });
+        fsck(&t, &out, "a pezzi");
+        assert_eq!(dump(&t, &out, "/n").unwrap(), new);
+        power_cut(&t, &img, &format!("{name} a pezzi sostituisci"), |fs| copy(fs, "/a", &new[..9000], 1000));
+        power_cut(&t, &img, &format!("{name} a pezzi crea"), |fs| copy(fs, "/n", &new[..5000], 3000));
+    }
+}
+
 /// Un registro scritto da e2fsprogs (checksum v3, revoche) si rigioca come fa e2fsck.
 #[test]
 fn rigioca_il_registro_di_e2fsprogs() {

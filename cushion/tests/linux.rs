@@ -86,8 +86,10 @@ fn python() {
 fn processi() {
     let d = run(&mut Real::new(), "/tmp", &["/bin/sh", "-c", "sleep 5 & ls /proc | tr '\\n' ' '; ls /proc/self/task | wc -l; cd /; cat proc/$$/comm /proc/$!/comm; ls /proc/$$/fd | head -3 | tr '\\n' ' '; ls /proc/99999; cut -d' ' -f1-4 /proc/$!/stat; head -c 4 /proc/stat"], "", None, |_| {});
     let righe: Vec<&str> = d.out.lines().collect();
-    assert!(righe[0].starts_with("100 101 ") && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
-    assert_eq!(righe[1..], ["sh", "sleep", "0 1 2 101 (sleep) S 100", "cpu "], "{}", d.err);
+    // Il primo numero cambia a ogni avvio (`numeri_nuovi`).
+    let n: i32 = righe[0].split(' ').next().unwrap().parse().unwrap();
+    assert!(righe[0].starts_with(&format!("{n} {} ", n + 1)) && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
+    assert_eq!(righe[1..], ["sh", "sleep", &format!("0 1 2 {} (sleep) S {n}", n + 1), "cpu "], "{}", d.err);
     assert!(d.err.contains("99999"));
 }
 
@@ -174,6 +176,13 @@ u = (ctypes.c_long * 18)(*[-1] * 18); print(c.syscall(61, p, None, 0, u) == p, u
 import socket
 u, v = socket.socketpair(); f = u.getsockopt(1, 77); print(f > 2, os.readlink(f"/proc/self/fd/{f}"), [r for r in open(f"/proc/self/fdinfo/{f}") if r.startswith("Pid:")] == [f"Pid:\t{os.getpid()}\n"])
 "#], "");
+}
+
+/// Ogni avvio ha numeri di processo suoi: Steam, spento di colpo, si ritrovava nel suo `steam.pid` e si credeva già aperto.
+#[test]
+fn numeri_nuovi() {
+    let n = || run(&mut Real::new(), "/tmp", &[SH, "-c", "echo $$"], "", None, |_| {}).out;
+    assert!((0..3).any(|_| n() != n()));
 }
 
 /// Riaperta mentre gira, l'app è una sola: chi arriva parla con chi c'era, e finché ne resta uno non è finita.

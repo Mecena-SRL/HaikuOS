@@ -12,6 +12,8 @@ pub const BOLD: u8 = 1;
 pub const DIM: u8 = 2;
 pub const UNDER: u8 = 4;
 pub const INVERSE: u8 = 8;
+/// Sull'ultima cella di una riga andata a capo da sola: la riga sotto è la stessa.
+pub const WRAP: u8 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Pen {
@@ -76,6 +78,10 @@ pub struct Vt {
     utf: Vec<u8>,
     /// Righe che la persona deve vedere: cresce col testo, tutte se il programma disegna a schermo intero.
     pub used: usize,
+    /// Titolo chiesto dal programma (OSC 0 e 2).
+    pub title: String,
+    /// Forma del cursore (`CSI n SP q`): 3 e 4 sottolineato, 5 e 6 barra, il resto blocco.
+    pub shape: u8,
     /// Righe uscite dall'alto e risposte per il programma: chi mostra le prende.
     pub gone: Vec<(String, Vec<Run>)>,
     pub reply: Vec<u8>,
@@ -84,7 +90,7 @@ pub struct Vt {
 impl Vt {
     pub fn new(cols: usize, rows: usize) -> Vt {
         let (cols, rows) = (cols.max(2), rows.max(2));
-        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, mouse: 0, sgr: false, nowrap: false, insert: false, origin: false, tabs: (0..cols).map(|x| x % 8 == 0).collect(), lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, gone: Vec::new(), reply: Vec::new() }
+        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, mouse: 0, sgr: false, nowrap: false, insert: false, origin: false, tabs: (0..cols).map(|x| x % 8 == 0).collect(), lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, title: String::new(), shape: 0, gone: Vec::new(), reply: Vec::new() }
     }
 
     /// Schermo a parte: la storia sopra non c'entra.
@@ -146,8 +152,14 @@ impl Vt {
             At::Osc => {
                 // Finisce con BEL o con ESC \.
                 match c {
-                    7 => self.at = At::Text,
-                    27 => self.at = At::Esc,
+                    7 | 27 => {
+                        let s = core::mem::take(&mut self.seq);
+                        if let [b'0' | b'2', b';', t @ ..] = &s[..] {
+                            self.title = String::from_utf8_lossy(t).chars().filter(|c| !c.is_control()).collect();
+                        }
+                        self.at = if c == 7 { At::Text } else { At::Esc };
+                    }
+                    _ if self.seq.len() < 200 => self.seq.push(c),
                     _ => {}
                 }
                 return;
@@ -213,15 +225,13 @@ impl Vt {
             return;
         }
         if core::mem::take(&mut self.wrap) {
-            self.x = 0;
-            self.down();
+            self.fold();
         }
         let c = if self.lines[self.shift as usize] { linea(c) } else { c };
         // Ideogrammi ed emoji valgono due colonne, come li contano i programmi: la seconda resta vuota.
         let wide = matches!(c, '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FF60}' | '\u{1F300}'..='\u{1F64F}' | '\u{1F900}'..='\u{1F9FF}' | '\u{20000}'..='\u{3FFFD}');
         if wide && self.x + 1 == self.cols && !self.nowrap {
-            (self.x, self.wrap) = (0, false);
-            self.down();
+            self.fold();
         }
         for c in [Some(c), wide.then_some(' ')].into_iter().flatten() {
             if self.insert {
@@ -245,6 +255,13 @@ impl Vt {
             }
             self.x = x;
         }
+    }
+
+    /// A capo da solo.
+    fn fold(&mut self) {
+        self.grid[self.y][self.cols - 1].1.how |= WRAP;
+        (self.x, self.wrap) = (0, false);
+        self.down();
     }
 
     fn blank(&self) -> Vec<Cell> {
@@ -300,7 +317,11 @@ impl Vt {
         self.at = At::Text;
         match c {
             b'[' => self.at = At::Csi,
-            b']' | b'P' | b'X' | b'^' | b'_' => self.at = At::Osc,
+            b']' | b'P' | b'X' | b'^' | b'_' => {
+                self.at = At::Osc;
+                // Solo di `]` si legge il contenuto.
+                self.seq = if c == b']' { Vec::new() } else { alloc::vec![b'-'] };
+            }
             b'(' | b')' => self.at = At::Set(c - b'('),
             b'7' => self.saved = (self.x, self.y, self.pen),
             b'8' => (self.x, self.y, self.pen, self.wrap) = (self.saved.0.min(self.cols - 1), self.saved.1.min(self.rows - 1), self.saved.2, false),
@@ -327,7 +348,11 @@ impl Vt {
             Some(m @ b'<'..=b'?') => (*m, &s[1..]),
             _ => (0, s),
         };
-        // Sequenze con un carattere in mezzo (`ESC [ ! p`, `ESC [ 2 SP q`): nessuna serve qui.
+        if let (b'q', [n @ .., b' ']) = (c, s) {
+            self.shape = n.first().map_or(0, |n| n.wrapping_sub(b'0'));
+            return;
+        }
+        // Le altre sequenze con un carattere in mezzo (`ESC [ ! p`) non servono.
         if s.iter().any(|b| (0x20..0x30).contains(b)) {
             return;
         }
@@ -701,6 +726,16 @@ mod tests {
         assert_eq!(text(&v), ["    b", "c", "d", ""]);
         v.feed(b"\x1b#8");
         assert!(text(&v).iter().all(|r| r == &"E".repeat(20)));
+    }
+
+    #[test]
+    fn titolo_cursore_e_righe_lunghe() {
+        let mut v = Vt::new(4, 2);
+        v.feed(b"\x1b]0;vim a.txt\x07\x1b[6 qabcdefghij\r\n");
+        assert_eq!((v.title.as_str(), v.shape), ("vim a.txt", 6));
+        assert!(v.gone.iter().all(|r| r.1.last().unwrap().1.how & WRAP != 0));
+        v.feed(b"\x1b]2;x\x1b\\y");
+        assert_eq!(v.title, "x");
     }
 
     #[test]

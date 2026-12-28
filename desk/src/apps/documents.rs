@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::{elenchi, figure, iso, note_office, tabelle};
+use super::{carattere, elenchi, figure, iso, note_office, tabelle};
 use super::figure::parte;
 use crate::apps::files::{Filo, Files, Scelto};
 use haiku_cushion::screen::Pick;
@@ -30,7 +30,8 @@ use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIG
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
-    let (text, segni) = rich::flat(&c.t.lines, &c.t.side.runs);
+    let (righe, segni) = carattere::segnate(&c.t.lines, &c.t.side.runs);
+    let (text, segni) = rich::flat(&righe, &segni);
     let runs: Vec<u8> = segni.iter().map(|&k| k as u8).collect();
     let (tags, col) = (&c.t.side.tags, &c.t.side.colori);
     let di = di_chi(&text, &segni);
@@ -46,6 +47,7 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     }
     .ok()?;
     z.truncate(n);
+    let z = elenchi::scrivi(carattere::scrivi(z, odt, c)?, odt, &c.t.lines)?;
     tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
 }
 
@@ -104,7 +106,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
         return None;
     }
     let mut immagini = Vec::new();
-    let xml = tabelle::leggi(figure::leggi(data, xml, odt, &mut immagini), odt);
+    let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt), odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
     let (d, cap) = (xml.len(), xml.len() + 1);
@@ -125,12 +127,14 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     } else {
         rileggi(data, &mut di[..k], &of).unwrap_or_default()
     };
-    let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u16 | if note.is_empty() { 0 } else { (di[i] as u16) << 8 }).collect();
+    let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u32 | if note.is_empty() { 0 } else { (di[i] as u32) << 8 }).collect();
     let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &segni);
     lines.truncate(n.max(1));
     r.truncate(lines.len());
     let tags = fm.iter().copied().take(lines.len()).collect();
+    carattere::applica(&mut lines, &mut r);
     let mut c = Carta::new(lines, tags, r);
+    (c.t.side.testa, c.t.side.piede, c.t.side.numeri) = carattere::bordi(data, odt);
     c.t.side.note = note;
     c.t.side.figure = immagini;
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
@@ -396,10 +400,24 @@ impl App for Documents {
         let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         // Larghezze delle lettere a 64 punti, una volta: si misurano senza disegnarle.
         while let Some(i) = self.c.need() {
-            let face = if i == 0 { Face::Ui } else { Face::Title };
+            let face = [Face::Ui, Face::Title, Face::Mono][i as usize];
             let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_ref().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
             self.c.give(i, &w);
             fresh = true;
+        }
+        // Un grafico chiesto dal menu: disegnato una volta, poi è un'immagine come le altre.
+        if let Some((tipo, dati)) = self.c.chiedi_grafico() {
+            let (w, h) = (960, 540);
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut q = Painter::new(&mut px, w, h, w as usize, 256, p.fonts.as_deref_mut());
+            q.fill(Rect::new(0, 0, w, h), crate::geom::rgb(0xFFFFFF));
+            crate::grafico::su_carta(&mut q, Rect::new(24, 16, w - 48, h - 32), tipo, &dati, 24);
+            px.iter_mut().for_each(|c| *c |= 0xFF00_0000);
+            if let Some(i) = figure::pronta(prisma::Image { w: w as u32, h: h as u32, px }, 480) {
+                self.dirty |= self.c.inserisci_figura(i);
+                self.sync();
+                fresh = true;
+            }
         }
         (self.at, self.area) = ((r.x, r.y), r);
         (self.c.ora, self.c.quando) = (cx.now_min, super::commenti::quanto_fa);
