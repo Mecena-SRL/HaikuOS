@@ -1859,8 +1859,9 @@ fn caratteri_come_gnome() {
     d.frame(&mut buf, 1280);
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     // Giù e su cambiano carattere; Ctrl+C ne copia il nome (nel vassoio Super+V).
+    // La prima voce è la mappa dei simboli: si parte da Inter.
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
     d.key(Key::Char('c'), ctrl);
     d.settle();
     assert_eq!(d.tray()[0], "Atkinson Hyperlegible");
@@ -1896,7 +1897,15 @@ fn caratteri_come_gnome() {
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
+    // La mappa: le frecce scelgono il simbolo, Invio lo copia.
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Left, Mods::NONE);
+    d.frame(&mut buf, 480);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    assert_eq!((v.sel, d.tray()[0].as_str()), (0, "😁"));
 }
 
 #[test]

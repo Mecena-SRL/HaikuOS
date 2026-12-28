@@ -3168,13 +3168,27 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
+    for (n, sel, testo, file) in [("caratteri_scritture", 1, "Ciao! 😀👨\u{200d}👩\u{200d}👧🇮🇹 中文 日本語 한글 שלום مرحبا Γειά Привет ★♥→", false), ("caratteri_simboli", 0, "", false), ("caratteri_cjk", 10, "", false), ("caratteri_file", 0, "", true)] {
+        if want(n) {
+            let mut d = new(10);
+            let f = file.then(|| d.fs.add(d.fs.downloads, "Gelasio.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/Gelasio/Gelasio-Roman.ttf").to_vec()), 1, 0));
+            let id = d.open(AppKind::Fonts, f);
+            if !file {
+                let a = d.app_of(id).unwrap();
+                unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) }.sel = sel;
+            }
+            d.type_text(testo);
+            d.settle();
+            shot(&mut d, &dir, n);
+        }
+    }
     if want("caratteri") || want("caratteri_corsivo") {
         let mut d = new(10);
         let id = d.open(AppKind::Fonts, None);
         let corsivo = want("caratteri_corsivo");
         let a = d.app_of(id).unwrap();
         let v = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) };
-        v.sel = if corsivo { 6 } else { 0 };
+        v.sel = if corsivo { 7 } else { 1 };
         if corsivo {
             d.type_text("Una cartolina dal mare");
         }
