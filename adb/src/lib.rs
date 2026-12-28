@@ -1,4 +1,4 @@
-//! ADB (Android Debug Bridge), lato host, sopra USB. Nessun I/O, nessuna allocazione.
+//! ADB (Android Debug Bridge), lato host, sopra USB. Nessun I/O; memoria dinamica solo in `client` e `rsakey`.
 //!
 //! Riferimento: `protocol.txt` e `OVERVIEW.TXT` del progetto AOSP (adb), da leggere dalle fonti
 //! pubbliche. Tutto ciò che non è stato provato su un telefono è **da verificare**.
@@ -8,12 +8,18 @@
 //! - flussi: OPEN / OKAY / WRTE / CLSE con id locale e remoto;
 //! - USB: interfaccia classe 0xFF, sottoclasse 0x42, protocollo 1, con due endpoint bulk.
 //!
-//! La crittografia RSA non è qui. Il chiamante fornisce un [`Signer`]. Senza firma il telefono
-//! mostra comunque la richiesta di autorizzazione, se si manda la chiave pubblica.
+//! La crittografia è del crate `rsa` (opzione `rsa`, modulo `rsakey`), dietro [`Signer`]. Senza firma il
+//! telefono mostra comunque la richiesta di autorizzazione, se si manda la chiave pubblica.
+//! [`client`] mette tutto insieme: un comando, un file preso o uno mandato.
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 mod base64;
+pub mod client;
 pub mod key;
+#[cfg(any(test, feature = "rsa"))]
+pub mod rsakey;
 pub mod usb;
 
 pub const CNXN: u32 = 0x4e58_4e43;
@@ -138,6 +144,16 @@ impl Signer for NoKey {
     }
     fn public_key(&self, _: &mut [u8]) -> usize {
         0
+    }
+}
+
+/// La chiave può arrivare dopo.
+impl<S: Signer> Signer for Option<S> {
+    fn sign_token(&self, t: &[u8; TOKEN_LEN], out: &mut [u8; SIGNATURE_LEN]) -> bool {
+        self.as_ref().is_some_and(|s| s.sign_token(t, out))
+    }
+    fn public_key(&self, out: &mut [u8]) -> usize {
+        self.as_ref().map_or(0, |s| s.public_key(out))
     }
 }
 

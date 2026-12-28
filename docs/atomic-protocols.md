@@ -139,7 +139,7 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 
 Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, isocrono-out, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, audio, hub, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante e adb non sono disponibili, ma hanno il ripiego grezzo. `ptp` (`usbptp.rs`) e ipp-usb (`usbprint.rs`) sono disponibili: [peripheral-classes.md](peripheral-classes.md) §8 e §9. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host. Gli schermi a tocco e i puntatori assoluti non passano da hid-report: li legge `usbtouch.rs` ([peripheral-classes.md](peripheral-classes.md) §10).
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante non è disponibile, ma ha il ripiego grezzo. `ptp` (`usbptp.rs`), ipp-usb (`usbprint.rs`) e adb (`usbadb.rs`) sono disponibili: [peripheral-classes.md](peripheral-classes.md) §8, §9 e §11. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host. Gli schermi a tocco e i puntatori assoluti non passano da hid-report: li legge `usbtouch.rs` ([peripheral-classes.md](peripheral-classes.md) §10).
 
 ### File delle chiavette
 
