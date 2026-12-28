@@ -21,6 +21,10 @@ for app in ciao punto calc orologio dizionario calendario contatti posta telefon
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done
 done
+# Kernel a 32 bit: la stessa `ciao` in ELF32 (il bersaglio Linux fa da «i686 nudo», con ld).
+(cd ciao && CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=ld \
+    RUSTFLAGS="$x86 -C linker-flavor=ld -C link-arg=-melf_i386" cargo build -q --release --target i686-unknown-linux-gnu)
+cp ciao/target/i686-unknown-linux-gnu/release/ciao bin/ciao-i686.elf
 # App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
 (cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf

@@ -1,6 +1,6 @@
 //! GDT nostra (quella del loader sta in RAM che poi si riusa), eccezioni (chi sbaglia si legge sulla seriale)
 //! e interruzioni del PIC: timer a 100 Hz e tastiera PS/2.
-use crate::{hex, inb, outb, serial};
+use crate::{hex, inb, outb, serial, user};
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -11,8 +11,11 @@ pub static KEY: AtomicU32 = AtomicU32::new(0);
 
 /// Indirizzo da cui riprendere se l'accesso provato da `probe` fallisce. 0 = nessuna prova in corso.
 static mut PROBE: u32 = 0;
-static mut GDT: [u64; 3] = [0, 0x00CF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
-static mut IDT: [u64; 48] = [0; 48];
+// Nulla, codice e dati del kernel (0x08, 0x10), codice e dati delle app (0x1B, 0x23), TSS (0x28).
+static mut GDT: [u64; 6] = [0, 0x00CF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0x00CF_FA00_0000_FFFF, 0x00CF_F200_0000_FFFF, 0];
+/// Serve solo alla pila del kernel per le trappole dal ring 3 (`esp0`, `ss0`); la mappa di I/O è fuori: niente porte.
+pub static mut TSS: [u32; 26] = [0; 26];
+static mut IDT: [u64; 129] = [0; 129];
 
 // Uno stub per vettore, di 16 byte: dove la CPU non mette un codice d'errore si mette 0.
 global_asm!(
@@ -29,6 +32,10 @@ global_asm!(
     "jmp isr_common",
     ".set v, v + 1",
     ".endr",
+    "isr128:",
+    "push 0",
+    "push 128",
+    "jmp isr_common",
     // Registri, poi quelli SSE (il codice Rust li usa): la pila resta allineata a 16.
     "isr_common:",
     "pushad",
@@ -49,11 +56,16 @@ global_asm!(
 
 /// Quello che gli stub lasciano in pila: registri di `pushad`, vettore, codice, ritorno.
 #[repr(C)]
-struct Frame {
-    regs: [u32; 8],
-    vector: u32,
+pub struct Frame {
+    pub regs: [u32; 8],
+    pub vector: u32,
     error: u32,
     eip: u32,
+    cs: u32,
+}
+
+pub fn ticks() -> u32 {
+    TICKS.load(Relaxed)
 }
 
 extern "C" fn handler(f: &mut Frame) {
@@ -69,10 +81,19 @@ extern "C" fn handler(f: &mut Frame) {
             }
             _ => {}
         }
-        if f.vector >= 40 {
+        if (40..48).contains(&f.vector) {
             outb(0xA0, 0x20);
         }
-        outb(0x20, 0x20);
+        if f.vector != 128 {
+            outb(0x20, 0x20);
+        }
+        if f.cs & 3 == 3 {
+            user::trap(f);
+        }
+        return;
+    }
+    if f.cs & 3 == 3 {
+        user::trap(f);
         return;
     }
     if f.vector == 3 {
@@ -98,19 +119,26 @@ extern "C" fn handler(f: &mut Frame) {
 pub fn init() {
     extern "C" {
         fn isr0();
+        fn isr128();
     }
     #[repr(C, packed)]
     struct Ptr(u16, u32);
     unsafe {
-        let gdt = Ptr(size_of::<[u64; 3]>() as u16 - 1, addr_of!(GDT) as u32);
+        let (base, limit) = (addr_of!(TSS) as u64, size_of::<[u32; 26]>() as u64 - 1);
+        GDT[5] = limit | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24) << 56;
+        TSS[2] = 0x10;
+        TSS[25] = (size_of::<[u32; 26]>() as u32) << 16;
+        let gdt = Ptr(size_of::<[u64; 6]>() as u16 - 1, addr_of!(GDT) as u32);
         asm!("lgdt [{g}]", "push 8", "lea {t}, [2f]", "push {t}", "retf", "2:",
              "mov ds, {d:x}", "mov es, {d:x}", "mov ss, {d:x}", "mov fs, {d:x}", "mov gs, {d:x}",
              g = in(reg) &gdt, t = out(reg) _, d = in(reg) 0x10u32);
-        for (i, e) in (*addr_of_mut!(IDT)).iter_mut().enumerate() {
-            let a = (isr0 as *const () as usize + i * 16) as u64;
-            *e = (a & 0xFFFF) | (8 << 16) | (0x8E << 40) | ((a >> 16) << 48);
+        asm!("ltr {0:x}", in(reg) 0x28u32);
+        let gate = |a: u64, kind: u64| (a & 0xFFFF) | (8 << 16) | (kind << 40) | ((a >> 16) << 48);
+        for (i, e) in (*addr_of_mut!(IDT)).iter_mut().enumerate().take(48) {
+            *e = gate((isr0 as *const () as usize + i * 16) as u64, 0x8E);
         }
-        let idt = Ptr(size_of::<[u64; 48]>() as u16 - 1, addr_of!(IDT) as u32);
+        IDT[128] = gate(isr128 as *const () as u64, 0xEE); // DPL 3: le app possono chiamarla
+        let idt = Ptr(size_of::<[u64; 129]>() as u16 - 1, addr_of!(IDT) as u32);
         asm!("lidt [{}]", in(reg) &idt);
     }
     // I due PIC sui vettori 32..47, aperti solo timer e tastiera.
