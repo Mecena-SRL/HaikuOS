@@ -138,6 +138,16 @@ impl State {
         self.q.push_back((code & 0x7F | (up as u8) << 7, false));
     }
 
+    /// Un tasto da un controller, con la ripetizione dei tasti veri.
+    fn pad(&mut self, code: u8, up: bool) {
+        self.key(code, up);
+        if !up {
+            (self.held, self.at) = (code, crate::timer::now_us() + DELAY.load(Relaxed) as u64);
+        } else if self.held == code {
+            self.held = 0;
+        }
+    }
+
     fn keyboard(&mut self, new: [u8; 8], apple: bool) {
         if new[2] == 1 {
             return; // troppi tasti insieme: rapporto senza tasti validi
@@ -736,21 +746,28 @@ fn poll(s: &mut State) {
                 continue;
             }
             let len = ep.len();
+            let (mut tasti, mut n) = ([(0, false); 7], 0);
             if let Some(t) = &mut ep.touch {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA di questo endpoint, `MAX_REPORT` byte; il controller ha finito di scriverlo.
                     let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
-                    t.report(r, |x| {
+                    // I controller diventano tasti, con la ripetizione dei tasti veri.
+                    let pad = t.tasti(r, |code, up| {
+                        tasti[n] = (code, up);
+                        n += 1;
+                    });
+                    if !pad { t.report(r, |x| {
                         // Chi non legge (un gioco, l'installazione) non fa crescere la coda: si ricomincia da capo.
                         if s.dita.len() >= 256 {
                             s.dita.clear();
                             s.dita.push_back(Dito::Via);
                         }
                         s.dita.push_back(x);
-                    });
+                    }); }
                 }
                 ep.ring.push(ep.buf, len, TRB_NORMAL << 10 | ISP | IOC);
                 host.hc.ring_db(d.slot, ep.dci);
+                tasti[..n].iter().for_each(|&(code, up)| s.pad(code, up));
                 continue;
             }
             let mut r = [0u8; 8];
