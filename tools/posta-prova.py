@@ -127,8 +127,11 @@ class Imap(Capo):
                 if cmd in ("FETCH", "UID FETCH"):
                     for i, (u, segni, dati) in presi:
                         intero = "BODY.PEEK[]" in voce
+                        parte = re.search(r"<0\.(\d+)>", voce)
                         d = dati if intero else dati.split(b"\r\n\r\n")[0] + b"\r\n\r\n"
                         nome = "BODY[]" if intero else "BODY[HEADER.FIELDS (DATE FROM TO CC SUBJECT MESSAGE-ID)]"
+                        if parte:
+                            d, nome = d[: int(parte[1])], "BODY[]<0>"
                         self.dì(f"* {i} FETCH (UID {u} FLAGS ({' '.join(segni)}) {nome} {{{len(d)}}}", d, ")")
                 elif cmd == "UID STORE":
                     for _, m in presi:

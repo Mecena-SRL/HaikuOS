@@ -144,14 +144,19 @@ fn leggi(riga: &[u8]) -> Option<((u32, u32), PhotoMeta)> {
 pub fn accoda(out: &mut Vec<u8>, nome: &str, riga: &[u8], (at, n): (u64, u32)) {
     let mut voce = riga.to_vec();
     voce.extend_from_slice(format!("\n{at} {n}").as_bytes());
-    for p in [nome.as_bytes(), &voce] {
+    self::voce(out, nome, &voce);
+}
+
+/// In fondo a `out` una voce [u32 lunghezza nome][nome][u32 lunghezza][dati]: l'indice e le impronte dei volti.
+pub fn voce(out: &mut Vec<u8>, nome: &str, dati: &[u8]) {
+    for p in [nome.as_bytes(), dati] {
         out.extend_from_slice(&(p.len() as u32).to_le_bytes());
         out.extend_from_slice(p);
     }
 }
 
-/// Le voci dell'indice per nome (l'ultima vince): riga e posto del JPEG. Una coda scritta a metà si ignora.
-pub fn indice(mut d: &[u8]) -> BTreeMap<&[u8], (&[u8], (u64, u32))> {
+/// Le voci per nome (l'ultima vince). Una coda scritta a metà si ignora.
+pub fn voci(mut d: &[u8]) -> BTreeMap<&[u8], &[u8]> {
     fn pezzo<'a>(d: &mut &'a [u8]) -> Option<&'a [u8]> {
         let n = u32::from_le_bytes(d.get(..4)?.try_into().ok()?) as usize;
         let p = d.get(4..4usize.checked_add(n)?)?;
@@ -160,13 +165,24 @@ pub fn indice(mut d: &[u8]) -> BTreeMap<&[u8], (&[u8], (u64, u32))> {
     }
     let mut m = BTreeMap::new();
     while let (Some(k), Some(v)) = (pezzo(&mut d), pezzo(&mut d)) {
-        let Some(c) = v.iter().position(|&c| c == b'\n') else { continue };
-        let Some(posto) = core::str::from_utf8(&v[c + 1..]).ok().and_then(|s| s.split_once(' ')) else { continue };
-        if let (Ok(at), Ok(n)) = (posto.0.parse(), posto.1.parse()) {
-            m.insert(k, (&v[..c], (at, n)));
-        }
+        m.insert(k, v);
     }
     m
+}
+
+/// Le voci dell'indice per nome (l'ultima vince): riga e posto del JPEG. Una coda scritta a metà si ignora.
+pub fn indice(d: &[u8]) -> BTreeMap<&[u8], (&[u8], (u64, u32))> {
+    let posto = |v: &'_ [u8]| -> Option<(u64, u32)> {
+        let (at, n) = core::str::from_utf8(v).ok()?.split_once(' ')?;
+        Some((at.parse().ok()?, n.parse().ok()?))
+    };
+    voci(d)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let c = v.iter().position(|&c| c == b'\n')?;
+            Some((k, (&v[..c], posto(&v[c + 1..])?)))
+        })
+        .collect()
 }
 
 #[cfg(test)]
