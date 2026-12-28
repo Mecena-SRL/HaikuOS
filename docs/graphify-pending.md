@@ -620,3 +620,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
 - 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.

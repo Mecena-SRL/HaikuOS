@@ -18,6 +18,7 @@ pub mod finestre;
 pub mod diapason;
 pub mod documents;
 mod elenchi;
+mod tabelle;
 mod figure;
 pub mod editor;
 pub mod fonts;

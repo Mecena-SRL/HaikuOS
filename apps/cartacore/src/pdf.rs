@@ -84,8 +84,12 @@ impl Carta {
         // 794×1123 punti di schermo sono 595×842 del PDF.
         let mut pagine = alloc::vec![b"0.75 0 0 -0.75 0 842 cm\n".to_vec(); self.npages];
         let margine = self.page().2;
-        for v in &self.lay {
+        for (i, v) in self.lay.iter().enumerate() {
             let Some(o) = pagine.get_mut(v.page as usize) else { continue };
+            for [x, y, w, h] in self.riquadri(i) {
+                let (x, y) = (margine + x, y - self.page_top(v.page as usize));
+                o.extend(format!("0.8 0.8 0.8 rg {x} {y} {w} 1 re {x} {} {w} 1 re {x} {y} 1 {h} re {} {y} 1 {h} re f\n", y + h - 1, x + w - 1).bytes());
+            }
             let su = v.y - self.page_top(v.page as usize);
             let y = su + v.su + (v.h - v.su - v.size * 5 / 4) / 2 + v.size * 97 / 100;
             let l: Vec<char> = self.t.lines[v.row].chars().collect();
