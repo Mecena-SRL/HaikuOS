@@ -3,6 +3,7 @@ use crate::app::{sgonfia, TAR_MAX};
 use crate::appimage::{Disco, Nodo};
 use crate::rete::Rete;
 use crate::{passo, Res};
+use crate::catalogo::{Catalogo, I386};
 use crate::cantiere::{guarda, Come};
 use haiku_pkg::{EXEC, LINK};
 use sha2::{Digest, Sha256};
@@ -146,6 +147,8 @@ pub struct Elf {
     pub programma: bool,
     /// La glibc più nuova che chiede: 39 è la 2.39.
     glibc: u32,
+    /// A 32 bit.
+    pub piccolo: bool,
 }
 
 /// Quella di Ubuntu 24.04, che finisce nelle app.
@@ -157,59 +160,72 @@ pub fn troppo_nuovo(e: &Elf) -> Res<()> {
 
 pub fn elf(b: &[u8]) -> Option<Elf> {
     let n = |o: usize, k: usize| b.get(o..o + k).map(|x| x.iter().rev().fold(0u64, |a, &c| a << 8 | c as u64) as usize);
-    if !b.starts_with(b"\x7fELF\x02\x01") || n(18, 2)? != 62 {
+    let piccolo = b.starts_with(b"\x7fELF\x01\x01") && n(18, 2)? == 3;
+    if !piccolo && (!b.starts_with(b"\x7fELF\x02\x01") || n(18, 2)? != 62) {
         return None;
     }
-    let (ph, quanti) = (n(32, 8)?, n(56, 2)?);
-    let parti: Vec<[usize; 5]> = (0..quanti).filter_map(|i| { let p = ph.checked_add(i * 56)?; Some([n(p, 4)?, n(p + 8, 8)?, n(p + 16, 8)?, n(p + 32, 8)?, n(p + 4, 4)?]) }).collect();
+    // Quanto è lungo un indirizzo, e dove stanno nella scheda di una parte: file, memoria, misura, permessi.
+    let (w, scheda, [da, a, m, x]) = if piccolo { (4, 32, [4, 8, 16, 24]) } else { (8, 56, [8, 16, 32, 4]) };
+    let (ph, quanti) = if piccolo { (n(28, 4)?, n(44, 2)?) } else { (n(32, 8)?, n(56, 2)?) };
+    let parti: Vec<[usize; 5]> = (0..quanti).filter_map(|i| { let p = ph.checked_add(i * scheda)?; Some([n(p, 4)?, n(p + da, w)?, n(p + a, w)?, n(p + m, w)?, n(p + x, 4)?]) }).collect();
     let a_file = |v: usize| parti.iter().find(|p| p[0] == 1 && (p[2]..p[2].saturating_add(p[3])).contains(&v)).map(|p| v - p[2] + p[1]);
-    let din: Vec<(usize, usize)> = parti.iter().filter(|p| p[0] == 2).flat_map(|p| (0..p[3] / 16).map_while(|i| Some((n(p[1] + i * 16, 8)?, n(p[1] + i * 16 + 8, 8)?)))).take_while(|d| d.0 != 0).collect();
+    let din: Vec<(usize, usize)> = parti.iter().filter(|p| p[0] == 2).flat_map(|p| (0..p[3] / (2 * w)).map_while(|i| Some((n(p[1] + i * 2 * w, w)?, n(p[1] + (i * 2 + 1) * w, w)?)))).take_while(|d| d.0 != 0).collect();
     let str_ = din.iter().find(|d| d.0 == 5).and_then(|d| a_file(d.1));
     let testo = |o: usize| { let r = b.get(str_? + o..)?; Some(String::from_utf8_lossy(&r[..r.iter().take(256).position(|&c| c == 0)?]).into_owned()) };
     let pie = din.iter().any(|d| d.0 == 0x6fff_fffb && d.1 & 0x0800_0000 != 0);
     let nomi = str_.zip(din.iter().find(|d| d.0 == 10)).and_then(|(o, d)| b.get(o..o.checked_add(d.1)?)).unwrap_or(&[]);
     let glibc = nomi.split(|&c| c == 0).filter_map(|s| std::str::from_utf8(s.strip_prefix(b"GLIBC_2.")?).ok()?.split('.').next()?.parse().ok()).max().unwrap_or(0);
-    Some(Elf { glibc, serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
+    Some(Elf { glibc, piccolo, serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
 }
 
-/// Il pacchetto Ubuntu che porta la libreria `so`: il nome lo decide la Debian Policy (`libfoo.so.3` sta in `libfoo3`).
+/// I programmi e le librerie fra `v`. Quelli a 32 bit contano solo dove non ce n'è a 64.
+pub fn elfi(v: &[Pezzo]) -> Vec<Elf> {
+    let mut e: Vec<Elf> = v.iter().filter_map(|f| elf(&f.1)).collect();
+    let grande = e.iter().any(|e| !e.piccolo);
+    e.retain(|e| !(grande && e.piccolo));
+    e
+}
+
+/// I pacchetti Ubuntu che possono portare la libreria `so`: quelli scritti in `librerie.txt` (di oggi, del 2018 e del 2005), o il nome
+/// che decide la Debian Policy (`libfoo.so.3` sta in `libfoo3`).
 pub fn di_ubuntu(so: &str) -> Vec<String> {
-    let v = |x: &[&str]| x.iter().map(|x| x.to_string()).collect();
-    match so.split(".so").next().unwrap_or("") {
-        "libc" | "libm" | "libdl" | "libpthread" | "librt" | "libutil" | "libresolv" | "libanl" | "libnsl" | "ld-linux-x86-64" => return v(&["libc6"]),
-        "libgcc_s" => return v(&["libgcc-s1"]),
-        "libz" => return v(&["zlib1g"]),
-        "libcrypto" => return v(&["libssl3t64"]),
-        "libcrypt" => return v(&["libcrypt1"]),
-        "libbz2" => return v(&["libbz2-1.0"]),
-        "libpcre2-8" => return v(&["libpcre2-8-0"]),
-        "libcurl" => return v(&["libcurl4t64"]),
-        "libasound" => return v(&["libasound2t64"]),
-        "libglib-2.0" | "libgio-2.0" | "libgobject-2.0" | "libgmodule-2.0" | "libgthread-2.0" => return v(&["libglib2.0-0t64"]),
-        "libe2p" | "libext2fs" => return v(&["libext2fs2t64"]),
-        "libdb-5" => return v(&["libdb5.3t64"]),
-        "libhistory" => return v(&["libreadline8t64"]),
-        "libpanelw" | "libmenuw" | "libformw" => return v(&["libncursesw6"]),
-        "libpanel" | "libmenu" | "libform" => return v(&["libncurses6"]),
-        "libharfbuzz" => return v(&["libharfbuzz0b"]),
-        "libjpeg" => return v(&["libjpeg-turbo8"]),
-        "libjack" => return v(&["libjack-jackd2-0"]),
-        "libpulse-simple" => return v(&["libpulse0"]),
-        "libatspi" => return v(&["libatspi2.0-0t64"]),
-        "libgdk-3" => return v(&["libgtk-3-0t64"]),
-        "libnss3" | "libnssutil3" | "libsmime3" | "libssl3" => return v(&["libnss3"]),
-        "libnspr4" | "libplc4" | "libplds4" => return v(&["libnspr4"]),
-        "libicudata" | "libicuuc" | "libicui18n" => return v(&["libicu74"]),
-        _ => {}
+    let mut v: Vec<String> = include_str!("librerie.txt").lines().find_map(|l| l.strip_prefix(so)?.strip_prefix(' ')).map_or(Vec::new(), |l| l.split(' ').map(String::from).collect());
+    if let Some((n, ver)) = so.split_once(".so.") {
+        let n = n.to_ascii_lowercase().replace('_', "-");
+        // `libfoo2.so.1`: fra due cifre ci va un trattino.
+        let (a, b) = (format!("{n}{ver}"), format!("{n}-{ver}"));
+        v.extend(if n.ends_with(|c: char| c.is_ascii_digit()) { [b, a] } else { [a, b] });
+        // `libgstreamer-1.0.so.0`: davanti alla versione il trattino a volte c'è, a volte no.
+        v.extend(n.rsplit_once('-').filter(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit())).map(|(n, v)| format!("{n}{v}-{ver}")));
     }
-    let Some((n, ver)) = so.split_once(".so.") else { return Vec::new() };
-    let n = n.to_ascii_lowercase().replace('_', "-");
-    // `libfoo2.so.1`: fra due cifre ci va un trattino.
-    let (a, b) = (format!("{n}{ver}"), format!("{n}-{ver}"));
-    let (a, b) = if n.ends_with(|c: char| c.is_ascii_digit()) { (b, a) } else { (a, b) };
-    // `libgstreamer-1.0.so.0`: davanti alla versione il trattino a volte c'è, a volte no.
-    let c = n.rsplit_once('-').filter(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit())).map(|(n, v)| format!("{n}{v}-{ver}"));
-    [Some(a), Some(b), c].iter().flatten().flat_map(|x| [format!("{x}t64"), x.clone()]).collect()
+    // Quello che si aggiunge al nome quando cambia il compilatore o l'orologio.
+    v.iter().flat_map(|x| ["t64", "", "v5", "c2", "c2a"].map(|c| format!("{x}{c}"))).collect()
+}
+
+/// Le librerie `serve` di un programma a 32 bit: i pacchetti che le portano, a cominciare da quelli di oggi; e dove una non c'è più ma
+/// quella dopo va bene lo stesso, il suo nome e quello dell'altra.
+pub fn a_32_bit(cat: &mut Catalogo, serve: &BTreeSet<String>) -> Res<(String, Vec<(String, String)>)> {
+    // I primi sono nomi che dava solo Red Hat.
+    const UGUALI: [(&str, &str); 6] = [("libcom_err.so.3", "libcom_err.so.2"), ("libcrypto.so.4", "libcrypto.so.0.9.7"), ("libssl.so.4", "libssl.so.0.9.7"), ("libexpat.so.0", "libexpat.so.1"), ("libSDL-1.1.so.0", "libSDL-1.2.so.0"), ("libstdc++-libc6.1-1.so.2", "libstdc++-libc6.2-2.so.3")];
+    // Prima di glibc (1997): di quelle librerie Ubuntu teneva solo le prime, e quelle di dopo non vanno d'accordo.
+    const LIBC5: [&str; 5] = ["libc.so.5", "libm.so.5", "libdl.so.1", "libgnumalloc.so.5", "ld-linux.so.1"];
+    if let (true, Some(l)) = (serve.contains(LIBC5[0]), serve.iter().find(|l| !LIBC5.contains(&l.as_str()))) {
+        return Err(format!("È un programma di prima del 1998 e vuole {l} di allora, che non si trova più."));
+    }
+    cat.a_ritroso(0, |cat| {
+        let (mut v, mut nomi) = (Vec::new(), Vec::new());
+        for l in serve {
+            let so = UGUALI.iter().find(|u| u.0 == l).map_or(&l[..], |u| u.1);
+            if so != l {
+                nomi.push((l.clone(), so.to_string()));
+            }
+            let forse = if LIBC5.contains(&so) { vec!["libc5".into()] } else { [vec![l.clone()], di_ubuntu(so)].concat() };
+            let chi = forse.into_iter().map(|n| n + I386).find(|n| cat.p.contains_key(n));
+            v.push(chi.ok_or_else(|| format!("Le serve la libreria {l}, che non c'è più nemmeno fra quelle di una volta."))?);
+        }
+        let v = v.join(",");
+        cat.dipendenze(&[], &v, &[]).map(|_| (v, nomi))
+    })
 }
 
 /// `fd-v10.2.0-x86_64-unknown-linux-musl` è `fd`.
@@ -265,7 +281,7 @@ fn apri(nome: &str, b: Vec<u8>, cosa: &str) -> Res<Vec<Pezzo>> {
     if n.ends_with(".zip") {
         v = zip(&b, |n| buono(n).then(|| n.into())).ok_or(rotto)?.into_iter().map(|(p, b)| { let x = exec(&b); (p, b, x) }).collect();
     } else {
-        let forma = if n.ends_with("gz") { "gz" } else if n.ends_with("xz") { "xz" } else if n.ends_with(".zst") { "zst" } else { "" };
+        let forma = if n.ends_with("gz") { "gz" } else if n.ends_with(".bz2") { "bz2" } else if n.ends_with("xz") { "xz" } else if n.ends_with(".zst") { "zst" } else { "" };
         let b = if forma.is_empty() { b } else { sgonfia(&b, forma).ok_or(rotto)? };
         if n.contains(".tar") || n.ends_with(".tgz") || n.ends_with(".txz") {
             archivio(&b, |p, d, f| v.push((p.into(), d.to_vec(), if f == LINK { LINK } else { exec(d) }))).ok_or(rotto)?;
@@ -438,10 +454,26 @@ pub fn prendi(rete: &mut Rete, (chi, cosa, tag): (String, String, Option<String>
     sistema(p, apri(f, b, &cosa)?).map(Trovato::Pronto)
 }
 
+/// Un file della persona: un archivio con un programma già pronto, o il programma da solo.
+pub fn da_file(f: &str, b: Vec<u8>) -> Res<Trovato> {
+    let stelo = f.trim_end_matches(".tgz").split(".tar").next().unwrap_or(f);
+    let nome: String = pulito(stelo).to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let nome = nome.trim_matches('-');
+    let p = Progetto { nome: if nome.is_empty() { "programma".into() } else { nome.into() }, versione: stelo.split(['-', '_']).find(|p| p.starts_with(|c: char| c.is_ascii_digit())).unwrap_or("1.0").into(), ..Default::default() };
+    let v = apri(f, b, &p.nome)?;
+    if v.iter().all(|f| elf(&f.1).is_none()) {
+        return Err("Qui dentro non c'è un programma per Linux: aprilo con Archivi.".into());
+    }
+    sistema(p, v).map(Trovato::Pronto)
+}
+
 /// Mette i file sotto `opt/nome` e ne ricava comandi e librerie.
 fn sistema(mut p: Progetto, v: Vec<Pezzo>) -> Res<Progetto> {
     let nome = p.nome.clone();
-    let visti: Vec<Option<Elf>> = v.iter().map(|f| elf(&f.1)).collect();
+    let mut visti: Vec<Option<Elf>> = v.iter().map(|f| elf(&f.1)).collect();
+    if visti.iter().flatten().any(|e| !e.piccolo) {
+        visti.iter_mut().filter(|e| e.as_ref().is_some_and(|e| e.piccolo)).for_each(|e| *e = None);
+    }
     if v.iter().any(|f| f.1.starts_with(b"\x7fELF")) && visti.iter().all(Option::is_none) {
         return Err("Il programma pubblicato è per un altro tipo di computer.".into());
     }
@@ -499,10 +531,10 @@ mod tests {
         for (a, b) in [("fd-v10.2.0-x86_64-unknown-linux-musl", "fd"), ("jq-linux64", "jq"), ("yq_linux_amd64", "yq"), ("cloudflared-linux-amd64", "cloudflared"), ("git-lfs", "git-lfs"), ("k9s", "k9s"), ("tool.sh", "tool.sh")] {
             assert_eq!(pulito(a), b);
         }
-        assert_eq!(di_ubuntu("libncursesw.so.6")[1], "libncursesw6");
-        assert_eq!(di_ubuntu("libgit2.so.1.7")[1], "libgit2-1.7");
-        assert_eq!(di_ubuntu("libssl.so.3")[0], "libssl3t64");
-        assert!(di_ubuntu("libgstreamer-1.0.so.0").contains(&"libgstreamer1.0-0".into()));
+        for (so, p) in [("libncursesw.so.6", "libncursesw6"), ("libgit2.so.1.7", "libgit2-1.7"), ("libssl.so.3", "libssl3t64"), ("libgstreamer-1.0.so.0", "libgstreamer1.0-0"), ("libc.so.6", "libc6"), ("libm.so.6", "libc6"), ("libgcc_s.so.1", "libgcc-s1"), ("libapr-1.so.0", "libapr1t64"), ("libnss3.so", "libnss3"), ("libXm.so.2", "lesstif2")] {
+            assert!(di_ubuntu(so).iter().any(|x| x == p), "{so}");
+        }
+        assert_eq!(di_ubuntu("libm.so"), [""; 0]);
     }
 
     #[test]
@@ -541,5 +573,18 @@ mod tests {
             zip(&z[k..], |n| Some(n.into()));
             zip(&z[..z.len() - k], |n| Some(n.into()));
         }
+    }
+
+    #[test]
+    fn programmi_di_una_volta() {
+        let (piccolo, grande) = (include_bytes!("../../bin/hgtk-i386.so"), include_bytes!("../../bin/hgtk-x86_64.so"));
+        let f = |b: &[u8]| ("a".to_string(), b.to_vec(), 0);
+        // Dove ci sono tutti e due, valgono solo quelli a 64 bit.
+        assert_eq!([vec![f(piccolo)], vec![f(piccolo), f(grande)]].map(|v| elfi(&v).iter().map(|e| e.piccolo).collect::<Vec<_>>()), [vec![true], vec![false]]);
+        for k in 0..piccolo.len().min(3000) {
+            elf(&piccolo[..k]);
+        }
+        let v = ["libc.so.5", "libX11.so.6"].map(String::from).into();
+        assert!(a_32_bit(&mut Catalogo::default(), &v).unwrap_err().contains("libX11.so.6"));
     }
 }

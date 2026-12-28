@@ -126,8 +126,17 @@ portata del programma (`Mem::lay`) e poi si ristringono. Girano nel banco shell,
 nel kernel, a ogni avvio, `apps/linux/vecchio.s`. Tutta la memoria sta sotto i 4 GB, con un muro in cima; un programma che non
 dice niente della pila (quelli prima del 2004) può eseguire i dati, come su Linux. **Installa** prende i `.deb` i386 e, dal Terminale,
 `apt install nome:i386`: le librerie a 32 bit sono quelle di Ubuntu 24.04 o, se una non c'è più, tutte quelle di Ubuntu 18.04 (l'ultima
-completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage, `.rpm` e `.sh` a 32 bit, `modify_ldt` (thread delle glibc antiche),
+completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage a 32 bit, `modify_ldt` (thread delle glibc antiche),
 l'orologio senza fermarsi (vDSO), `clone3`.
+
+**Programmi Linux d'epoca** (28/12, `progetto.rs`, `catalogo.rs`, `cushion/src/pulse/oss.rs`). Installa apre anche un archivio `.tar.gz` (tasto destro,
+«Apri con») e un programma sciolto (doppio clic), a 32 o 64 bit. Le librerie si cercano a ritroso, un'epoca intera alla volta perché mescolate
+vanno meno d'accordo: 24.04, 18.04, poi anche Ubuntu 5.10 del 2005 (GTK 1.2, libstdc++ antiche, libc5), coi suoi tre elenchi fissati per SHA-256 in
+`EPOCA` e i pacchetti controllati con l'MD5 scritto lì. Quale pacchetto porta una libreria, oggi e allora, lo dicono il nome o
+`src/librerie.txt` (4.000 righe fatte da `apps/officina/librerie.py` con gli elenchi dei file di Ubuntu): vale anche per i programmi a 64 bit.
+Il suono di prima di ALSA è `/dev/dsp` (scrittura e `mmap`, come i giochi di id Software) e `/dev/mixer`, sullo stesso motore di PulseAudio.
+Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1, Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
+libc5 fatto con lui. **Non vale la pena:** a.out (servono librerie che non si trovano più), libc5 con le finestre (idem, e Installa lo dice).
 
 La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:
 - `cpu.regs[CS] == CODE32` (0x23) è il modo a 32 bit, ogni altro valore quello a 64. Il programma lo cambia da sé, nello stesso thread, con un salto
@@ -586,7 +595,12 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
   `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
-  premuti da soli, mouse, joystick.
+  premuti da soli, mouse del DOS, joystick.
+- **Windows 3.1** (`apps/dos/src/win16/`): programmi NE in modo protetto con KERNEL, USER e GDI nostre: memoria globale
+  e locale, risorse, finestre con menu, barre di scorrimento, dialoghi e comandi, immagini, disegno, timer e mouse.
+  Schermo 640×480 a 256 colori, ogni finestra col suo disegno. Provati tre programmi veri (esempi Win16 di Open Watcom:
+  `watzee`, `shootgal`, `life`, fuori dal repo), `watzee` anche in QEMU. Mancano DLL, caratteri veri, suono, stampa, file
+  di Windows e molte funzioni: un programma si ferma alla prima che non c'è e la dice.
 - **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata

@@ -1176,11 +1176,12 @@ pub struct Salvati {
     pub file: [u32; SALVATE],
 }
 
-/// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, quali campioni si tengono (un
-/// bit l'uno), la sua profondità.
+/// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, un secondo per pesare chi si mescola, se il pixel si
+/// butta, quali campioni si tengono (un bit l'uno), la sua profondità.
 #[derive(Default)]
 pub struct Tinta<'a> {
     pub colori: Vec<[F<'a>; 4]>,
+    pub secondo: Option<[F<'a>; 4]>,
     pub scarta: Option<B<'a>>,
     pub maschera: Option<U<'a>>,
     pub fondo: Option<F<'a>>,
@@ -1979,9 +1980,10 @@ impl<'a> Lancio<'a> {
 }
 
 /// L'alfa di ogni colore, dopo aver deciso i campioni: quanto copre una linea sfumata, o 1.
-fn rifinisci<'a>(p: &Pixel<'a>, uscite: &[Uscita], colori: &mut [[F<'a>; 4]]) {
+fn rifinisci<'a>(p: &Pixel<'a>, uscite: &[Uscita], t: &mut Tinta<'a>) {
     let copre = p.linea.as_ref().filter(|_| p.modo.linea.tipo == Tipo::Sfumata).map(|l| p.copertura(l));
-    for (c, _) in colori.iter_mut().zip(uscite).filter(|(_, u)| !matches!(u.formato.numeri, Numeri::Uint | Numeri::Sint)) {
+    let colori = t.colori.iter_mut().zip(uscite).chain(t.secondo.iter_mut().zip(uscite));
+    for (c, _) in colori.filter(|(_, u)| !matches!(u.formato.numeri, Numeri::Uint | Numeri::Sint)) {
         let alfa = if p.modo.piena { p.g.k(1.0) } else { c[3] };
         c[3] = copre.map_or(alfa, |q| alfa * q);
     }
@@ -1999,9 +2001,9 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         let tinge = |nome: U<'a>, quale: Option<U<'a>>, vogliono: &[B<'a>]| {
             let q = qui(n >> 6, n, l.griglia());
             let p = Pixel::nuovo(g, memorie, l.0[19], passo(app, modo), modo, (nome & 0xFFFF) * TRI, &q, quale);
-            let mut colori = app.colore(&p).colori;
-            rifinisci(&p, uscite, &mut colori);
-            for (k, (c, u)) in colori.into_iter().zip(uscite).enumerate() {
+            let mut tinta = app.colore(&p);
+            rifinisci(&p, uscite, &mut tinta);
+            for (k, (c, u)) in tinta.colori.into_iter().zip(uscite).enumerate() {
                 let (parole, dove) = (u.parole(g, c), l.uscita(g, memorie[1], &q, k, u));
                 match vogliono {
                     [] => u.metti(mem, dove(0), &parole),
@@ -2090,7 +2092,8 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
                         alfa.into_iter().for_each(|a| coperti.togli(s as usize, !a.gt(soglia(g, s, tanti))));
                     }
                     coperti.basta();
-                    rifinisci(&qui, uscite, &mut tinta.colori);
+                    rifinisci(&qui, uscite, &mut tinta);
+                    let secondo = tinta.secondo.unwrap_or([g.k(0.0); 4]);
                     let sua = |z: F<'a>| {
                         let [_, [basso, alto]] = fondo.limiti(stato);
                         fondo.tenuta(z.clamp(basso, alto))
@@ -2105,7 +2108,7 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
                     for (s, sotto) in sotto.iter().enumerate() {
                         for ((c, u), (_, v)) in tinta.colori.iter().zip(uscite).zip(sotto) {
                             let prima = v.map(|v| v.get());
-                            u.sopra(g, *c, prima, l.fisso()).into_iter().zip(prima).zip(v).for_each(|((c, prima), v)| v.set(coperti.sel(s, c, prima)));
+                            u.sopra(g, [*c, secondo, prima, l.fisso()]).into_iter().zip(prima).zip(v).for_each(|((c, prima), v)| v.set(coperti.sel(s, c, prima)));
                         }
                         toccati[s].set(coperti.sel(s, g.k(true), toccati[s].get()));
                     }

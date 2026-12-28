@@ -11,6 +11,7 @@ mod dos;
 mod dpmi;
 mod sound;
 mod vga;
+mod win16;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -151,6 +152,7 @@ pub struct Pc {
     pub state: State,
     dos: dos::Dos,
     dpmi: dpmi::Dpmi,
+    win: win16::Win,
     mouse: bios::Mouse,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
@@ -199,7 +201,7 @@ impl Pc {
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
         };
         pc.set_mode(3);
         pc
@@ -257,6 +259,14 @@ impl Pc {
         self.mouse.moved(dx, dy, buttons);
     }
 
+    /// Il puntatore in punti dello schermo di Windows (640×480) e se il tasto sinistro è giù.
+    pub fn pointer(&mut self, x: i32, y: i32, down: bool) {
+        if self.windows() { self.win_pointer(x, y, down); }
+    }
+
+    /// Sta girando un programma di Windows.
+    pub fn windows(&self) -> bool { self.state == State::Running && !self.win.path_empty() }
+
     /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
     pub fn audio(&mut self) -> Vec<i16> {
         core::mem::take(&mut self.hw.sound.out)
@@ -298,6 +308,13 @@ impl Pc {
                             dpmi::BACK => self.back_protected(),
                             dpmi::ENTER => self.enter_protected(),
                             dpmi::XMS => self.xms(),
+                            at if at >= win16::API => {
+                                if !self.win16(at) {
+                                    self.cpu.ip -= 1;
+                                    self.cpu.flags |= IF;
+                                    break;
+                                }
+                            }
                             at if self.cpu.protected && at < 0x800 => self.default_vector((at / 8) as u8),
                             at => {
                                 let n = if at >= 0x800 { 9 } else { (at / 8) as u8 };
@@ -330,6 +347,7 @@ impl Pc {
                 if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
             }
         }
+        if self.win.dirty { self.compose(); }
         self.state
     }
 

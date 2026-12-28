@@ -140,6 +140,8 @@ pub struct Load {
     asked: BTreeMap<String, bool>,
     /// Quelle che si chiedono solo quando stanno per vedersi.
     lazy: Vec<NodeId>,
+    /// Gli `<img>` rimasti senza: l'indirizzo non c'è, o non ha dato un'immagine.
+    pub lost: BTreeSet<NodeId>,
     /// `img.decode()` che aspettano la loro immagine.
     pub decoding: Vec<(NodeId, O)>,
     /// Immagini arrivate (o perse) di cui gli elementi non sanno ancora.
@@ -649,7 +651,7 @@ impl Interp {
         let h = &mut self.host;
         let Some(url) = h.picture(n) else {
             h.load.pics.remove(&n);
-            return;
+            return h.lose(n, true);
         };
         if h.load.pics.get(&n) == Some(&url) {
             return;
@@ -657,8 +659,10 @@ impl Interp {
         let known = h.show.images.find(&url).is_some();
         if known || h.load.asked.get(&url) == Some(&false) {
             h.load.pics.remove(&n);
+            h.lose(n, !known);
             return self.later(n, if known { "load" } else { "error" });
         }
+        h.lose(n, false);
         h.load.pics.insert(n, url.clone());
         h.load.fans.entry(url.clone()).or_default().push(n);
         let lazy = h.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy")) || h.load.asked.len() >= EAGER;
@@ -690,6 +694,7 @@ impl Interp {
             self.soon(|it, _, _| {
                 let (Some(n), ok) = (it.node_of(&it.bound(0)), truthy(&it.bound(1))) else { return Ok(Value::Undef) };
                 if it.host.load.pics.remove(&n).is_some() {
+                    it.host.lose(n, !ok);
                     it.tell(n, if ok { "load" } else { "error" }, 0);
                     let (mine, rest) = core::mem::take(&mut it.host.load.decoding).into_iter().partition(|d| d.0 == n);
                     it.host.load.decoding = rest;

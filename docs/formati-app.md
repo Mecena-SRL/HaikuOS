@@ -21,7 +21,8 @@ Priorità e lavoro sono stime. Dettagli sui layer: [compat-layer.md](compat-laye
 | --- | --- | --- |
 | HPK (nostro) | c'è su x86, manca ARM64 | pacchetti |
 | DEB, RPM, SH, AppImage, Flatpak (64 bit) | c'è | Linux |
-| Linux a 32 bit, altri Unix | da fare | Linux |
+| Linux a 32 bit e d'epoca (`.deb` i386, `.tar.gz`, programmi sciolti), Java, script | c'è | Linux |
+| Altri Unix (FreeBSD, Solaris x86) | da fare | Linux |
 | EXE, MSI, NSIS, Inno, ZIP | c'è a 64 bit; 32 bit e .NET da fare | Windows |
 | DOS, Windows 3.1, 95, 98 | da fare | DOS e vecchi Windows |
 | APP, DMG, PKG Intel | c'è in parte | Mac |

@@ -69,9 +69,10 @@ Isolata (ring 3, solo x86-64), senza alcun permesso: vede solo i file che l'uten
 - File op 17-22 e 26 (`desk/src/apps/iso.rs::archivio`). L'archivio si legge a pezzi (`haiku_arc::Sorgente`, op 22), su una
   chiavetta dov'è; ciò che esce va a pezzi da 1 MB (op 26, chiude la 18 o la 20). Lettura e scrittura sono provvisorie:
   le sostituisce il servizio dei file (`docs/servizio-file.md`), che alle app isolate non arriva ancora.
-- A pezzi, senza tetto nell'app: estrarre da ZIP (anche AES), Origami e tar; creare Origami e ZIP (`estrai_su`, `crea_su`).
-  Il tetto è la memoria della scrivania. In memoria per intero (48 MB dell'app): un file che esce da 7z, RAR o tar compresso
-  fino a 24 MB, 12 MB di roba per un 7z nuovo.
+- A pezzi, senza tetto nell'app: estrarre da ogni formato (ZIP anche AES, Origami, tar e tar compressi, 7z, RAR anche
+  solidi) e creare Origami, ZIP e 7z. Il tetto è la memoria della scrivania, che il file finito lo tiene intero.
+  Restano in memoria: il dizionario di 7z e RAR (heap dell'app 48 MB; per RAR si rifiuta oltre 32 MB) e le cartelle
+  7z con filtro BCJ2 (fino a 24 MB).
 
 ## C'è, manca, scelto di non fare
 
@@ -82,7 +83,6 @@ creato dallo stesso file); compressione Zstd automatica dei file in Kintsugi.
 **Manca:**
 - I file estratti fuori da Documenti, Immagini e Musica restano in memoria: al riavvio non ci sono più. È la scrivania che
   non ha ancora la casa sul disco (vale per tutti i file in Download, non solo per questi).
-- File grandi dentro 7z, RAR e tar compressi (servono decompressori a finestra) e 7z grandi nuovi.
 - Trascinare fuori, aggiungere o togliere da un archivio esistente, barra di avanzamento e «Annulla», ARM64, archivi a
   più volumi.
 

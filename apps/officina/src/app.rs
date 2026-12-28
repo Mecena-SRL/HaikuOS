@@ -171,6 +171,7 @@ pub fn sgonfia(b: &[u8], forma: &str) -> Option<Vec<u8>> {
             let k = if h[3] & 8 != 0 { b[10..].iter().position(|&c| c == 0)? + 1 } else { 0 };
             v = miniz_oxide::inflate::decompress_to_vec_with_limit(&b[10 + k..], TAR_MAX as usize).ok()?;
         }
+        "bz2" => v = haiku_scarta::bunzip(b, TAR_MAX as usize)?,
         "tar" => v = b.to_vec(),
         _ => return None,
     }
@@ -206,7 +207,7 @@ pub fn icona(p: &str) -> bool {
 
 /// Un file che dice com'è l'app: scheda o icona.
 pub fn da_scheda(n: &str, d: &[u8]) -> bool {
-    n.starts_with("usr/share/applications/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
+    n.starts_with("usr/share/applications/") || n.starts_with("usr/lib/menu/") || n.starts_with("usr/share/menu/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
 }
 
 #[derive(Default)]
@@ -476,6 +477,21 @@ impl Fabbrica {
         if self.file.contains_key("usr/bin/busybox") {
             BASE.split(' ').for_each(|c| self.link(&format!("usr/bin/{c}"), "busybox"));
         }
+        // Il caricatore di prima di glibc, ricompilato nel 2005, inciampa in un segno che non conosce (`DT_RELCOUNT`); e senza un elenco
+        // delle librerie si lamenta a ogni avvio.
+        const LD1: &str = "usr/lib/ld-linux.so.1.9.11";
+        if let Some(Da::Deb(k, p)) = self.file.get(LD1).map(|f| &f.da) {
+            let mut ld = Vec::new();
+            let _ = tar_walk(&membro(&self.debs[*k], b"data.tar").unwrap_or_default(), |e| match e {
+                Entry::File(q, d) if q == &p[..] => ld = d.to_vec(),
+                _ => {}
+            });
+            if let Some(i) = ld.windows(8).position(|w| w == b"\xFA\xFF\xFF\x6F\x0E\0\0\0") {
+                ld[i..i + 4].fill(0);
+            }
+            self.file.insert(LD1.into(), pronto(ld, EXEC));
+            self.file.insert("etc/ld.so.cache".into(), pronto(b"ld.so-1.7.0\0\0\0\0\0".to_vec(), 0));
+        }
         // Tutti i certificati in un file, dove li cercano curl, OpenSSL e gli altri.
         let mut ca = Vec::new();
         for (k, deb) in self.debs.iter().enumerate() {
@@ -612,6 +628,13 @@ fn di_java(pem: &[u8]) -> Vec<u8> {
     v
 }
 
+/// I primi quattro byte di un file, o niente.
+fn primi(f: &str) -> [u8; 4] {
+    let mut b = [0; 4];
+    let _ = std::fs::File::open(f).and_then(|mut f| f.read_exact(&mut b));
+    b
+}
+
 /// Lato di una PNG quadrata.
 fn lato(b: &[u8]) -> Option<u32> {
     let n = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?));
@@ -639,7 +662,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
     let script = link.is_none() && crate::script::suo(cosa);
     let shell = link.is_none() && (file(".sh") || file(".run"));
-    let suo = script || shell || link.is_none() && [".deb", ".rpm", ".appimage"].iter().any(|e| file(e));
+    // Un archivio con dentro un programma, o il programma da solo.
+    let sciolto = link.is_none() && ([".tgz", ".txz", ".tar"].iter().any(|e| file(e)) || cosa.to_ascii_lowercase().contains(".tar.") || cosa.starts_with('/') && primi(cosa) == *b"\x7fELF" && !file(".appimage"));
+    let suo = script || shell || sciolto || link.is_none() && [".deb", ".rpm", ".appimage"].iter().any(|e| file(e));
     let base = cosa.rsplit('/').next().unwrap_or(cosa);
     let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
@@ -653,6 +678,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             Some(Trovato::Pronto(p))
         }
         None if script => Some(Trovato::Pronto(crate::script::apri(base, leggi()?)?)),
+        None if sciolto => Some(progetto::da_file(base, leggi()?)?),
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
         None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, leggi()?)?)),
         None if shell => {
@@ -690,13 +716,17 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         d => d,
     };
     let (mut fab, mut fuori, progetto, si_sa) = (Fabbrica::default(), Vec::new(), prog.is_some(), prog.as_ref().and_then(|p| p.finestre));
-    let mut piccolo = false;
+    let (mut piccolo, mut uguali) = (false, Vec::new());
     let (nome, p): (String, Pacchetto) = match (&locale, prog) {
         (None, Some(p)) => {
             cat.leggi("main")?;
             // Le librerie che nei suoi file non ci sono.
             let mut serve = String::new();
-            for l in &p.librerie {
+            piccolo = progetto::elfi(&p.pezzi).iter().any(|e| e.piccolo);
+            if piccolo {
+                (serve, uguali) = progetto::a_32_bit(&mut cat, &p.librerie)?;
+            }
+            for l in p.librerie.iter().filter(|_| !piccolo) {
                 let v = [vec![l.clone()], progetto::di_ubuntu(l)].concat();
                 if !v.iter().any(|n| cat.p.contains_key(n)) {
                     cat.leggi("universe")?;
@@ -729,9 +759,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
         (None, None) if cosa.ends_with(I386) => {
             piccolo = true;
-            cat.piccoli(true)?;
-            cat.leggi("universe")?;
-            (cosa.into(), cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi a 32 bit di Ubuntu 18.04."))?)
+            let p = cat.a_ritroso(1, |cat| cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi a 32 bit di Ubuntu.")))?;
+            (cosa.into(), p)
         }
         (None, None) => {
             cat.leggi("main")?;
@@ -747,12 +776,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     };
     passo(16, "Guardo di cosa ha bisogno");
     if piccolo && cat.piccoli.is_none() {
-        // Le librerie di oggi, o tutte di prima se una non c'è più: mescolate non vanno d'accordo.
-        cat.piccoli(false)?;
-        if cat.dipendenze(&[], &p.serve, &[nome.clone()]).is_err() {
-            cat.piccoli(true)?;
-        }
-        cat.leggi("universe")?;
+        cat.a_ritroso(0, |cat| cat.dipendenze(&[], &p.serve, &[nome.clone()]))?;
     }
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
     let ha = |r: &[String], n: &str| r.iter().map(|r| r.trim_end_matches(I386)).any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
@@ -763,7 +787,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
     let mut sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
     // Le librerie del 2018 parlano un Wayland che non c'è più.
-    let vecchie = x11 && (sue.is_empty() || cat.piccoli == Some(true));
+    let vecchie = x11 && (sue.is_empty() || cat.piccoli > Some(0));
     if vecchie {
         sue.push("");
     }
@@ -895,6 +919,11 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     fab.file.retain(|n, _| n.split_once("/emoji/").is_none_or(|(_, n)| ["it.", "en."].iter().any(|l| n.starts_with(l))));
     fab.rifinisci();
 
+    for (chi, porta) in uguali {
+        if let Some(n) = fab.file.keys().find(|n| n.ends_with(&format!("/{porta}"))).cloned() {
+            fab.link(&format!("usr/lib/{chi}"), &format!("/{n}"));
+        }
+    }
     // `vim` è `vim.basic`, `nc` è `nc.openbsd`.
     if !fab.file.contains_key(&format!("usr/bin/{nome}")) {
         if let Some(t) = ["basic", "openbsd", "traditional", "tiny"].iter().map(|s| format!("{nome}.{s}")).find(|t| fab.file.contains_key(&format!("usr/bin/{t}"))) {
@@ -973,7 +1002,22 @@ pub fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, 
         let opzioni: String = pezzi.filter(ok).flat_map(|p| [p, " "]).collect();
         Some(((c("NoDisplay") == "true", exec.contains(" -"), f.0.len()), (c("Name"), nome, c("Terminal") == "true", opzioni)))
     });
-    Some(schede.min_by_key(|s| s.0)?.1)
+    schede.min_by_key(|s| s.0).map(|s| s.1).or_else(|| scheda_di_una_volta(fuori))
+}
+
+/// Prima delle schede `.desktop`, Debian aveva le sue: `?package(xmms): needs="X11" title="XMMS" command="/usr/bin/xmms"`.
+fn scheda_di_una_volta(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, String)> {
+    let t: String = fuori.iter().filter(|f| f.0.contains("/menu/")).map(|f| String::from_utf8_lossy(&f.1).replace("\\\n", " ") + "\n").collect();
+    let v = t.lines().filter(|l| l.starts_with('?')).filter_map(|l| {
+        let c = |k: &str| {
+            let r = l.split_once(&format!("{k}="))?.1;
+            Some(if let Some(r) = r.strip_prefix('"') { r.split('"').next()? } else { r.split_whitespace().next()? }.to_string())
+        };
+        let comando = c("command")?;
+        let nome = comando.split_whitespace().next()?.rsplit('/').next()?.to_string();
+        Some((comando.contains(' '), (c("title")?, nome, !c("needs")?.eq_ignore_ascii_case("x11"), String::new())))
+    });
+    Some(v.min_by_key(|s| s.0)?.1)
 }
 
 #[cfg(test)]

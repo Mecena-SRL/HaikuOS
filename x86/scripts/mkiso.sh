@@ -18,7 +18,7 @@ bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 lz4 -l -9 -q -f build/kernel.nudo build/kernel.nudo.lz4
 cat build/kernel.nudo.lz4 build/kernel.coda > build/kernel.lz4
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x4c00000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x4400000 -e _start -o build/loader.elf build/loader.o
 rustup -q target add x86_64-unknown-uefi
 rustc --edition 2021 -O -C panic=abort --target x86_64-unknown-uefi boot/setos.rs -o build/setos.efi
 rm -rf build/iso build/haikuos.iso
@@ -101,12 +101,13 @@ limite() {
     [ "$n" -le $(($2 * 9 / 10)) ] || echo "::warning::$(basename "$1") oltre il 90% del limite: $3"
 }
 # Il loader salterebbe un modulo più grande del suo posto (`FW_MAX`, `UC_MAX` in loader.asm).
-limite build/esp/boot/nvfw.tar $((0x800000)) "FW_MAX in loader.asm"
+limite build/esp/boot/nvfw.tar $((0x1000000)) "FW_MAX in loader.asm"
 limite build/esp/boot/ucode.tar $((0x800000)) "UC_MAX in loader.asm"
 # Disco di prova e avvio BIOS: il kernel non compresso (`FS_LBA` in mkimage.py).
 limite build/kernel.bin $((108 << 20)) "FS_LBA in mkimage.py"
-# Il pacco dei file sta in memoria sopra il kernel, sotto il loader a 76 MB (build.sh controlla la somma).
-limite build/sistema.pak $((34 << 20)) "spazio fra kernel e loader"
+# Il loader scioglie il kernel a 1 MB, e quello compresso (col pacco in coda) lo tiene subito sotto di sé, a 68 MB:
+# non si devono toccare. Quanto occupano dopo lo controlla build.sh.
+limite build/kernel.nudo $((0x4400000 - 0x101000 - $(stat -c %s build/kernel.lz4))) "spazio fra kernel e loader"
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS

@@ -14,7 +14,7 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 | Rete | `client.rs`, `http.rs`, `h2.rs`, `net.rs`, `inflate.rs`, `brotli.rs` | tante richieste insieme senza fermare la pagina, HTTP/1.1 e HTTP/2, gzip e Brotli, cookie, HSTS, cache, blocco dei contenuti misti ([internet.md](internet.md)) |
 | Pubblicità e traccianti | `adblock.rs` | regole in stile EasyList, prima di ogni richiesta |
 | Documento | `html/`, `dom.rs`, `field.rs`, `charset.rs` | HTML5 com'è nella specifica, stato vero dei campi, codifiche a un byte |
-| Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, animazioni e transizioni (`motion.rs`, `play.rs`) |
+| Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, colori in ogni spazio (`color.rs`), animazioni e transizioni (`motion.rs`, `play.rs`) |
 | Impaginazione | `layout.rs`, `layout/` | blocchi, righe, float, flex, griglie (fino a 10.000 righe, come Firefox), tabelle, posizioni fisse e adesive, scorrimenti interni |
 | Caratteri | `font/` | TrueType, CFF, WOFF2, assi variabili, legature, emoji a strati |
 | Disegni e immagini | `svg/`, `image/`, `raster.rs`, crate `prisma` | SVG vettoriale, PNG, JPEG, GIF, WebP; video e audio ([video.md](video.md)) |
@@ -85,8 +85,14 @@ sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
 - **Nella scrivania**: `HAIKU_SITES="pypi.org nodejs.org/en" cargo run --release --example preview 1280 800 DIR siti`.
 - **Nel kernel**: `x86/scripts/test-web.sh SITO`; i dati dei siti dopo un'interruzione di corrente, `x86/scripts/test-siti.sh` (1 minuto).
 
-Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su 666, pkg.go.dev 4 su 378,
-nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
+- **Come risponde Chromium**: `web/tests/come_chromium.rs` tiene domande e risposte vere (pagine vecchie, immagini
+  mancanti, prima lettera…): chi cambia l'impaginazione se ne accorge subito.
+- **Poca memoria**: la stessa pagina maligna con sempre meno byte liberi (una zavorra) trova chi chiede senza domandare prima.
+
+Terza prova, 28/12: 43 siti fotografati accanto a Chromium, 25 circa uguali a occhio. Un nodo aggiunto solo per impaginare
+(`::before`, il segno di un'immagine mancante, la prima lettera) sta in `css/made.rs` e sparisce a pagina fatta: gli
+script non lo vedono mai. Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su
+666, pkg.go.dev 4 su 378, nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 ## Cosa manca, in ordine
 

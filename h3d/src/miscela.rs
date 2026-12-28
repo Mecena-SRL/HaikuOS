@@ -19,6 +19,8 @@ pub enum Peso {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chi {
     Nuovo,
+    /// Il secondo colore che il programma dà insieme al nuovo: serve solo a pesare.
+    Secondo,
     Sotto,
     Fisso,
 }
@@ -48,8 +50,10 @@ impl Miscela {
         Miscela::Pesi([(Peso::Alfa(Chi::Nuovo), sotto, Conto::Somma), (Peso::Uno, sotto, Conto::Somma)])
     };
 
-    /// `limita` tiene nuovo, fisso e risultato fra i numeri che l'immagine sa tenere. I pesi no: con un segno, il resto a 1 arriva a 2.
-    fn mescola<'a>(&self, g: &'a Writer, formato: &Formato, s: [F<'a>; 4], d: [F<'a>; 4], fisso: [F<'a>; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
+    /// `colori`: nell'ordine di [`Chi`]. `limita` tiene i nuovi, il fisso e il risultato fra i numeri che l'immagine sa tenere. I pesi no:
+    /// con un segno, il resto a 1 arriva a 2.
+    fn mescola<'a>(&self, g: &'a Writer, formato: &Formato, colori: [[F<'a>; 4]; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
+        let [s, secondo, d, fisso] = colori;
         let pesi = match self {
             Miscela::Pesi(p) => p,
             Miscela::Bit(_) if matches!(formato.numeri, Numeri::Float | Numeri::Srgb) => return s,
@@ -60,9 +64,10 @@ impl Miscela {
                 return formato.leggi(g, &tutti.collect::<Vec<_>>()).map(|v| v.bits());
             }
         };
-        let (s, fisso) = (s.map(&limita), fisso.map(&limita));
+        let [s, secondo, fisso] = [s, secondo, fisso].map(|c| c.map(&limita));
         let di = |c: Chi| match c {
             Chi::Nuovo => s,
+            Chi::Secondo => secondo,
             Chi::Sotto => d,
             Chi::Fisso => fisso,
         };
@@ -101,14 +106,15 @@ impl Uscita {
     pub const fn nuova(formato: Formato) -> Uscita {
         Uscita { formato, miscela: None, maschera: 15 }
     }
-    /// Il colore che resta, messo `nuovo` sopra `sotto`.
-    pub fn sopra<'a>(&self, g: &'a Writer, nuovo: [F<'a>; 4], sotto: [F<'a>; 4], fisso: [F<'a>; 4]) -> [F<'a>; 4] {
+    /// Il colore che resta, messo il nuovo sopra ciò che c'è. `colori`: nell'ordine di [`Chi`].
+    pub fn sopra<'a>(&self, g: &'a Writer, colori: [[F<'a>; 4]; 4]) -> [F<'a>; 4] {
+        let [nuovo, _, sotto, _] = colori;
         let limita = |v: F<'a>| match self.formato.numeri {
             Numeri::Unorm | Numeri::Srgb => v.clamp(0.0, 1.0),
             Numeri::Snorm => v.clamp(-1.0, 1.0),
             _ => v,
         };
-        let v = self.miscela.map_or(nuovo, |m| m.mescola(g, &self.formato, nuovo, sotto, fisso, limita));
+        let v = self.miscela.map_or(nuovo, |m| m.mescola(g, &self.formato, colori, limita));
         // Come lo rileggerà il triangolo dopo: ciò che l'immagine non tiene non cambia (l'alfa di chi non ce l'ha è sempre 1), e sotto i 16
         // bit i float non hanno il segno.
         core::array::from_fn(|k| match self.formato.canali[k].1 {

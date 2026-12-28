@@ -18,7 +18,7 @@ come base (GPL-3.0, rifà il framework e fa partire poche app).
 |---|---|---|
 | 1 | **binder** (`cushion/src/binder.rs`): il centralino fra app e servizi | fatto |
 | 2 | Quello che `init` e `logd` danno: proprietà (`cushion/src/android.rs`), messaggi d'errore, `servicemanager` vero sul nostro binder | fatto |
-| 3 | ART da terminale: un programmino Java scrive la sua riga (§7) | fatto, sul banco |
+| 3 | ART da terminale: un programmino Java scrive la sua riga (§7) | fatto, sul banco e nel kernel in QEMU |
 | 4 | zygote, `system_server`, più di 256 compiti per sessione | |
 | 5 | Finestra sul Wayland del cuscinetto, tocco, audio | |
 | 6 | File `.hapk` in Applicazioni, Installa apre gli `.apk`, permessi del sistema, Cestino, icona d'origine | |
@@ -54,11 +54,16 @@ escono verso codice nativo.
 
 ## 7. Come si prova
 
-`toybox`, `getprop`, `servicemanager` e ART di un'immagine LineageOS 20 x86_64 girano senza modifiche sul banco:
-`debugfs -R "rdump / CARTELLA" system.img`, poi in `cushion` `ANDROID=CARTELLA cargo test --release --test linux android --
---ignored --nocapture` (su una macchina da buttare). Al cuscinetto sono serviti: amministratore nel suo mondo
-(`Session::admin`), `/dev/__properties__`, `logd`, `rt_tgsigqueueinfo`, `process_vm_readv`, `MAP_32BIT`, l'inizio dello stack
-in `/proc/self/stat`.
+`toybox`, `getprop`, `servicemanager` e ART di un'immagine LineageOS 20 x86_64 girano senza modifiche. L'immagine
+(`system.img`, ext4) si monta in sola lettura (`cushion/src/android.rs`): `/system` e `/apex` si leggono a richiesta, mentre
+proprietà e configurazione del caricatore, che da Android fanno `init` e `linkerconfig`, le scriviamo noi.
 
-**Manca per averlo nel kernel:** dare all'ambiente `/system` e `/apex` dall'immagine (ext4, in sola lettura), `linkerconfig`
-(vuole l'elenco degli APEX che fa `apexd`; sul banco lo scriviamo noi), e 2-3 GB di memoria.
+- Sul banco: `cd cushion && ANDROID=…/system.img cargo test --release --test linux android -- --ignored --nocapture`.
+- Nel kernel vero: `x86/scripts/test-android.sh …/system.img` (l'immagine su un disco NVMe di QEMU). Senza KVM il programmino
+  Java parte in circa 6 secondi, montaggio compreso.
+
+Al cuscinetto sono serviti: amministratore nel suo mondo (`Session::admin`), `logd`, `rt_tgsigqueueinfo`, `process_vm_readv`,
+`MAP_32BIT`, l'inizio dello stack in `/proc/self/stat`.
+
+**Manca per l'uso vero:** un posto dove scaricare e tenere l'immagine (oggi un disco apposta), 2-3 GB di memoria, e la
+sessione Android che resta accesa fra un'app e l'altra.

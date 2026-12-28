@@ -546,6 +546,11 @@ impl Iso {
                 }
             }
             // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            // `off` 2 riscrive l'inizio (la testa di un 7z, che si sa alla fine).
+            26 if off == 2 => {
+                self.pezzi.get_mut(..d.len() - n)?.copy_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             26 => {
                 if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
                     self.pezzi = alloc::vec::Vec::new();
@@ -821,7 +826,9 @@ impl Iso {
                 return None;
             }
             if op == 41 {
-                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+                let tutti = crate::password_dati::conti();
+                let resto = tutti.as_bytes().get(off as usize..).unwrap_or(&[]);
+                return Some(resto[..resto.len().min(4096)].to_vec());
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);

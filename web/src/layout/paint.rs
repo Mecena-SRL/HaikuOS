@@ -6,6 +6,7 @@ use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
 use super::{byte, direction, units, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
 use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
+use crate::css::color::steps;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
 use crate::math::{floor, sqrt};
@@ -245,7 +246,8 @@ fn stops(g: &crate::css::cascade::Gradient, len: f32) -> Vec<(f32, Color)> {
         }
         last = i;
     }
-    p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect()
+    let all = p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect();
+    match g.how { Some(h) => steps(all, h), None => all }
 }
 
 /// Sfumatura distesa sulla mattonella `t`.
@@ -356,7 +358,7 @@ struct Painter<'l, 'a> {
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let doc = l.i.doc;
     let mut order = alloc::vec![0; doc.nodes.len()];
-    for (i, n) in doc.descendants(Document::ROOT).into_iter().enumerate() {
+    for (i, n) in doc.descendants(Document::ROOT).enumerate() {
         order[n] = i as u32;
     }
     // Lo sfondo di `<html>`, o di `<body>` se manca, copre tutta la tela (CSS 2.1 §14.2).
@@ -401,6 +403,13 @@ impl<'a> Painter<'_, 'a> {
             Kind::Bullet(kind, color) => {
                 if !self.l.style(n).visibility_hidden {
                     cx.fg.push(Item::Bullet { x, y, size: f.w, kind: *kind, color: *color });
+                }
+                return;
+            }
+            Kind::Picture(i) => {
+                let (r, b) = (Rect::new(x, y, f.w, f.h), Layers { image: alloc::vec![(**i).clone()], ..Layers::default() });
+                if let Some(paint) = self.layer(&b, 0, r).filter(|_| !self.l.style(n).visibility_hidden) {
+                    cx.fg.push(Item::Fill { rect: r, radius: SHARP, paint });
                 }
                 return;
             }
@@ -616,7 +625,7 @@ impl<'a> Painter<'_, 'a> {
             bw = [0.0; 4];
         }
         let pb = r.inset(bw);
-        if shown {
+        if shown && !matches!(f.kind, Kind::Cover) {
             if part { self.strip(f, s, r, &mut own) } else {
                 // Il bordo di sopra di un `<fieldset>` passa a metà del titolo, e lì si interrompe.
                 let title = self.l.legend(n).and_then(|t| f.kids.iter().rev().find(|k| k.f.node == t));
@@ -852,6 +861,8 @@ impl<'a> Painter<'_, 'a> {
                 let Some(img) = img else {
                     if matches!(e.name.as_str(), "img" | "input") {
                         out.push(Item::Image { rect: c, at: c, radius, src: Some(key), alt: alt.into() });
+                    }
+                    if e.name == "input" {
                         let (at, (a, d), lh) = (out.len(), self.l.metrics(s), self.l.line_h(s));
                         self.label(n, s, alt.into(), c.x, c.y + (lh - a - d) / 2.0, s.color, out);
                         group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
@@ -1075,7 +1086,7 @@ impl<'a> Painter<'_, 'a> {
         group(out, at, &clip, &Item::Clip { rect: None });
         if !s.no_appearance {
             let k = (s.font_size * 0.6).min(10.0);
-            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Down, color: s.color });
+            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Arrow, color: s.color });
         }
     }
 

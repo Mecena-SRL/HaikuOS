@@ -84,3 +84,23 @@ fn esteso() {
     assert_eq!(pc.run(100_000), State::Exited(4));
     assert!(pc.text().starts_with('4'), "{}", pc.text());
 }
+
+/// Un programma di Windows 3.1: finestra, testo, rettangolo, `MessageBox`, tasti e chiusura.
+#[test]
+fn windows() {
+    let mut pc = Pc::new();
+    pc.add("FINESTRA.EXE", include_bytes!("finestra.exe").to_vec());
+    pc.start("FINESTRA.EXE", "").unwrap();
+    assert_eq!(pc.run(200_000), State::Running, "{}", pc.text());
+    let (w, h, px) = pc.frame();
+    assert_eq!((w, h), (640, 480));
+    // La barra blu (RGB 3-3-2), il fondo bianco, il rettangolo giallo.
+    assert_eq!((px[85 * 640 + 105], px[105 * 640 + 105], px[181 * 640 + 150]), (0x000082, 0xffffff, 0xffff00));
+    pc.key(0x1e, b'a', true);
+    assert_eq!(pc.run(200_000), State::Running);
+    assert_eq!(pc.frame().2[215 * 640 + 230], 0xc3c3c3, "il riquadro del messaggio");
+    pc.key(0x1c, 13, true);
+    pc.run(200_000);
+    pc.key(1, 27, true);
+    assert_eq!(pc.run(200_000), State::Exited(5), "{}", pc.text());
+}
