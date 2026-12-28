@@ -61,6 +61,16 @@ const MODE_ACL: u16 = 0x8000;
 /// Sigillo del volume (`seal`), in `(0, K_SEAL, n)`: 0 la firma, poi l'elenco a pezzi.
 pub const K_SEAL: u8 = 16;
 const SEAL_PIECE: usize = 3000;
+/// Limiti di cartelle e utenti (`Limit`), in `(0, K_LIMIT, id)`: vedi [`lim_dir`] e [`lim_user`].
+pub const K_LIMIT: u8 = 17;
+/// Cartelle con un limite una dentro l'altra, al massimo.
+const LIMIT_DEPTH: usize = 16;
+fn lim_dir(ino: Ino) -> u64 {
+    ino << 1
+}
+fn lim_user(uid: u32) -> u64 {
+    (uid as u64) << 1 | 1
+}
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -112,6 +122,40 @@ pub struct Stat {
     pub gen: u64,
     /// Cartella genitore (per le cartelle: `..` e controllo dei cicli nel rename).
     pub parent: Ino,
+    /// Cartella con un limite che conta questo file (0: nessuna); per lei è sé stessa.
+    pub zone: Ino,
+}
+
+/// Di chi è un limite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitOf {
+    /// Una cartella, con tutto ciò che contiene.
+    Dir(Ino),
+    User(u32),
+}
+
+/// Limite di una cartella o di un utente, in byte di file come li vede chi li usa: compressione, copie
+/// condivise e buchi non contano.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub of: LimitOf,
+    pub max: u64,
+    pub used: u64,
+    /// La cartella con un limite che contiene questa (0: nessuna): conta anche i suoi file.
+    pub up: Ino,
+}
+
+impl Limit {
+    fn enc(&self) -> Vec<u8> {
+        let mut w = W::new();
+        w.u8(VAL_RAW).u64(self.max).u64(self.used).u64(self.up);
+        w.0
+    }
+    fn dec(id: u64, v: &[u8]) -> Result<Limit, Error> {
+        let mut r = R::new(v.get(1..).ok_or(Error::Corrupt)?);
+        let of = if id & 1 == 0 { LimitOf::Dir(id >> 1) } else { LimitOf::User((id >> 1) as u32) };
+        Ok(Limit { of, max: r.u64()?, used: r.u64()?, up: r.u64()? })
+    }
 }
 
 impl Stat {
@@ -119,6 +163,9 @@ impl Stat {
         let mut w = W::new();
         w.u8(VAL_RAW).u8(self.ftype as u8).u16(self.mode | if self.acl { MODE_ACL } else { 0 }).u32(self.uid).u32(self.gid).u32(self.nlink);
         w.u64(self.size).i64(self.mtime).i64(self.ctime).i64(self.crtime).u64(self.gen).u64(self.parent);
+        if self.zone != 0 {
+            w.u64(self.zone);
+        }
         w.0
     }
     fn dec(ino: Ino, v: &[u8]) -> Result<Stat, Error> {
@@ -138,6 +185,7 @@ impl Stat {
             crtime: r.i64()?,
             gen: r.u64()?,
             parent: r.u64()?,
+            zone: r.u64().unwrap_or(0),
         })
     }
 }
@@ -459,6 +507,8 @@ struct Head {
 struct Vaults {
     open: BTreeMap<Ino, [u8; 32]>,
     any: Option<bool>,
+    /// Il volume ha limiti di cartelle o utenti (`None`: da leggere).
+    limits: Option<bool>,
 }
 
 impl Head {
@@ -546,6 +596,8 @@ pub struct Pool {
     exec: Box<dyn crate::par::Executor>,
     /// I salvataggi vanno nel registro ([`Pool::set_log`]).
     logging: bool,
+    /// Di chi sono i file nuovi ([`Pool::set_owner`]).
+    owner: u32,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -829,7 +881,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial), logging: true,
+            exec: Box::new(crate::par::Serial), logging: true, owner: 0,
             damaged: Vec::new(),
             pass: None,
             replayed: 0,
@@ -1037,7 +1089,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -1174,7 +1226,7 @@ impl Pool {
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
         t.insert(&mut self.io, Key::new(0, K_SUPER, 0), u64_val(ROOT_INO + 1))?;
-        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, acl: false, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO };
+        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, acl: false, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO, zone: 0 };
         t.insert(&mut self.io, Key::new(ROOT_INO, K_INODE, 0), root.enc())?;
         self.infos.insert(id, head.info.clone());
         self.heads.insert(id, head);
@@ -1928,8 +1980,338 @@ impl Pool {
     }
 
     fn put_stat(io: &mut Io, h: &mut Head, st: &Stat) -> Result<(), Error> {
+        if Self::has_limits(io, h)? {
+            let old = h.t()?.get(io, &Key::new(st.ino, K_INODE, 0))?.map(|v| Stat::dec(st.ino, &v)).transpose()?;
+            Self::count(io, h, old.as_ref(), Some(st))?;
+        }
         h.rw()?.insert(io, Key::new(st.ino, K_INODE, 0), st.enc())?;
         Ok(())
+    }
+
+    // ================= limiti di cartelle e utenti =================
+
+    fn has_limits(io: &mut Io, h: &mut Head) -> Result<bool, Error> {
+        if h.v.limits.is_none() {
+            h.v.limits = Some(!h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))?.is_empty());
+        }
+        Ok(h.v.limits == Some(true))
+    }
+
+    fn limit_in(io: &mut Io, h: &mut Head, id: u64) -> Result<Option<Limit>, Error> {
+        h.t()?.get(io, &Key::new(0, K_LIMIT, id))?.map(|v| Limit::dec(id, &v)).transpose()
+    }
+
+    /// Le cartelle con un limite che contano i file di `zone`, lei per prima.
+    fn chain(io: &mut Io, h: &mut Head, mut zone: Ino) -> Result<Vec<Limit>, Error> {
+        let mut out = Vec::new();
+        // Spostandole, le cartelle annidate possono superare `LIMIT_DEPTH`; un anello c'è solo su un disco falso.
+        while zone != 0 && out.len() < 256 {
+            let Some(l) = Self::limit_in(io, h, lim_dir(zone))? else { break };
+            out.push(l);
+            zone = l.up;
+        }
+        Ok(out)
+    }
+
+    /// Mette in conto `d` byte alla cartella `zone` e a quelle che la contengono.
+    fn count_zone(io: &mut Io, h: &mut Head, zone: Ino, d: i64) -> Result<(), Error> {
+        if d == 0 {
+            return Ok(());
+        }
+        for l in Self::chain(io, h, zone)? {
+            Self::count_one(io, h, l, d)?;
+        }
+        Ok(())
+    }
+
+    fn count_one(io: &mut Io, h: &mut Head, mut l: Limit, d: i64) -> Result<(), Error> {
+        l.used = l.used.saturating_add_signed(d);
+        let id = match l.of {
+            LimitOf::Dir(i) => lim_dir(i),
+            LimitOf::User(u) => lim_user(u),
+        };
+        h.rw()?.insert(io, Key::new(0, K_LIMIT, id), l.enc())?;
+        Ok(())
+    }
+
+    /// Un file passa da `old` a `new` (`None`: non c'è).
+    fn count(io: &mut Io, h: &mut Head, old: Option<&Stat>, new: Option<&Stat>) -> Result<(), Error> {
+        let of = |s: Option<&Stat>| s.map_or((0, None, 0), |s| (s.zone, Some(s.uid), s.size as i64));
+        let ((z0, u0, n0), (z1, u1, n1)) = (of(old), of(new));
+        if z0 == z1 {
+            Self::count_zone(io, h, z0, n1 - n0)?;
+        } else {
+            Self::count_zone(io, h, z1, n1)?;
+            Self::count_zone(io, h, z0, -n0)?;
+        }
+        let user = if u0 == u1 { [(u0, n1 - n0), (None, 0)] } else { [(u1, n1), (u0, -n0)] };
+        for (u, d) in user {
+            if let (Some(u), true) = (u, d != 0) {
+                if let Some(l) = Self::limit_in(io, h, lim_user(u))? {
+                    Self::count_one(io, h, l, d)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Il file può diventare di `size` byte? Chi è già oltre il limite può solo calare.
+    fn may_grow(io: &mut Io, h: &mut Head, st: &Stat, size: u64) -> Result<(), Error> {
+        if size > i64::MAX as u64 {
+            return Err(Error::TooBig);
+        }
+        if size <= st.size || !Self::has_limits(io, h)? {
+            return Ok(());
+        }
+        let mut all = Self::chain(io, h, st.zone)?;
+        all.extend(Self::limit_in(io, h, lim_user(st.uid))?);
+        let more = size - st.size;
+        if all.iter().any(|l| l.used.saturating_add(more) > l.max) { Err(Error::Quota) } else { Ok(()) }
+    }
+
+    /// `may_grow` per un inode.
+    fn grows(&mut self, ds: DsId, ino: Ino, size: u64) -> Result<(), Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        if !Self::has_limits(io, h)? {
+            return Ok(());
+        }
+        let st = Self::stat_in(io, h, ino)?;
+        Self::may_grow(io, h, &st, size)
+    }
+
+    /// Gli inode da `ino` in giù, ognuno una volta. Non entra nelle cartelle con un limite loro, che dà a
+    /// parte, a meno che sia `all`. `Invalid` se un file ha un altro nome fuori di qui: non si saprebbe di
+    /// chi è.
+    fn below(io: &mut Io, h: &mut Head, ino: Ino, all: bool) -> Result<(Vec<Ino>, Vec<Ino>), Error> {
+        let (mut out, mut own, mut linked, mut dirs) = (Vec::new(), Vec::new(), BTreeMap::new(), BTreeSet::new());
+        let mut todo = alloc::vec![ino];
+        while let Some(i) = todo.pop() {
+            let st = Self::stat_in(io, h, i)?;
+            if !all && i != ino && Self::limit_in(io, h, lim_dir(i))?.is_some() {
+                own.push(i);
+                continue;
+            }
+            if st.ftype != FileType::Dir && st.nlink > 1 {
+                let left = linked.entry(i).or_insert(st.nlink);
+                *left = left.saturating_sub(1);
+                if *left + 1 != st.nlink {
+                    continue;
+                }
+            }
+            out.push(i);
+            if st.ftype == FileType::Dir {
+                if !dirs.insert(i) {
+                    return Err(Error::Corrupt);
+                }
+                for (_, v) in h.t()?.range(io, Key::new(i, K_DIRENT, 0), Key::new(i, K_DIRENT + 1, 0))? {
+                    todo.extend(dirents_dec(&v)?.into_iter().map(|(_, i, _)| i));
+                }
+            }
+        }
+        if !all && linked.values().any(|n| *n > 0) {
+            return Err(Error::Invalid);
+        }
+        Ok((out, own))
+    }
+
+    /// Lo spazio per riscrivere `n` inode.
+    fn admit_inodes(&mut self, ds: DsId, n: usize) -> Result<(), Error> {
+        let bytes = n as u64 * INODE_COST;
+        self.admit(ds, &|_, _| Ok((0, bytes, 0)))?;
+        self.heads.get_mut(&ds).unwrap().names += bytes;
+        Ok(())
+    }
+
+    /// `ino` e ciò che contiene passano sotto la cartella con un limite `to` (0: nessuna).
+    fn move_zone(io: &mut Io, h: &mut Head, (all, own): &(Vec<Ino>, Vec<Ino>), to: Ino) -> Result<(), Error> {
+        for i in all {
+            let mut st = Self::stat_in(io, h, *i)?;
+            if st.zone != to {
+                st.zone = to;
+                Self::put_stat(io, h, &st)?;
+            }
+        }
+        for i in own {
+            let l = Self::limit_in(io, h, lim_dir(*i))?.ok_or(Error::Corrupt)?;
+            if l.up != to {
+                Self::count_zone(io, h, to, l.used as i64)?;
+                Self::count_zone(io, h, l.up, -(l.used as i64))?;
+                Self::count_one(io, h, Limit { up: to, ..l }, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// I limiti di cartelle e utenti del volume, con quanto occupano.
+    pub fn limits(&mut self, ds: DsId) -> Result<Vec<Limit>, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))?.iter().map(|(k, v)| Limit::dec(k.off, v)).collect()
+    }
+
+    /// Limite della cartella `path`, in byte dei file che contiene a ogni livello; 0 lo toglie. Uno più
+    /// basso di ciò che c'è già non toglie niente: si può solo cancellare. Una cartella con un limite può
+    /// stare dentro un'altra: valgono tutti e due.
+    pub fn set_dir_limit(&mut self, ds: DsId, path: &str, max: u64) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        if max > i64::MAX as u64 {
+            return Err(Error::Invalid);
+        }
+        let list = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            h.rw()?;
+            let st = Self::stat_in(io, h, ino)?;
+            // Per la radice c'è il limite del volume.
+            if st.ftype != FileType::Dir || ino == ROOT_INO {
+                return Err(Error::Invalid);
+            }
+            match Self::limit_in(io, h, lim_dir(ino))? {
+                Some(l) if max > 0 => return Self::count_one(io, h, Limit { max, ..l }, 0),
+                None if max == 0 => return Ok(()),
+                None if Self::chain(io, h, st.zone)?.len() >= LIMIT_DEPTH => return Err(Error::TooBig),
+                _ => {}
+            }
+            Self::below(io, h, ino, false)?
+        };
+        self.admit_inodes(ds, list.0.len() + list.1.len())?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        if max > 0 {
+            let up = Self::stat_in(io, h, ino)?.zone;
+            h.v.limits = Some(true);
+            Self::count_one(io, h, Limit { of: LimitOf::Dir(ino), max, used: 0, up }, 0)?;
+            return Self::move_zone(io, h, &list, ino);
+        }
+        let up = Self::limit_in(io, h, lim_dir(ino))?.ok_or(Error::Corrupt)?.up;
+        Self::move_zone(io, h, &list, up)?;
+        h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_dir(ino)))?;
+        h.v.limits = None;
+        Ok(())
+    }
+
+    /// Limite dei file di un utente nel volume (`Pool::set_owner`); 0 lo toglie.
+    pub fn set_user_limit(&mut self, ds: DsId, uid: u32, max: u64) -> Result<(), Error> {
+        if max > i64::MAX as u64 {
+            return Err(Error::Invalid);
+        }
+        self.admit_names(ds, 64)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        h.rw()?;
+        let used = match Self::limit_in(io, h, lim_user(uid))? {
+            Some(l) => l.used,
+            None => {
+                let mut n = 0u64;
+                for i in Self::below(io, h, ROOT_INO, true)?.0 {
+                    let st = Self::stat_in(io, h, i)?;
+                    n = n.saturating_add(if st.uid == uid { st.size } else { 0 });
+                }
+                n
+            }
+        };
+        if max == 0 {
+            h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_user(uid)))?;
+            h.v.limits = None;
+            return Ok(());
+        }
+        h.v.limits = Some(true);
+        Self::count_one(io, h, Limit { of: LimitOf::User(uid), max, used, up: 0 }, 0)
+    }
+
+    /// Di chi sono i file che nascono da ora in poi (0: del sistema).
+    pub fn set_owner(&mut self, uid: u32) {
+        self.owner = uid;
+    }
+
+    /// Le zone e i conti che i file dicono davvero, per ogni inode e per ogni limite.
+    fn true_limits(io: &mut Io, h: &mut Head) -> Result<(Vec<(Ino, Ino)>, BTreeMap<u64, Limit>), Error> {
+        let mut lims: BTreeMap<u64, Limit> = BTreeMap::new();
+        for (k, v) in h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))? {
+            lims.insert(k.off, Limit { used: 0, up: 0, ..Limit::dec(k.off, &v)? });
+        }
+        let (mut zones, mut linked, mut dirs) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+        let mut todo = alloc::vec![(ROOT_INO, 0)];
+        while let Some((i, up)) = todo.pop() {
+            let st = Self::stat_in(io, h, i)?;
+            let mut zone = up;
+            if st.ftype != FileType::Dir {
+                if st.nlink > 1 && !linked.insert(i) {
+                    continue;
+                }
+            } else if !dirs.insert(i) {
+                return Err(Error::Corrupt);
+            } else if let Some(l) = lims.get_mut(&lim_dir(i)) {
+                (l.up, zone) = (up, i);
+            }
+            if st.zone != zone {
+                zones.push((i, zone));
+            }
+            if let Some(l) = lims.get_mut(&lim_user(st.uid)) {
+                l.used = l.used.saturating_add(st.size);
+            }
+            if let Some(l) = lims.get_mut(&lim_dir(zone)).filter(|_| zone != 0) {
+                l.used = l.used.saturating_add(st.size);
+            }
+            if st.ftype == FileType::Dir {
+                for (_, v) in h.t()?.range(io, Key::new(i, K_DIRENT, 0), Key::new(i, K_DIRENT + 1, 0))? {
+                    todo.extend(dirents_dec(&v)?.into_iter().map(|(_, i, _)| (i, zone)));
+                }
+            }
+        }
+        // Ogni cartella ha contato i suoi: si sommano a quelle sopra.
+        let own: Vec<Limit> = lims.values().filter(|l| matches!(l.of, LimitOf::Dir(_))).copied().collect();
+        for l in own {
+            let (mut up, mut n) = (l.up, 0);
+            while up != 0 && n < 256 {
+                let Some(o) = lims.get_mut(&lim_dir(up)) else { break };
+                o.used = o.used.saturating_add(l.used);
+                (up, n) = (o.up, n + 1);
+            }
+        }
+        Ok((zones, lims))
+    }
+
+    /// Rifà i conti dei limiti dai file che ci sono. Serve dopo che un sistema più vecchio, che non li
+    /// conosce, ha scritto nel volume. Dice se qualcosa era sbagliato.
+    pub fn recount_limits(&mut self, ds: DsId) -> Result<bool, Error> {
+        let (zones, lims) = {
+            self.head(ds)?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            if h.rw().is_err() || !Self::has_limits(io, h)? {
+                return Ok(false);
+            }
+            Self::true_limits(io, h)?
+        };
+        self.admit_inodes(ds, zones.len() + lims.len())?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        for (i, zone) in &zones {
+            let mut st = Self::stat_in(io, h, *i)?;
+            st.zone = *zone;
+            h.rw()?.insert(io, Key::new(*i, K_INODE, 0), st.enc())?;
+        }
+        let mut wrong = !zones.is_empty();
+        for (id, mut l) in lims {
+            // La cartella non c'è più: con lei se ne va il limite.
+            if let LimitOf::Dir(i) = l.of {
+                if h.t()?.get(io, &Key::new(i, K_INODE, 0))?.is_none() {
+                    h.rw()?.remove(io, &Key::new(0, K_LIMIT, id))?;
+                    (h.v.limits, wrong) = (None, true);
+                    continue;
+                }
+            }
+            l.used = l.used.min(i64::MAX as u64);
+            if Self::limit_in(io, h, id)? != Some(l) {
+                wrong = true;
+                Self::count_one(io, h, l, 0)?;
+            }
+        }
+        Ok(wrong)
     }
 
     /// Record di cassaforte dell'inode (lettura evitata se il dataset non ne ha).
@@ -2074,7 +2456,7 @@ impl Pool {
             (dir, dst, acl)
         };
         self.admit_names(ds, INODE_COST + (name.len() + acl.len() * 10) as u64)?;
-        let Pool { io, heads, rng, .. } = self;
+        let Pool { io, heads, rng, owner, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         if dst.ftype != FileType::Dir {
             return Err(Error::NotDir);
@@ -2086,7 +2468,7 @@ impl Pool {
         let ino = val_u64(&h.t()?.get(io, &sk)?.ok_or(Error::Corrupt)?)?;
         h.rw()?.insert(io, sk, u64_val(ino + 1))?;
         let nlink = if t == FileType::Dir { 2 } else { 1 };
-        let st = Stat { ino, ftype: t, mode, acl: false, uid: 0, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir };
+        let st = Stat { ino, ftype: t, mode, acl: false, uid: *owner, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir, zone: dst.zone };
         Self::put_acl(io, h, st, &acl)?;
         // Dentro una cassaforte il figlio ne fa parte, con un nonce (quindi una chiave) suo.
         let vault = Self::vault_of(io, h, dir)?;
@@ -2135,7 +2517,10 @@ impl Pool {
             return Err(Error::TooBig);
         }
         let ino = self.make(ds, path, FileType::Symlink, 0o777)?;
-        self.write(ds, ino, 0, target.as_bytes())?;
+        if let Err(e) = self.write(ds, ino, 0, target.as_bytes()) {
+            self.unlink(ds, path)?;
+            return Err(e);
+        }
         Ok(ino)
     }
 
@@ -2161,6 +2546,10 @@ impl Pool {
         }
         let dir = Self::resolve(io, h, &parts)?;
         Self::same_vault(io, h, ino, dir)?;
+        // Tutti i nomi di un file stanno sotto lo stesso limite: se no non si saprebbe chi lo conta.
+        if Self::has_limits(io, h)? && Self::stat_in(io, h, dir)?.zone != st.zone {
+            return Err(Error::Invalid);
+        }
         Self::dir_add(io, h, dir, name, ino, st.ftype)?;
         st.nlink += 1;
         st.ctime = *now;
@@ -2187,6 +2576,13 @@ impl Pool {
 
     /// Elimina l'inode e tutto ciò che gli appartiene (record, attributi).
     fn destroy_inode(io: &mut Io, h: &mut Head, ino: Ino, acl: bool) -> Result<(), Error> {
+        if Self::has_limits(io, h)? {
+            let st = Self::stat_in(io, h, ino)?;
+            Self::count(io, h, Some(&st), None)?;
+            if h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_dir(ino)))?.is_some() {
+                h.v.limits = None;
+            }
+        }
         let t = h.rw()?;
         if acl {
             t.remove(io, &Key::new(ino, K_ACL, 0))?;
@@ -2257,12 +2653,47 @@ impl Pool {
         Self::unlink_at(io, h, dir, name, *now, true)
     }
 
+    /// Se spostando il file (o la cartella) cambia chi ne conta lo spazio: ciò che si sposta e la cartella con
+    /// un limite dove va. Controlla che ci stia, e che ci sia lo spazio per riscrivere gli inode.
+    #[allow(clippy::type_complexity)]
+    fn other_zone(&mut self, ds: DsId, fp: &[&str], name: &str, tp: &[&str]) -> Result<Option<((Vec<Ino>, Vec<Ino>), Ino)>, Error> {
+        let (list, zone) = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            if !Self::has_limits(io, h)? {
+                return Ok(None);
+            }
+            let (fdir, tdir) = (Self::resolve(io, h, fp)?, Self::resolve(io, h, tp)?);
+            let (from, to) = (Self::stat_in(io, h, fdir)?.zone, Self::stat_in(io, h, tdir)?.zone);
+            let Some((ino, _)) = Self::dir_lookup(io, h, fdir, name)? else { return Ok(None) };
+            if from == to {
+                return Ok(None);
+            }
+            let list = if Self::limit_in(io, h, lim_dir(ino))?.is_some() { (Vec::new(), alloc::vec![ino]) } else { Self::below(io, h, ino, false)? };
+            let mut size = 0u64;
+            for i in &list.0 {
+                size = size.saturating_add(Self::stat_in(io, h, *i)?.size);
+            }
+            for i in &list.1 {
+                size = size.saturating_add(Self::limit_in(io, h, lim_dir(*i))?.map_or(0, |l| l.used));
+            }
+            let had: Vec<LimitOf> = Self::chain(io, h, from)?.iter().map(|l| l.of).collect();
+            if size > 0 && Self::chain(io, h, to)?.iter().any(|l| !had.contains(&l.of) && l.used.saturating_add(size) > l.max) {
+                return Err(Error::Quota);
+            }
+            (list, to)
+        };
+        self.admit_inodes(ds, list.0.len() + list.1.len())?;
+        Ok(Some((list, zone)))
+    }
+
     /// Rinomina atomica (anche tra cartelle). Se la destinazione esiste viene sostituita
     /// (una cartella solo se vuota). Una cartella non può finire dentro sé stessa.
     pub fn rename(&mut self, ds: DsId, from: &str, to: &str) -> Result<(), Error> {
         let (fp, fname) = parent_and_name(from)?;
         let (tp, tname) = parent_and_name(to)?;
         self.head(ds)?;
+        let moved = self.other_zone(ds, &fp, fname, &tp)?;
         let Pool { io, heads, now, .. } = self;
         let now = *now;
         let h = heads.get_mut(&ds).unwrap();
@@ -2322,6 +2753,9 @@ impl Pool {
             s.mtime = now;
             s.ctime = now;
             Self::put_stat(io, h, &s)?;
+        }
+        if let Some((list, zone)) = moved {
+            Self::move_zone(io, h, &list, zone)?;
         }
         // In un'altra cartella valgono le regole di quella, anche per tutto ciò che c'è dentro.
         if fdir != tdir {
@@ -2564,6 +2998,7 @@ impl Pool {
         if data.is_empty() {
             return Ok(0); // oltre la fine non allunga il file
         }
+        self.grows(ds, ino, off.checked_add(data.len() as u64).ok_or(Error::TooBig)?)?;
         self.admit(ds, &|io, h| Self::write_cost(io, h, ino, off, data.len()))?;
         self.write_in(ds, ino, off, data)
     }
@@ -2737,6 +3172,7 @@ impl Pool {
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
         }
+        Self::may_grow(io, h, &st, size)?;
         let fk = Self::fkeys(io, h, ino)?;
         if size < st.size {
             let keep = (size + REC as u64 - 1) / REC as u64;
@@ -2887,6 +3323,16 @@ impl Pool {
             }
             sv
         };
+        let size = self.stat(ds, sino)?.size;
+        let new = match self.lookup(ds, dst) {
+            Ok(i) => self.stat(ds, i)?,
+            Err(Error::NotFound) => Stat { size: 0, uid: self.owner, ..self.stat(ds, ddir)? },
+            Err(e) => return Err(e),
+        };
+        {
+            let Pool { io, heads, .. } = self;
+            Self::may_grow(io, heads.get_mut(&ds).unwrap(), &new, size)?;
+        }
         self.flush_head(ds)?;
         let dino = match self.lookup(ds, dst) {
             Ok(i) => i,
@@ -2929,7 +3375,7 @@ impl Pool {
             Err(Error::NotFound) => (self.create(ds, path)?, true),
             Err(e) => return Err(e),
         };
-        if let Err(e) = self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, data.len())) {
+        if let Err(e) = self.grows(ds, ino, data.len() as u64).and_then(|_| self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, data.len()))) {
             if new {
                 self.unlink(ds, path)?;
             }
@@ -4065,6 +4511,21 @@ impl Pool {
                     rep.errors.push(alloc::format!("{}: contenuto diverso dal sigillo ({:?})", name, e));
                 }
             }
+            if Self::has_limits(io, h)? {
+                let (zones, lims) = Self::true_limits(io, h).unwrap_or_else(|e| {
+                    rep.errors.push(alloc::format!("{}: limiti non controllati ({:?})", name, e));
+                    Default::default()
+                });
+                for (i, z) in zones {
+                    rep.errors.push(alloc::format!("{}: inode {} contato nella cartella sbagliata, non in {}", name, i, z));
+                }
+                for (id, l) in lims {
+                    let is = Self::limit_in(io, h, id)?;
+                    if is != Some(l) {
+                        rep.errors.push(alloc::format!("{}: limite {:?} invece di {:?}", name, is, l));
+                    }
+                }
+            }
             for (ino, s) in &inodes {
                 if s.acl != acls.contains(ino) {
                     rep.errors.push(alloc::format!("{}: regole di accesso dell'inode {} fuori posto", name, ino));
@@ -4694,7 +5155,7 @@ impl Pool {
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = h.keys.clone();
-        h.v.any = None; // l'albero può cambiare da fuori (ricezione)
+        (h.v.any, h.v.limits) = (None, None); // l'albero può cambiare da fuori (ricezione)
         Ok((io, h.t()?, k))
     }
 
