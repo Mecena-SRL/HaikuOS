@@ -65,18 +65,37 @@ pub struct Msg {
     pub pronto: bool,
     /// Nomi e misure degli allegati.
     pub att: Vec<(String, u32)>,
+    /// Copie di ciò che si scrive qui (in quel che arriva il Cc sta già in `to`).
+    pub cc: String,
+    pub ccn: String,
 }
 
 /// Scrittura: A, Oggetto, Testo; campo attivo; bozza da cui viene; come (0 nuovo, 1 risposta,
 /// 2 a tutti, 3 inoltro).
 #[derive(Default)]
 pub struct Compose {
-    pub f: [String; 3],
+    /// A, Oggetto, Testo, Cc, Ccn.
+    pub f: [String; 5],
+    /// Cc e Ccn a vista.
+    pub copie: bool,
     pub at: usize,
     pub draft: Option<usize>,
     pub how: u8,
     /// Dove si scrive nel testo, in byte (`haiku_testo::scrivi`).
     pub punto: usize,
+    pub att: Vec<mime::Allegato>,
+}
+
+/// I campi di indirizzi: A, Cc, Ccn.
+fn indirizzi_in(k: usize) -> bool {
+    matches!(k, 0 | 3 | 4)
+}
+
+/// Il campo dopo (o prima) nell'ordine in cui si vedono.
+fn vicino(c: &Compose, indietro: bool) -> usize {
+    let giro: &[usize] = if c.copie { &[0, 3, 4, 1, 2] } else { &[0, 1, 2] };
+    let k = giro.iter().position(|&x| x == c.at).unwrap_or(0);
+    giro[(k + if indietro { giro.len() - 1 } else { 1 }) % giro.len()]
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,7 +113,15 @@ enum Hit {
     Altri,
     /// Salva il suo `n`-esimo allegato.
     Salva(usize),
+    /// «Allega» e «togli il suo `n`-esimo allegato», mentre si scrive.
+    Allega,
+    Togli(usize),
+    /// Mostra Cc e Ccn.
+    Copie,
 }
+
+const TESTI_SALVATI: usize = 512 << 10;
+const MAX_ALLEGATI: usize = 8 << 20;
 
 pub struct Posta {
     pub msgs: Vec<Msg>,
@@ -152,6 +179,12 @@ pub struct Posta {
     da_salvare: Option<(u8, u32, usize)>,
     /// Cosa si è cercato sul server e quali (cartella, uid) ha trovato.
     trovati: (String, Vec<(u8, u32)>),
+    /// Gli allegati dei messaggi scritti qui e non ancora partiti, per Message-ID.
+    pub(crate) uscite: Vec<(String, Vec<mime::Allegato>)>,
+    /// `uscite` è cambiata: l'app la riscrive (`salva_uscite`).
+    pub uscite_nuove: bool,
+    /// L'utente vuole allegare: l'app chiede al sistema di fargli scegliere un file.
+    pub scegli_file: bool,
     /// L'ultima posta arrivata da avvisare: quando (secondi di qui dal 2000) e «chi: oggetto».
     avviso: Option<(u32, String)>,
     /// Adesso in secondi dal 2000, per l'avviso.
@@ -219,7 +252,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
@@ -238,7 +271,7 @@ impl Posta {
             }
             let att = g(12).split('|').filter_map(|a| a.rsplit_once(':')).map(|(n, k)| (n.into(), k.parse().unwrap_or(0))).collect();
             let folder = n(0).min(250) as u8;
-            v.push(Msg { folder, flags: n(1) as u8, t: n(2), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into(), uid: n(7), mid: g(8).into(), srv: (f.get(9).map_or(folder, |_| n(9) as u8), n(10) as u8), pronto: f.len() < 8 || n(11) == 1, att });
+            v.push(Msg { folder, flags: n(1) as u8, t: n(2), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into(), uid: n(7), mid: g(8).into(), srv: (f.get(9).map_or(folder, |_| n(9) as u8), n(10) as u8), pronto: f.len() < 8 || n(11) == 1, att, cc: g(13).into(), ccn: g(14).into() });
         }
         (self.cartelle_fisse, self.cartelle) = (fisse, altre);
         if !v.is_empty() {
@@ -250,9 +283,16 @@ impl Posta {
     pub fn save(&self) -> String {
         let pulito = |s: &str| s.replace(['\x1e', '\x1f'], " ");
         let c = self.cartelle_fisse.iter().chain(&self.cartelle).map(|c| format!("C\x1f{}\x1f{}\x1f{}\x1e", pulito(&c.server), pulito(&c.nome), c.uso as u8));
+        // I testi: solo i più recenti fino a mezzo MB (gli altri si riscaricano aprendoli); le cose
+        // scritte qui restano sempre.
+        let mut per_data: Vec<(u32, usize)> = self.msgs.iter().filter(|m| m.uid > 0).map(|m| (m.t, m.body.len())).collect();
+        per_data.sort_unstable_by(|a, b| b.cmp(a));
+        let mut spazio = TESTI_SALVATI;
+        let soglia = per_data.iter().find(|x| spazio.checked_sub(x.1).map(|r| spazio = r).is_none()).map_or(0, |x| x.0 + 1);
         let m = self.msgs.iter().map(|m| {
+            let tieni = m.uid == 0 || m.t >= soglia;
             let att: Vec<String> = m.att.iter().map(|a| format!("{}:{}", pulito(&a.0).replace('|', " "), a.1)).collect();
-            format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(&m.body), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, m.pronto as u8, att.join("|"))
+            format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(if tieni { &m.body } else { "" }), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, (m.pronto && tieni) as u8, att.join("|"), pulito(&m.cc), pulito(&m.ccn))
         });
         c.chain(m).collect()
     }
@@ -307,7 +347,8 @@ impl Posta {
 
     /// Restano messaggi più vecchi da scaricare nella cartella?
     pub(crate) fn altri(&self) -> bool {
-        self.totale.iter().any(|t| t.0 == self.folder && t.1 > PAGINA.saturating_mul(self.pagine as u32))
+        // Non oltre 2000 per cartella: i più vecchi si trovano con la ricerca.
+        self.pagine < 10 && self.totale.iter().any(|t| t.0 == self.folder && t.1 > PAGINA.saturating_mul(self.pagine as u32))
     }
 
     /// Una colonna sola: elenco e messaggio sono due pagine.
@@ -395,6 +436,45 @@ impl Posta {
         if let Some(m) = self.open.map(|i| &self.msgs[i]).filter(|m| m.uid > 0) {
             (self.da_salvare, self.note) = (Some((m.srv.0, m.uid, n)), "Scarico l'allegato…");
             self.linea.corpo = None;
+        }
+    }
+
+    fn copie(&mut self) {
+        if let Some(c) = &mut self.compose {
+            (c.copie, c.at) = (true, 3);
+        }
+    }
+
+    /// Il file scelto entra nel messaggio che si sta scrivendo.
+    pub fn allega(&mut self, nome: &str, dati: Vec<u8>) {
+        let Some(c) = &mut self.compose else { return };
+        if c.att.iter().map(|a| a.dati.len()).sum::<usize>() + dati.len() > MAX_ALLEGATI {
+            self.note = "Allegati troppo grandi: al massimo 8 MB";
+        } else {
+            c.att.push(mime::Allegato { nome: nome.into(), tipo: String::new(), dati });
+        }
+    }
+
+    /// Gli allegati in attesa di partire, da tenere in un file a parte.
+    pub fn salva_uscite(&self) -> String {
+        let mut s = String::new();
+        for (mid, v) in &self.uscite {
+            for a in v {
+                s += &format!("{}\x1f{}\x1f{}\x1e", mid, a.nome.replace(['\x1e', '\x1f'], " "), mime::b64(&a.dati));
+            }
+        }
+        s
+    }
+
+    pub fn carica_uscite(&mut self, s: &str) {
+        for r in s.split('\x1e') {
+            let mut f = r.split('\x1f');
+            let (Some(mid), Some(nome), Some(b)) = (f.next(), f.next(), f.next()) else { continue };
+            let a = mime::Allegato { nome: nome.into(), tipo: String::new(), dati: mime::unb64(b.as_bytes()) };
+            match self.uscite.iter_mut().find(|u| u.0 == mid) {
+                Some(u) => u.1.push(a),
+                None => self.uscite.push((mid.into(), [a].into())),
+            }
         }
     }
 
@@ -550,7 +630,7 @@ impl Posta {
         if how > 0 {
             let Some(m) = self.open.map(|i| self.msgs[i].clone()) else { return };
             let quote: String = m.body.lines().map(|l| format!(">{}{l}\n", if l.starts_with('>') { "" } else { " " })).collect();
-            c.f = if how == 3 {
+            let [a, oggetto, testo] = if how == 3 {
                 [String::new(), format!("Fwd: {}", thread(&m.subj)), format!("---- Messaggio inoltrato ----\nDa: {}\nA: {}\nOggetto: {}\n\n{}\n\n", m.from, m.to, m.subj, m.body)]
             } else {
                 let first = if m.from == ME { m.to.clone() } else { m.from.clone() };
@@ -563,6 +643,7 @@ impl Posta {
                 // Si scrive sotto la citazione, come in KMail.
                 [to, format!("Re: {}", thread(&m.subj)), format!("{}, {} ha scritto:\n{quote}\n", when(m.t, 0, true), name(&m.from))]
             };
+            (c.f[0], c.f[1], c.f[2]) = (a, oggetto, testo);
             c.at = if how == 3 { 0 } else { 2 };
         }
         (self.compose, self.finding) = (Some(c), false);
@@ -571,14 +652,16 @@ impl Posta {
     /// Bozza da riprendere (Invio su un messaggio delle Bozze).
     fn edit(&mut self, i: usize) {
         let m = &self.msgs[i];
-        self.compose = Some(Compose { f: [m.to.clone(), m.subj.clone(), m.body.clone()], at: 2, draft: Some(i), how: 0, punto: usize::MAX });
+        let att = self.uscite.iter().find(|u| !m.mid.is_empty() && u.0 == m.mid).map_or(Vec::new(), |u| u.1.clone());
+        let copie = !m.cc.is_empty() || !m.ccn.is_empty();
+        self.compose = Some(Compose { f: [m.to.clone(), m.subj.clone(), m.body.clone(), m.cc.clone(), m.ccn.clone()], copie, at: 2, draft: Some(i), how: 0, punto: usize::MAX, att });
     }
 
     /// Mette in uscita: serve un indirizzo con @.
     /// Chi può essere quello che si sta scrivendo in «A»: le persone dei messaggi, dalle più recenti.
     pub(crate) fn chi(&self) -> Vec<&str> {
-        let Some(c) = self.compose.as_ref().filter(|c| c.at == 0) else { return Vec::new() };
-        let (gia, q) = persone(&c.f[0]);
+        let Some(c) = self.compose.as_ref().filter(|c| indirizzi_in(c.at)) else { return Vec::new() };
+        let (gia, q) = persone(&c.f[c.at]);
         let q = q.trim().to_lowercase();
         let mut m: Vec<&Msg> = self.msgs.iter().filter(|_| !q.is_empty() && !q.ends_with('>')).collect();
         m.sort_by_key(|m| u32::MAX - m.t);
@@ -597,15 +680,16 @@ impl Posta {
     fn metti(&mut self, k: usize) {
         let Some(p) = self.chi().get(k).map(|p| String::from(*p)) else { return };
         if let Some(c) = &mut self.compose {
-            let n = c.f[0].len() - persone(&c.f[0]).1.len();
-            c.f[0].truncate(n);
-            c.f[0] += &format!("{p}, ");
+            let f = &mut c.f[c.at];
+            let n = f.len() - persone(f).1.len();
+            f.truncate(n);
+            *f += &format!("{p}, ");
         }
     }
 
     fn send(&mut self) {
         let Some(c) = &mut self.compose else { return };
-        if !c.f[0].contains('@') {
+        if ![0, 3, 4].iter().any(|&k| c.f[k].contains('@')) {
             (c.at, self.note) = (0, "Manca l'indirizzo: scrivilo in A");
             return;
         }
@@ -617,17 +701,30 @@ impl Posta {
     /// Esc: quello che è scritto resta nelle Bozze.
     fn keep(&mut self) {
         let Some(c) = self.compose.take() else { return };
-        if c.f.iter().any(|s| !s.trim().is_empty()) {
+        if c.f.iter().any(|s| !s.trim().is_empty()) || !c.att.is_empty() {
             self.put(c, BOZZE);
             self.note = "Tenuto nelle Bozze";
         }
     }
 
     fn put(&mut self, c: Compose, folder: u8) {
-        let [to, subj, body] = c.f;
-        let to = to.trim_end_matches([',', ' ']).into();
+        let [to, subj, body, cc, ccn] = c.f;
+        let netto = |s: String| String::from(s.trim_end_matches([',', ' ']));
+        let (to, cc, ccn) = (netto(to), netto(cc), netto(ccn));
         let from = self.conto.as_ref().map_or(ME.into(), |c| c.indirizzo.clone());
-        let m = Msg { folder, flags: READ, t: self.now, from, to, subj, body, pronto: true, ..Msg::default() };
+        let mut m = Msg { folder, flags: READ, t: self.now, from, to, subj, body, cc, ccn, pronto: true, ..Msg::default() };
+        // La bozza di prima non ha più i suoi allegati: quelli buoni sono questi.
+        if let Some(d) = c.draft.and_then(|d| self.msgs.get(d)) {
+            let prima = self.uscite.len();
+            self.uscite.retain(|u| u.0 != d.mid);
+            self.uscite_nuove |= prima != self.uscite.len();
+        }
+        if !c.att.is_empty() {
+            m.mid = format!("<{}.{}.{}@haiku.local>", self.secondi, m.t, self.msgs.len());
+            m.att = c.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect();
+            self.uscite.push((m.mid.clone(), c.att));
+            self.uscite_nuove = true;
+        }
         self.linea_ritenta();
         match c.draft.filter(|&d| d < self.msgs.len()) {
             Some(d) => self.msgs[d] = m,
@@ -705,6 +802,13 @@ impl Posta {
             }
             Hit::Find => self.start_find(),
             Hit::Salva(n) => self.salva_allegato(n),
+            Hit::Allega => self.scegli_file = self.compose.is_some(),
+            Hit::Copie => self.copie(),
+            Hit::Togli(n) => {
+                if let Some(c) = self.compose.as_mut().filter(|c| n < c.att.len()) {
+                    c.att.remove(n);
+                }
+            }
             Hit::Field(k) => {
                 if let Some(c) = &mut self.compose {
                     c.at = k;
@@ -782,9 +886,11 @@ impl Posta {
         if let Some(c) = &mut self.compose {
             match (b, ch) {
                 (13, _) if ctrl => self.send(),
+                (_, Some('m')) if ctrl => self.scegli_file = true,
                 (27, _) => self.keep(),
-                (9, _) => c.at = (c.at + if shift { 2 } else { 1 }) % 3,
-                (13, _) if c.at < 2 => c.at += 1,
+                (9, _) => c.at = vicino(c, shift),
+                (13, _) if c.at != 2 => c.at = vicino(c, false),
+                (_, Some('b')) if ctrl => (c.copie, c.at) = (true, 3),
                 (13 | 8 | K_PAROLA | K_TUTTO, _) if c.at == 2 => _ = scrivi(&mut c.f[2], &mut c.punto, b),
                 (_, Some(_)) if c.at == 2 && !ctrl && !alt => _ = scrivi(&mut c.f[2], &mut c.punto, b),
                 (8 | K_PAROLA | K_TUTTO, _) => canc(&mut c.f[c.at], b),
@@ -877,6 +983,8 @@ impl Posta {
             20 => self.start_find(),
             30 => self.send(),
             31 => self.keep(),
+            32 => self.scegli_file = self.compose.is_some(),
+            34 => self.copie(),
             33 => _ = self.back(),
             SUGG..=999 => self.metti((id - SUGG) as usize),
             _ => return None,

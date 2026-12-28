@@ -1,24 +1,19 @@
-//! Client HTTP/1.1 (RFC 9110, 9112) senza I/O proprio: il trasporto entra dal trait [`Connector`].
+//! I messaggi HTTP/1.1 (RFC 9110, 9112), senza I/O: chi li manda e li riceve è il cliente, [`crate::client`].
 //!
 //! - Richieste: serializzazione con `Host`, `Accept-Encoding`, `Connection: keep-alive`.
 //! - Risposte: parser incrementale (byte per byte va bene), `Content-Length`, `chunked` con
 //!   trailer, corpo fino a chiusura, risposte senza corpo (HEAD, 1xx, 204, 304), salto delle 1xx.
 //! - Decodifica `gzip`/`deflate` tramite [`crate::inflate`], `br` tramite [`crate::brotli`].
-//! - Keep-alive: una connessione riusabile per origine; si riprova una volta se il server l'ha chiusa.
-//! - Redirect 301/302/303/307/308 fino a [`MAX_REDIRECTS`], con metodo cambiato in GET dove previsto.
-//! - Sicurezza: ogni risposta dice se tutta la catena era cifrata (`secure`) e se c'è stato un
-//!   declassamento https→http (`downgraded`). La verifica dei certificati spetta al connettore TLS.
 //!
-//! HTTP/2 con [`crate::h2`] quando il TLS ha negoziato `h2` (ALPN, [`Stream::alpn`]).
-//!
-//! Mancano: HTTP/3, pipelining, proxy, autenticazione, `zstd`.
+//! Mancano: HTTP/3, proxy, autenticazione, `zstd`.
 
 use crate::inflate;
 use crate::mem::Free;
 use crate::url::Url;
-use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+
+pub use crate::client::{set_trace, Client, Connector, Stream, With};
 
 pub const MAX_REDIRECTS: usize = 20;
 /// Limiti difensivi.
@@ -47,6 +42,20 @@ pub enum HttpError {
     /// Corpo `br` non valido.
     Brotli(&'static str),
     UnsupportedEncoding(String),
+}
+
+/// Com'è andata, detto a una persona.
+impl core::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Transport(why) | Self::Certificate(why) => why,
+            Self::UnsupportedScheme => "questo tipo di indirizzo non si può aprire",
+            Self::UnexpectedEof => "il sito ha chiuso il collegamento prima di finire",
+            Self::TooManyRedirects | Self::BadRedirect => "il sito rimanda sempre altrove senza arrivare a una pagina",
+            Self::HeadersTooLarge | Self::BodyTooLarge => "la risposta è troppo grande",
+            _ => "la risposta del sito non si capisce",
+        })
+    }
 }
 
 /// Intestazioni in ordine di arrivo, confronto dei nomi senza maiuscole.
@@ -122,8 +131,8 @@ impl Request {
         h
     }
 
-    /// Byte da scrivere sul trasporto.
-    pub fn serialize(&self) -> Vec<u8> {
+    /// Prima riga e intestazioni, come vanno scritte sul trasporto.
+    pub fn head(&self) -> Vec<u8> {
         let mut s = String::new();
         s.push_str(&self.method);
         s.push(' ');
@@ -136,9 +145,7 @@ impl Request {
             s.push_str("\r\n");
         }
         s.push_str("\r\n");
-        let mut out = s.into_bytes();
-        out.extend_from_slice(&self.body);
-        out
+        s.into_bytes()
     }
 }
 
@@ -210,8 +217,9 @@ pub struct ResponseParser {
     pub headers: Headers,
     pub body: Vec<u8>,
     framing: Framing,
-    /// Byte che il corpo può avere.
+    /// Byte che il corpo può avere, e la memoria che c'è.
     pub most: usize,
+    pub free: Free,
 }
 
 impl ResponseParser {
@@ -227,11 +235,26 @@ impl ResponseParser {
             body: Vec::new(),
             framing: Framing::None,
             most: MAX_BODY_BYTES,
+            free: Free::default(),
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done
+    }
+
+    /// Il messaggio è finito, chiunque l'abbia letto (HTTP/2 ha le sue trame).
+    pub(crate) fn end(&mut self) {
+        self.phase = Phase::Done;
+    }
+
+    /// Altri byte del corpo, se ci stanno.
+    pub(crate) fn add(&mut self, data: &[u8]) -> Result<(), HttpError> {
+        if self.body.len() + data.len() > self.most || self.free.grow(&self.body, data.len()).is_err() {
+            return Err(HttpError::BodyTooLarge);
+        }
+        self.body.extend_from_slice(data);
+        Ok(())
     }
 
     /// La connessione si può riusare dopo questa risposta.
@@ -287,26 +310,20 @@ impl ResponseParser {
                 Phase::Body => match self.framing {
                     Framing::Length(n) => {
                         let take = rest.len().min(n - self.body.len());
-                        self.body.extend_from_slice(&rest[..take]);
+                        self.add(&rest[..take])?;
                         used += take;
                         if self.body.len() == n {
                             self.phase = Phase::Done;
                         }
                     }
                     _ => {
-                        if self.body.len() + rest.len() > self.most {
-                            return Err(HttpError::BodyTooLarge);
-                        }
-                        self.body.extend_from_slice(rest);
+                        self.add(rest)?;
                         used = data.len();
                     }
                 },
                 Phase::ChunkData(left) => {
                     let take = rest.len().min(left);
-                    if self.body.len() + take > self.most {
-                        return Err(HttpError::BodyTooLarge);
-                    }
-                    self.body.extend_from_slice(&rest[..take]);
+                    self.add(&rest[..take])?;
                     used += take;
                     self.phase = if take == left { Phase::ChunkDataEnd } else { Phase::ChunkData(left - take) };
                 }
@@ -457,317 +474,10 @@ pub fn decode_body(headers: &Headers, body: Vec<u8>, most: usize) -> Result<Vec<
     Ok(data)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Trasporto e client.
-
-/// Flusso di byte già connesso (TCP in chiaro o TLS).
-pub trait Stream {
-    fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError>;
-    /// 0 = chiusura ordinata.
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError>;
-    /// Protocollo negoziato con ALPN (`b"h2"` per HTTP/2). Chi avvolge un flusso lo deve inoltrare.
-    fn alpn(&self) -> Option<&[u8]> {
-        None
-    }
-}
-
-static TRACE: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
-
-/// Riga di diagnostica per ogni risposta finale (`web: h2 br 12345 byte URL`), per il seriale.
-pub fn set_trace(f: fn(&str)) {
-    TRACE.store(f as *mut (), core::sync::atomic::Ordering::Relaxed);
-}
-
-fn trace(r: &Response, enc: &str, raw: usize) {
-    let p = TRACE.load(core::sync::atomic::Ordering::Relaxed);
-    if !p.is_null() {
-        // SAFETY: `p` arriva solo da `set_trace`, che vi scrive un `fn(&str)`.
-        let f: fn(&str) = unsafe { core::mem::transmute::<*mut (), fn(&str)>(p) };
-        let v = if r.version.0 == 2 { "h2" } else { "http/1.1" };
-        let e = if enc.is_empty() { "identity" } else { enc };
-        f(&alloc::format!("web: {v} {e} {raw}->{} byte {} {}\n", r.body.len(), r.status, r.url.as_string()));
-    }
-}
-
-/// Apre connessioni. `tls == true` per https: il connettore deve verificare catena e nome host
-/// e restituire [`HttpError::Certificate`] se la verifica fallisce.
-pub trait Connector {
-    fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError>;
-    /// Come `connect`, ma su un percorso scelto dalla scheda (0 = diretto, altri = una VPN del
-    /// sistema). I connettori che non hanno percorsi alternativi non devono fare nulla.
-    fn connect_via(&mut self, route: u32, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
-        let _ = route;
-        self.connect(host, port, tls)
-    }
-}
-
-struct Pooled {
-    key: String,
-    stream: Box<dyn Stream>,
-    /// Byte già letti oltre la risposta precedente.
-    leftover: Vec<u8>,
-    /// Stato HTTP/2 se il TLS ha negoziato `h2`.
-    h2: Option<crate::h2::Conn>,
-}
-
-/// Client con una connessione keep-alive per origine.
-pub struct Client<C: Connector> {
-    pub connector: C,
-    pool: Vec<Pooled>,
-    pub max_redirects: usize,
-    /// Connessioni aperte in totale (utile nei test di keep-alive).
-    pub connections_opened: usize,
-    /// Richieste andate davvero in rete.
-    pub sent: usize,
-    /// Politiche opzionali (vedi [`crate::net`]): cookie, HSTS, cache. `None` = spente.
-    pub cookies: Option<crate::net::Jar>,
-    pub hsts: Option<crate::net::Hsts>,
-    pub cache: Option<crate::net::HttpCache>,
-    /// Ora corrente in secondi Unix (la dà il sistema).
-    pub now: u64,
-    /// Contesto delle richieste (stesso sito, navigazione da altro sito, sotto-risorsa).
-    pub context: crate::net::Context,
-    /// Percorso di rete delle richieste (vedi [`Connector::connect_via`]).
-    pub route: u32,
-    /// Memoria che c'è per le risposte.
-    pub free: Free,
-}
-
-impl<C: Connector> Client<C> {
-    /// Chiude le connessioni tenute aperte: le prossime richieste ne aprono di nuove.
-    pub fn close_idle(&mut self) {
-        self.pool.clear();
-    }
-
-    pub fn new(connector: C) -> Self {
-        Self {
-            connector,
-            pool: Vec::new(),
-            max_redirects: MAX_REDIRECTS,
-            connections_opened: 0,
-            sent: 0,
-            cookies: None,
-            hsts: None,
-            cache: None,
-            now: 0,
-            context: crate::net::Context::SameSite,
-            route: 0,
-            free: Free::default(),
-        }
-    }
-
-    pub fn get(&mut self, url: &Url) -> Result<Response, HttpError> {
-        self.send(Request::get(url.clone()))
-    }
-
-    /// Accende cookie, HSTS e cache con i valori di base.
-    pub fn with_policies(mut self) -> Self {
-        self.cookies = Some(Default::default());
-        self.hsts = Some(crate::net::Hsts::default());
-        self.cache = Some(crate::net::HttpCache::default());
-        self
-    }
-
-    /// Esegue la richiesta seguendo i redirect.
-    pub fn send(&mut self, mut req: Request) -> Result<Response, HttpError> {
-        let mut secure = true;
-        let mut downgraded = false;
-        let mut redirects = 0;
-        let now = self.now;
-        // Cache: una GET con risposta ancora valida non tocca la rete; una scaduta si rivalida.
-        let mut revalidate = false;
-        if req.method == "GET" && !req.headers.get("cache-control").is_some_and(|c| c.contains("no-")) {
-            if let Some(c) = self.cache.as_mut() {
-                match c.lookup(&req.url, now) {
-                    crate::net::Lookup::Fresh(r) => return Ok(r),
-                    crate::net::Lookup::Stale { etag, last_modified } => {
-                        if let Some(e) = etag {
-                            req.headers.set("If-None-Match", &e);
-                        }
-                        if let Some(l) = last_modified {
-                            req.headers.set("If-Modified-Since", &l);
-                        }
-                        revalidate = true;
-                    }
-                    crate::net::Lookup::Miss => {}
-                }
-            }
-        }
-        let first_url = req.url.clone();
-        let mut auto_cookie = false;
-        loop {
-            if let Some(h) = &self.hsts {
-                req.url = h.upgrade(&req.url, now);
-            }
-            if auto_cookie {
-                req.headers.0.retain(|(n, _)| !n.eq_ignore_ascii_case("cookie"));
-                auto_cookie = false;
-            }
-            if let Some(j) = &self.cookies {
-                if req.headers.get("cookie").is_none() {
-                    let v = j.borrow().header_for(&req.url, now, self.context);
-                    if !v.is_empty() {
-                        req.headers.set("Cookie", &v);
-                        auto_cookie = true;
-                    }
-                }
-            }
-            let tls = match req.url.scheme() {
-                "https" => true,
-                "http" => false,
-                _ => return Err(HttpError::UnsupportedScheme),
-            };
-            if !tls {
-                if secure && redirects > 0 {
-                    downgraded = true;
-                }
-                secure = false;
-            }
-            // il corpo cresce raddoppiando, e quello decodificato anche
-            let most = self.free.share(4).min(MAX_BODY_BYTES);
-            let p = self.exchange(&req, most)?;
-            let status = p.status;
-            if let Some(j) = &self.cookies {
-                j.borrow_mut().store(&req.url, &p.headers, now, self.context);
-            }
-            if let Some(h) = self.hsts.as_mut() {
-                h.store(&req.url, &p.headers, now);
-            }
-            if status == 304 && revalidate {
-                if let Some(mut r) = self.cache.as_mut().and_then(|c| c.revalidated(&first_url, &p.headers, now)) {
-                    r.secure = secure;
-                    return Ok(r);
-                }
-            }
-            if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = p.headers.get("location") {
-                    redirects += 1;
-                    if redirects > self.max_redirects {
-                        return Err(HttpError::TooManyRedirects);
-                    }
-                    let mut next = req.url.join(loc).map_err(|_| HttpError::BadRedirect)?;
-                    if next.fragment().is_none() {
-                        // Il frammento si eredita se il Location non ne ha (RFC 9110 §10.2.2).
-                        next.set_fragment(req.url.fragment());
-                    }
-                    let to_get = status == 303 && req.method != "HEAD"
-                        || (matches!(status, 301 | 302) && req.method == "POST");
-                    if to_get {
-                        req.method = String::from("GET");
-                        req.body.clear();
-                        req.headers.0.retain(|(n, _)| {
-                            !n.eq_ignore_ascii_case("content-type") && !n.eq_ignore_ascii_case("content-length")
-                        });
-                    }
-                    if next.origin() != req.url.origin() {
-                        req.headers.0.retain(|(n, _)| {
-                            !n.eq_ignore_ascii_case("authorization") && !n.eq_ignore_ascii_case("cookie")
-                        });
-                    }
-                    req.headers.0.retain(|(n, _)| !n.eq_ignore_ascii_case("host"));
-                    req.url = next;
-                    continue;
-                }
-            }
-            let raw = p.body.len();
-            let enc = p.headers.get("content-encoding").unwrap_or("").to_string();
-            let body = decode_body(&p.headers, p.body, most)?;
-            let resp = Response {
-                status,
-                reason: p.reason,
-                version: p.version,
-                headers: p.headers,
-                body,
-                url: req.url,
-                secure,
-                downgraded,
-                redirects,
-            };
-            trace(&resp, &enc, raw);
-            if req.method == "GET" && !downgraded {
-                if let Some(c) = self.cache.as_mut().filter(|_| self.free.room(resp.body.len() * 4)) {
-                    c.store(&resp, now);
-                }
-            }
-            return Ok(resp);
-        }
-    }
-
-    fn exchange(&mut self, req: &Request, most: usize) -> Result<ResponseParser, HttpError> {
-        self.sent += 1;
-        let tls = req.url.scheme() == "https";
-        let host = req.url.host_str();
-        let port = req.url.port_or_default().unwrap_or(if tls { 443 } else { 80 });
-        let key = alloc::format!("{}:{}://{}:{}", self.route, req.url.scheme(), host, port);
-        let bytes = req.serialize();
-        let head = req.method == "HEAD";
-
-        // Primo tentativo su una connessione riusata; se il server l'ha chiusa nel frattempo
-        // e non abbiamo ricevuto nulla, si riprova una volta con una connessione nuova.
-        if let Some(i) = self.pool.iter().position(|p| p.key == key) {
-            let conn = self.pool.swap_remove(i);
-            match self.run(conn, req, &bytes, head, most) {
-                Ok(r) => return Ok(r),
-                Err((HttpError::UnexpectedEof | HttpError::Transport(_), false)) => {}
-                Err((e, _)) => return Err(e),
-            }
-        }
-        let host_for_connect = match req.url.host() {
-            Some(crate::url::Host::Ipv6(_)) => host.trim_matches(|c| c == '[' || c == ']').to_string(),
-            _ => host.clone(),
-        };
-        let stream = self.connector.connect_via(self.route, &host_for_connect, port, tls)?;
-        self.connections_opened += 1;
-        let mut conn = Pooled { key, stream, leftover: Vec::new(), h2: None };
-        if tls && conn.stream.alpn() == Some(b"h2") {
-            conn.h2 = Some(crate::h2::Conn::start(&mut *conn.stream)?);
-        }
-        self.run(conn, req, &bytes, head, most).map_err(|(e, _)| e)
-    }
-
-    /// Errore con `true` se si erano già ricevuti byte della risposta (non si può riprovare).
-    fn run(&mut self, mut conn: Pooled, req: &Request, bytes: &[u8], head: bool, most: usize) -> Result<ResponseParser, (HttpError, bool)> {
-        if let Some(h) = conn.h2.as_mut() {
-            let (status, headers, body) = h.request(&mut *conn.stream, req, head, most)?;
-            if h.alive {
-                self.pool.push(conn);
-            }
-            let mut p = ResponseParser::new(head);
-            (p.status, p.version, p.headers, p.body, p.phase) = (status, (2, 0), headers, body, Phase::Done);
-            return Ok(p);
-        }
-        conn.stream.write_all(bytes).map_err(|e| (e, false))?;
-        let mut p = ResponseParser { most, ..ResponseParser::new(head) };
-        let mut got_any = false;
-        let mut pending = core::mem::take(&mut conn.leftover);
-        let mut buf = alloc::vec![0u8; 8192];
-        loop {
-            if !pending.is_empty() {
-                got_any = true;
-                let used = p.push(&pending).map_err(|e| (e, true))?;
-                pending.drain(..used);
-                if p.is_done() {
-                    break;
-                }
-            }
-            let n = conn.stream.read(&mut buf).map_err(|e| (e, got_any))?;
-            if n == 0 {
-                p.finish().map_err(|e| (e, got_any))?;
-                return Ok(p);
-            }
-            pending.extend_from_slice(&buf[..n]);
-        }
-        if p.keep_alive() {
-            conn.leftover = pending;
-            self.pool.push(conn);
-        }
-        Ok(p)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::boxed::Box;
     use alloc::collections::VecDeque;
     use alloc::rc::Rc;
     use core::cell::RefCell;
@@ -882,7 +592,7 @@ mod tests {
     fn request_serialization() {
         let mut r = Request::get(Url::parse("http://example.com:8080/a b?q=1#frag").unwrap());
         r.headers.set("X-Test", "1");
-        let s = String::from_utf8(r.serialize()).unwrap();
+        let s = String::from_utf8(r.head()).unwrap();
         assert!(s.starts_with("GET /a%20b?q=1 HTTP/1.1\r\nHost: example.com:8080\r\n"), "{s}");
         assert!(s.contains("Accept-Encoding: gzip, deflate, br\r\n"));
         assert!(s.contains("X-Test: 1\r\n"));

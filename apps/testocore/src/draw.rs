@@ -427,7 +427,8 @@ pub fn tondo(o: &mut Vec<u8>, [x, y, d]: [i32; 3], segno: u8, st: u8, nome: &str
 }
 
 /// Dove stanno le parti della testata di una persona o di una cosa: ritratto, nome, nota, tondi dei comandi (con
-/// la parola sotto), e quanto è alta. In un foglio basso (`bassa`) va tutto su una riga.
+/// la parola sotto), e quanto è alta. In un foglio basso (`bassa`) va tutto su una riga;
+/// se è anche stretto, i comandi vanno sotto, così il nome e le parole si leggono.
 pub struct Posa {
     pub volto: [i32; 4],
     pub nome: [i32; 4],
@@ -442,17 +443,21 @@ pub fn posa(fs: i32, dito: bool, bassa: bool, [x, y, w]: [i32; 3], d: i32, nota:
     let (passo, tondo) = if bassa { (54, 28) } else if dito { (72, 44) } else { (64, 32) };
     let passo = passo.min(if bassa { w / 2 } else { w } / n.max(1));
     let alto = tondo + 3 + sotto;
-    let fila = |x: i32, y: i32| (0..n).map(|i| [x + i * passo, y, passo, alto]).collect::<Vec<_>>();
+    let fila = |passo: i32, x: i32, y: i32| (0..n).map(|i| [x + i * passo, y, passo, alto]).collect::<Vec<_>>();
     if bassa {
         let d = d.min(44);
-        let (tx, tw) = (x + d + 12, (w - d - 16 - n * passo).max(1));
-        let ty = y + (d.max(alto) - fs * 5 / 4 - if nota { sotto + 2 } else { 0 }) / 2;
-        return Posa { volto: [x, y, d, d], nome: [tx, ty, tw, fs * 5 / 4], nota: [tx, ty + fs * 5 / 4 + 2, tw, sotto], comandi: fila(x + w - n * passo, y), alta: d.max(alto) };
+        let stretto = n > 2 && w - d - 16 - n * 54 < fs * 8;
+        let passo = if stretto { 54.min(w / n) } else { passo };
+        let riga = if stretto { d } else { d.max(alto) };
+        let (tx, tw) = (x + d + 12, (w - d - 16 - if stretto { 0 } else { n * passo }).max(1));
+        let ty = y + (riga - fs * 5 / 4 - if nota { sotto + 2 } else { 0 }) / 2;
+        let comandi = if stretto { fila(passo, x + (w - n * passo) / 2, y + d + 6) } else { fila(passo, x + w - n * passo, y) };
+        return Posa { volto: [x, y, d, d], nome: [tx, ty, tw, fs * 5 / 4], nota: [tx, ty + fs * 5 / 4 + 2, tw, sotto], comandi, alta: if stretto { d + 6 + alto } else { riga } };
     }
     let ny = y + d + 8;
     let sy = ny + grande * 5 / 4 + 2;
     let cy = sy + if nota { sotto + 10 } else { 8 };
-    Posa { volto: [x + (w - d) / 2, y, d, d], nome: [x, ny, w, grande * 5 / 4], nota: [x, sy, w, sotto], comandi: fila(x + (w - n * passo) / 2, cy), alta: cy - y + if n > 0 { alto } else { -8 } }
+    Posa { volto: [x + (w - d) / 2, y, d, d], nome: [x, ny, w, grande * 5 / 4], nota: [x, sy, w, sotto], comandi: fila(passo, x + (w - n * passo) / 2, cy), alta: cy - y + if n > 0 { alto } else { -8 } }
 }
 
 /// Testata di una persona o di una cosa (comando 21): il ritratto, il nome, una riga sola e i comandi più usati,
@@ -586,6 +591,12 @@ pub fn put_str(o: &mut Vec<u8>, s: &str) {
     o.extend_from_slice(s.as_bytes());
 }
 
+/// Record 22: quello che «Copia» prende adesso (al più 255 byte). Chi lo dichiara riceve anche «Incolla».
+pub fn appunti(o: &mut Vec<u8>, s: &str) {
+    o.push(22);
+    put_str(o, s);
+}
+
 pub fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
     o.push(2);
     o.extend_from_slice(&id.to_le_bytes());
@@ -643,6 +654,12 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
 pub const SUGG: u16 = 900;
 /// La voce «Correggi» (Alt+Invio): anche il tasto accanto a uno sbaglio la dà.
 pub const CORREGGI: u16 = 899;
+/// Appunti per chiunque dichiari il record 22 (`appunti`): le voci «Copia» e «Incolla» le fa il
+/// sistema, che all'app non dà mai gli appunti se non quando la persona incolla.
+pub const COPIA: u16 = 898;
+pub const INCOLLA: u16 = 897;
+/// Il testo incollato arriva come tasti `K_INCOLLA | carattere`, chiuso da `K_INCOLLA` solo.
+pub const K_INCOLLA: u32 = super::K_CTRL | super::K_ALT;
 
 /// Uno sbaglio (comando 23): un'onda di corallo lunga `w` col centro a `y`.
 pub fn onda(o: &mut Vec<u8>, x: i32, y: i32, w: i32) {

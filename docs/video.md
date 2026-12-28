@@ -13,6 +13,7 @@ WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodifi
 | `share` | `lib.rs` | Divide una lista di pezzi fra i processori della squadra senza `unsafe` per chi la usa: tile e filtri di AV1. |
 | `Hand` | `lib.rs` | Una consegna fra processori: uno la scrive una volta, gli altri la aspettano e la leggono. Le righe di H.264 passano così. |
 | `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
+| `prisma::film::Film` | `prisma/src/film.rs` | Un file letto a pezzi: fotogrammi e suono in ordine di tempo, con salti. In memoria restano solo i prossimi istanti; lo usa `apps/proiettore`. |
 | `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
 | `prisma::codec` | `prisma/src/codec.rs` | Registro dei codec di sistema: dice cosa si decodifica e con quale decoder. Dietro ci sono anche AV1, H.264 e H.265 (`prisma/src/video/`). |
 | `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo e giro da capo. Il suono è una traccia (`audio`) che suona il sistema; `segui` porta le immagini dov'è lui (`docs/audio.md`). |
@@ -104,3 +105,27 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
 - VP9 a 10 bit (profilo 2) e 4:4:4.
 - Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
 - Filmati veri in Musica e Moviola: oggi le loro scene di prova sono disegnate, manca il tipo di file nella scrivania.
+
+## Scrivere DNxHR
+
+`prisma::video::dnx::DnxEncoder` scrive DNxHR (VC-3, norma [SMPTE ST 2019-1](https://pub.smpte.org/doc/st2019-1/)) nei
+profili a 8 bit 4:2:2: LB, SQ e HQ, a qualunque risoluzione, in MOV (`container::mp4::mov`, fourcc `AVdh`). Il colore
+4:2:0 di prisma è alzato a 4:2:2 ripetendo le righe. Non ci sono HQX (10/12 bit), 444, l'alfa, né la lettura.
+
+Prova (`cargo test --lib dnx`): ffmpeg apre il file senza errori. A 1080p con rumore, stessa dimensione e PSNR del
+suo codificatore `dnxhd`: LB 35,6 dB (ffmpeg 35,5), SQ 38,6 (38,4), HQ 41,7 (41,5). Con 4 processori: 24-53
+fotogrammi al secondo (HQ-LB). Non ancora provato dentro Avid, Resolve o Premiere veri.
+
+`container::mxf::mux` mette lo stesso video in **MXF OP1a** (SMPTE ST 377-1 e ST 2019-4) con suono PCM a 24 bit,
+timecode e indice, anche a 29,97. La prova (`cargo test --lib mxf`) rilegge con ffmpeg immagine e suono byte per byte.
+Non c'è l'OP-Atom dei media di Avid, né la lettura. Il suono resta alla frequenza di partenza: per la televisione
+serve 48 kHz.
+
+Prova a mano: `cargo run --release --example esporta -- entrata.mp4 uscita.mov hq` (o `uscita.mxf`).
+
+## Leggere ProRes
+
+`prisma::video::prores` legge ProRes 422 e 4444, anche interlacciato, dalla norma
+[SMPTE RDD 36](https://pub.smpte.org/pub/rdd36/rdd36-2022.pdf), in MOV e MKV, su più processori. Esce a 8 bit 4:2:0
+come ogni decoder di prisma: i 10 bit e l'alfa del file si perdono. Confronto con ffmpeg (`cargo test --lib prores`):
+differenza massima di 1 su 255. Scriverlo richiede il permesso di Apple e non c'è.

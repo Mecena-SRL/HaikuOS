@@ -16,7 +16,10 @@ sleep 1
 run() { # $1 = log, resto = dispositivi
   local L=$1; shift; rm -f "$L"
   timeout 240 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-    -m 512M -display none -no-reboot -serial file:"$L" -device VGA,vgamem_mb=16 "$@" >/dev/null 2>&1
+    -m 512M -display none -no-reboot -serial file:"$L" -device VGA,vgamem_mb=16 "$@" >/dev/null 2>&1 &
+  local vm=$!
+  while kill -0 $vm 2>/dev/null && ! grep -qaE "aggiornamento: |PANIC|ECCEZIONE" "$L"; do sleep 1; done
+  sleep 2; kill $vm 2>/dev/null; wait $vm 2>/dev/null
 }
 run build/updtest.log -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 run build/updtest-usb.log -device qemu-xhci,id=xhci -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0

@@ -27,8 +27,8 @@ pub fn apri(b: &[u8]) -> Option<web::font::Font> {
 /// I caratteri di riserva, per mostrarli in Caratteri.
 pub fn di_sistema(i: usize) -> Option<web::font::Font> {
     match i {
-        0 => web::font::Font::open(SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3),
-        1 => web::font::Font::open(SYSTEM.0.last()?.files[0].3),
+        0 => web::font::Font::open((SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3)()),
+        1 => web::font::Font::open((SYSTEM.0.last()?.files[0].3)()),
         _ => web::font::Font::open(cjk()?),
     }
 }
@@ -154,6 +154,9 @@ impl Riserva {
             if g != 0 {
                 return Some(uno(f, g, px, base, grasso));
             }
+        }
+        if cfg!(feature = "snella") {
+            return None;
         }
         if ideogramma(c) {
             let f = self.cjk.get_or_insert_with(|| web::font::Font::open(cjk()?)).as_ref()?;

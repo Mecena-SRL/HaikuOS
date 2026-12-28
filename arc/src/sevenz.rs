@@ -2,7 +2,7 @@
 //! Deflate, BZip2, PPMd, Zstd, Delta, BCJ, BCJ2, AES-256), intestazione anche compressa e cifrata.
 //! Si scrive LZMA2 a blocchi solidi e, con la password, AES-256 su dati e nomi.
 use crate::cripto::{cbc_apri, cbc_chiudi};
-use crate::{crc32, codec, fetta, leggi, pulito, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::{crc32, codec, fetta, leggi, pulito, u32le, u64le, Dati, Errore, Esito, Intero, Formato, Voce, MAX_INDICE, MAX_VOCI};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -523,7 +523,7 @@ fn scrivi_flussi(h: &mut Vec<u8>, da: u64, b: &[Blocco]) {
     h.push(0);
 }
 
-pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>> {
+pub fn crea(file: &[Intero], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>> {
     let mut rng = kintsugi::crypto::Rng::new(seme);
     // Simili accanto a simili: per estensione, poi per nome. I vuoti in fondo.
     let mut ordine: Vec<usize> = (0..file.len()).collect();
@@ -531,12 +531,12 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>
         let f = &file[i];
         (f.cartella || f.dati.is_empty(), f.nome.rsplit_once('.').map_or("", |x| x.1), f.nome)
     });
-    let pieni: Vec<&File> = ordine.iter().map(|&i| &file[i]).filter(|f| !f.cartella && !f.dati.is_empty()).collect();
+    let pieni: Vec<&Intero> = ordine.iter().map(|&i| &file[i]).filter(|f| !f.cartella && !f.dati.is_empty()).collect();
     let mut blocchi = Vec::new();
     let mut quanti = Vec::new();
     let (mut buf, mut n) = (Vec::new(), 0u64);
     for (i, f) in pieni.iter().enumerate() {
-        buf.extend_from_slice(f.dati);
+        buf.extend_from_slice(&f.dati);
         n += 1;
         // Blocchi da 1 MB: il compressore ne vuole circa venti volte tanto di memoria (docs/archivi.md).
         if buf.len() >= 1 << 20 || i + 1 == pieni.len() {
@@ -559,7 +559,7 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>
             k += q as usize;
         }
         h.extend_from_slice(&[10, 1]);
-        pieni.iter().for_each(|f| h.extend_from_slice(&crc32(f.dati).to_le_bytes()));
+        pieni.iter().for_each(|f| h.extend_from_slice(&crc32(&f.dati).to_le_bytes()));
         h.extend_from_slice(&[0, 0]);
     }
     h.push(5);

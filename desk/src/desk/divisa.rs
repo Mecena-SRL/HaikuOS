@@ -117,7 +117,7 @@ impl Win {
 impl Desk {
     /// Fra l'intestazione del foglio `i` e la riga in fondo.
     pub(super) fn intero(&self, i: usize) -> Rect {
-        let (f, t) = (self.wins[i].frame, self.top_h(i));
+        let (f, t) = (self.wins[i].frame, self.testa_h(i));
         Rect::new(f.x, f.y + t, f.w, f.h - t - self.foot_h(i))
     }
 

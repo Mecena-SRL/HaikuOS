@@ -60,6 +60,8 @@ pub struct Manifest<'a> {
     pub window: Option<(u16, u16)>,
     /// Nomi che il Terminale capisce, separati da virgole (`commands`): solo app Linux.
     commands: &'a str,
+    /// L'app è questo sito, `https://…`: `entry` è chi lo apre.
+    pub site: Option<&'a str>,
 }
 
 fn string(v: &str) -> Result<&str, Error> {
@@ -89,6 +91,7 @@ fn cap(n: &str) -> Result<Caps, Error> {
         "pictures" => Caps::PICTURES,
         "music" => Caps::MUSIC,
         "microphone" => Caps::MIC,
+        "contacts" => Caps::CONTACTS,
         _ => return Err(Error::Manifest),
     })
 }
@@ -159,7 +162,7 @@ impl<'a> Manifest<'a> {
     pub fn parse(t: &'a str) -> Result<Self, Error> {
         let (mut id, mut name, mut ver, mut entry) = (None, None, None, None);
         let (mut arch, mut caps, mut q, mut icon) = (0u8, Caps::none(), None, None);
-        let (mut from, mut win, mut cmds) = (Origin::Haiku, None, "");
+        let (mut from, mut win, mut cmds, mut site) = (Origin::Haiku, None, "", None);
         let mut seen = 0u16;
         for line in t.lines() {
             let line = line.split_once('#').map_or(line, |(a, _)| a).trim();
@@ -168,7 +171,7 @@ impl<'a> Manifest<'a> {
             }
             let (k, v) = line.split_once('=').ok_or(Error::Manifest)?;
             let (k, v) = (k.trim(), v.trim());
-            const KEYS: [&str; 11] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon", "origin", "window", "commands"];
+            const KEYS: [&str; 12] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon", "origin", "window", "commands", "site"];
             let i = KEYS.iter().position(|x| *x == k).ok_or(Error::Manifest)?;
             if seen & (1 << i) != 0 {
                 return Err(Error::Manifest);
@@ -202,7 +205,8 @@ impl<'a> Manifest<'a> {
                 7 => icon = Some(safe_path(string(v)?.as_bytes())?),
                 8 => from = origin(string(v)?)?,
                 9 => win = Some(window(string(v)?)?),
-                _ => cmds = string(v)?,
+                10 => cmds = string(v)?,
+                _ => site = Some(string(v)?).filter(|s| s.len() > 8 && s.starts_with("https://") && s.bytes().all(|c| c.is_ascii_graphic())),
             }
         }
         let id = id.filter(|i| id_ok(i)).ok_or(Error::Manifest)?;
@@ -222,6 +226,7 @@ impl<'a> Manifest<'a> {
             origin: from,
             window: win,
             commands: cmds,
+            site,
         })
     }
 

@@ -38,6 +38,8 @@ pub struct App {
     /// Programma che parte, e quelli che il Terminale trova per nome (percorsi, da `usr/bin`).
     pub entry: String,
     pub commands: Vec<String>,
+    /// L'app è questo sito: chi parte lo apre, e basta.
+    pub site: Option<String>,
     /// Si legge a pezzi (`SuDisco`): non sta mai tutta in memoria.
     pub a_pezzi: bool,
 }
@@ -52,6 +54,12 @@ impl App {
     pub fn impronta(&self) -> String {
         if self.a_pezzi {
             return crate::lang::say("questo computer, coi pacchetti di Ubuntu", "this computer, from Ubuntu packages").into();
+        }
+        if self.site.is_some() && self.dev == [0; 32] {
+            return crate::lang::say("nessuna firma: è il collegamento a un sito", "unsigned: it is a link to a site").into();
+        }
+        if self.dev == [0; 32] {
+            return crate::lang::say("nessuna firma: dentro c'è solo un gioco", "unsigned: it only holds a game").into();
         }
         self.dev[..8].chunks(2).map(|c| alloc::format!("{:02x}{:02x}", c[0], c[1])).collect::<Vec<_>>().join(" ")
     }
@@ -271,12 +279,14 @@ pub fn perche(e: Error) -> &'static str {
 fn app_di(p: &Package, m: &Manifest) -> App {
     let icon = m.icon.and_then(|i| p.files().find(|f| f.path == i)).and_then(|f| icona(f.data));
     let (files, size) = p.files().fold((0, 0), |(n, z), f| (n + 1, z + f.data.len() as u64));
-    App { files, size, icon, ..del_manifest(m, *p.dev_key) }
+    // Un gioco o un sito non hanno uno sviluppatore: la firma non c'entra.
+    let dev = if m.entry.ends_with(".hgame") || m.entry == "sito" && m.site.is_some() { [0; 32] } else { *p.dev_key };
+    App { files, size, icon, ..del_manifest(m, dev) }
 }
 
 fn del_manifest(m: &Manifest, dev: [u8; 32]) -> App {
     let commands = m.commands().map(String::from).collect();
-    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, a_pezzi: false }
+    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, site: m.site.map(Into::into), a_pezzi: false }
 }
 
 /// Com'è un'app dal suo capo; l'icona, se c'è, si legge con `leggi`.
@@ -289,7 +299,7 @@ pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> 
 }
 
 /// Icona del pacchetto: PNG fino a 512 punti, tenuta a 256, o un disegno SVG.
-fn icona(png: &[u8]) -> Option<Bitmap> {
+pub(crate) fn icona(png: &[u8]) -> Option<Bitmap> {
     if !png.starts_with(b"\x89PNG") {
         const L: i32 = 256;
         let m = web::mem::Meter::new(crate::apps::web::libera(), (L * L) as usize);
@@ -315,12 +325,14 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
     if capo_len(b).is_some() {
         return Err("È stata preparata su un altro computer: qui si installa col suo nome.");
     }
-    let k = root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.")?;
     if b.len() > MAX {
         return Err(perche(Error::TooBig));
     }
     let p = Package::parse(b).map_err(perche)?;
-    let m = p.verify(&k).map_err(perche)?;
+    let m = match p.gioco().or_else(|| p.sito()) {
+        Some(m) => m,
+        None => p.verify(&root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.")?).map_err(perche)?,
+    };
     if !m.has_arch(ARCH) {
         return Err("L'app non è fatta per questo computer.");
     }
@@ -329,7 +341,11 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
         return Err("Usa il nome di un'app del sistema.");
     }
     gira(m.origin)?;
-    let elf = p.files().find(|f| f.path == m.entry).ok_or("Nel pacchetto manca il programma.")?.data;
+    let elf = match p.files().find(|f| f.path == m.entry) {
+        Some(f) => f.data,
+        None if m.entry == "sito" && m.site.is_some() => &[],
+        None => return Err("Nel pacchetto manca il programma."),
+    };
     Ok((app_di(&p, &m), elf))
 }
 

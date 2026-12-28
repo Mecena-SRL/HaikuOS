@@ -3,7 +3,7 @@
 use haiku_cushion::files::{Files, Stat, Tree, What};
 use haiku_cushion::mem::{Page, R, W, X};
 use haiku_cushion::net::Net;
-use haiku_cushion::{Cpu, Machine, Session, Trap, World, ENOENT, RAX, RIP};
+use haiku_cushion::{Cpu, Machine, Session, Trap, World, CODE32, CS, ENOENT, RAX, RIP};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +76,7 @@ struct Space {
     /// Quello che `Cpu` non tiene (AVX-512, che qui i programmi vedono), un posto per thread: li distingue `fs`.
     filo: u64,
     fili: BTreeMap<u64, Vec<u8>>,
+    tls: [u64; 3],
 }
 
 impl Space {
@@ -86,7 +87,7 @@ impl Space {
             let n = (v.len() - da).min(FILA);
             std::ptr::copy_nonoverlapping(v[da..].as_ptr(), self.tavola, n);
             let mut r = regs(self.pid);
-            (r[2], r[3], r[15], r[16]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64);
+            (r[2], r[3], r[15], r[16], r[17]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64, 0x33);
             libc::ptrace(libc::PTRACE_SETREGS, self.pid, 0, r.as_ptr());
             loop {
                 libc::ptrace(libc::PTRACE_CONT, self.pid, 0, 0);
@@ -176,7 +177,7 @@ impl Machine for Host {
             assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, pid, 0x202, &mut v), 0);
             fpu.truncate(v.iov_len);
             self.next += 1;
-            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu, fila: Vec::new(), tavola, filo: 0, fili: BTreeMap::new() });
+            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu, fila: Vec::new(), tavola, filo: 0, fili: BTreeMap::new(), tls: [0; 3] });
             Some(self.next)
         }
     }
@@ -218,13 +219,30 @@ impl Machine for Host {
         unsafe {
             s.metti();
             let mut r = regs(s.pid);
-            let (cs, ss) = (r[17], r[20]);
+            let ss = r[20];
             HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
-            (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
-            r[22] = cpu.gs;
+            cpu.tidy();
+            (r[15], r[17], r[20]) = (u64::MAX, if cpu.regs[CS] == CODE32 { CODE32 } else { 0x33 }, ss);
+            // I segmenti del thread: Linux vuole ogni voce scomposta, e la base di chi ha un selettore.
+            for (i, d) in cpu.tls.into_iter().enumerate() {
+                if s.tls[i] == d {
+                    continue;
+                }
+                let base = |d: u64| (d >> 16 & 0xFF_FFFF | d >> 56 << 24) as u32;
+                let bit = |n: u64| (d >> n & 1) as u32;
+                let v = if d == 0 { [12 + i as u32, 0, 0, 0x28] } else { [12 + i as u32, base(d), (d & 0xFFFF | d >> 32 & 0xF_0000) as u32, bit(54) | bit(42) << 1 | (bit(41) ^ 1) << 3 | bit(55) << 4 | bit(52) << 6] };
+                assert_eq!(libc::ptrace(26, s.pid, 12 + i, v.as_ptr()), 0, "set_thread_area");
+                s.tls[i] = d;
+            }
+            for (i, base) in [cpu.fs, cpu.gs].into_iter().enumerate() {
+                let sel = cpu.seg[i] as u64;
+                let d = cpu.tls.get((sel as usize >> 3).wrapping_sub(12)).copied().unwrap_or(0);
+                (r[21 + i], r[25 + i]) = (if sel == 0 { base } else { d >> 16 & 0xFF_FFFF | d >> 56 << 24 }, sel);
+            }
+            (r[23], r[24]) = (0x2B, 0x2B);
             libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
             // I programmi Linux tengono i dati del thread in `fs`, quelli di Windows e del Mac in `gs`.
-            let chi = cpu.fs ^ cpu.gs;
+            let chi = cpu.fs ^ cpu.gs ^ cpu.tls[0];
             if s.filo != chi {
                 let nuovo = s.fili.remove(&chi).unwrap_or_else(|| s.fpu.clone());
                 s.fili.insert(s.filo, std::mem::replace(&mut s.fpu, nuovo));
@@ -240,7 +258,10 @@ impl Machine for Host {
             assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
             r = regs(s.pid);
             HOST.iter().enumerate().for_each(|(i, &h)| cpu.regs[i] = r[h]);
-            cpu.fs = r[21];
+            cpu.seg = [r[25] as u16, r[26] as u16];
+            if cpu.seg[0] == 0 {
+                cpu.fs = r[21];
+            }
             assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, s.pid, 0x202, &mut v), 0);
             cpu.fpu.0.copy_from_slice(&s.fpu[..832]);
             match libc::WSTOPSIG(st) {

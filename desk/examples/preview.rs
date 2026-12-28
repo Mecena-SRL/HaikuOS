@@ -1820,6 +1820,11 @@ fn main() {
         c(&mut d).page = true;
         k(&mut d).sync();
         shot(&mut d, &dir, "contatti_scheda");
+        c(&mut d).menu(2);
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_modifica");
+        c(&mut d).menu(31);
+        k(&mut d).sync();
         // Chiama dalla scheda: il Telefono si apre e compone.
         d.key(Key::Enter, Mods { ctrl: true, ..Mods::NONE });
         d.settle();

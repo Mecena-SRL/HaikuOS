@@ -6,6 +6,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+haiku-sistema = { path = "../../sistema", features = ["pacco"] }
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
@@ -20,6 +21,7 @@ haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }
 haiku-virtio = { path = "../../virtio" }
 haiku-net = { path = "../../net" }
+haiku-conn = { path = "../../conn" }
 haiku-router = { path = "../../router" }
 haiku-wg = { path = "../../wg" }
 # TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),
@@ -150,6 +152,8 @@ tls-test = ["dns-test"]
 web-test = ["tls-test"]
 # La CA di prova e basta: Posta contro `tools/posta-prova.py` (scripts/test-posta.sh).
 posta-test = []
+# Prova dei file grandi: lista di prova, li legge tutti all'avvio (scripts/test-grandi.sh).
+prova-grandi = []
 # Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
 dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

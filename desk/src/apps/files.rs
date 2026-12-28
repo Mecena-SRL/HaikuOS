@@ -26,6 +26,8 @@ mod scelta;
 pub use scelta::{Filo, Scelto};
 
 /// Cartelle virtuali (Dolphin): File recenti, Posizioni recenti, Cerca per tipo, Etichette.
+/// In una colonna precedente: un clic la apre.
+const NAVIGA: Id = 1 << (usize::BITS - 2);
 const VIRT: Id = usize::MAX - 64;
 const RECENTS: Id = VIRT;
 const RECENT_DIRS: Id = VIRT + 1;
@@ -1507,8 +1509,8 @@ impl Files {
                         if cx.fs.node(id).is_dir() {
                             draw_sym(p, cx.icons, Sym::Chevron, Rect::new(row.r() - 18, row.cy() - 5, 10, 10), th.text3);
                         }
-                        // Colonna precedente: il bit 40 dice di navigare.
-                        cells.push((if last { id } else { id | (1 << 40) }, row));
+                        // Colonna precedente.
+                        cells.push((if last { id } else { id | NAVIGA }, row));
                     }
                     p.restore(oc);
                     p.fill(Rect::new(cr.r() - 1, cr.y, 1, cr.h), th.sep);
@@ -1749,7 +1751,7 @@ impl App for Files {
             return dir(d).then_some((r.inset(4), d, false));
         }
         let pn = &self.tab().panes[self.pane_at(x, y)?];
-        let cella = pn.cells.iter().find(|c| c.1.contains(x, y)).map(|c| (c.0 & !(1 << 40), c.1)).filter(|c| dir(c.0) && !self.preso.0.contains(&c.0));
+        let cella = pn.cells.iter().find(|c| c.1.contains(x, y)).map(|c| (c.0 & !NAVIGA, c.1)).filter(|c| dir(c.0) && !self.preso.0.contains(&c.0));
         match cella {
             Some((d, r)) => Some((r.intersect(&pn.rect).inset(4), d, false)),
             None => dir(pn.dir).then_some((pn.rect.inset(8), pn.dir, true)),
@@ -2367,9 +2369,9 @@ impl App for Files {
             }
         }
         match self.hit(x, y) {
-            Some(id) if id & (1 << 40) != 0 => {
+            Some(id) if id & NAVIGA != 0 => {
                 // Colonna precedente: apri quella cartella.
-                let id = id & !(1 << 40);
+                let id = id & !NAVIGA;
                 if cx.fs.node(id).is_dir() {
                     self.go(id);
                 } else {
@@ -3069,7 +3071,7 @@ impl App for Files {
             self.focus_pane(pi);
         }
         let in_trash = self.pane().dir == cx.fs.trash;
-        match self.hit(x, y).map(|i| i & !(1 << 40)) {
+        match self.hit(x, y).map(|i| i & !NAVIGA) {
             Some(id) => {
                 if !self.pane().sel.contains(&id) {
                     self.select_only(id);

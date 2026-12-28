@@ -299,7 +299,7 @@ pub(super) fn ogg_tags(b: &[u8]) -> Tags {
 }
 
 /// È una traccia che sappiamo suonare?
-fn heard(t: &Track) -> bool {
+pub(crate) fn heard(t: &Track) -> bool {
     codec::find(t.codec).is_some_and(|e| e.kind == Kind::Audio) && !t.video
 }
 
@@ -337,6 +337,53 @@ pub(super) fn track_tags(b: &[u8]) -> Tags {
     let m = head(b).map(|r| r.meta).unwrap_or_default();
     let (track, disc, cover) = mp4::album(b);
     Tags { title: m.title, artist: m.artist, album: m.album, genre: m.genre, year: mp3::num(&m.date), track, disc, cover }
+}
+
+/// Il decodificatore a pacchetti di una traccia, qualunque codec abbia; `first` è il suo primo pacchetto.
+pub(crate) fn packets(t: &Track, first: &[u8]) -> Result<Box<dyn AudioDecoder>> {
+    let num = match (t.codec, t.bits) {
+        (Codec::Mp3 | Codec::Mp2, _) => return Ok(Box::new(mp3::Mp3Packets::new(first)?)),
+        (Codec::Flac, _) => return Ok(Box::new(flac::FlacPackets::new(&t.codec_private)?)),
+        // Dolby Digital si descrive da sé: canali e frequenza stanno in ogni pacchetto.
+        (Codec::Ac3 | Codec::Eac3, _) => return codec::audio_decoder(&Track { codec_private: first.to_vec(), ..t.clone() }),
+        (Codec::Pcm, 1..=8) => Num::U8,
+        (Codec::Pcm, 9..=32) => Num::Le,
+        (Codec::PcmBe, 9..=32) => Num::Be,
+        (Codec::PcmF32, _) => Num::F32,
+        _ => return codec::audio_decoder(t),
+    };
+    if t.rate == 0 || t.channels == 0 {
+        return Err(Error::Corrupt);
+    }
+    let size = if t.codec == Codec::PcmF32 { 4 } else { t.bits.div_ceil(8) as usize };
+    Ok(Box::new(PcmPackets { rate: t.rate, channels: t.channels, num, size }))
+}
+
+/// Campioni non compressi, a pacchetti.
+struct PcmPackets {
+    rate: u32,
+    channels: u16,
+    num: Num,
+    size: usize,
+}
+
+impl AudioDecoder for PcmPackets {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn samples(&self, p: &[u8]) -> usize {
+        p.len() / self.size / self.channels as usize
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        let n = self.samples(p) * self.channels as usize;
+        let mut v = Vec::new();
+        Raw::new(p, &p[..n * self.size], self.num, self.size).next(p, n, &mut v);
+        out.append(&mut v);
+        Ok(())
+    }
 }
 
 /// Una traccia coi decodificatori a pacchetti del registro (`codec`), un pacchetto alla volta.

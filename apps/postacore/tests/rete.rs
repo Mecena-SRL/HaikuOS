@@ -83,7 +83,7 @@ fn riceve_e_manda() {
     assert!(t[1].stella && t[1].letta && !t[4].letta);
 
     // Il corpo: HTML senza script né immagini, allegato intero.
-    let corpo = |c: &mut Casella, uid| match c.fai(Lavoro::Corpo { cartella: "INBOX".into(), uid }) {
+    let corpo = |c: &mut Casella, uid| match c.fai(Lavoro::Corpo { cartella: "INBOX".into(), uid, max: 1 << 20 }) {
         Evento::Corpo { p, .. } => p,
         e => panic!("{e:?}"),
     };
@@ -264,10 +264,28 @@ fn la_casella_intera() {
     cavo.giu = false;
     ora_avanti(&mut p, &mut cavo);
     assert_eq!((in_(&p, CESTINO), in_(&p, INVIATA)), (1, 1));
+    // Un allegato parte col messaggio, anche dopo aver chiuso l'app.
+    p.key(K_CTRL | 'n' as u32);
+    scrivi(&mut p, "amico@haiku.test");
+    p.key(9);
+    scrivi(&mut p, "Con allegato");
+    p.allega("nota.txt", b"ciao".to_vec());
+    p.key(K_CTRL | 13);
+    let (salvate, uscite) = (p.save(), p.salva_uscite());
+    let mut p = Posta::new();
+    p.load(&salvate);
+    p.carica_uscite(&uscite);
+    ora_avanti(&mut p, &mut cavo);
+    assert!(p.salva_uscite().is_empty(), "partito: non si tiene più");
+    let k = p.msgs.iter().position(|m| m.folder == ARRIVO && m.subj == "Con allegato").unwrap();
+    p.open = Some(k);
+    p.salva_allegato(0);
+    ora_avanti(&mut p, &mut cavo);
+    assert_eq!(cavo.salvati.last().unwrap(), &("nota.txt".into(), b"ciao".to_vec()));
     assert!(p.msgs.iter().any(|m| m.folder == ARRIVO && m.subj == "Senza rete"), "il server di prova lo riconsegna in Arrivo");
     let mut nuovo = Posta::new();
     ora_avanti(&mut nuovo, &mut cavo);
-    assert_eq!(in_(&nuovo, ARRIVO), 5, "sul server: cinque in arrivo (uno nel cestino, uno nuovo)");
+    assert_eq!(in_(&nuovo, ARRIVO), 6, "sul server: sei in arrivo (uno nel cestino, due nuovi)");
 }
 
 fn ora_avanti(p: &mut haiku_posta::Posta, c: &mut Cavo) {

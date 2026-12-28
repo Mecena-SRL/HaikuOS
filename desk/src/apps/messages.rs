@@ -370,7 +370,7 @@ impl App for Messages {
         for blob in crate::messaggi_dati::take_inbox() {
             changed |= self.c.receive_wire(&haiku_messaggi::cifra::hex(&blob));
         }
-        // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF); il resto non ha ancora un posto.
+        // Allegati arrivati interi: le foto vanno in Immagini (e quindi in Foto, con l'EXIF), il resto in Documenti.
         for (name, data) in core::mem::take(&mut self.c.inbox) {
             // Una voce di Password mandata da un contatto: entra come voce nuova (mai sopra le mie).
             if name.ends_with(".hpw") {
@@ -379,12 +379,13 @@ impl App for Messages {
                 changed = true;
                 continue;
             }
+            changed = true;
             self.thumb(&name, &data);
             let dir = cx.fs.pictures;
-            if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_err() {
-                self.c.note = "Allegato ricevuto che non so aprire".into();
+            if crate::importa::import_photo(cx.fs, dir, &name, &data, cx.now_min).is_ok() {
+                continue;
             }
-            changed = true;
+            self.c.note = save_file(cx.fs, cx.office_store, &name, data);
         }
         // «Manda a…» da un'altra app: parte nella conversazione aperta (se non c'è, aspetta che l'utente la apra).
         if crate::messaggi_dati::has_share() {
@@ -503,4 +504,18 @@ impl App for Messages {
             self.to_clip(cx);
         }
     }
+}
+
+/// Un file ricevuto che non è una foto va in Documenti e sul disco. Il nome viene da fuori: solo l'ultimo pezzo, mai
+/// nascosto. Torna la nota per chi l'ha ricevuto.
+pub fn save_file(fs: &mut Fs, store: Option<OfficeStore>, name: &str, data: Vec<u8>) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim_start_matches('.');
+    let n = fs.free_name(fs.docs, if base.is_empty() { "allegato" } else { base });
+    let note = if store.is_some_and(|save| !save(&n, &data, false)) {
+        alloc::format!("«{n}» non salvato sul disco: è in Documenti solo fino al riavvio")
+    } else {
+        alloc::format!("«{n}» è in Documenti")
+    };
+    fs.documento(n, data);
+    note
 }

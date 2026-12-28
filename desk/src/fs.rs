@@ -118,6 +118,7 @@ impl Node {
             Kind::Text(_) => "Testo",
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
+            _ if crate::app::filmato(&self.kind, &self.name) => "Filmato",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
             Kind::Office(_) if crate::riserva::e_carattere(&self.name) => "Carattere",
             Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
@@ -168,6 +169,7 @@ pub struct Fs {
     pub mini: BTreeMap<Id, crate::foto_casa::Mini>,
     pub mini_leggi: Option<fn(u64, u32) -> Option<Vec<u8>>>,
     pub da_ridurre: Vec<Id>,
+    pub persone: crate::volti::Persone,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
     /// Quando si è aperto un file (minuti dal 1/1/2026).
@@ -297,7 +299,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), mini_leggi: None, da_ridurre: Vec::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), scrivibili: Vec::new(), motivi: BTreeMap::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), mini_leggi: None, da_ridurre: Vec::new(), persone: Default::default(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), scrivibili: Vec::new(), motivi: BTreeMap::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -495,7 +497,7 @@ impl Fs {
     }
 
     /// Il numero del file di `id`.
-    pub(crate) fn numero(&self, id: Id) -> Option<u64> {
+    pub fn numero(&self, id: Id) -> Option<u64> {
         self.remote.get(&id).copied()
     }
 
@@ -509,7 +511,12 @@ impl Fs {
         self.fetch_at.is_some() && self.is_remote(id) && self.read_only(id)
     }
 
-    /// Riempie `out` dal byte `at` di un file `a_pezzi`.
+    /// Il contenuto non è in memoria (volume, o disco di casa) ma se ne legge un tratto con `pezzo`.
+    pub fn a_tratti(&self, id: Id) -> bool {
+        self.fetch_at.is_some() && self.is_remote(id)
+    }
+
+    /// Riempie `out` dal byte `at` di un file `a_tratti`.
     pub fn pezzo(&self, id: Id, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
         let &h = self.remote.get(&id).ok_or("Il file non c'è più")?;
         self.fetch_at.ok_or("Il disco non risponde")?(h, at, out)
@@ -1013,6 +1020,7 @@ impl Fs {
         self.annulla_uscita(id);
         self.remote.remove(&id);
         self.mini.remove(&id);
+        self.persone.da_fare.retain(|&a| a != id);
         self.da_ridurre.retain(|&a| a != id);
         self.arrivi.fila.retain(|&a| a != id);
         self.arrivi.zip.remove(&id);
