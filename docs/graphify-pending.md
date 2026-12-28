@@ -599,3 +599,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
