@@ -748,6 +748,7 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
 - 28/12: `apps/x86cpu` (nuovo): processore x86 a 16/32 bit nostro (`Cpu`, `step`, `Bus`), per DOS, Windows 3.1 e x86 su Arm.
 - Ramo claude/project-thread-0ee9ps: `docs/traduttori.md` (principio e piano dei traduttori tra processori; `mk/src/cpu_runtime.rs`, `apps/a64`).
