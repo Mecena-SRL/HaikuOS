@@ -64,6 +64,9 @@ impl Moviola {
             0 => {
                 let mut m: Vec<Voce> = ["Semplice", "Avanzata", "Pro"].iter().enumerate().map(|(i, s)| voce(s, Cosa::Cmd("modo", i as i64), v.modo == i)).collect();
                 m.push(voce("", Cosa::Niente, false));
+                m.push(voce("Film nuovo", Cosa::Cmd("film", 0), false));
+                m.extend(self.altri.iter().take(8).zip(1..).map(|(s, i)| voce(&format!("Apri «{s}»"), Cosa::Cmd("film", i), false)));
+                m.push(voce("", Cosa::Niente, false));
                 m.extend(self.comandi(&["importa", "salva"]));
                 m.push(voce("", Cosa::Niente, false));
                 m.extend(FORMATI.iter().enumerate().map(|(i, f)| voce(f.2, Cosa::Cmd("scambia", i as i64), false)));
@@ -285,6 +288,7 @@ impl Moviola {
                     }
                 });
             }
+            "film" => self.uscite.push(Uscita::Film(n as usize)),
             "via-ripresa" => {
                 let id = n as Id;
                 let usi: Vec<Id> = self.film.tutti::<Pezzo>().filter(|(_, p)| p.fonte == id).map(|x| x.0).collect();

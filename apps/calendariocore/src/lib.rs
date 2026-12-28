@@ -9,6 +9,7 @@
 #![no_std]
 extern crate alloc;
 
+mod altro;
 mod conto;
 mod draw;
 mod ics;
@@ -225,6 +226,12 @@ pub struct Cal {
     pub me: Vec<String>,
     pub sync: Sync,
     pub form: Option<Form>,
+    /// Il file da scrivere in Documenti (nome, contenuto): lo fa l'app.
+    pub export: Option<(String, String)>,
+    /// L'evento preso col mouse (indice, giorno), il minuto sotto il puntatore e se si è già mosso.
+    grab: Option<(usize, i32)>,
+    grab_min: Option<i32>,
+    moved: bool,
     pub gone: Vec<(String, String, String)>,
     pub row: usize,
     /// Oggi e adesso (minuti), dalla scrivania o dal kernel.
@@ -278,6 +285,10 @@ impl Cal {
             me: Vec::new(),
             sync: Sync::default(),
             form: None,
+            export: None,
+            grab: None,
+            grab_min: None,
+            moved: false,
             gone: Vec::new(),
             m: Metrics::default(),
             posti: Posti::lato(760),
@@ -588,6 +599,10 @@ impl Cal {
         if !matches!(h, Hit::Find) {
             self.finding = false;
         }
+        (self.grab, self.grab_min, self.moved) = (None, None, false);
+        if let Hit::Ev(i, n) = h {
+            self.grab = Some((i, n));
+        }
         match h {
             // Un secondo clic sul giorno scelto crea un evento (sul telefono apre il giorno).
             Hit::Day(n) if n == self.sel && self.pick.is_none() => self.enter(),
@@ -662,6 +677,13 @@ impl Cal {
         } else if k & K_MENU != 0 {
             self.note.clear();
             return self.menu(k as u16);
+        } else if k & K_CLICK != 0 && k & K_SHIFT != 0 {
+            // Trascinamento: se la pressione aveva aperto l'evento, lo richiude.
+            if self.grab.is_some() && !self.moved {
+                self.ed = None;
+            }
+            self.drag((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            true
         } else if k & K_CLICK != 0 {
             self.note.clear();
             self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
@@ -733,6 +755,9 @@ impl Cal {
             30 if self.form.is_some() => self.form_save(),
             30 => self.done(),
             31 => (self.ed, self.form) = (None, None),
+            7 => self.export_picked(),
+            42 => self.name_book(None),
+            60..=69 => self.name_book(Some(id as usize - 60)),
             40 => (self.form, self.ed, self.finding) = (Some(Form::default()), None, false),
             41 => (self.sync.wanted, self.sync.new_account) = (true, Some(Default::default())),
             50..=59 => self.disconnect(id as usize - 50),

@@ -545,6 +545,9 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
     };
     s.limit(std::env::var("PAGINE").map_or(1 << 18, |p| p.parse().unwrap()));
     s.screen.size = (1280, 800);
+    if std::env::var_os("ADMIN").is_some() {
+        s.admin();
+    }
     if tty.is_some() {
         s.type_in(input.as_bytes());
     } else {

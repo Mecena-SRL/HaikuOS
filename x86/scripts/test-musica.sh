@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Musica isolata: chiede «Musica», poi Album (build/musica-1.png), brani (2), un brano che suona (3), Video (4).
 # Il suono esce dalla scheda (build/musica.wav): il brano, due secondi di pausa, di nuovo il brano. Poi un
-# M4A (AAC) a 44,1 kHz aperto dalla ricerca: una nota a 1 kHz. Richiede KERNEL_FEATURES=audio-test.
+# M4A (AAC) a 44,1 kHz aperto dalla ricerca: una nota a 1 kHz. Infine la stessa nota tagliata in due file, uno dietro
+# l'altro: il taglio, a 6 secondi, non si deve sentire. Richiede KERNEL_FEATURES=audio-test.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 rm -f build/musica-qmp.sock build/musica.log
@@ -28,9 +29,11 @@ keys("down"); keys("ret"); time.sleep(8); shot(3)
 keys("spc"); time.sleep(2); keys("spc"); time.sleep(4)
 keys("tab"); keys("ret"); time.sleep(3); shot(4)
 keys("meta_l"); [keys(c) for c in "collaudo"]; keys("ret"); time.sleep(5); shot(5)
+keys("spc"); time.sleep(2)
+keys("meta_l"); [keys(c) for c in "riprova"]; keys("ret"); time.sleep(10); shot(6)
 P
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
-for n in 0 1 2 3 4 5; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/musica-$n.ppm build/musica-$n.png; done
+for n in 0 1 2 3 4 5 6; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/musica-$n.ppm build/musica-$n.png; done
 grep -aE "PANIC" build/musica.log && exit 1
 python3 - build/musica.wav <<'P'
 import array, sys
@@ -47,12 +50,18 @@ for i, v in enumerate(on):
     gap = 0 if v else gap + 1
 print("suono:", ", ".join(f"da {a / 20:.1f} a {z / 20:.1f} s" for a, z in runs))
 runs = [r for r in runs if r[1] - r[0] > 60]
-if len(runs) != 3: sys.exit("i pezzi lunghi dovevano essere tre")
-a, z = runs[-1]
-seg = x[(a + 20) * w : (a + 60) * w]
-f = sum(1 for p, q in zip(seg, seg[1:]) if p < 0 <= q) * hz / len(seg)
-jump = max(abs(p - q) for p, q in zip(seg, seg[1:])) / max(seg)
-print(f"M4A: {f:.1f} Hz, salto massimo {jump:.3f} del picco")
-sys.exit(not (abs(f - 1000) < 5 and jump < 0.2))
+if len(runs) != 4: sys.exit("i pezzi lunghi dovevano essere quattro")
+ok = True
+# Un secondo dopo l'inizio, due secondi di M4A e sette di nota tagliata (il taglio è a 6).
+for nome, (a, z), n in (("M4A", runs[2], 40), ("due file", runs[3], 140)):
+    seg = x[(a + 20) * w : (a + 20 + n) * w]
+    f = sum(1 for p, q in zip(seg, seg[1:]) if p < 0 <= q) * hz / len(seg)
+    jump = max(abs(p - q) for p, q in zip(seg, seg[1:])) / max(seg)
+    # Il picco di ogni centesimo di secondo: un vuoto o un volume diverso si vedono qui (nel M4A la nota ondeggia di suo).
+    k = hz // 100
+    low = min(max(seg[i : i + k]) for i in range(0, len(seg) - k, k)) / max(seg)
+    print(f"{nome}: {f:.2f} Hz, salto massimo {jump:.3f} del picco, punto più piano {low:.3f}")
+    ok &= abs(f - 1000) < 0.2 and jump < 0.2 and low > (0.95 if n == 140 else 0.5)
+sys.exit(not ok)
 P
 [ $? = 0 ] && echo "[ok] Musica suona" || { echo "[ERRORE] Musica"; exit 1; }
