@@ -194,6 +194,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     d.office_store = Some(crate::kfs::carta_write);
     d.fs.servizio = Some(crate::kfs::SERVIZIO);
+    d.copie_disco = Some(crate::kfs::carta_copies);
     d.seals_store = Some(|v| {
         let ok = crate::kfs::library_write("Seals", v);
         console::puts(if ok { "[versioni] salvate\n" } else { "[avviso] versioni non salvate\n" });

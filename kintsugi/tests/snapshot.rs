@@ -216,3 +216,36 @@ fn a_full_pool_drops_the_oldest() {
     assert!(dropped > 20 && p.info(mine).is_ok(), "{dropped}");
     clean(&mut p, "pieno");
 }
+
+/// Le versioni di un file si ritrovano nelle copie, anche in una cartella cifrata: solo se è aperta.
+#[test]
+fn old_versions_of_a_file_are_found() {
+    let disk = Shared::new(32 * 256);
+    let mut p = Pool::format(vec![Box::new(disk.clone())], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    p.mkdir(fs, "/casa").unwrap();
+    p.seal(fs, "/casa", b"x", Some(argon2::Params { t: 1, m: 8, p: 1 })).unwrap();
+    let f = "/casa/lettera";
+    assert!(p.versions(fs, f, 9).unwrap().is_empty());
+    for i in 0..6i64 {
+        p.set_time(1000 + i);
+        // Alla 3 è uguale alla 2; alla 4 non c'è.
+        match i {
+            3 => {}
+            4 => p.unlink(fs, f).unwrap(),
+            _ => drop(p.write_file(fs, f, format!("versione {i}").as_bytes()).unwrap()),
+        }
+        p.snapshot(fs, &format!("s{i}")).unwrap();
+    }
+    let v = p.versions(fs, f, 9).unwrap();
+    assert_eq!(v.iter().map(|v| v.mtime).collect::<Vec<_>>(), [1002, 1001, 1000]);
+    assert_eq!(p.versions(fs, f, 2).unwrap().len(), 2);
+    assert_eq!(p.read_version(fs, v[2].snap, f).unwrap(), b"versione 0");
+    // Finita la lettura, nella copia la cartella torna chiusa.
+    assert_eq!(p.read_file(v[2].snap, f), Err(Error::Locked));
+    // Il file cancellato si ritrova lo stesso; a cartella chiusa niente.
+    p.unlink(fs, f).unwrap();
+    assert_eq!(p.versions(fs, f, 9).unwrap()[0].mtime, 1005);
+    p.lock(fs, "/casa").unwrap();
+    assert!(p.versions(fs, f, 9).is_err() && p.read_version(fs, v[0].snap, f).is_err());
+}

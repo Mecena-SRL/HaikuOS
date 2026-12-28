@@ -1586,6 +1586,29 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
     })?
 }
 
+/// Le versioni di un documento rimaste nelle copie automatiche (minuti dal 1/1/2026, contenuto): al massimo 12 e
+/// 8 MB in tutto.
+pub fn carta_copies(name: &str) -> Vec<(u32, Vec<u8>)> {
+    if !carta_name(name) {
+        return Vec::new();
+    }
+    let path = format!("{}/{}", carta_dir(), name);
+    let s = st();
+    let (Some(p), fs) = (s.pool.as_mut(), s.fs) else { return Vec::new() };
+    let mut left = 8u64 << 20;
+    let mut out = Vec::new();
+    for v in p.versions(fs, &path, 12).unwrap_or_default() {
+        if v.size > left.min(CARTA_MAX) {
+            continue;
+        }
+        if let Ok(b) = p.read_version(fs, v.snap, &path) {
+            left -= v.size;
+            out.push(((v.mtime - 1_767_225_600).max(0) as u32 / 60, b));
+        }
+    }
+    out
+}
+
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
     let (dir, name) = match name.rsplit_once('/') {

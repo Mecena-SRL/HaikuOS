@@ -28,6 +28,8 @@ pub struct Versioni {
     adesso: Box<dyn App>,
     /// L'altro documento, se si confrontano due file.
     altro: Option<Id>,
+    /// Quelle ritrovate nelle copie automatiche del disco: sul filo finché si guarda.
+    prestate: Vec<(Id, u32, Kind)>,
     /// Le versioni dalla più vecchia: posto fra i sigilli e minuti.
     punti: Vec<(usize, u32)>,
     /// Quella che si guarda; oltre l'ultima è adesso.
@@ -65,11 +67,12 @@ pub fn sul_disco(fs: &Fs, store: Option<crate::app::OfficeStore>, f: Id) -> bool
 
 impl Versioni {
     /// Il filo del documento `f`, aperto in `adesso`; con `altro`, il confronto fra i due.
-    pub fn new(adesso: Box<dyn App>, f: Id, altro: Option<Id>, fs: &mut Fs) -> Versioni {
+    pub fn new(adesso: Box<dyn App>, f: Id, altro: Option<Id>, prestate: Vec<(Id, u32, Kind)>, fs: &mut Fs) -> Versioni {
         let mut v = Versioni {
             f,
             adesso,
             altro,
+            prestate,
             punti: Vec::new(),
             qui: 0,
             vista: None,
@@ -130,7 +133,8 @@ impl Versioni {
         }
     }
 
-    fn esci(&mut self, fs: &Fs) {
+    fn esci(&mut self, fs: &mut Fs) {
+        fs.togli_sigilli(&self.prestate);
         self.rinnova(fs);
         self.fine = true;
     }

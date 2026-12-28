@@ -229,6 +229,14 @@ pub struct DsInfo {
     linear: Option<u64>,
 }
 
+/// Un file com'era in uno snapshot ([`Pool::versions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub snap: DsId,
+    pub mtime: i64,
+    pub size: u64,
+}
+
 /// Due nomi della cartella `dir` che senza maiuscole sarebbero lo stesso ([`Pool::set_nocase`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clash {
@@ -3169,6 +3177,52 @@ impl Pool {
         }
         self.meta.insert(&mut self.io, Key::new(snap, M_DS, 0), v)?;
         self.sync()
+    }
+
+    /// Usa lo snapshot `snap` di `ds` con le cassaforti che in `ds` sono aperte, e poi le richiude.
+    fn in_snapshot<T>(&mut self, ds: DsId, snap: DsId, f: impl FnOnce(&mut Pool) -> Result<T, Error>) -> Result<T, Error> {
+        if !self.infos.get(&snap).is_some_and(|i| i.kind == DsKind::Snapshot && i.origin == ds) {
+            return Err(Error::NotFound);
+        }
+        let open = self.head(ds)?.v.open.clone();
+        let had = core::mem::replace(&mut self.head(snap)?.v.open, open);
+        let r = f(self);
+        self.head(snap)?.v.open = had;
+        r
+    }
+
+    /// Le versioni del file `path` rimaste negli snapshot di `ds`, dalla più recente: al massimo `max`, solo
+    /// diverse fra loro e da com'è adesso.
+    pub fn versions(&mut self, ds: DsId, path: &str, max: usize) -> Result<Vec<Version>, Error> {
+        let of = |p: &mut Pool, d: DsId| -> Result<Option<Stat>, Error> {
+            match p.lookup(d, path).and_then(|i| p.stat(d, i)) {
+                Ok(s) => Ok(Some(s).filter(|s| s.ftype == FileType::File)),
+                Err(Error::NotFound | Error::NotDir) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let key = |s: &Stat| (s.ino, s.gen, s.mtime, s.size);
+        let mut last = of(self, ds)?.as_ref().map(key);
+        let mut snaps: Vec<(u64, DsId)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).map(|i| (i.created_txg, i.id)).collect();
+        snaps.sort_unstable();
+        let mut out = Vec::new();
+        for (_, snap) in snaps.into_iter().rev() {
+            if out.len() >= max {
+                break;
+            }
+            // Una copia che non si legge non nasconde le altre.
+            let Ok(Some(s)) = self.in_snapshot(ds, snap, |p| of(p, snap)) else { continue };
+            if last != Some(key(&s)) {
+                last = Some(key(&s));
+                out.push(Version { snap, mtime: s.mtime, size: s.size });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Il contenuto di `path` com'era nello snapshot `snap` di `ds`.
+    pub fn read_version(&mut self, ds: DsId, snap: DsId, path: &str) -> Result<Vec<u8>, Error> {
+        self.in_snapshot(ds, snap, |p| p.read_file(snap, path))
     }
 
     /// Snapshot automatici del volume (`None`: nessuno). Quelli già fatti restano.

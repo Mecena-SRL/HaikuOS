@@ -7685,3 +7685,37 @@ fn indirizzo_scritto_a_mano() {
     assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
     set_manuale("cavo", None);
 }
+
+/// Le versioni rimaste nelle copie automatiche del disco stanno sul filo finché si guarda; una riportata resta.
+#[test]
+fn le_copie_del_disco_stanno_sul_filo_delle_versioni() {
+    let mut d = desk(1280, 800);
+    let maiusc = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    let (docs, ora) = (d.fs.docs, d.now_min().max(300));
+    let t = |s: &str| Kind::Rich(s.into());
+    let f = d.fs.add(docs, "Nota.hdoc", t("AAdesso"), 0, ora);
+    d.fs.seals.push((f, 150, t("AUna")));
+    let id = d.open(AppKind::Documents, Some(f));
+    d.settle();
+    d.copie_disco = Some(|n| {
+        assert_eq!(n, "Nota.hdoc");
+        // Dalla più recente: una uguale ad adesso, una già sigillata, una non testo, due nuove.
+        [(200, "AAdesso"), (190, "AUna"), (180, "\u{0}"), (170, "ADopo"), (100, "APrima")].iter().map(|&(m, s)| (m, if s == "\u{0}" { vec![0xFF, 0xFE] } else { s.into() })).collect()
+    });
+    d.key(Key::Char('S'), maiusc);
+    render(&mut d);
+    assert_eq!(d.fs.seals_of(f).iter().rev().map(|s| s.1).collect::<Vec<_>>(), [100, 150, 170]);
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.fs.seals_of(f).len(), 1, "chiuso il filo, restano solo quelle sigillate");
+    // Riporta la più recente: com'era adesso resta fra le versioni.
+    d.key(Key::Char('S'), maiusc);
+    render(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.fs.node(f).kind, t("ADopo"));
+    assert!(d.fs.seals.iter().any(|s| s.2 == t("AAdesso")) && !d.fs.seals.iter().any(|s| s.2 == t("APrima")));
+    let _ = id;
+}
