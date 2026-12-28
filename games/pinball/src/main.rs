@@ -4,6 +4,7 @@
 //! La classifica sta in `PINBALL_SCORES` (default `pinball_scores.txt`), i cinque punteggi più alti.
 //! Il rendering sta in `screen.rs` (std); il core `pinball` è `no_std`.
 
+extern crate alloc;
 mod screen;
 
 use pinball::{Input, Pinball, State, BUMPERS, FP, TABLE_H, TABLE_W};

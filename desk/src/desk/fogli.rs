@@ -12,7 +12,7 @@ const PAUSE: u32 = 1500;
 /// I tasti di sistema dei posti: segno, nome, tasto.
 const POSTI: [(Sym, &str, &str); 3] = [(Sym::Lato, "Barra laterale", "F9"), (Sym::Ispettore, "Ispettore", "Ctrl Alt I"), (Sym::Sotto, "Pannello sotto", "")];
 /// Voce del foglietto e del menu del foglio: le versioni sul filo del tempo (`apps/versioni.rs`).
-pub(super) const VERSIONI: u16 = 45;
+pub(super) const VERSIONI: u16 = 54;
 /// Voci del fascicolo: porta davanti il foglio k (al massimo 16).
 pub(super) const STACK: u16 = 53;
 

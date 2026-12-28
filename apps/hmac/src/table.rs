@@ -11,12 +11,15 @@ use crate::objc::*;
 use crate::quartz::{ctx, rect};
 use crate::view::{bounds, mark, report, responds, view, win, NSView};
 use crate::*;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+#[path = "table/outline.rs"]
+pub mod outline;
 
 /// `tops`: dove comincia ogni riga, se non sono alte uguali. `live`: le righe che si vedono, coi loro pezzi; `spare`: pezzi da riusare.
 /// `on`: righe a colori alterni, più d'una scelta, anche nessuna, colonne da spostare, da allargare; `pen`: la casella dove si scrive.
 #[derive(Default)]
-struct Grid { cols: Vec<Ref>, head: Ref, corner: Ref, gap: Size, row: f64, rows: usize, tops: Vec<f64>, data: Ref, del: Ref, picked: Vec<usize>, from: usize, twice: Sel, hit: (isize, isize), on: [bool; 5], sorts: Ref, nibs: Ref, live: Vec<(usize, Ref, Vec<Ref>)>, spare: Vec<Ref>, color: Ref, lines: usize, look: isize, fill: usize, pen: (isize, isize), busy: bool, asked: bool }
+struct Grid { cols: Vec<Ref>, head: Ref, corner: Ref, gap: Size, row: f64, rows: usize, tops: Vec<f64>, data: Ref, del: Ref, picked: Vec<usize>, from: usize, twice: Sel, hit: (isize, isize), on: [bool; 5], sorts: Ref, nibs: Ref, live: Vec<(usize, Ref, Vec<Ref>)>, spare: Vec<Ref>, color: Ref, lines: usize, look: isize, fill: usize, pen: (isize, isize), busy: bool, asked: bool, tree: Option<Box<outline::Tree>> }
 unsafe fn grid<'a>(o: Ref) -> &'a mut Grid { state::<Grid>(o, 5) }
 unsafe extern "C" fn gone_grid(o: Ref) { let g = grid(o); for &c in &g.cols { coll::write(c, 4, 0); objc_release(c); } if g.head != 0 { coll::write(g.head, 4, 0); } for r in g.spare.drain(..).chain([g.head, g.corner, g.sorts, g.nibs, g.color]) { objc_release(r); } lose::<Grid>(o, 5) }
 
@@ -41,6 +44,8 @@ unsafe fn row_at(o: Ref, y: f64) -> isize { let g = grid(o); if y < 0.0 { return
 unsafe fn span(o: Ref, n: usize) -> (f64, f64) { let g = grid(o); let mut x = 0.0; for (i, &c) in g.cols.iter().enumerate() { let w = if hidden(c) { 0.0 } else { wide(c) + g.gap.w }; if i == n { return (x, w); } x += w; } (x, 0.0) }
 unsafe fn col_at(o: Ref, x: f64) -> isize { (0..grid(o).cols.len()).find(|&i| { let (a, w) = span(o, i); x >= a && x < a + w }).map_or(-1, |i| i as isize) }
 unsafe fn box_of(o: Ref, c: usize, r: usize) -> Rect { let ((x, w), g) = (span(o, c), grid(o)); let y = top(o, r); rect(x + libm::floor(g.gap.w / 2.0), y + libm::floor(g.gap.h / 2.0), (w - g.gap.w).max(0.0), top(o, r + 1) - y - g.gap.h) }
+/// Dove si disegna una casella: negli alberi è spostata a destra, e un programma può dire la sua.
+unsafe fn place(o: Ref, c: usize, r: usize) -> Rect { if grid(o).tree.is_some() { ask!(o, "frameOfCellAtColumn:row:", c, r => Rect) } else { box_of(o, c, r) } }
 unsafe fn line_of(o: Ref, r: usize) -> Rect { let y = top(o, r); rect(0.0, y, view(o).frame.size.w, top(o, r + 1) - y) }
 /// La parte che si vede, dentro la finestrella.
 unsafe fn window(o: Ref) -> Rect { let up = view(o).up; if is_kind(up, &pages::NSClipView.class) { bounds(up).both(bounds(o)) } else { bounds(o) } }
@@ -98,14 +103,16 @@ unsafe fn raise(o: Ref, i: usize) {
     if v == 0 { v = auto(send!(&raw const NSTableRowView as Ref, "new")); }
     send!(v, "setFrame:", line_of(o, i) => ());
     let mut kids = Vec::new();
+    // Un titolo è una vista sola, larga quanto la riga.
+    let title = outline::group(o, i);
     for c in 0..grid(o).cols.len() {
-        let col = grid(o).cols[c];
-        if hidden(col) { kids.push(0); continue; }
+        let col = if title { 0 } else { grid(o).cols[c] };
+        if title && c > 0 || !title && hidden(col) { kids.push(0); continue; }
         let k = send!(d, "tableView:viewForTableColumn:row:", o, col, i);
         if k != 0 {
             let src = grid(o).data;
             if responds(src, sel!("tableView:objectValueForTableColumn:row:")) && responds(k, sel!("setObjectValue:")) { let x = send!(src, "tableView:objectValueForTableColumn:row:", o, col, i); send!(k, "setObjectValue:", x => ()); }
-            let b = box_of(o, c, i);
+            let b = if title && grid(o).cols.len() > 1 { line_of(o, i) } else { place(o, c, i) };
             send!(k, "setFrame:", b.moved(0.0, -top(o, i)) => ());
             send!(v, "addSubview:", k => ());
         }
@@ -117,6 +124,8 @@ unsafe fn raise(o: Ref, i: usize) {
     shade(o);
     if responds(d, sel!("tableView:didAddRowView:forRow:")) { send!(d, "tableView:didAddRowView:forRow:", o, v, i => ()); }
 }
+/// Le righe si contano di nuovo.
+unsafe fn reload(o: Ref) { let p = grid(o).pen; if p.0 >= 0 { grid(o).pen = (-1, -1); } drop_rows(o, |_| true); let g = grid(o); g.asked = false; count(o); let g = grid(o); let n = g.rows; let old = g.picked.len(); g.picked.retain(|i| *i < n); let fell = g.picked.len() != old; tile(o); if fell { chose(o); } }
 /// Tutto da capo, con le stesse righe.
 unsafe fn renew(o: Ref) { drop_rows(o, |_| true); fill(o); mark(o, bounds(o)); }
 /// La tabella ha i tasti: le righe scelte sono del colore pieno.
@@ -126,7 +135,9 @@ unsafe fn shade(o: Ref) { let k = keen(o); for (i, v, kids) in grid(o).live.clon
 unsafe fn tone(v: Ref, s: isize) { if responds(v, sel!("setBackgroundStyle:")) { send!(v, "setBackgroundStyle:", s => ()); } else { for k in view(v).kids.clone() { tone(k, s); } } }
 
 /// Le righe scelte diventano queste; chi ascolta lo sa.
-unsafe fn pick(o: Ref, mut v: Vec<usize>) { count(o); let g = grid(o); v.retain(|i| *i < g.rows); v.sort(); v.dedup(); if g.picked == v { return; } for &i in g.picked.iter().chain(&v) { mark(o, line_of(o, i)); } grid(o).picked = v; shade(o); report(o, grid(o).del, "NSTableViewSelectionDidChangeNotification"); }
+unsafe fn pick(o: Ref, mut v: Vec<usize>) { count(o); let g = grid(o); v.retain(|i| *i < g.rows); v.sort(); v.dedup(); if g.picked == v { return; } for &i in g.picked.iter().chain(&v) { mark(o, line_of(o, i)); } grid(o).picked = v; shade(o); chose(o); }
+/// Dice a chi ascolta che le righe scelte sono cambiate.
+unsafe fn chose(o: Ref) { match &grid(o).tree { Some(t) => report(o, t.del, "NSOutlineViewSelectionDidChangeNotification"), _ => report(o, grid(o).del, "NSTableViewSelectionDidChangeNotification") } }
 /// La persona sceglie: chi ascolta può dire di no.
 unsafe fn ask_pick(o: Ref, v: Vec<usize>) {
     let g = grid(o);
@@ -143,7 +154,8 @@ unsafe fn walk(o: Ref, to: isize, more: bool) { count(o); let n = grid(o).rows a
 unsafe fn last(o: Ref) -> isize { let g = grid(o); match (g.picked.first(), g.picked.last()) { (Some(&a), Some(&z)) => if a < g.from { a as isize } else { z as isize }, _ => -1 } }
 
 /// La cella di una casella, col suo valore, pronta da disegnare.
-unsafe fn cell(o: Ref, c: usize, r: usize) -> Ref {
+unsafe fn cell(o: Ref, c: usize, r: usize) -> Ref { let old = core::mem::replace(&mut *&raw mut knobs::FILL, o); let k = filled(o, c, r); knobs::FILL = old; k }
+unsafe fn filled(o: Ref, c: usize, r: usize) -> Ref {
     let (g, col) = (grid(o), grid(o).cols[c]);
     let mut k = if responds(g.del, sel!("tableView:dataCellForTableColumn:row:")) { send!(g.del, "tableView:dataCellForTableColumn:row:", o, col, r) } else { 0 };
     if k == 0 { k = send!(col, "dataCellForRow:", r); }
@@ -172,36 +184,37 @@ unsafe fn edit(o: Ref, c: isize, r: isize, whole: bool) -> bool {
     let k = cell(o, c as usize, r as usize);
     if !is_kind(k, &NSTextFieldCell.class) || !knob(k).edits() { return false; }
     grid(o).pen = (c, r);
-    write::begin(o, k, box_of(o, c as usize, r as usize).inset(2.0, 0.0), whole)
+    write::begin(o, k, place(o, c as usize, r as usize).inset(2.0, 0.0), whole)
 }
 /// L'ordine delle righe: un clic sul titolo mette per primo il suo modo, o lo gira.
 unsafe fn sort_by(o: Ref, c: Ref) { let p = field(c, 9); if p == 0 { return; } let old = things(grid(o).sorts); let same = |s: Ref| { let (a, b) = (send!(s, "key"), send!(p, "key")); a != 0 && b != 0 && string(a) == string(b) }; let first = match old.first() { Some(&s) if same(s) => send!(s, "reversedSortDescriptor"), _ => p }; send!(o, "setSortDescriptors:", listing([first].into_iter().chain(old.into_iter().filter(|&s| !same(s)))) => ()) }
 
+unsafe fn framed_new(o: Ref, r: Rect) -> Ref { view(o).frame = r; let g = grid(o); (g.row, g.gap, g.on, g.fill, g.hit, g.pen) = (17.0, Size { w: 3.0, h: 2.0 }, [false, false, true, true, true], 4, (-1, -1), (-1, -1)); let h = auto(notes::new(&NSTableHeaderView)); send!(o, "setHeaderView:", h => ()); o }
+unsafe fn from(o: Ref, r: Reader) -> Ref {
+    view::from(o, r);
+    let f = r.int("NSTvFlags") as u32;
+    let g = grid(o);
+    (g.row, g.gap, g.fill, g.lines, g.hit, g.pen) = (r.or("NSRowHeight", 17.0), Size { w: r.or("NSIntercellSpacingWidth", 3.0), h: r.or("NSIntercellSpacingHeight", 2.0) }, r.int("NSColumnAutoresizingStyle") as usize, r.int("NSGridStyleMask") as usize, (-1, -1), (-1, -1));
+    g.look = r.int("NSTableViewSelectionHighlightStyle") as isize;
+    g.on = [f & 0x80_0000 != 0, f & 0x800_0000 != 0, f & 0x1000_0000 != 0, f & 0x8000_0000 != 0, f & 0x4000_0000 != 0];
+    for c in r.list("NSTableColumns") { coll::write(c, 4, o); grid(o).cols.push(objc_retain(c)); }
+    let (h, n, k) = (r.get("NSHeaderView"), r.get("NSTableViewArchivedReusableViewsKey"), r.get("NSBackgroundColor"));
+    if h != 0 { send!(o, "setHeaderView:", h => ()); }
+    let g = grid(o);
+    objc_storeStrong(&mut g.nibs, n); objc_storeStrong(&mut g.color, k);
+    if r.has("NSDataSource") { g.data = r.get("NSDataSource"); }
+    if r.has("NSDelegate") { let d = r.get("NSDelegate"); grid(o).del = d; }
+    knobs::from(o, r);
+    o
+}
 macro_rules! quiet { ($c:ident; $($s:literal $t:ty,)*) => { more! { $c; $( - $s(_o, _v: $t) {} )* } } }
 quiet! { NSTableView; "setAutosaveName:" Ref, "setAutosaveTableColumns:" bool, "setAllowsTypeSelect:" bool, "setDraggingDestinationFeedbackStyle:" isize, "setVerticalMotionCanBeginDrag:" bool, "setRowSizeStyle:" isize, "setFloatsGroupRows:" bool, "setUsesAutomaticRowHeights:" bool, "setStyle:" isize, "setAllowsColumnSelection:" bool, "setUsesStaticContents:" bool, "setGroupRowStyle:" isize, "setIndicatorImage:inTableColumn:" Ref, "setHighlightedTableColumn:" Ref, "setRowActionsVisible:" bool, "setGridColor:" Ref, "setCornerView:" Ref, }
 class! { NSTableView: NSControl, 1 dies gone_grid;
-    - "initWithFrame:"(o, r: Rect) -> Ref { view(o).frame = r; let g = grid(o); (g.row, g.gap, g.on, g.fill, g.hit, g.pen) = (17.0, Size { w: 3.0, h: 2.0 }, [false, false, true, true, true], 4, (-1, -1), (-1, -1)); let h = auto(notes::new(&NSTableHeaderView)); send!(o, "setHeaderView:", h => ()); o }
-    - "initWithCoder:"(o, c: Ref) -> Ref {
-        let r = Reader(c);
-        view::from(o, r);
-        let f = r.int("NSTvFlags") as u32;
-        let g = grid(o);
-        (g.row, g.gap, g.fill, g.lines, g.hit, g.pen) = (r.or("NSRowHeight", 17.0), Size { w: r.or("NSIntercellSpacingWidth", 3.0), h: r.or("NSIntercellSpacingHeight", 2.0) }, r.int("NSColumnAutoresizingStyle") as usize, r.int("NSGridStyleMask") as usize, (-1, -1), (-1, -1));
-        g.look = r.int("NSTableViewSelectionHighlightStyle") as isize;
-        g.on = [f & 0x80_0000 != 0, f & 0x800_0000 != 0, f & 0x1000_0000 != 0, f & 0x8000_0000 != 0, f & 0x4000_0000 != 0];
-        for c in r.list("NSTableColumns") { coll::write(c, 4, o); grid(o).cols.push(objc_retain(c)); }
-        let (h, n, k) = (r.get("NSHeaderView"), r.get("NSTableViewArchivedReusableViewsKey"), r.get("NSBackgroundColor"));
-        if h != 0 { send!(o, "setHeaderView:", h => ()); }
-        let g = grid(o);
-        objc_storeStrong(&mut g.nibs, n); objc_storeStrong(&mut g.color, k);
-        if r.has("NSDataSource") { g.data = r.get("NSDataSource"); }
-        if r.has("NSDelegate") { let d = r.get("NSDelegate"); grid(o).del = d; }
-        knobs::from(o, r);
-        o
-    }
+    - "initWithFrame:"(o, r: Rect) -> Ref { framed_new(o, r) }
+    - "initWithCoder:"(o, c: Ref) -> Ref { from(o, Reader(c)) }
     - "isFlipped"(_o) -> bool { true } - "acceptsFirstResponder"(o) -> bool { !knob(o).on_off() } - "refusesFirstResponder"(_o) -> bool { false } - "becomeFirstResponder"(o) -> bool { let g = grid(o); if g.picked.is_empty() && !g.on[2] && g.rows > 0 { pick(o, alloc::vec![0]); } mark(o, bounds(o)); let l = grid(o).live.clone(); for (_, v, _) in l { send!(v, "setEmphasized:", true => ()); } true } - "resignFirstResponder"(o) -> bool { mark(o, bounds(o)); for (i, v, k) in grid(o).live.clone() { send!(v, "setEmphasized:", false => ()); if grid(o).picked.contains(&i) { for c in k { if c != 0 { tone(c, 0); } } } } true } - "becomeKeyWindow"(o) { shade(o); mark(o, bounds(o)) } - "resignKeyWindow"(o) { shade(o); mark(o, bounds(o)) } - "intrinsicContentSize"(_o) -> Size { Size { w: -1.0, h: -1.0 } } - "sizeToFit"(o) { tile(o) } - "tile"(o) { tile(o) } - "viewDidMoveToWindow"(o) { if view(o).win() != 0 { tile(o) } }
     - "dataSource"(o) -> Ref { grid(o).data } - "setDataSource:"(o, d: Ref) { if grid(o).data == d { return; } grid(o).data = d; send!(o, "reloadData" => ()) } - "delegate"(o) -> Ref { grid(o).del } - "setDelegate:"(o, d: Ref) { if grid(o).del == d { return; } grid(o).del = d; send!(o, "reloadData" => ()) }
-    - "reloadData"(o) { let p = grid(o).pen; if p.0 >= 0 { let k = send!(o, "currentEditor"); let _ = k; grid(o).pen = (-1, -1); } drop_rows(o, |_| true); let g = grid(o); g.asked = false; count(o); let g = grid(o); let n = g.rows; let old = g.picked.len(); g.picked.retain(|i| *i < n); let fell = g.picked.len() != old; tile(o); if fell { report(o, grid(o).del, "NSTableViewSelectionDidChangeNotification"); } }
+    - "reloadData"(o) { reload(o) }
     - "noteNumberOfRowsChanged"(o) { send!(o, "reloadData" => ()) } - "reloadDataForRowIndexes:columnIndexes:"(o, r: Ref, _c: Ref) { let v = all(r); drop_rows(o, |i| v.contains(&i)); fill(o); for i in v { mark(o, line_of(o, i)); } } - "noteHeightOfRowsWithIndexesChanged:"(o, _r: Ref) { send!(o, "reloadData" => ()) } - "beginUpdates"(_o) {} - "endUpdates"(_o) {} - "insertRowsAtIndexes:withAnimation:"(o, r: Ref, _k: usize) { let v = all(r); for p in &mut grid(o).picked { for &i in &v { if i <= *p { *p += 1; } } } send!(o, "reloadData" => ()) } - "removeRowsAtIndexes:withAnimation:"(o, r: Ref, _k: usize) { let v = all(r); let g = grid(o); let n = g.picked.len(); g.picked.retain(|p| !v.contains(p)); let fell = g.picked.len() != n; for p in &mut g.picked { *p -= v.iter().filter(|i| **i < *p).count(); } send!(o, "reloadData" => ()); if fell { report(o, grid(o).del, "NSTableViewSelectionDidChangeNotification"); } } - "moveRowAtIndex:toIndex:"(o, _a: isize, _b: isize) { send!(o, "reloadData" => ()) }
     - "numberOfRows"(o) -> isize { count(o); grid(o).rows as isize } - "numberOfColumns"(o) -> isize { grid(o).cols.len() as isize } - "tableColumns"(o) -> Ref { listing(grid(o).cols.iter().copied()) } - "addTableColumn:"(o, c: Ref) { coll::write(c, 4, o); grid(o).cols.push(objc_retain(c)); tile(o); renew(o) } - "removeTableColumn:"(o, c: Ref) { let g = grid(o); if let Some(i) = g.cols.iter().position(|x| *x == c) { g.cols.remove(i); coll::write(c, 4, 0); tile(o); renew(o); objc_autorelease(c); } } - "moveColumn:toColumn:"(o, a: usize, b: usize) { let g = grid(o); if a < g.cols.len() && b < g.cols.len() && a != b { let c = g.cols.remove(a); g.cols.insert(b, c); tile(o); renew(o); report(o, grid(o).del, "NSTableViewColumnDidMoveNotification"); } }
     - "tableColumnWithIdentifier:"(o, n: Ref) -> Ref { grid(o).cols.iter().copied().find(|&c| { let k = field(c, 1); k == n || k != 0 && n != 0 && send!(k, "isEqual:", n => bool) }).unwrap_or(0) } - "columnWithIdentifier:"(o, n: Ref) -> isize { let c = send!(o, "tableColumnWithIdentifier:", n); grid(o).cols.iter().position(|x| *x == c).map_or(-1, |i| i as isize) }
@@ -235,6 +248,7 @@ class! { NSTableView: NSControl, 1 dies gone_grid;
         match k.bare.first() {
             Some(0xF700) => if k.mods & 0x100000 != 0 { walk(o, 0, more) } else { walk(o, if at < 0 { isize::MAX } else { at - 1 }, more) },
             Some(0xF701) => if k.mods & 0x100000 != 0 { walk(o, isize::MAX, more) } else { walk(o, at + 1, more) },
+            Some(c @ (0xF702 | 0xF703)) if outline::key(o, *c == 0xF703) => {}
             Some(0xF729) => walk(o, 0, more), Some(0xF72B) => walk(o, isize::MAX, more), Some(0xF72C) => walk(o, at - page.max(1), more), Some(0xF72D) => walk(o, at + page.max(1), more),
             // Invio apre quello che si apre con due clic.
             Some(13 | 3) if grid(o).twice != 0 && at >= 0 => { grid(o).hit = (0, at); let (s, t) = (grid(o).twice, knob(o).target()); send!(o, "sendAction:to:", s, t => bool); }
@@ -252,12 +266,13 @@ class! { NSTableView: NSControl, 1 dies gone_grid;
         if w != 0 && win(w).first != o { send!(w, "makeFirstResponder:", o => bool); }
         if r < 0 { if k.mods & 0x120000 == 0 { ask_pick(o, Vec::new()); } act(o); return; }
         let i = r as usize;
+        if outline::press(o, i, p, k.mods & 0x80000 != 0) { return; }
         // Un comando dentro una casella: lo si preme, e il programma sa il valore nuovo.
         if c >= 0 && !by_view(o) {
             let (b, d) = (cell(o, c as usize, i), grid(o).del);
             if (is_kind(b, &knobs::NSButtonCell.class) || is_kind(b, &pages::NSSliderCell.class) || is_kind(b, &pages::NSSegmentedCell.class)) && (!responds(d, sel!("tableView:shouldTrackCell:forTableColumn:row:")) || send!(d, "tableView:shouldTrackCell:forTableColumn:row:", o, b, grid(o).cols[c as usize], r => bool)) {
                 let b = auto(send!(b, "copy"));
-                if send!(b, "trackMouse:inRect:ofView:untilMouseUp:", e, box_of(o, c as usize, i), o, true => bool) { give(o, b, c, r); }
+                if send!(b, "trackMouse:inRect:ofView:untilMouseUp:", e, place(o, c as usize, i), o, true => bool) { give(o, b, c, r); }
                 return;
             }
         }
@@ -296,17 +311,20 @@ class! { NSTableView: NSControl, 1 dies gone_grid;
             let l = line_of(o, i);
             if l.at.y >= r.top() { break; }
             if grid(o).picked.contains(&i) && grid(o).look != -1 { chosen(l, full); }
-            for c in 0..grid(o).cols.len() {
-                let b = box_of(o, c, i);
-                if b.size.w <= 0.0 || b.at.x > r.right() || b.right() < r.at.x || grid(o).pen == (c as isize, i as isize) { continue; }
-                let k = cell(o, c, i);
-                if k == 0 { continue; }
-                let x = ctx(paint::here());
-                if let Some(x) = x { x.save(); x.clip_rect(b); }
-                send!(k, "drawWithFrame:inView:", b, o => ());
-                if let Some(x) = ctx(paint::here()) { x.back(); }
-            }
+            send!(o, "drawRow:clipRect:", i, r => ());
         }
+    }
+    - "drawRow:clipRect:"(o, i: usize, r: Rect) {
+        for c in 0..grid(o).cols.len() {
+            let b = place(o, c, i);
+            if b.size.w <= 0.0 || b.at.x > r.right() || b.right() < r.at.x || grid(o).pen == (c as isize, i as isize) { continue; }
+            let k = cell(o, c, i);
+            if k == 0 { continue; }
+            if let Some(x) = ctx(paint::here()) { x.save(); x.clip_rect(b); }
+            send!(k, "drawWithFrame:inView:", b, o => ());
+            if let Some(x) = ctx(paint::here()) { x.back(); }
+        }
+        outline::mark_of(o, i, 0.0);
     }
 }
 unsafe fn chosen(l: Rect, full: bool) { pill(l.inset(3.0, 0.5), 6.0, if full { LIGHT } else { [0.87, 0.88, 0.9, 1.0] }, None) }
@@ -327,7 +345,7 @@ unsafe fn jump(o: Ref, c: u16, at: isize) -> bool {
 // Una riga fatta di viste. Campi: 4 scelta, 5 del colore pieno, 6 il colore dello sfondo.
 class! { NSTableRowView: NSView, 4 dies gone_line;
     - "isFlipped"(_o) -> bool { true } - "isSelected"(o) -> bool { field(o, 4) != 0 } - "setSelected:"(o, s: bool) { if field(o, 4) != s as usize { coll::write(o, 4, s as usize); mark(o, bounds(o)); } } - "isEmphasized"(o) -> bool { field(o, 5) != 0 } - "setEmphasized:"(o, s: bool) { if field(o, 5) != s as usize { coll::write(o, 5, s as usize); mark(o, bounds(o)); } } - "backgroundColor"(o) -> Ref { field(o, 6) } - "setBackgroundColor:"(o, c: Ref) { keep(o, 6, c); mark(o, bounds(o)) } - "isGroupRowStyle"(_o) -> bool { false } - "setGroupRowStyle:"(_o, _g: bool) {} - "setFloating:"(_o, _g: bool) {} - "setSelectionHighlightStyle:"(_o, _g: isize) {} - "selectionHighlightStyle"(_o) -> isize { 0 } - "interiorBackgroundStyle"(o) -> isize { (field(o, 4) != 0 && field(o, 5) != 0) as isize } - "isNextRowSelected"(_o) -> bool { false } - "isPreviousRowSelected"(_o) -> bool { false } - "viewAtColumn:"(o, c: usize) -> Ref { view(o).kids.get(c).copied().unwrap_or(0) } - "numberOfColumns"(o) -> usize { view(o).kids.len() }
-    - "drawRect:"(o, r: Rect) { send!(o, "drawBackgroundInRect:", r => ()); if field(o, 4) != 0 { send!(o, "drawSelectionInRect:", r => ()); } } - "drawBackgroundInRect:"(o, r: Rect) { let c = field(o, 6); if c != 0 { if let Some(k) = ctx(paint::here()) { k.color(paint::rgba(c)); k.fill_rect(r); } } } - "drawSelectionInRect:"(o, _r: Rect) { chosen(bounds(o), field(o, 5) != 0) } - "drawSeparatorInRect:"(_o, _r: Rect) {}
+    - "drawRect:"(o, r: Rect) { send!(o, "drawBackgroundInRect:", r => ()); if field(o, 4) != 0 { send!(o, "drawSelectionInRect:", r => ()); } let t = view(o).up; if is_kind(t, &outline::NSOutlineView.class) { if let Some(i) = grid(t).live.iter().find(|l| l.1 == o).map(|l| l.0) { outline::mark_of(t, i, top(t, i)); } } } - "drawBackgroundInRect:"(o, r: Rect) { let c = field(o, 6); if c != 0 { if let Some(k) = ctx(paint::here()) { k.color(paint::rgba(c)); k.fill_rect(r); } } } - "drawSelectionInRect:"(o, _r: Rect) { chosen(bounds(o), field(o, 5) != 0) } - "drawSeparatorInRect:"(_o, _r: Rect) {}
 }
 unsafe extern "C" fn gone_line(o: Ref) { objc_release(field(o, 6)) }
 // Una casella fatta di viste. Campi: 4 la scritta, 5 l'immagine, 6 il valore, 7 se sta su una riga scelta.

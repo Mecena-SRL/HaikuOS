@@ -118,6 +118,8 @@ pub mod deco {
     pub const LEGAME: u32 = 33;
     pub const GRUPPO: u32 = 34;
     pub const DA: u32 = 35;
+    pub const SALVA_IN: u32 = 36;
+    pub const SALVA_PASSO: u32 = 37;
     pub const SEPARATI: u32 = 42;
 }
 /// Classi di memoria.

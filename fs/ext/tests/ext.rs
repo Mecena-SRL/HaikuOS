@@ -1,5 +1,5 @@
 //! Prove su immagini, giudicate dagli strumenti originali: mke2fs, e2fsck, debugfs.
-use haiku_ext::{check, format, repair, Ext};
+use haiku_ext::{check, format, format_as, repair, Ext};
 use haiku_vol::test::Mem;
 use haiku_vol::{Disk, Error, Fs, Why};
 use std::path::PathBuf;
@@ -188,6 +188,35 @@ fn formatta() {
             fsck(&t, &out, "formato piccolo");
         }
     }
+}
+
+#[test]
+fn formatta_ext2_ed_ext3() {
+    let t = Temp::new("formatta23");
+    // 1500 MiB: il registro passa per il doppio indiretto.
+    for (version, mib) in [(2, 8), (2, 600), (3, 8), (3, 129), (3, 600), (3, 1500)] {
+        let mut m = Mem::new(vec![0xA5; mib << 20]);
+        format_as(&mut m, "Prova", 0x1234_5678, version).unwrap();
+        fsck(&t, &m.data, &format!("ext{version} {mib}"));
+        let r = check(&mut m).unwrap();
+        assert!(r.ok(), "{r:?}");
+        let i = open(&m.data).info().unwrap();
+        assert_eq!((i.label.as_str(), i.read_only), ("Prova", Some(Why::NotYet)));
+        assert_eq!(i.kind, format!("ext{version}"));
+        // Il driver di Linux lo monta col suo nome, ci scrive e il volume resta sano (se si può).
+        let (p, mnt) = (t.file("m.img"), t.file("mnt"));
+        std::fs::create_dir_all(&mnt).unwrap();
+        std::fs::write(&p, &m.data).unwrap();
+        if run("mount", &["-t", &format!("ext{version}"), "-o", "loop", &p, &mnt]).0 != 0 {
+            eprintln!("SALTATA: non si può montare");
+            continue;
+        }
+        let wrote = std::fs::write(format!("{mnt}/f"), content(5, mib << 17));
+        assert_eq!(run("umount", &[&mnt]).0, 0);
+        wrote.unwrap();
+        fsck(&t, &std::fs::read(&p).unwrap(), "dopo Linux");
+    }
+    assert!(format_as(&mut Mem::new(vec![0; 8 << 20]), "", 1, 5).is_err());
 }
 
 #[test]

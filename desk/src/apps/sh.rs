@@ -1383,7 +1383,7 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(self.at(cx, &n)?) } else { None };
         self.officina = Some(Officina::nuova(cx.fs, &n, file)?);
         Ok(true)
     }

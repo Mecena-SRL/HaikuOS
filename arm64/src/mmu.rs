@@ -145,6 +145,11 @@ pub fn enable(b: &Board) -> bool {
         }
         let small = b.uart.iter().map(|u| u.0).chain(b.fwcfg).chain(b.virtio.iter().copied());
         small.for_each(|a| map(l1, (a, 0x200), DEVICE));
+        // Il PCI lo guarda solo chi cerca schede: la scrivania.
+        if let Some(p) = b.pci.filter(|_| cfg!(feature = "desk")) {
+            map(l1, p.ecam, DEVICE);
+            map(l1, (p.mem.1, p.mem.2), DEVICE);
+        }
         // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
         const RO: u64 = 0b10 << 6;
         let (start, text_end, ro_end) = (image() / MB2 * MB2, addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);

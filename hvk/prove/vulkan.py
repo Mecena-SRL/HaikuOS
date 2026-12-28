@@ -91,7 +91,7 @@ def funzione(n):
     ali = next((k for k, q in enumerate(p) if q.findtext('type') == 'VkAllocationCallbacks'), None)
     def chiama(*a, n_=None):
         nonlocal f
-        if f is None: f = C.CFUNCTYPE(da, *t)(C.cast(vkGetDeviceProcAddr(a[0], n.encode()), C.c_void_p).value)
+        if f is None: f = C.CFUNCTYPE(da, *t)(C.cast(__getattr__('vkGetInstanceProcAddr')(ISTANZA, n.encode()), C.c_void_p).value)  # va bene per tutte le schede
         f.argtypes, f.restype = t, da
         a, fuori = list(a), None
         if ali is not None and len(a) < len(t): a.insert(ali, None)
@@ -125,12 +125,13 @@ def compila(testo, passo='comp', d='/tmp/hvk-glsl'):
 
 class Scheda:
     """Un dispositivo, e ciò che una prova ci fa sopra. `pulisci` butta tutto ciò che è nato dopo l'ultima volta."""
-    def __init__(s, fisica, vuole=(), estensioni=()):
+    def __init__(s, fisica, vuole=(), estensioni=(), altre={}):
         import sys; vk = s.vk = sys.modules[__name__]
-        s.fisica, s.nati = fisica, []
+        s.fisica, s.nati, s.robusta = fisica, [], 'robustBufferAccess' in vuole
         s.nome = vk.vkGetPhysicalDeviceProperties(fisica).deviceName.decode()
-        c = vk.VkPhysicalDeviceFeatures(**{v: 1 for v in vuole})
-        s.d = vk.vkCreateDevice(fisica, vk.VkDeviceCreateInfo(pQueueCreateInfos=[vk.VkDeviceQueueCreateInfo(queueCount=1, pQueuePriorities=[1.0])], pEnabledFeatures=c, ppEnabledExtensionNames=[e.encode() for e in estensioni]))
+        c = vk.VkPhysicalDeviceFeatures(**{v: 1 for v in vuole}); dopo = {}
+        for t, campi in altre.items(): dopo = dict(pNext=getattr(vk, f'VkPhysicalDevice{t}')(**dopo, **{v: 1 for v in campi.split()}))
+        s.d = vk.vkCreateDevice(fisica, vk.VkDeviceCreateInfo(pQueueCreateInfos=[vk.VkDeviceQueueCreateInfo(queueCount=1, pQueuePriorities=[1.0])], pEnabledFeatures=c, ppEnabledExtensionNames=[e.encode() for e in estensioni], **dopo))
         s.coda = vk.vkGetDeviceQueue(s.d, 0, 0)
         s.raccolta = vk.vkCreateCommandPool(s.d, vk.VkCommandPoolCreateInfo(flags=vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT))
         s.c = vk.vkAllocateCommandBuffers(s.d, vk.VkCommandBufferAllocateInfo(commandPool=s.raccolta, commandBufferCount=1))
@@ -164,10 +165,10 @@ class Scheda:
         """Aspetta tutto ciò che c'è prima."""
         m = s.vk.VkMemoryBarrier(srcAccessMask=0x1ffff, dstAccessMask=0x1ffff); s.vk.vkCmdPipelineBarrier(c, 0x10000, 0x10000, 0, 1, m, 0, None, 0, None)
 
-def schede(vuole=(), estensioni=()):
-    """Le due schede: quella di Mesa e la nostra."""
+def schede(vuole=(), estensioni=(), altre={}):
+    """Le due schede, quella di Mesa e la nostra, con queste capacità, estensioni, e capacità delle estensioni."""
     import sys; vk = sys.modules[__name__]
-    i = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=vk.VkApplicationInfo(apiVersion=1 << 22 | 1 << 12)))
+    global ISTANZA; i = ISTANZA = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=vk.VkApplicationInfo(apiVersion=1 << 22 | 1 << 12)))
     n = C.c_uint32(8); f = (C.c_void_p * 8)(); vk.vkEnumeratePhysicalDevices(i, n, f)
-    r = [Scheda(f[k], vuole, estensioni) for k in range(n.value)]
+    r = [Scheda(f[k], vuole, estensioni, altre) for k in range(n.value)]
     return sorted(r, key=lambda s: s.nome == 'Lanterna')

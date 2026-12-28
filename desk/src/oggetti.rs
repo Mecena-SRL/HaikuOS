@@ -23,12 +23,14 @@ pub struct Stile {
     pub segni: Vec<u8>,
     pub grande: i8,
     pub allinea: u8,
+    /// La famiglia installata scelta (vuoto: quella del tema).
+    pub carattere: String,
 }
 
 /// I segni mancanti in fondo valgono zero.
 impl PartialEq for Stile {
     fn eq(&self, o: &Self) -> bool {
-        (self.grande, self.allinea) == (o.grande, o.allinea) && (0..self.segni.len().max(o.segni.len())).all(|i| self.segno(i) == o.segno(i))
+        (self.grande, self.allinea, &self.carattere) == (o.grande, o.allinea, &o.carattere) && (0..self.segni.len().max(o.segni.len())).all(|i| self.segno(i) == o.segno(i))
     }
 }
 

@@ -2,7 +2,6 @@
 use super::*;
 use crate::matematica::{b, f, glsl, i, somma, spezza};
 use crate::modulo::{classe, deco, Tipo};
-use crate::B;
 use haiku_gpu::AtomOp;
 
 pub(super) const CORTA: Errore = Errore::Rotto("istruzione corta");
@@ -315,6 +314,19 @@ impl<'a, 'p> Giro<'a, 'p> {
             Base::Pixel(mem, byte, dentro) => vec![B::from_mask(*dentro).sel(mem.bytes().at(*byte), 0)],
         })
     }
+    /// A che condizione una scrittura si vede, oltre a `dentro`: sulla strada giusta, e non dopo che il pixel è stato buttato, anche se
+    /// va avanti.
+    pub(super) fn si_vede(&self, dentro: Option<B<'a>>) -> Option<B<'a>> {
+        let buttato = self.stato[0];
+        let vivo = (self.vero() && self.p.studio.spegne && !buttato.same(self.g.k(0))).then(|| buttato.eq(0));
+        [dentro, vivo, self.piatto].into_iter().flatten().reduce(|a, b| a & b)
+    }
+    pub(super) fn se_si_vede(&self, dentro: Option<B<'a>>, f: impl FnOnce()) {
+        match self.si_vede(dentro) {
+            Some(c) => self.g.when(c, f),
+            None => f(),
+        }
+    }
     /// Scrive in un luogo. Fuori dalle variabili lo fa solo questo pixel.
     fn deposita(&mut self, l: &Luogo<'a>, v: &[U<'a>]) -> Esito<()> {
         if v.len() != self.p.larghi(l.tipo)? as usize {
@@ -336,17 +348,17 @@ impl<'a, 'p> Giro<'a, 'p> {
             }
             Base::Divisa(da, giu) if self.punto == 0 => {
                 let mem = self.divisa.ok_or(ROTTO)?;
-                v.iter().enumerate().for_each(|(k, v)| giu.map_or_else(|| mem.put(da + k as u32, *v), |g| mem.put(g + (da + k as u32), *v)));
+                self.se_si_vede(None, || v.iter().zip(*da..).for_each(|(v, k)| giu.map_or_else(|| mem.put(k, *v), |g| mem.put(g + k, *v))));
             }
             Base::App(a) if self.punto == 0 => {
-                let mem = a.mem.viva.bytes();
-                self.indirizzi(l.tipo, a, true)?.into_iter().zip(v).for_each(|(i, v)| mem.put(i, *v));
+                let (mem, dove) = (a.mem.viva.bytes(), self.indirizzi(l.tipo, a, true)?);
+                self.se_si_vede(None, || dove.into_iter().zip(v).for_each(|(i, v)| mem.put(i, *v)));
             }
             Base::Risorsa(r, quale) if self.punto == 0 => {
                 let app = self.apri_risorsa(*r, *quale)?;
                 self.deposita(&Luogo { tipo: l.tipo, base: Base::App(app) }, v)?;
             }
-            Base::Pixel(mem, byte, dentro) if self.punto == 0 => self.g.when(B::from_mask(*dentro), || mem.bytes().put(*byte, v[0])),
+            Base::Pixel(mem, byte, dentro) if self.punto == 0 => self.se_si_vede(Some(B::from_mask(*dentro)), || mem.bytes().put(*byte, v[0])),
             _ => {}
         }
         Ok(())
@@ -359,18 +371,16 @@ impl<'a, 'p> Giro<'a, 'p> {
         let servono = if let Base::Posti(da, m) = &l.base {
             // Con un indice che si sa solo mentre gira può essere uno qualunque.
             let fine = da + m.iter().map(|m| (m.2 - 1) * m.1).sum::<u32>() + v.len() as u32;
-            (*da..fine).any(|s| self.punti(POSTI + s).count() > 1)
+            (*da..fine).map(|s| self.punti(POSTI + s).count()).max().unwrap_or(1)
         } else {
-            false
+            1
         };
         let mut altri = Vec::new();
-        if servono {
-            for punto in 1..3 {
-                self.punto = punto;
-                altri.push((punto, self.luogo(dove)?, valori(self)?));
-            }
-            self.punto = 0;
+        for punto in 1..servono {
+            self.punto = punto;
+            altri.push((punto, self.luogo(dove)?, valori(self)?));
         }
+        self.punto = 0;
         self.corrente = chi;
         self.deposita(&l, &v)?;
         for (punto, l, v) in altri {
@@ -412,7 +422,7 @@ impl<'a, 'p> Giro<'a, 'p> {
                 let mut argomenti = Vec::new();
                 let f = &p.m.funzioni[p.alberi.get(&q(0)?).ok_or(ROTTO)?.0];
                 for (&id, &parametro) in w[1..].iter().zip(&f.parametri) {
-                    let mut v = [None, None, None];
+                    let mut v: [Option<Valore<'a>>; 4] = Default::default();
                     for punto in self.punti(parametro) {
                         (self.corrente, self.punto, self.diverso) = (parametro, punto, false);
                         let uno = self.valore(id)?;
@@ -441,7 +451,10 @@ impl<'a, 'p> Giro<'a, 'p> {
             }
             99 => self.scrivi_pixel(w)?,
             // Da qui in poi il pixel non conta più, ma va avanti: serve ai suoi vicini.
-            5380 => self.scrivi_posto(0, g.k(!0u32)),
+            5380 => {
+                self.scrivi_posto(0, g.k(!0u32));
+                self.nota.iter_mut().for_each(|n| n.spegne = true);
+            }
             _ if x.id == 0 => return Err(Errore::Manca("un'istruzione", x.op as u32)),
             _ => {
                 let v = self.valuta(x.op, x, w)?;
@@ -462,25 +475,30 @@ impl<'a, 'p> Giro<'a, 'p> {
         Ok(())
     }
 
-    /// Quanto cambia un valore andando a destra (0) o in giù (1) di un pixel.
+    /// Quanto cambia un valore andando a destra (0) o in giù (1) di un pixel, nella riga o nella colonna del pixel in cui si conta.
     fn cambia(&mut self, id: u32, asse: usize) -> Esito<Vec<F<'a>>> {
+        let chi = self.corrente;
         if let Some(n) = &mut self.nota {
             n.radici.push(id);
+            n.pendenze.push((chi, id));
         }
+        let (punto, prima, bit) = (self.punto, self.diverso, asse + 1);
+        (self.punto, self.diverso) = (punto & !bit, false);
         let qui = self.numeri(id)?;
-        (self.punto, self.diverso) = (asse + 1, false);
+        self.punto = punto | bit;
         let la = self.numeri(id)?;
-        self.punto = 0;
+        let cambia = self.diverso;
+        (self.punto, self.diverso) = (punto, prima || cambia && punto & !bit != 0);
         let verso = self.mondo.accanto(self.g)[asse];
-        Ok(qui.into_iter().zip(la).map(|(a, c)| if self.diverso { (f(c) - f(a)) * verso } else { self.g.k(0.0) }).collect())
+        Ok(qui.into_iter().zip(la).map(|(a, c)| if cambia { (f(c) - f(a)) * verso } else { self.g.k(0.0) }).collect())
     }
 
     /// Il valore di un'istruzione, qui o nel pixel accanto.
     pub(super) fn valuta(&mut self, op: u16, x: &Istr, w: &[u32]) -> Esito<Valore<'a>> {
         let (g, p) = (self.g, self.p);
         let q = |k: usize| w.get(k).copied().ok_or(CORTA);
-        // Sullo stesso quadrato di quattro pixel la differenza è la stessa.
-        if matches!(op, 207..=215) && self.punto > 0 {
+        // A chi la vuole alla buona basta una differenza per tutti e quattro i pixel.
+        if matches!(op, 213..=215) && self.punto > 0 {
             return self.valori[x.id as usize].clone().ok_or(ROTTO);
         }
         macro_rules! uno {
@@ -824,7 +842,7 @@ impl<'a, 'p> Giro<'a, 'p> {
             mem.atom(come, dove, v)
         };
         // Un pixel fuori dall'immagine non si tocca.
-        let Some(dentro) = dentro else { return Ok(fai()) };
+        let Some(dentro) = self.si_vede(dentro) else { return Ok(fai()) };
         let vecchio = g.var(0u32);
         g.when(dentro, || vecchio.set(fai()));
         Ok(vecchio.live())
@@ -877,16 +895,18 @@ impl<'a, 'p> Giro<'a, 'p> {
                         Dove::Dal(f(v[0]), f(*v.get(1).ok_or(ROTTO)?))
                     }
                 };
-                if !mobili.is_empty() {
-                    return Err(Errore::Manca("un numero che entra scelto mentre gira, in un altro posto del pixel", quale));
-                }
-                let p = self.p;
-                let entra = |s| {
+                let (p, scelte) = (self.p, self.scelte(&mobili)?);
+                let mut entra = |s| {
                     self.leggi_posto(s);
                     let (_, n) = p.entrano.iter().find(|e| e.0 == s).ok_or(ROTTO)?;
                     self.mondo.entra(self.g, n, self.punto, Some(dove))
                 };
-                (da..da + p.larghi(x.tipo)?).map(entra).collect()
+                (da..da + p.larghi(x.tipo)?)
+                    .map(|k| {
+                        let primo = entra(k + scelte[0].0)?;
+                        scelte[1..].iter().try_fold(primo, |r, (d, c)| Ok(c.ok_or(ROTTO)?.sel(entra(k + d)?, r)))
+                    })
+                    .collect()
             }
             _ => {
                 let v = w[2..].iter().map(|id| self.numeri(*id)).collect::<Esito<Vec<_>>>()?;

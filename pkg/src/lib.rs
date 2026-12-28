@@ -35,6 +35,16 @@ pub const CHAIN_TAG: &[u8] = b"haiku-hpk-dev-key-v1";
 pub const EXEC: u32 = 1;
 /// Il file è un collegamento: i suoi byte sono il percorso a cui porta.
 pub const LINK: u32 = 2;
+/// Gli altri bit del flag dicono quando il file è stato fatto, in secondi dal 2001; 0 non si sa. C'è chi riconosce così i suoi file.
+const DAL_2001: u64 = 978_307_200;
+/// `flags` con dentro la data `unix`, se ci sta (fino al 2035).
+pub fn datato(flags: u32, unix: u64) -> u32 {
+    flags | (unix.saturating_sub(DAL_2001) as u32) * (unix.saturating_sub(DAL_2001) < 1 << 30) as u32 * 4
+}
+/// La data nel flag, in secondi dal 1970.
+pub fn data(flags: u32) -> Option<u64> {
+    (flags > 3).then(|| (flags >> 2) as u64 + DAL_2001)
+}
 /// Coda di ogni pacchetto: firma, chiave dello sviluppatore, firma della radice.
 pub const TAIL: usize = 64 + 32 + 64;
 
