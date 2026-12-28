@@ -27,7 +27,7 @@ impl Clip {
 #[link(name = "kernel32")]
 extern "system" {
     fn GlobalAlloc(f: u32, n: usize) -> *mut u8;
-    fn GlobalFree(p: *mut u8) -> *mut u8;
+    pub fn GlobalFree(p: *mut u8) -> *mut u8;
 }
 #[link(name = "ole32")]
 extern "system" { pub fn OleDuplicateData(h: usize, k: u16, f: u32) -> usize; }
@@ -36,7 +36,7 @@ const OEM: u32 = 7;
 const WIDE: u32 = 13;
 
 /// Un blocco di memoria del programma con dentro `v`.
-unsafe fn block<T: Copy>(v: &[T]) -> usize {
+pub unsafe fn block<T: Copy>(v: &[T]) -> usize {
     let p = GlobalAlloc(0, core::mem::size_of_val(v)) as *mut T;
     if !p.is_null() { core::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()); }
     p as usize

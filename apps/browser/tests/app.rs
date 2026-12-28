@@ -139,3 +139,14 @@ fn png_images_are_decoded_sized_and_drawn() {
     let py = l.content.y + ((rect.y + 30.0 - scroll) * z) as i32;
     assert_eq!(buf[(py * app.w + px) as usize], 0xde7b63);
 }
+
+#[test]
+fn cinese_giapponese_e_coreano_nelle_pagine() {
+    use web::font::{FontSet, Want};
+    let want = Want { families: std::rc::Rc::new(vec!["arial".into()]), weight: 400, italic: false, stretch: 100.0, size: 16.0, axes: Default::default(), features: Default::default() };
+    let face = FontSet::default().face(&haiku_browser::faces::SYSTEM, want);
+    let mut segni = Vec::new();
+    face.shape("a中あ한。", false, &mut segni);
+    assert!(segni.iter().all(|g| g.gid != 0), "nessun riquadro");
+    assert!(segni[1..].iter().all(|g| g.adv > 40_000 && !face.outline(g).0.is_empty()), "larghi un em e disegnati");
+}
