@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::{carattere, elenchi, figure, iso, note_office, tabelle};
+use super::{carattere, elenchi, figure, iso, note_office, rimandi, tabelle};
 use super::figure::parte;
 use crate::apps::files::{Filo, Files, Scelto};
 use haiku_cushion::screen::Pick;
@@ -48,7 +48,7 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     .ok()?;
     z.truncate(n);
     let z = elenchi::scrivi(carattere::scrivi(z, odt, c)?, odt, &c.t.lines)?;
-    tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
+    rimandi::scrivi(tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)?, odt, c)
 }
 
 /// Per ogni byte del testo quale commento, da 1 (0 = nessuno). L'a capo fra due parole dello stesso è suo.
@@ -106,6 +106,8 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
         return None;
     }
     let mut immagini = Vec::new();
+    let (mut link, mut piedini) = (Vec::new(), Vec::new());
+    let xml = rimandi::leggi(data, xml, odt, &mut link, &mut piedini);
     let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt), odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
@@ -135,10 +137,23 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     carattere::applica(&mut lines, &mut r);
     let mut c = Carta::new(lines, tags, r);
     (c.t.side.testa, c.t.side.piede, c.t.side.numeri) = carattere::bordi(data, odt);
+    c.t.side.foglio = carattere::foglio(data, odt);
     c.t.side.note = note;
     c.t.side.figure = immagini;
+    (c.t.side.link, c.t.side.piedini) = (link, piedini);
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
     Some(c)
+}
+
+/// Il grafico dei dati di una tabella, come immagine.
+fn grafico(p: &mut Painter, tipo: u8, dati: &str, largo: u16) -> Option<haiku_carta::figure::Immagine> {
+    let (w, h) = (960, 540);
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut q = Painter::new(&mut px, w, h, w as usize, 256, p.fonts.as_deref_mut());
+    q.fill(Rect::new(0, 0, w, h), crate::geom::rgb(0xFFFFFF));
+    crate::grafico::su_carta(&mut q, Rect::new(24, 16, w - 48, h - 32), tipo as u32, dati, 24);
+    px.iter_mut().for_each(|c| *c |= 0xFF00_0000);
+    figure::pronta(prisma::Image { w: w as u32, h: h as u32, px }, largo)
 }
 
 /// Il più grande documento che il disco accetta (`CARTA_MAX` del kernel).
@@ -172,6 +187,8 @@ pub struct Documents {
     doppio: Option<(i32, i32)>,
     /// Come si chiama finché non ha un file.
     nome: &'static str,
+    /// La versione del testo con cui i grafici sono aggiornati.
+    visto: (u32, usize),
 }
 
 /// I modelli (`.hdoc`: il primo carattere di ogni riga è lo stile), nell'ordine di `MODELLI`; «{}» è la data di oggi.
@@ -208,7 +225,7 @@ impl Documents {
         let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, apri: None, filo: None, pixel: Vec::new(), tira: None, nome: "Senza titolo" };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, apri: None, filo: None, pixel: Vec::new(), tira: None, nome: "Senza titolo", visto: (u32::MAX, 0) };
         d.sync();
         d
     }
@@ -405,18 +422,26 @@ impl App for Documents {
             self.c.give(i, &w);
             fresh = true;
         }
-        // Un grafico chiesto dal menu: disegnato una volta, poi è un'immagine come le altre.
+        // Un grafico chiesto dal menu è un'immagine che ricorda i suoi dati: si ridisegna con loro.
         if let Some((tipo, dati)) = self.c.chiedi_grafico() {
-            let (w, h) = (960, 540);
-            let mut px = vec![0u32; (w * h) as usize];
-            let mut q = Painter::new(&mut px, w, h, w as usize, 256, p.fonts.as_deref_mut());
-            q.fill(Rect::new(0, 0, w, h), crate::geom::rgb(0xFFFFFF));
-            crate::grafico::su_carta(&mut q, Rect::new(24, 16, w - 48, h - 32), tipo, &dati, 24);
-            px.iter_mut().for_each(|c| *c |= 0xFF00_0000);
-            if let Some(i) = figure::pronta(prisma::Image { w: w as u32, h: h as u32, px }, 480) {
+            if let Some(mut i) = grafico(p, tipo as u8, &dati, 480) {
+                i.grafico = Some((tipo as u8, dati));
                 self.dirty |= self.c.inserisci_figura(i);
                 self.sync();
                 fresh = true;
+            }
+        }
+        // Mentre si scrive nella tabella aspetta: si guarda di nuovo quando il cursore si muove.
+        if self.visto != (self.c.t.ver, self.c.t.cur.row) {
+            self.visto = (self.c.t.ver, self.c.t.cur.row);
+            for (n, tipo, dati) in self.c.grafici_da_rifare() {
+                if let Some(i) = grafico(p, tipo, &dati, 0) {
+                    self.c.rifai_grafico(n, i);
+                    if let Some(px) = self.pixel.get_mut(n) {
+                        *px = None;
+                    }
+                    self.dirty = true;
+                }
             }
         }
         (self.at, self.area) = ((r.x, r.y), r);
@@ -611,6 +636,9 @@ impl App for Documents {
                         let (f, filo) = Files::scegli(AppKind::Documents, q, cx.fs.pictures, cx.fs);
                         (self.apri, self.filo) = (Some(Box::new(f)), Some(filo));
                     }
+                    if let Some(u) = self.c.apri_link.take() {
+                        cx.reqs.push(Req::To(AppKind::Browser, rimandi::indirizzo(&u)));
+                    }
                     self.d.segui(f, cx.reqs);
                 }
             }
@@ -663,6 +691,37 @@ mod tests {
         let a = Documents::new(&d.fs, Some(file));
         assert_eq!(a.c.t.lines, ["Capitolo è", "s", "Appendice"]);
         assert_eq!(a.c.t.side.tags[2], 0);
+    }
+
+    #[test]
+    fn il_grafico_segue_la_tabella() {
+        let mut d = crate::Desk::new(1080, 800, 256);
+        let docs = d.fs.docs;
+        let f = d.fs.add(docs, "g.hdoc", Kind::Rich("@\u{F100}Mese\u{F100}Vendite\n@\u{F100}gen\u{F100}3\n@\u{F100}feb\u{F100}5\n@".into()), 0, 0);
+        d.open(AppKind::Documents, Some(f));
+        let mut frame = vec![0u32; d.w as usize * d.h as usize];
+        let w = d.w as usize;
+        d.frame(&mut frame, w);
+        d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+        d.menu_action(iso::APP_IDS + 130);
+        d.frame(&mut frame, w);
+        d.settle();
+        let jpg = |d: &mut crate::Desk| {
+            d.key(Key::Char('s'), Mods::CMD);
+            let Kind::Rich(t) = &d.fs.node(f).kind else { panic!() };
+            Carta::from_hdoc(t).t.side.figure.first().map(|i| (i.jpg.clone(), i.grafico.clone()))
+        };
+        d.key(Key::Char('s'), Mods::CMD);
+        let prima = jpg(&mut d).expect("grafico");
+        // Il cursore è dopo il grafico: su fino all'ultima cella e si cambia il numero.
+        for k in [Key::Up, Key::Up, Key::Tab, Key::End] {
+            d.key(k, Mods::NONE);
+        }
+        d.key(Key::Char('0'), Mods::NONE);
+        d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+        d.frame(&mut frame, w);
+        let dopo = jpg(&mut d).unwrap();
+        assert!(prima.0 != dopo.0 && prima.1 != dopo.1, "{:?} {:?}", prima.1, dopo.1);
     }
 
     #[test]

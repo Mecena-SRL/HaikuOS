@@ -15,6 +15,19 @@ fn codice(c: char) -> u8 {
     }
 }
 
+/// Una riga grigia scura con la base in `y`, col carattere del testo.
+fn scritta(o: &mut Vec<u8>, x: i32, y: i32, size: i32, t: &str) {
+    o.extend(format!("BT /F0 {size} Tf 0 Tr 0 Tc 0.25 0.27 0.32 rg 1 0 0 -1 {x} {y} Tm (").bytes());
+    for ch in t.chars() {
+        let c = codice(ch);
+        if matches!(c, b'(' | b')' | b'\\') {
+            o.push(b'\\');
+        }
+        o.push(c);
+    }
+    o.extend_from_slice(b") Tj ET\n");
+}
+
 impl Carta {
     /// Il documento in PDF. `fonts`: i file TrueType del testo e dei titoli, gli stessi dello schermo
     /// (le larghezze sono quelle date con `give`).
@@ -25,6 +38,8 @@ impl Carta {
         self.layout();
         let pagine = self.flussi();
         let n = pagine.len();
+        let (fw, fh) = self.foglio();
+        let (fw, fh) = (fw * 3 / 4, fh * 3 / 4);
         let mut o: Vec<u8> = b"%PDF-1.4\n".to_vec();
         let mut dove = Vec::new();
         // 1 catalogo, 2 pagine, poi per carattere (font, descrittore, file), le immagini, e per pagina
@@ -48,7 +63,7 @@ impl Carta {
         let kids: String = (0..n).map(|k| format!("{} 0 R ", base + k * 2)).collect();
         let res: String = (0..facce).map(|f| format!("/F{f} {} 0 R ", 3 + f * 3)).collect();
         let imm: String = (0..figure).map(|i| format!("/Im{i} {} 0 R ", 3 + facce * 3 + i)).collect();
-        obj(&mut o, &format!("<< /Type /Pages /Count {n} /Kids [{kids}] /MediaBox [0 0 595 842] /Resources << /Font << {res}>> /XObject << {imm}>> >> >>"), None);
+        obj(&mut o, &format!("<< /Type /Pages /Count {n} /Kids [{kids}] /MediaBox [0 0 {fw} {fh}] /Resources << /Font << {res}>> /XObject << {imm}>> >> >>"), None);
         for f in 0..facce {
             let nome = ["Inter", "SourceSerif4", "JetBrainsMono"][f];
             let larghe: String = (32..=255u8)
@@ -83,22 +98,24 @@ impl Carta {
     /// I comandi di ogni pagina, in punti dello schermo (y in giù).
     fn flussi(&self) -> Vec<Vec<u8>> {
         // 794×1123 punti di schermo sono 595×842 del PDF.
-        let mut pagine = alloc::vec![b"0.75 0 0 -0.75 0 842 cm\n".to_vec(); self.npages];
+        let su = format!("0.75 0 0 -0.75 0 {} cm\n", self.foglio().1 * 3 / 4);
+        let mut pagine = alloc::vec![su.into_bytes(); self.npages];
         let margine = self.page().2;
         // Intestazione e piè di ogni pagina, in grigio.
         for (p, o) in pagine.iter_mut().enumerate() {
             let size = self.body();
             for (piede, t) in [(false, self.t.side.testa.clone()), (true, self.piede_di(p))] {
-                let y = self.bordo_y(p, piede) - self.page_top(p) + size * 97 / 100;
-                o.extend(format!("BT /F0 {size} Tf 0.4 0.4 0.4 rg 1 0 0 -1 {margine} {y} Tm (").bytes());
-                for ch in t.chars() {
-                    let c = codice(ch);
-                    if matches!(c, b'(' | b')' | b'\\') {
-                        o.push(b'\\');
-                    }
-                    o.push(c);
-                }
-                o.extend_from_slice(b") Tj ET\n");
+                scritta(o, margine, self.bordo_y(p, piede) - self.page_top(p) + size * 97 / 100, size, &t);
+            }
+        }
+        // Le note in fondo, col loro filo.
+        let piccolo = self.corpo_nota();
+        for (y, _, righe) in &self.piedi {
+            let p = (0..self.npages).rfind(|&p| self.page_top(p) <= *y).unwrap_or(0);
+            let y = y - self.page_top(p);
+            pagine[p].extend(format!("0.8 0.8 0.8 rg {margine} {} 120 0.5 re f\n", y - 4).bytes());
+            for (i, r) in righe.iter().enumerate() {
+                scritta(&mut pagine[p], margine, y + i as i32 * (piccolo * 7 / 5) + piccolo, piccolo, r);
             }
         }
         for (i, v) in self.lay.iter().enumerate() {
@@ -108,6 +125,20 @@ impl Carta {
                 o.extend(format!("0.8 0.8 0.8 rg {x} {y} {w} 1 re {x} {} {w} 1 re {x} {y} 1 {h} re {} {y} 1 {h} re f\n", y + h - 1, x + w - 1).bytes());
             }
             let su = v.y - self.page_top(v.page as usize);
+            if v.voce > 0 && v.voce <= self.t.lines.len() {
+                let (livello, testo, pagina) = self.voce(v.voce - 1);
+                let y = su + (v.h - v.size * 5 / 4) / 2 + v.size * 97 / 100;
+                let tw = self.page().0 - 2 * margine;
+                let n = format!("{pagina}");
+                let largo = |t: &str| t.chars().map(|c| self.cw(c, v.size, false, 0)).sum::<i32>() / 64;
+                let x = margine + (livello as i32 - 1) * v.size * 3 / 2;
+                scritta(o, x, y, v.size, &testo);
+                let (da, a) = (x + largo(&testo) + 6, margine + tw - largo(&n) - 6);
+                if a > da {
+                    scritta(o, da, y, v.size, &" .".repeat(((a - da) / largo(" .").max(1)) as usize));
+                }
+                scritta(o, margine + tw - largo(&n), y, v.size, &n);
+            }
             let y = su + v.su + (v.h - v.su - v.size * 5 / 4) / 2 + v.size * 97 / 100;
             let l: Vec<char> = self.t.lines[v.row].chars().collect();
             let runs = &self.t.side.runs[v.row];
@@ -117,14 +148,17 @@ impl Carta {
                 let k = segno(a);
                 let mut b = a + 1;
                 // Giustificato: ogni parola ha il suo posto.
-                while b < v.b && segno(b) == k && figure::figura(l[b]).is_none() && figure::figura(l[a]).is_none() && !(v.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+                let solo = |c: char| figure::figura(c).is_some() || nota_piede(c).is_some();
+                while b < v.b && segno(b) == k && !solo(l[a]) && !solo(l[b]) && !(v.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                     b += 1;
                 }
                 let (x, fine) = (margine + self.x_in(v, a), margine + self.x_in(v, b));
-                let c = self.t.side.tinta(k).unwrap_or(0x0D1B2E);
+                let c = self.t.side.tinta(k).unwrap_or(if k & RUN_K != 0 { 0x2B59E8 } else { 0x0D1B2E });
                 let rgb = format!("{:.3} {:.3} {:.3}", (c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
                 if let Some((i, (w, h))) = figure::figura(l[a]).and_then(|i| Some((i, self.misure(i)?))) {
                     o.extend(format!("q {w} 0 0 {} {x} {} cm /Im{i} Do Q\n", -h, su + v.h - 4).bytes());
+                } else if let Some(n) = nota_piede(l[a]) {
+                    scritta(o, x, y - v.size / 3, v.size * 2 / 3, &format!("{}", self.richiamo(n)));
                 } else if l[a..b].iter().any(|&c| !c.is_whitespace()) {
                     // Il grassetto: contorno e un filo di spazio in più, come `cw`.
                     let size = self.px(k, v.base);
@@ -144,7 +178,7 @@ impl Carta {
                 if k & RUN_S != 0 {
                     o.extend(format!("{rgb} rg {x} {} {} 1 re f\n", y - self.px(k, v.base) * 3 / 10, fine - x).bytes());
                 }
-                if k & RUN_U != 0 {
+                if k & (RUN_U | RUN_K) != 0 {
                     o.extend(format!("{rgb} rg {x} {} {} 1 re f\n", y + 2, fine - x).bytes());
                 }
                 a = b;

@@ -92,6 +92,11 @@ pub fn arrow(j: &Job, r: Rect, way: u8, c: u32) {
     };
     plain(j).thick(&v, false, 2, &Ink::Solid(c));
 }
+/// Il segno di una voce scelta.
+pub fn tick(j: &Job, o: Rect, c: u32) {
+    let n = o.w().min(o.h()) / 4;
+    plain(j).thick(&[(o.l + n, o.t + o.h() / 2), (o.l + o.w() / 2 - 1, o.b - n - 1), (o.r - n, o.t + n)], false, 2, &Ink::Solid(c));
+}
 /// Il fondo di una casella di testo o di un elenco.
 pub fn field(j: &Job, r: Rect, h: How) {
     slab(&plain(j), r, 4.0, if h.off { FACE } else { PAPER }, if h.focus { BLUE } else if h.off { LINE } else { DARK }, if h.focus { 2.0 } else { 1.0 });
@@ -137,7 +142,7 @@ w! {
                 (3, k @ 0..=3) => { button(j, o, how); arrow(j, o, [0, 1, 2, 3][k as usize], c); }
                 (3, 5) => { button(j, o, how); arrow(j, o, 1, c); }
                 (2 | 5, 0) => arrow(j, o, 3, c),
-                (2 | 5, 1) => { plain(j).fill(o, &Ink::Solid(PAPER)); let n = o.w().min(o.h()) / 4; plain(j).thick(&[(o.l + n, o.t + o.h() / 2), (o.l + o.w() / 2 - 1, o.b - n - 1), (o.r - n, o.t + n)], false, 2, &Ink::Solid(c)); }
+                (2 | 5, 1) => { plain(j).fill(o, &Ink::Solid(PAPER)); tick(j, o, c); }
                 (2 | 5, _) => plain(j).path(&rr(o, 99.0, o.w().min(o.h()) as f32 / 3.0), &Ink::Solid(c)),
                 // I tasti del titolo: chiudi, riduci, tutto schermo, com'era.
                 (1, k @ 0..=3) => {
