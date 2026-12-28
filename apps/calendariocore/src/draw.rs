@@ -512,24 +512,29 @@ impl Cal {
     fn account(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         self.hits.push((r, Hit::Nothing));
         let Some(f) = &self.form else { return };
-        let (v, at) = (f.v.clone(), f.at);
+        let (v, at, nome) = (f.v.clone(), f.at, f.nome);
         let (fs, fh) = (self.m.fs, self.m.lh + 8);
         let (x, w) = (r[0] + 16, r[2] - 32);
         let mut y = r[1] + 12;
-        label(o, x, y, w, (fs * 6 / 5) as u8, TEXT, 1 | 8, "Collega un account");
+        label(o, x, y, w, (fs * 6 / 5) as u8, TEXT, 1 | 8, match nome {
+            None => "Collega un account",
+            Some(None) => "Nuovo calendario",
+            Some(Some(_)) => "Rinomina calendario",
+        });
         y += self.m.lh + 14;
         let hidden: String = v[1].chars().map(|_| '•').collect();
-        for (k, name) in crate::conto::LABELS.iter().enumerate() {
+        let labels: &[&str] = if nome.is_some() { &["Nome"] } else { &crate::conto::LABELS };
+        for (k, name) in labels.iter().enumerate() {
             label(o, x, y, w, self.small() as u8, TEXT2, 8, name);
             y += self.m.lh;
             let fr = [x, y, w, fh];
-            let hint = ["nome@esempio.it", "password per le app", "https://…"][k];
+            let hint = if nome.is_some() { "Sport, Viaggi…" } else { ["nome@esempio.it", "password per le app", "https://…"][k] };
             campo(o, fr, at == k, false, if k == 1 { &hidden } else { &v[k] }, hint);
             self.hits.push((fr, Hit::Input(k)));
             y += fh + 10;
         }
         let d = [x + w - fs * 7, y + 6, fs * 7, fh];
-        button(o, d, true, "Collega");
+        button(o, d, true, if nome.is_some() { "Salva" } else { "Collega" });
         self.hits.push((d, Hit::Done));
     }
 
@@ -582,9 +587,10 @@ impl Cal {
         o.push(6);
         menu(o, "Evento");
         if self.form.is_some() {
-            item(o, 30, 0, "Invio", "Collega");
+            let ok = if self.form.as_ref().is_some_and(|f| f.nome.is_some()) { "Salva" } else { "Collega" };
+            item(o, 30, 0, "Invio", ok);
             item(o, 31, 0, "Esc", "Annulla");
-            verb(o, 30, 0, 10, "Invio", "Collega");
+            verb(o, 30, 0, 10, "Invio", ok);
         } else if let Some(ed) = &self.ed {
             let old = ed.i.is_none() as u8;
             item(o, 30, 0, "Invio", "Salva");
@@ -607,6 +613,7 @@ impl Cal {
             item(o, 2, self.pick.is_none() as u8, "Invio", "Modifica");
             item(o, 3, none, "Canc", "Elimina");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
+            item(o, 7, self.pick.is_none() as u8, "", "Esporta in Documenti");
             menu(o, "Vista");
             for (k, v) in VIEWS.iter().enumerate() {
                 item(o, 10 + k as u16, (k as u8 == self.view) as u8 * 2, ["Alt 1", "Alt 2", "Alt 3", "Alt 4"][k], v);
@@ -622,6 +629,11 @@ impl Cal {
             menu(o, "Calendari");
             for (k, b) in self.books.iter().enumerate().take(10) {
                 item(o, 20 + k as u16, (!b.hidden) as u8 * 2, "", &b.name);
+            }
+            o.push(3);
+            item(o, 42, 0, "", "Nuovo calendario…");
+            for (k, b) in self.books.iter().enumerate().take(10).filter(|(_, b)| b.url.is_empty() && !b.birthdays()) {
+                item(o, 60 + k as u16, 0, "", &format!("Rinomina {}…", b.name));
             }
             o.push(3);
             item(o, 40, 0, "", "Collega un account…");

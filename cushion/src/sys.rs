@@ -352,7 +352,7 @@ impl Session {
                     Some(o) => o.map_or((0, -1), |o| (0x8801 + o.n, o.term.borrow().fg)),
                     None => (if self.term.tty.is_some() { 0x8800 } else { 0 }, self.term.fg),
                 };
-                txt(format!("{tid} ({}) {st} {} {} {} {tty} {} 0 0 0 0 0 {} 0 0 0 20 0 {n} 0 {} {} {} {}{}\n", p.name, p.parent, p.group, p.group, fg, p.ran / TICK, p.born / TICK, p.mem.used() as u64 * PAGE, p.mem.used(), u64::MAX, " 0".repeat(27)))
+                txt(format!("{tid} ({}) {st} {} {} {} {tty} {} 0 0 0 0 0 {} 0 0 0 20 0 {n} 0 {} {} {} {} 0 0 {}{}\n", p.name, p.parent, p.group, p.group, fg, p.ran / TICK, p.born / TICK, p.mem.used() as u64 * PAGE, p.mem.used(), u64::MAX, p.mem.stack.saturating_sub(16), " 0".repeat(24)))
             }
             "statm" => txt(format!("{0} {0} 0 0 0 {0} 0\n", p.mem.used())),
             "exe" => Self::node(w, p.exe).map(Some),
@@ -468,6 +468,7 @@ impl Session {
             Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
             Obj::Null => dev(0o20666, 0x103),
             Obj::Binder(_) => dev(0o20666, 0xA3D),
+            Obj::Log => dev(0o140666, 0),
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
@@ -479,18 +480,23 @@ impl Session {
         })
     }
 
+    /// Di chi risultano i file: chi si crede amministratore li vede suoi.
+    fn owner(&mut self, t: usize) -> Result<u64, i64> {
+        Ok(if self.p(t)?.root { 0 } else { UID })
+    }
+
     fn stat(&mut self, w: &World, t: usize, o: &Obj, a: u64) -> Out {
-        let s = self.meta(w, o)?;
+        let (s, u) = (self.meta(w, o)?, self.owner(t)?);
         let (sec, ns) = (s.time / 1_000_000_000, s.time % 1_000_000_000);
-        let b = pack(&[(1, 8), (s.ino, 8), (s.links, 8), (s.mode, 4), (UID, 4), (UID, 4), (0, 4), (s.dev, 8), (s.size, 8), (4096, 8), (s.size.div_ceil(PAGE) * 8, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (0, 8), (0, 8), (0, 8)]);
+        let b = pack(&[(1, 8), (s.ino, 8), (s.links, 8), (s.mode, 4), (u, 4), (u, 4), (0, 4), (s.dev, 8), (s.size, 8), (4096, 8), (s.size.div_ceil(PAGE) * 8, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (0, 8), (0, 8), (0, 8)]);
         self.m(t)?.write(a, &b)?;
         Ok(0)
     }
 
     fn statx(&mut self, w: &World, t: usize, o: &Obj, a: u64) -> Out {
-        let s = self.meta(w, o)?;
+        let (s, u) = (self.meta(w, o)?, self.owner(t)?);
         let when = [(s.time / 1_000_000_000, 8), (s.time % 1_000_000_000, 8)];
-        let mut b = pack(&[(0xFFF, 4), (4096, 4), (0, 8), (s.links, 4), (UID, 4), (UID, 4), (s.mode, 4), (s.ino, 8), (s.size, 8), (s.size.div_ceil(PAGE) * 8, 8), (0, 8)]);
+        let mut b = pack(&[(0xFFF, 4), (4096, 4), (0, 8), (s.links, 4), (u, 4), (u, 4), (s.mode, 4), (s.ino, 8), (s.size, 8), (s.size.div_ceil(PAGE) * 8, 8), (0, 8)]);
         (0..4).for_each(|_| b.extend(pack(&when)));
         b.extend(pack(&[(s.dev >> 8, 4), (s.dev & 0xff, 4), (0, 4), (1, 4)]));
         b.resize(256, 0);
@@ -726,7 +732,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) | Obj::Binder(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) | Obj::Binder(_) | Obj::Log => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -751,6 +757,12 @@ impl Session {
                     o.pos = at + b.len() as u64;
                 }
                 self.changed(w, i);
+            }
+            // Testata di 11 byte, priorità (5: avviso), etichetta, zero, messaggio, zero.
+            Obj::Log => if b.len() > 12 && b[11] >= 5 && (self.err.len() < 1 << 20 || cfg!(feature = "trace")) {
+                let text = b[12..].split(|&c| c == 0).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(&b": "[..]);
+                self.err.extend(text);
+                self.err.push(b'\n');
             }
             Obj::Tty(err) => {
                 let alone = *err && self.term.tty.is_none();
@@ -1238,7 +1250,8 @@ impl Session {
         } else if flags & 0x10 != 0 || at != 0 && at % PAGE == 0 && m.is_free(at, len) {
             at
         } else {
-            m.free(len, m.top)?
+            // `MAP_32BIT`: chi tiene i puntatori in 32 bit (ART) li vuole sotto i 2 GB.
+            m.free(len, if flags & 0x40 != 0 { 1 << 31 } else { m.top })?
         };
         m.map(at, len, prot)?;
         match file {
@@ -1493,6 +1506,29 @@ impl Session {
             to.into_iter().for_each(|p| self.post(p, sig));
         }
         Ok(0)
+    }
+
+    fn spy(&mut self, t: usize, pid: i32, [to, n, from, k]: [u64; 4]) -> Out {
+        let (to, from) = (self.iov(t, to, n)?, self.iov(t, from, k)?);
+        let mem = &mut self.procs.get_mut(&pid).ok_or(ESRCH)?.mem;
+        // Si ferma al primo pezzo che non c'è.
+        let mut b = Vec::new();
+        for (a, n) in from {
+            match mem.get(a, n.min(crate::CHUNK - b.len() as u64)) {
+                Ok(v) => b.extend(v),
+                Err(_) => break,
+            }
+        }
+        if b.is_empty() {
+            return Err(Halt::E(EFAULT));
+        }
+        let mut done = 0;
+        for (a, n) in to {
+            let k = (n as usize).min(b.len() - done);
+            self.m(t)?.write(a, &b[done..done + k])?;
+            done += k;
+        }
+        Ok(done as u64)
     }
 
     fn send_task(&mut self, tid: i32, sig: u64) -> Out {
@@ -1980,6 +2016,10 @@ impl Session {
             434 => self.pidfd(t, a[0] as i32, a[1] & 0x800),
             200 => self.send_task(a[0] as i32, a[1]),
             234 => self.send_task(a[1] as i32, a[2]),
+            // `rt_tgsigqueueinfo`: così `bionic` si ferma quando dà un errore fatale.
+            297 => self.send_task(a[1] as i32, a[2]),
+            // `process_vm_readv`: ART legge così quello che non sa se c'è.
+            310 => self.spy(t, a[0] as i32, [a[1], a[2], a[3], a[4]]),
             63 => self.uname(t, a[0]),
             76 | 77 => {
                 let id = if nr == 76 {

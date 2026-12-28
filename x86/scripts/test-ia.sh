@@ -14,7 +14,7 @@ rm -rf build/ia-grandi && python3 scripts/grandi.py iso ../sistema/grandi.txt "$
 rm -f build/ia.sock build/ia.log
 acc=(-cpu max); [ -w /dev/kvm ] && acc=(-enable-kvm -cpu host)
 timeout "${ATTESA:-3600}" qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-  -drive file="$disk",format=raw,if=ide,index=1,media=disk -m 4G "${acc[@]}" -display none -no-reboot -vga none \
+  -drive file="$disk",format=raw,if=ide,index=1,media=disk -m 4G -smp "${CORE:-4}" "${acc[@]}" -display none -no-reboot -vga none \
   -chardev socket,id=s0,path=build/ia.sock,server=on,wait=off,logfile=build/ia.log -serial chardev:s0 >/dev/null 2>&1 &
 pid=$!
 python3 - <<'P'

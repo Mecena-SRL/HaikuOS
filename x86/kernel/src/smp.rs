@@ -291,6 +291,32 @@ pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
     }
 }
 
+/// `job(1)`, `job(2)`, … su quanti core liberi ci sono, al più `max`, senza aspettarli: torna la maschera
+/// di chi ha preso il lavoro, da passare a `attendi`. Solo dal core di avvio.
+pub fn avvia(max: usize, job: Job) -> Mask {
+    let mut n = 0;
+    let mask = cores::each(others()).fold(0, |m: Mask, c| {
+        if n < max && POOL.submit(c, job, n + 1) {
+            n += 1;
+            m | 1 << c
+        } else {
+            m
+        }
+    });
+    if mask != 0 {
+        wake();
+    }
+    mask
+}
+
+pub fn attendi(mask: Mask) {
+    for c in cores::each(mask) {
+        while POOL.take(c).is_none() {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// I processori per chi divide il lavoro: video e pittura (`hvideo::set_team`), programmi compilati (`jit::Prog`).
 pub struct Squadra;
 

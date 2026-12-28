@@ -177,7 +177,7 @@ impl Stream<Vec<u8>> {
             Flac => Stream::plain(bytes(&t.codec_private)?, Format::Flac, t.free).ok()?,
             c if matches!(codec::find(c)?.make, Make::Audio(_)) => {
                 let p = Packs::new(t, pk).ok()?;
-                Stream::of(p.dec.rate(), p.dec.channels(), p.frames(), Src::Packs(Box::new(p)), t.free)
+                Stream::of(p.dec.rate(), p.dec.channels(), p.frames, Src::Packs(Box::new(p)), t.free)
             }
             c => {
                 let num = match (c, t.bits) {
@@ -396,6 +396,9 @@ struct Packs {
     i: usize,
     /// Campioni da scartare: l'avvio, o ciò che precede il punto cercato.
     skip: usize,
+    /// Fotogrammi da ascoltare in tutto, e quanti ne restano: la coda dell'ultimo pacchetto può non essere suono.
+    frames: u64,
+    left: u64,
 }
 
 impl Packs {
@@ -408,25 +411,27 @@ impl Packs {
             0 => (pk.first().map_or(0, |p| -p.pts.clamp(-1 << 40, 0)) as u64 * dec.rate() as u64 / ticks as u64) as usize,
             n => n,
         };
-        Ok(Packs { pk, ticks, dec, pre, i: 0, skip: pre })
+        let mut p = Packs { pk, ticks, dec, pre, i: 0, skip: pre, frames: 0, left: 0 };
+        let all = p.pk.last().map_or(0, |l| p.at(l.pts) + p.dec.samples(&l.data) as i64).max(0);
+        // Una fine che toglie più di un secondo è scritta male.
+        let end = t.end.map_or(all, |e| p.at(e)).min(all);
+        p.frames = if all - end < p.dec.rate() as i64 { end.max(0) } else { all } as u64;
+        p.left = p.frames;
+        Ok(p)
     }
 
-    /// A che campione comincia un pacchetto; l'avvio sta prima dello zero.
-    fn at(&self, p: &Packet) -> i64 {
+    /// A che campione corrisponde un tempo; l'avvio sta prima dello zero.
+    fn at(&self, pts: i64) -> i64 {
         let zero = self.pk.first().map_or(0, |p| p.pts);
         // Tempi assurdi in un file rovinato: un tetto, così i conti dopo non traboccano.
-        (p.pts.saturating_sub(zero) as i128 * self.dec.rate() as i128 / self.ticks as i128).clamp(-(1 << 50), 1 << 50) as i64 - self.pre as i64
-    }
-
-    fn frames(&self) -> u64 {
-        self.pk.last().map_or(0, |p| self.at(p) + self.dec.samples(&p.data) as i64).max(0) as u64
+        (pts.saturating_sub(zero) as i128 * self.dec.rate() as i128 / self.ticks as i128).clamp(-(1 << 50), 1 << 50) as i64 - self.pre as i64
     }
 
     fn next(&mut self, out: &mut Vec<i32>) -> bool {
         let ch = self.dec.channels().max(1) as usize;
         for _ in 0..IDLE {
             out.clear();
-            let Some(p) = self.pk.get(self.i) else { return false };
+            let Some(p) = self.pk.get(self.i).filter(|_| self.left > 0) else { return false };
             self.i += 1;
             if self.dec.decode(&p.data, out).is_err() {
                 // Un pacchetto rotto tace, ma il tempo passa lo stesso.
@@ -436,6 +441,8 @@ impl Packs {
             let cut = self.skip.min(out.len() / ch);
             self.skip -= cut;
             out.drain(..cut * ch);
+            out.truncate(self.left.saturating_mul(ch as u64).min(out.len() as u64) as usize);
+            self.left -= (out.len() / ch) as u64;
             if !out.is_empty() {
                 break;
             }
@@ -447,8 +454,9 @@ impl Packs {
     fn seek(&mut self, t: u64) {
         let t = t.min(1 << 40) as i64;
         let (warm, back) = self.dec.warm();
-        let i = self.pk.partition_point(|p| self.at(p) <= t - warm as i64).saturating_sub(1);
-        self.skip = self.pk.get(i).map_or(0, |p| (t - self.at(p)).max(0) as usize);
+        let i = self.pk.partition_point(|p| self.at(p.pts) <= t - warm as i64).saturating_sub(1);
+        self.skip = self.pk.get(i).map_or(0, |p| (t - self.at(p.pts)).max(0) as usize);
+        self.left = self.frames.saturating_sub(t as u64);
         self.i = i.saturating_sub(back);
         self.dec.reset();
     }
@@ -544,7 +552,8 @@ mod tests {
     fn aac_e_apple_lossless() {
         let (aac, alac) = (&include_bytes!("../../tests/data/aac51.m4a")[..], &include_bytes!("../../tests/data/alac51.m4a")[..]);
         let (a, b) = (all(&mut Stream::open(aac).unwrap()), all(&mut Stream::open(alac).unwrap()));
-        assert_eq!((a.len(), b.len()), (8192 * 6, 8192 * 6));
+        // Il suono è di 0,3 secondi giusti; ffmpeg ha tenuto anche la coda dell'ultimo pacchetto.
+        assert_eq!((a.len(), b.len()), (7200 * 6, 8192 * 6));
         // Meno di un cinquantesimo di gradino a 16 bit.
         assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 1300));
         let m = crate::audio::meta(alac).unwrap();
@@ -562,7 +571,7 @@ mod tests {
             f.extend([0xFF, 0xF1, 1 << 6 | 6 << 2 | 6 >> 2, (6 & 3) << 6 | (n >> 11) as u8, (n >> 3) as u8, (n << 5) as u8 | 0x1F, 0xFC]);
             f.extend(&p.data);
         }
-        assert!(all(&mut Stream::open(&f[..]).unwrap())[1024 * 6..] == a);
+        assert!(all(&mut Stream::open(&f[..]).unwrap())[1024 * 6..][..a.len()] == a);
         assert!(crate::audio::sniff(include_bytes!("../../tests/data/ct_h264_aac.mp4")).is_none(), "un filmato non è un brano");
         // HE-AAC: si legge la base, a metà frequenza.
         let c = aac::Config::read(&[0x2B, 0x92, 0x08, 0]).unwrap();
@@ -585,5 +594,47 @@ mod tests {
             s.seek(200_000);
             assert!(s.next_q31().is_none());
         }
+    }
+
+    /// Un AAC comincia e finisce al campione giusto: lo dicono i tempi del file, oppure la voce di iTunes.
+    #[test]
+    fn aac_edges() {
+        let b = include_bytes!("../../tests/data/bordi.m4a").to_vec();
+        // Un seno a 441 Hz, che comincia da zero: 8820 campioni.
+        let check = |b: &[u8]| {
+            let mut s = Stream::open(b).unwrap();
+            let v = all(&mut s);
+            assert_eq!((s.frames, v.len()), (8820, 8820));
+            for i in (0..200).chain(4000..4200).chain(8600..8800) {
+                let x = 0.5 * (i as f64 * 441.0 / 44_100.0 * 2.0 * core::f64::consts::PI).sin();
+                assert!((v[i] as f64 / 2_147_483_648.0 - x).abs() < 0.03, "campione {i}");
+            }
+        };
+        check(&b);
+        // Lo stesso file come lo scrive iTunes: niente punto di partenza nei tempi, un pacchetto intero in fondo.
+        let at = |b: &[u8], id: &[u8]| b.windows(4).position(|w| w == id).unwrap() - 4;
+        let mut b = b;
+        let e = at(&b, b"edts") + 4;
+        b[e..e + 4].copy_from_slice(b"free");
+        let i = at(&b, b"stts") + 12;
+        let n = u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+        let mut pk = 0;
+        for k in 0..n {
+            pk += u32::from_be_bytes(b[i + 4 + 8 * k..][..4].try_into().unwrap());
+            b[i + 8 + 8 * k..i + 12 + 8 * k].copy_from_slice(&1024u32.to_be_bytes());
+        }
+        let bx = |id: &[u8], d: &[u8]| [&(d.len() as u32 + 8).to_be_bytes()[..], id, d].concat();
+        let data = alloc::format!(" 00000000 00000400 {:08X} {:016X} 00000000", pk * 1024 - 1024 - 8820, 8820);
+        let item = bx(b"----", &[bx(b"mean", b"\0\0\0\0com.apple.iTunes"), bx(b"name", b"\0\0\0\0iTunSMPB"), bx(b"data", &[b"\0\0\0\x01\0\0\0\0", data.as_bytes()].concat())].concat());
+        // La voce va in `ilst`; le scatole attorno si allungano. I dati stanno prima, e non si spostano.
+        let end = at(&b, b"ilst") + u32::from_be_bytes(b[at(&b, b"ilst")..][..4].try_into().unwrap()) as usize;
+        for id in [&b"moov"[..], b"udta", b"meta", b"ilst"] {
+            let a = at(&b, id);
+            let n = u32::from_be_bytes(b[a..a + 4].try_into().unwrap()) + item.len() as u32;
+            b[a..a + 4].copy_from_slice(&n.to_be_bytes());
+        }
+        assert!(at(&b, b"mdat") < at(&b, b"moov"));
+        b.splice(end..end, item);
+        check(&b);
     }
 }

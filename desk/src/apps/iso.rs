@@ -315,10 +315,15 @@ pub struct Iso {
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
     allegabili: alloc::vec::Vec<Id>,
+<<<<<<< HEAD
     /// Monitor attività: la lettura che sta prendendo a pezzi.
     foto: Option<alloc::sync::Arc<str>>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
+=======
+    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`), e uno già avuto che le si riapre (0 = nessuno).
+>>>>>>> origin/main
     told: usize,
+    riapri: usize,
     /// Archivi: i pezzi di un file che sta scrivendo (op 26).
     pezzi: alloc::vec::Vec<u8>,
     /// «Manda a…»: le conversazioni del menu aperto.
@@ -374,7 +379,11 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
+<<<<<<< HEAD
         Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+=======
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+>>>>>>> origin/main
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -760,6 +769,32 @@ impl Iso {
             let seed = sha2::Sha256::new().chain_update(b"pdf").chain_update(crate::password_dati::random()).chain_update(cx.now_ms.to_le_bytes());
             return Some(seed.finalize().to_vec());
         }
+        if op == 28 && self.prog == PAGINE {
+            // PDF esportato in Word: il testo arriva a pezzi (`off` = quale), `off` = MAX lo chiude.
+            if off != u32::MAX {
+                if off == 0 {
+                    self.pezzi.clear();
+                }
+                let t = d.get(1..)?;
+                if self.pezzi.len() + t.len() > 512 << 10 {
+                    return None;
+                }
+                self.pezzi.extend_from_slice(t);
+                return Some(alloc::vec::Vec::new());
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let text = core::mem::take(&mut self.pezzi);
+            let data = crate::apps::documents::docx(&text)?;
+            let name = &cx.fs.node(f).name;
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |a| a.0);
+            let (docs, size) = (cx.fs.docs, data.len() as u64);
+            let n = cx.fs.free_name(docs, &alloc::format!("{stem}.docx"));
+            if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+                return None;
+            }
+            cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+            return Some(alloc::vec::Vec::new());
+        }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
             // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.
@@ -927,8 +962,11 @@ impl Iso {
         }
         if op == 14 {
             // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
-            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti). Risposta: nulla.
-            let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti; poi u16 = brano dopo, 0 = nessuno).
+            // Risposta: nulla.
+            let file = |h: usize| h.checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            let track = file(h as usize);
+            cx.media.poi = d.get(2..4).and_then(|b| file(u16::from_le_bytes([b[0], b[1]]) as usize));
             let stato = d.get(1).copied().unwrap_or(0);
             let playing = track.is_some() && stato & 1 != 0;
             // Uno alla volta: chi parte ferma chi suonava, e chi è fermo non toglie il posto a un altro.
@@ -1276,7 +1314,10 @@ impl App for Iso {
             return true;
         }
         let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
-        self.told = self.told.min(h - 1);
+        if h <= self.told {
+            // Solo lui: non anche quelli arrivati dopo, o resterebbe aperto l'ultimo.
+            self.riapri = h;
+        }
         if self.info().kind == AppKind::Editor {
             self.doc = h - 1;
         }
@@ -1636,6 +1677,9 @@ impl App for Iso {
             while self.told < self.files.len() {
                 self.told += 1;
                 self.send(KEY_OPEN | self.told as u32);
+            }
+            if let h @ 1.. = core::mem::take(&mut self.riapri) {
+                self.send(KEY_OPEN | h as u32);
             }
             if let Some(r) = (h.req)(self.prog) {
                 let a = self.serve(cx, r);
