@@ -565,6 +565,12 @@ impl App for Terminal {
             v.smetti();
         }
     }
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.views.iter_mut().any(|v| match &mut v.sh.officina {
+            Some(o) => o.avanza(fs, ns),
+            None => v.sh.wait.as_mut().is_some_and(|w| w.run.avanza(fs, ns)),
+        })
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'app parte quando si sa quanto è grande la finestra, e la chiude quando finisce se era tutta sua.
         if let Some((n, dati, false)) = self.app.clone().filter(|_| self.views[0].sh.size.0 > 0) {

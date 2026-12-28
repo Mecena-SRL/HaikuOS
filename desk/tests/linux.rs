@@ -1406,7 +1406,11 @@ fn app_riaperta() {
     drop(disegna(&mut t, 2));
     // Il primo gira ancora; il secondo copia nel file quello che legge, cioè niente, e finisce.
     assert_eq!(t.0.open(AppKind::Pkg(n), Some(f)), id);
-    drop(disegna(&mut t, 2));
+    // Quello che scrive arriva alla scrivania ogni mezzo secondo vero (`Run::step`).
+    let t0 = Instant::now();
+    while !t.file("nota.txt").is_empty() && t0.elapsed().as_secs() < 20 {
+        drop(disegna(&mut t, 1));
+    }
     assert_eq!((t.file("nota.txt").as_str(), t.0.window_ids().len()), ("", 1));
 }
 

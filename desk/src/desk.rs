@@ -665,6 +665,8 @@ pub struct Desk {
     ptr_hide: bool,
     /// Qualcuno ascolta il microfono (`suono::registra`).
     ascolta: bool,
+    /// Da quale finestra comincia il prossimo `avanza`.
+    giro: usize,
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
@@ -983,6 +985,7 @@ impl Desk {
             freccia: None,
             ptr_hide: false,
             ascolta: false,
+            giro: 0,
             ptr_mosso: 0,
             caldi: Vec::new(),
             nomi: Vec::new(),
@@ -3002,6 +3005,14 @@ impl Desk {
     }
 
     // ---------------------------------------------------------------- tempo
+
+    /// Il tempo che avanza prima del prossimo fotogramma: un turno di `ns` al primo che ha ancora da fare, ogni volta da un'altra
+    /// finestra. Falso se non serve a nessuno.
+    pub fn avanza(&mut self, ns: u64) -> bool {
+        let n = self.wins.len();
+        self.giro = self.giro.wrapping_add(1);
+        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+    }
 
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
     pub fn tick(&mut self, now_ms: u32) -> bool {

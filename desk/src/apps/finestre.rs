@@ -620,6 +620,10 @@ impl App for Finestra {
         true
     }
 
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.g.borrow_mut().run.as_mut().is_some_and(|r| r.avanza(fs, ns))
+    }
+
     fn background(&mut self, giu: bool) {
         if giu {
             self.fuoco(false);

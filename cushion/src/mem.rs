@@ -553,6 +553,11 @@ impl Mem {
         self.pages.len()
     }
 
+    /// Le pagine che `own` conta, una per una: due uguali sono la stessa.
+    pub fn each(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pages.iter().filter(|x| self.common == 0 || self.image(*x.0).is_none() || Rc::strong_count(x.1) == 1).map(|x| Rc::as_ptr(x.1) as usize)
+    }
+
     /// Quelle che ha solo questo processo.
     pub fn own(&self) -> usize {
         self.pages.len() - self.common
