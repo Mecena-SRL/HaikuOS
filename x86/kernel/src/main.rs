@@ -15,6 +15,7 @@ mod fb;
 mod comp;
 mod input;
 mod mac;
+mod tbolt;
 mod rtc;
 mod boot;
 mod docs;
