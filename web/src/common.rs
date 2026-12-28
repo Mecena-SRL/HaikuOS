@@ -385,3 +385,63 @@ impl Drop for Seat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn chi_si_libera_avvisa_solo_chi_tocca() {
+        let st = crate::storage::new_shared("https://a.test");
+        let (a, b) = (Seat::new(st.clone(), true), Seat::new(st.clone(), true));
+        let mut o = st.borrow_mut();
+        let (ca, cb) = (o.common.connect(a.id, "x"), o.common.connect(b.id, "x"));
+        let mut tx = |c, scope: &[u32], write| o.common.begin(c, scope.to_vec(), write).unwrap();
+        // due leggono insieme; chi cambia lo stesso archivio aspetta tutti e due, e chi legge dopo aspetta lui
+        let (r1, r2, w, r3, other) = (tx(ca, &[1], false), tx(cb, &[1, 2], false), tx(ca, &[2, 1], true), tx(cb, &[1], false), tx(ca, &[3], true));
+        let free = |o: &Origin| [r1, r2, w, r3, other].map(|t| o.common.free(t));
+        assert_eq!(free(&o), [true, true, false, false, true].map(Some));
+        assert!(o.end(r2, true) && o.common.free(w) == Some(false));
+        o.end(r1, true);
+        assert_eq!(free(&o), [None, None, Some(true), Some(false), Some(true)]);
+        // chi se ne va lascia il posto: la nota arriva alla pagina che aspettava, una volta sola
+        o.leave(a.id, false);
+        assert_eq!(free(&o), [None, None, None, Some(true), None]);
+        drop(o);
+        assert_eq!((a.news().unwrap(), b.news().unwrap()), (vec![[w as f64, GO, 0.0]], vec![[r3 as f64, GO, 0.0]]));
+        assert!(a.news().is_none() && b.news().is_none());
+
+        // serrature: in tanti, da soli, rubate
+        let mut o = st.borrow_mut();
+        let c = &mut o.common;
+        let (s1, s2, e, s3) = (c.lock(a.id, "l", true, false), c.lock(b.id, "l", true, false), c.lock(a.id, "l", false, false), c.lock(b.id, "l", true, false));
+        assert_eq!([s1, s2, e, s3].map(|t| c.free(t)), [true, true, false, false].map(Some));
+        let t = c.lock(a.id, "l", false, true);
+        assert_eq!([s1, s2, e, s3, t].map(|t| c.free(t)), [None, None, Some(false), Some(false), Some(true)]);
+        // chi la aspettava rinuncia: quando si libera tocca a quello dopo
+        c.quit(e);
+        c.quit(t);
+        assert_eq!((c.free(s3), c.locks().count()), (Some(true), 1));
+        drop(o);
+        assert_eq!((a.news().unwrap(), b.news().unwrap()), (vec![[s1 as f64, GONE, 0.0]], vec![[s2 as f64, GONE, 0.0], [s3 as f64, GO, 0.0]]));
+
+        // aprire: uno alla volta; chi vuole cambiare la base di dati sa quando gli altri l'hanno chiusa
+        let mut o = st.borrow_mut();
+        let c = &mut o.common;
+        let (q1, q2) = (c.ask(a.id, "x"), c.ask(b.id, "x"));
+        assert_eq!((c.free(q1), c.free(q2), c.left("x")), (Some(true), Some(false), 1));
+        c.call("x", 1, 2);
+        c.told(ca);
+        c.told(cb);
+        assert_eq!(c.left("x"), 2);
+        c.close(ca);
+        c.close(cb);
+        assert_eq!(c.left("x"), 0);
+        c.quit(q1);
+        assert!(c.lines.len() == 3 && c.free(q2) == Some(true));
+        drop(o);
+        assert_eq!(a.news().unwrap(), [[ca as f64, 1.0, 2.0], [q1 as f64, GO, 0.0]]);
+        assert_eq!(b.news().unwrap(), [[cb as f64, 1.0, 2.0], [q2 as f64, GO, 0.0]]);
+    }
+}
