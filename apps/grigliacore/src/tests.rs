@@ -108,3 +108,23 @@ fn file_andata_e_ritorno() {
     let csv = file::read("a.csv", b"a;b;=A1\n1;\"x;y\"").unwrap();
     assert_eq!((csv.input(0, 0, 2), csv.input(0, 1, 1)), ("=A1", "x;y"));
 }
+
+#[test]
+fn commenti_seguono_le_celle_e_vanno_in_ods() {
+    let mut b = book(&[("A1", "b"), ("A2", "a")]);
+    let v = vec![Voce { chi: "Anna".into(), quando: 527_115, testo: "Da <chi>?\ndue".into() }];
+    b.set_note(0, 0, 0, v.clone());
+    b.set_note(0, 4, 4, v.clone());
+    b.commit();
+    b.sort(0, (0, 0, 1, 0), 0, false);
+    assert_eq!(b.note(0, 1, 0), v);
+    b.splice(0, true, 0, 1);
+    assert_eq!(b.note(0, 2, 0), v);
+    b.set(0, 2, 0, "");
+    assert_eq!(b.note(0, 2, 0), v);
+    b.commit();
+    assert!(!file::fits_csv(&b));
+    let r = file::read("x.ods", &file::write(&b, "x.ods").unwrap()).unwrap();
+    assert_eq!(r.note(0, 5, 4)[0].testo, "Da <chi>?due".replace("?d", "?\nd"));
+    assert_eq!((r.note(0, 2, 0)[0].chi.as_str(), r.note(0, 2, 0)[0].quando), ("Anna", 527_115));
+}

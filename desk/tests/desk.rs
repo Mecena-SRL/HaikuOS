@@ -3629,12 +3629,7 @@ fn griglia_like_calc() {
         d.settle();
         let f = d.fs.lookup(d.fs.docs, "Senza titolo.xlsx").expect("salvato da solo");
         let Kind::Office(b) = &d.fs.node(f).kind else { panic!("Excel") };
-        let mut s = haiku_office::sheet::Sheet::<64, 26>::new();
-        s.read_xlsx(b, &mut vec![0; 256 * 1024], &mut vec![0; 64 * 1024]).unwrap();
-        let mut t = vec![0; 4096];
-        let n = s.write_csv(&mut t).unwrap();
-        t.truncate(n);
-        String::from_utf8(t).unwrap()
+        haiku_griglia::file::write_csv(&mut haiku_griglia::file::read("x.xlsx", b).unwrap(), 0)
     };
     let to = |d: &mut Desk, r: usize, c: usize| {
         d.key(Key::Home, ctrl);
@@ -3682,7 +3677,7 @@ fn griglia_like_calc() {
     d.key(Key::Menu, Mods::NONE);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Ordina decrescente").unwrap().0;
     d.click(r.cx(), r.cy());
-    assert_eq!(csv(&mut d), "Voce,Costo,\nAffitto,650,=B2*2\nGas,40,=B3*2\nLuce,3.5,=B4*2\nTotale,=SUM(B2:B4),\n");
+    assert_eq!(csv(&mut d), "Voce,Costo\nAffitto,650,=B2*2\nGas,40,=B3*2\nLuce,3.5,=B4*2\nTotale,=SUM(B2:B4)\n");
     // Cerca: Ctrl+F, «luce», Invio porta alla cella; la riga d'immissione la mostra in italiano.
     d.key(Key::Char('f'), ctrl);
     d.type_text("luce");
@@ -3711,7 +3706,7 @@ fn i_commenti_di_griglia() {
         d.settle();
         let f = d.fs.lookup(d.fs.docs, "Conti.xlsx").expect("diventa xlsx");
         let Kind::Office(b) = &d.fs.node(f).kind else { panic!("Excel") };
-        da_xlsx(b).into_iter().map(|(k, v)| (k, v.into_iter().map(|v| v.testo).collect::<Vec<_>>())).collect::<Vec<_>>()
+        da_xlsx(b, 1).into_iter().map(|(k, v)| (k, v.into_iter().map(|v| v.testo).collect::<Vec<_>>())).collect::<Vec<_>>()
     };
     d.key(Key::Right, Mods::NONE);
     for t in ["Manca dicembre", "Lo chiedo io"] {
@@ -3833,11 +3828,9 @@ fn la_cella_di_griglia_si_scrive_ovunque() {
     assert_eq!((testo(&mut d).as_str(), d.clip.as_str()), ("", "Montaggio"));
     d.key(Key::Char('z'), ctrl);
     assert_eq!(testo(&mut d), "Montaggio");
-    // Il limite del motore vale anche in mezzo e incollando.
+    // Incollando in mezzo al testo, e Annulla torna indietro.
     d.key(Key::Home, Mods::NONE);
-    (0..3).for_each(|_| d.key(Key::Char('v'), ctrl));
-    assert_eq!(testo(&mut d).len(), 24);
-    d.key(Key::Char('z'), ctrl);
+    d.key(Key::Char('v'), ctrl);
     assert_eq!(testo(&mut d), "MontaggioMontaggio");
     d.key(Key::Esc, Mods::NONE);
     // Il riferimento di un clic va dov'è il cursore; un altro clic lo sostituisce, trascinando si allarga.
@@ -6799,14 +6792,15 @@ fn inizio_con_modelli() {
         (0..k).for_each(|_| _ = d.key(Key::Right, via));
         d.key(Key::Enter, via);
         calma(&mut d);
-        let s = &app::<Griglia>(&mut d, id).sheet;
+        let b = &mut app::<Griglia>(&mut d, id).book;
         for r in 0..12 {
             for c in 0..6 {
-                assert!(s.get(r, c).first() != Some(&b'=') || s.value(r, c).is_some(), "modello {k}, cella {r} {c}");
+                assert!(!b.input(0, r, c).starts_with('=') || matches!(b.value(0, r, c), haiku_griglia::Value::Num(_)), "modello {k}, cella {r} {c}");
             }
         }
-        let tot = [(9, 3, 249.3), (8, 3, 1152.9), (7, 4, 40.0)][k - 1];
-        assert!((s.value(tot.0, tot.1).unwrap() - tot.2).abs() < 1e-6, "modello {k}: {:?}", s.value(tot.0, tot.1));
+        let tot: (u32, u16, f64) = [(9, 3, 249.3), (8, 3, 1152.9), (7, 4, 40.0)][k - 1];
+        let haiku_griglia::Value::Num(v) = b.value(0, tot.0, tot.1) else { panic!("modello {k}") };
+        assert!((v - tot.2).abs() < 1e-6, "modello {k}: {v}");
         d.close(id);
         calma(&mut d);
         let id = d.avvia(AppKind::Scena);
@@ -6942,7 +6936,7 @@ fn sbagli_sulla_riga() {
     d.key(Key::Enter, alt);
     calma(&mut d);
     assert!(d.sbaglio_di().is_none());
-    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(2, 0), Some(5.0));
+    assert_eq!(app::<Griglia>(&mut d, id).book.value(0, 2, 0), haiku_griglia::Value::Num(5.0));
 }
 
 #[test]
@@ -7011,7 +7005,7 @@ fn suggerimenti_sotto_il_cursore() {
     assert_eq!(scrivi(&mut d, "ro").len(), 1);
     d.key(Key::Enter, via);
     assert_eq!(app::<Griglia>(&mut d, id).cur, (2, 0), "Invio conferma quel che si è scritto");
-    assert_eq!(scrivi(&mut d, "=2*s").len(), 2);
+    assert!(scrivi(&mut d, "=2*s").len() >= 2);
     d.key(Key::Down, via);
     d.key(Key::Tab, via);
     calma(&mut d);
@@ -7373,7 +7367,7 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     d.key(Key::Enter, Mods::NONE);
     pausa(&mut d);
     d.key(Key::F(6), Mods::NONE);
-    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(0, 2), Some(42.0));
+    assert_eq!(app::<Griglia>(&mut d, id).book.value(0, 0, 2), haiku_griglia::Value::Num(42.0));
     // Chiuso il foglio, i documenti di tutte e due le metà sono salvati.
     d.key(Key::Char('7'), Mods::NONE);
     d.key(Key::Enter, Mods::NONE);

@@ -289,7 +289,7 @@ impl Book {
         })
     }
 
-    fn cell(&self, a: Area, r: u32, c: u32) -> Value {
+    fn item(&self, a: Area, r: u32, c: u32) -> Value {
         let (r, c) = (a.r0 + r, a.c0 as u32 + c);
         if r >= MAXR || c >= MAXC as u32 { return Value::Error(Err::Ref); }
         self.done((a.s as u16, r, c as u16)).unwrap_or(Value::Error(Err::Circ))
@@ -428,9 +428,9 @@ impl Book {
                 let (mut total, mut k, mut hit) = (0.0, 0u32, 0u32);
                 for (r, c) in self.filled(a) {
                     let (dr, dc) = (r - a.r0, (c - a.c0) as u32);
-                    if !matches(&self.cell(a, dr, dc), &crit) { continue; }
+                    if !matches(&self.item(a, dr, dc), &crit) { continue; }
                     hit += 1;
-                    if let Value::Num(x) = self.cell(sum, dr, dc) {
+                    if let Value::Num(x) = self.item(sum, dr, dc) {
                         total += x;
                         k += 1;
                     }
@@ -451,7 +451,7 @@ impl Book {
                 let near = n < 4 || truth(&v(3))?;
                 let i = self.lookup(a, down, along, &key, near as i8).ok_or(Err::NA)?;
                 let k = k as u32 - 1;
-                Ok(if down { self.cell(a, i, k) } else { self.cell(a, k, i) })
+                Ok(if down { self.item(a, i, k) } else { self.item(a, k, i) })
             }
             "MATCH" => {
                 want(2, 3)?;
@@ -468,7 +468,7 @@ impl Book {
                 let (mut r, mut c) = (f(1)? as i64, if n == 3 { f(2)? as i64 } else { 1 });
                 if n == 2 && a.rows() == 1 { (r, c) = (1, r); }
                 if r < 1 || c < 1 || r > a.rows() as i64 || c > a.cols() as i64 { return Result::Err(Err::Ref); }
-                Ok(self.cell(a, r as u32 - 1, c as u32 - 1))
+                Ok(self.item(a, r as u32 - 1, c as u32 - 1))
             }
             "SUMPRODUCT" => {
                 want(1, 30)?;
@@ -478,7 +478,7 @@ impl Book {
                 let mut total = 0.0;
                 for (r, c) in self.filled(a) {
                     let (dr, dc) = (r - a.r0, (c - a.c0) as u32);
-                    total += areas.iter().map(|&b| match self.cell(b, dr, dc) { Value::Num(x) => x, _ => 0.0 }).product::<f64>();
+                    total += areas.iter().map(|&b| match self.item(b, dr, dc) { Value::Num(x) => x, _ => 0.0 }).product::<f64>();
                 }
                 number(total)
             }
@@ -591,7 +591,7 @@ impl Book {
         let last = if down { used.0.checked_sub(a.r0)? } else { (used.1 as u32).checked_sub(a.c0 as u32)? };
         let mut best = None;
         for i in 0..along.min(last + 1) {
-            let v = if down { self.cell(a, i, 0) } else { self.cell(a, 0, i) };
+            let v = if down { self.item(a, i, 0) } else { self.item(a, 0, i) };
             if near == 0 {
                 let hit = match key { Value::Text(_) => matches!(v, Value::Text(_)) && matches(&v, key), _ => rank(&v) == rank(key) && compare(&v, key).is_eq() };
                 if hit { return Some(i); }
