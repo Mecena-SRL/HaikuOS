@@ -544,13 +544,13 @@ struct Host {
 
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
-        use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
+        use haiku_disks::pool::{Copies, PoolDev, PoolInfo, PoolVol, Protection};
         let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![{
             let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
-            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, ..Default::default() }
+            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, copies: Copies::of(&self.pool, i.id), ..Default::default() }
         }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
@@ -604,6 +604,10 @@ impl Host {
                 haiku_disks::pool::PoolReq::Names { nocase, .. } => {
                     let ds = self.pool.find("root").unwrap();
                     assert_eq!(self.pool.set_nocase(ds, nocase).unwrap(), None);
+                }
+                haiku_disks::pool::PoolReq::Copies { every, hold, .. } => {
+                    let ds = self.pool.find("root").unwrap();
+                    self.pool.set_plan(ds, every.plan(hold)).unwrap();
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
@@ -785,6 +789,24 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
         host.serve(&mut app);
         assert_eq!(app.pool.vols[0].nocase, on);
     }
+    // Copie automatiche: ogni ora, bloccate per un giorno; poi spente, e quelle fatte restano.
+    app.handle(Action::Copies);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextFormat);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    host.pool.set_time(1_800_000_000);
+    assert!(matches!(host.pool.plan_step(), Ok(Some(kintsugi::plan::Planned::Made(_)))));
+    app.pool = host.info();
+    use haiku_disks::pool::{Copies, Every};
+    let c = Copies { every: Every::Hour, hold: 1, count: 1, last: 1_800_000_000 };
+    assert_eq!(app.pool.vols[0].copies, c);
+    app.handle(Action::Copies);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextProtection);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!(app.pool.vols[0].copies, Copies { every: Every::Never, hold: 0, ..c });
     // Il primo disco si rompe.
     drop(host);
     let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();

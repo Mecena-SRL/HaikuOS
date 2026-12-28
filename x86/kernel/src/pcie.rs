@@ -943,6 +943,11 @@ mod test {
         let mut b = [0u8; 512];
         let read = usbhid::disks().first().and_then(|d| usbhid::with_disk(d.0, |hc, m| m.read(hc, 0, &mut b)));
         result(matches!(read, Some(Ok(_))) && &b[3..11] == b"HAIKUUSB", "dock: chiavetta USB letta");
+        // La stampante risponde con le sue capacità (`[stampa]` nel log): invii e letture di `usbflow.rs`.
+        let end = timer::now_us() + 5_000_000;
+        while timer::now_us() < end {
+            usbhid::byte();
+        }
         result(iommu::take_fault().is_none(), "dock: nessun accesso USB fuori dalla finestra");
     }
 

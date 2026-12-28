@@ -3,7 +3,7 @@
 #  a) q35 + intel-iommu: inserito a caldo, DMA rifiutato senza finestra, poi concesso, poi revocato;
 #  b) stesso kernel senza IOMMU: il dispositivo inserito resta bloccato (fail closed);
 #  c) come a), ma con un SSD NVMe: letto e scritto solo attraverso la sua finestra, poi tolto;
-#  d) un dock: switch con dentro un SSD NVMe e un controller USB con tastiera e chiavetta. QEMU non sa
+#  d) un dock: switch con dentro un SSD NVMe e un controller USB con tastiera, chiavetta e stampante. QEMU non sa
 #     inserire uno switch pieno: c'è dall'avvio, e il kernel di prova lo tratta come appena arrivato.
 # Ogni scenario: due inserimenti e due rimozioni via QMP (il dock: una rimozione).
 set -uo pipefail
@@ -96,14 +96,18 @@ IOMMU=intel-iommu run build/pcie-nvme.log '{"driver":"nvme","serial":"esterno","
   -blockdev driver=file,node-name=nvf,filename=$N -blockdev driver=raw,node-name=nv,file=nvf &
 C=$!
 wait $A $B
+rm -f build/pcie-stampante.sock
+python3 scripts/usb-stampante-finta.py build/pcie-stampante.sock build/pcie-stampante >build/pcie-stampante.txt 2>&1 & P=$!
+for _ in $(seq 50); do [ -S build/pcie-stampante.sock ] && break; sleep 0.1; done
 IOMMU=intel-iommu run build/pcie-dock.log dock \
   -device x3130-upstream,id=ext0,bus=rp1 \
   -device xio3130-downstream,id=dp1,bus=ext0,chassis=2,slot=2 -device xio3130-downstream,id=dp2,bus=ext0,chassis=3,slot=3 \
   -blockdev driver=file,node-name=nvf,filename=$D -blockdev driver=raw,node-name=nv,file=nvf -device nvme,serial=dock,drive=nv,bus=dp1 \
   -device qemu-xhci,id=xh,bus=dp2 -device usb-kbd,bus=xh.0 \
   -blockdev driver=file,node-name=uf,filename=build/pcie-usb.img,read-only=on -blockdev driver=raw,node-name=us,file=uf,read-only=on \
-  -device usb-storage,bus=xh.0,drive=us &
+  -device usb-storage,bus=xh.0,drive=us -chardev socket,id=st,path=build/pcie-stampante.sock -device usb-redir,chardev=st,bus=xh.0 &
 wait $C $!
+kill $P 2>/dev/null
 echo "--- a) con IOMMU ---"
 common build/pcie-iommu.log
 for p in "IOMMU attiva, nessun accesso senza finestra" "microkernel pcie-ext0 nel piano" \
@@ -138,7 +142,7 @@ arrived() { if written $1 $2; then echo "OK    disco: i dati scritti sono nel fi
 arrived $N 2
 echo "--- d) dock ---"
 common build/pcie-dock.log
-for p in "[ok] disco esterno est" "[ok] USB esterno" "[ok] prova: dock: tastiera USB accesa" "[ok] prova: dock: chiavetta USB letta" \
+for p in "[ok] disco esterno est" "[ok] USB esterno" "[ok] prova: dock: tastiera USB accesa" "[ok] prova: dock: chiavetta USB letta" "format: PwgRaster" \
   "[ok] prova: dock: nessun accesso USB fuori dalla finestra" "[ok] prova: disco esterno: 576 KB scritti, svuotati e riletti" \
   "[ok] prova: disco tolto: errore subito" "[ok] prova: rimosso, nessuna quota rimasta" "[ok] prova: dock tolto: niente più USB"; do
   check build/pcie-dock.log "$p"

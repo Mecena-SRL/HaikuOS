@@ -22,7 +22,10 @@ pub mod defrag;
 pub mod dev;
 pub mod enc;
 pub mod fs;
+pub mod cache;
 pub mod io;
+pub mod log;
+pub mod plan;
 pub mod lz;
 mod zs;
 pub mod part;
@@ -34,6 +37,8 @@ pub mod service;
 pub mod send;
 pub mod simd;
 pub mod fold;
+#[cfg(feature = "guasti")]
+pub mod guasti;
 #[rustfmt::skip]
 mod fold_gen;
 
@@ -66,6 +71,8 @@ pub enum Error {
     Denied,
     /// Operazione impedita da dipendenze (cloni, snapshot).
     Busy,
+    /// Snapshot bloccato: non si cancella prima della sua data (`Pool::hold`).
+    Held,
     Invalid,
     TooBig,
     /// Una cartella non può finire dentro sé stessa.

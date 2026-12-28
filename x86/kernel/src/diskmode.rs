@@ -119,6 +119,14 @@ impl Disks {
                         Err(e) => (format!("Nomi non cambiati: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::Copies { name, every, hold } => {
+                    let r = kfs::copies(&name, every, hold);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("Copie automatiche di «{name}»: {}", every.name()), false),
+                        Err(e) => (format!("Copie non cambiate: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::KeepDisk => {
                     let r = kfs::keep_disk();
                     self.app.pool = kfs::pool_info().unwrap_or_default();

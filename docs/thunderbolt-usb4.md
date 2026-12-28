@@ -112,12 +112,12 @@ Limiti: durante una richiesta la scrivania aspetta il disco, come per i dischi i
 
 Un dock è uno **switch PCIe** con dentro altri dispositivi. Il kernel aspetta mezzo secondo che i collegamenti interni siano pronti (**da verificare**), assegna bus e indirizzi dentro lo spazio che il firmware ha riservato alla porta, poi tratta ogni dispositivo per conto suo: ognuno ha la propria finestra.
 
-- **Controller USB:** una finestra da 4 MB per lui e per tutto ciò che ha attaccato. Tastiere, mouse, hub, chiavette, stampanti, webcam, rete, Wi-Fi e Bluetooth usano i driver di sempre, con la memoria presa da lì. Provate: tastiera e chiavetta.
+- **Controller USB:** una finestra da 4 MB per lui e per tutto ciò che ha attaccato. Tastiere, mouse, hub, chiavette, stampanti, webcam, rete, Wi-Fi e Bluetooth usano i driver di sempre, con la memoria presa da lì. Provate: tastiera, chiavetta e stampante.
 - **Il controller non è creduto:** i registri che dichiara devono stare nella sua BAR, e gli eventi hanno un limite per giro.
 - **Staccato:** tutti i suoi dispositivi si fermano insieme. Se smette di rispondere non si aspetta ogni volta il tempo massimo.
 - I bus dietro le porte hotplug sono invisibili ai driver di avvio, che darebbero loro memoria di sistema.
 
-Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera e una chiavetta. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
+Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera, una chiavetta e una stampante. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
 
 Limiti:
 
