@@ -5,8 +5,11 @@ use haiku_testo::draw::{vuoto, S_CERCA, S_OROLOGIO, button, campo, cerca, item, 
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
-/// Colore di ogni calendario (`CALS`).
-const COL: [u8; 3] = [ACCENT, RED, GREEN];
+/// Colori dei calendari, a turno.
+const COL: [u8; 4] = [ACCENT, RED, GREEN, 16];
+fn hue(k: u8) -> u8 {
+    COL[k as usize % COL.len()]
+}
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -119,10 +122,14 @@ impl Cal {
         }
         l.y = y + rows * ch + 6;
         l.occhiello("Calendari");
-        for (k, n) in CALS.iter().enumerate() {
-            let on = self.hide >> k & 1 == 0;
-            let r = l.voce(o, (S_CASELLA + on as u8, COL[k]), n, "", 0);
+        for (k, b) in self.books.iter().enumerate() {
+            let on = !b.hidden;
+            let r = l.voce(o, (S_CASELLA + on as u8, hue(k as u8)), &b.name, "", 0);
             self.hits.push((r, Hit::Cal(k as u8)));
+        }
+        if self.sync.servers.is_empty() {
+            let r = l.voce(o, (21, ACCENT), "Collega un account", "", 0);
+            self.hits.push((r, Hit::Connect));
         }
         self.posti.fine(o, l, &mut self.hits[n..]);
     }
@@ -168,7 +175,7 @@ impl Cal {
             if narrow {
                 let k = v.len().min(3) as i32;
                 for (j, &i) in v.iter().take(3).enumerate() {
-                    dot(o, c[0] + cw / 2 - (k - 1) * 4 + j as i32 * 8, c[1] + c[3] - 5, 2, COL[self.evs[i].cal as usize % 3]);
+                    dot(o, c[0] + cw / 2 - (k - 1) * 4 + j as i32 * 8, c[1] + c[3] - 5, 2, hue(self.evs[i].cal));
                 }
                 continue;
             }
@@ -185,8 +192,11 @@ impl Cal {
                 let e = &self.evs[i];
                 let er = [c[0] + 3, cy, c[2] - 6, chip - 2];
                 let on = self.pick == Some(i);
-                let colr = COL[e.cal as usize % 3];
-                if e.all {
+                let colr = hue(e.cal);
+                if e.todo {
+                    self.tick_box(o, er, i);
+                    fit(o, [er[0] + 16, er[1] + 1, er[2] - 18], sm as u8, if e.done { TEXT3 } else { TEXT }, on, &e.title);
+                } else if e.all || self.occ(i, n).is_some_and(|x| x.end > x.day) {
                     rect(o, er, 4, colr);
                     fit(o, [er[0] + 5, er[1] + 1, er[2] - 8], sm as u8, WHITE, on, &e.title);
                 } else {
@@ -194,7 +204,7 @@ impl Cal {
                         rect(o, er, 4, SIDEBAR);
                     }
                     dot(o, er[0] + 4, er[1] + er[3] / 2, 3, colr);
-                    fit(o, [er[0] + 11, er[1] + 1, er[2] - 13], sm as u8, TEXT, on, &format!("{} {}", hm(e.from), e.title));
+                    fit(o, [er[0] + 11, er[1] + 1, er[2] - 13], sm as u8, TEXT, on, &format!("{} {}", hm(self.times(i, n).0), e.title));
                 }
                 self.hits.push((er, Hit::Ev(i, n)));
                 cy += chip;
@@ -211,23 +221,42 @@ impl Cal {
             let rh = self.m.lh + 8;
             for (j, &i) in v.iter().enumerate().take(((r[1] + r[3] - ly) / rh) as usize) {
                 let row = [r[0] + 6, ly + j as i32 * rh, r[2] - 12, rh - 2];
-                self.ev_row(o, row, i, self.pick == Some(i));
                 self.hits.push((row, Hit::Ev(i, self.sel)));
+                self.ev_row(o, row, i, self.sel, self.pick == Some(i));
             }
         }
     }
 
     /// Riga di un evento: ore, colore del calendario, titolo e luogo.
-    fn ev_row(&self, o: &mut Vec<u8>, row: [i32; 4], i: usize, on: bool) {
-        let (e, fs, sm) = (&self.evs[i], self.m.fs, self.small());
+    fn ev_row(&mut self, o: &mut Vec<u8>, row: [i32; 4], i: usize, n: i32, on: bool) {
+        let (fs, sm) = (self.m.fs, self.small());
         if on {
             rect(o, row, 6, SOFT);
         }
         let (y, hw) = (self.ty(row[1], row[3]), fs * 7);
-        label(o, row[0] + 10, y + (fs - sm) / 2, hw, sm as u8, TEXT2, if e.all { 8 } else { 4 | 8 }, &e.hours());
-        dot(o, row[0] + 14 + hw, row[1] + row[3] / 2, 4, COL[e.cal as usize % 3]);
+        let e = &self.evs[i];
+        label(o, row[0] + 10, y + (fs - sm) / 2, hw, sm as u8, TEXT2, if e.all || e.todo { 8 } else { 4 | 8 }, &self.when_text(i, n));
+        if e.todo {
+            let b = [row[0] + 10 + hw, row[1], 16, row[3]];
+            self.tick_box(o, b, i);
+        } else {
+            dot(o, row[0] + 14 + hw, row[1] + row[3] / 2, 4, hue(e.cal));
+        }
         let t = if e.place.is_empty() { e.title.clone() } else { format!("{} · {}", e.title, e.place) };
-        fit(o, [row[0] + 26 + hw, y, row[2] - hw - 36], 0, TEXT, on, &t);
+        fit(o, [row[0] + 26 + hw, y, row[2] - hw - 36], 0, if e.done { TEXT3 } else { TEXT }, on, &t);
+        if e.todo {
+            self.hits.push(([row[0] + 6 + hw, row[1], 24, row[3]], Hit::Check(i)));
+        }
+    }
+
+    /// Il quadratino di un'attività, pieno se è fatta.
+    fn tick_box(&self, o: &mut Vec<u8>, r: [i32; 4], i: usize) {
+        let e = &self.evs[i];
+        let b = [r[0] + 2, r[1] + (r[3] - 10) / 2, 10, 10];
+        rect(o, b, 3, hue(e.cal));
+        if !e.done {
+            rect(o, [b[0] + 2, b[1] + 2, 6, 6], 1, WINDOW);
+        }
     }
 
     /// Settimana (7 colonne) o Giorno (1): riga di tutto il giorno, ore, eventi a blocchi
@@ -248,13 +277,14 @@ impl Cal {
         }
         y += sm * 3 / 2 + 6;
         // Tutto il giorno, in cima.
-        let alls: Vec<Vec<usize>> = (0..nd).map(|k| self.of(start + k).into_iter().filter(|&i| self.evs[i].all).collect()).collect();
+        let top = |i: usize| self.evs[i].all || self.evs[i].todo;
+        let alls: Vec<Vec<usize>> = (0..nd).map(|k| self.of(start + k).into_iter().filter(|&i| top(i)).collect()).collect();
         let na = alls.iter().map(Vec::len).max().unwrap_or(0) as i32;
         let ah = sm + 7;
         for (k, v) in alls.iter().enumerate() {
             for (j, &i) in v.iter().enumerate() {
                 let er = [x0 + k as i32 * cw + 2, y + j as i32 * ah, cw - 4, ah - 2];
-                rect(o, er, 4, COL[self.evs[i].cal as usize % 3]);
+                rect(o, er, 4, hue(self.evs[i].cal));
                 fit(o, [er[0] + 5, er[1] + 1, er[2] - 8], sm as u8, WHITE, self.pick == Some(i), &self.evs[i].title);
                 self.hits.push((er, Hit::Ev(i, start + k as i32)));
             }
@@ -285,34 +315,31 @@ impl Cal {
         }
         for k in 0..nd {
             let n = start + k;
-            let v: Vec<usize> = self.of(n).into_iter().filter(|&i| !self.evs[i].all).collect();
+            let v: Vec<usize> = self.of(n).into_iter().filter(|&i| !self.evs[i].all && !self.evs[i].todo).collect();
+            let t: Vec<(u16, u16)> = v.iter().map(|&i| self.times(i, n)).collect();
             // Corsie: un evento va nella prima libera quando comincia.
             let mut ends: Vec<u16> = Vec::new();
-            let lane: Vec<i32> = v
+            let lane: Vec<i32> = t
                 .iter()
-                .map(|&i| {
-                    let e = &self.evs[i];
-                    match ends.iter().position(|&t| t <= e.from) {
-                        Some(l) => {
-                            ends[l] = e.to;
-                            l as i32
-                        }
-                        None => {
-                            ends.push(e.to);
-                            ends.len() as i32 - 1
-                        }
+                .map(|&(from, to)| match ends.iter().position(|&x| x <= from) {
+                    Some(l) => {
+                        ends[l] = to;
+                        l as i32
+                    }
+                    None => {
+                        ends.push(to);
+                        ends.len() as i32 - 1
                     }
                 })
                 .collect();
             let lw = cw / ends.len().max(1) as i32;
             for (j, &i) in v.iter().enumerate() {
-                let e = &self.evs[i];
-                let (a, b) = ((e.from as i32 - self.top * 60).max(0), (e.to as i32 - self.top * 60).min(vis * 60));
+                let (a, b) = ((t[j].0 as i32 - self.top * 60).max(0), (t[j].1 as i32 - self.top * 60).min(vis * 60));
                 if b <= a {
                     continue;
                 }
                 let er = [x0 + k * cw + 2 + lane[j] * lw, y + a * hh / 60 + 1, lw - 4, ((b - a) * hh / 60 - 2).max(sm + 4)];
-                self.block(o, er, i);
+                self.block(o, er, i, n);
                 self.hits.push((er, Hit::Ev(i, n)));
             }
         }
@@ -327,14 +354,14 @@ impl Cal {
     }
 
     /// Evento a blocco pieno col colore del calendario: titolo, ore e luogo se c'è posto.
-    fn block(&self, o: &mut Vec<u8>, r: [i32; 4], i: usize) {
+    fn block(&self, o: &mut Vec<u8>, r: [i32; 4], i: usize, n: i32) {
         let (e, sm, lh) = (&self.evs[i], self.small(), self.small() * 3 / 2);
         if self.pick == Some(i) {
             rect(o, [r[0] - 2, r[1] - 2, r[2] + 4, r[3] + 4], 6, TEXT);
         }
-        rect(o, r, 4, COL[e.cal as usize % 3]);
+        rect(o, r, 4, hue(e.cal));
         let mut y = r[1] + 2;
-        for (t, bold) in [(e.title.as_str(), true), (&*e.hours(), false), (e.place.as_str(), false)] {
+        for (t, bold) in [(e.title.as_str(), true), (&*self.when_text(i, n), false), (e.place.as_str(), false)] {
             if t.is_empty() || y + lh > r[1] + r[3] + 2 {
                 break;
             }
@@ -376,13 +403,13 @@ impl Cal {
             let ly = y + (j as i32 - self.top) * rh;
             match k {
                 None => {
-                    let t = if n == self.today { format!("Oggi, {}", day_name(n, year)) } else { day_name(n, year) };
+                    let t = if n == SENZA { "Senza scadenza".into() } else if n == self.today { format!("Oggi, {}", day_name(n, year)) } else { day_name(n, year) };
                     fit(o, [r[0] + 16, self.ty(ly, rh) + 2, r[2] - 32], self.small() as u8, if n == self.today { RED } else { TEXT2 }, true, &t);
                 }
                 Some(k) => {
                     let row = [r[0] + 8, ly, r[2] - 16, rh - 2];
-                    self.ev_row(o, row, rows[k].1, k == self.row);
                     self.hits.push((row, Hit::Row(k)));
+                    self.ev_row(o, row, rows[k].1, n, k == self.row);
                 }
             }
         }
@@ -392,44 +419,80 @@ impl Cal {
     fn editor(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         self.hits.push((r, Hit::Nothing));
         let Some(ed) = &self.ed else { return };
-        let (e, at, new) = (ed.e.clone(), ed.at, ed.i.is_none());
+        let (e, at, new, fields, field) = (ed.e.clone(), ed.at, ed.i.is_none(), ed.fields(), ed.field());
+        let (series, who) = (ed.series, ed.who.clone());
         let (fs, fh) = (self.m.fs, self.m.lh + 8);
         let (x, w) = (r[0] + 16, r[2] - 32);
         let mut y = r[1] + 12;
         if !self.narrow() {
-            label(o, x, y, 0, (fs * 6 / 5) as u8, TEXT, 1, if new { "Nuovo evento" } else { "Evento" });
+            let t = match (e.todo, new) {
+                (true, true) => "Nuova attività",
+                (true, _) => "Attività",
+                (_, true) => "Nuovo evento",
+                _ => "Evento",
+            };
+            label(o, x, y, 0, (fs * 6 / 5) as u8, TEXT, 1, t);
             y += self.m.lh + 14;
         }
         let lw = (fs * 9).min(w * 2 / 5);
         let per = fh + 6;
         // Sullo stretto «Fatto» sta nella barra ed «Elimina» nei verbi: tutto lo spazio ai campi.
         let foot = if self.narrow() { 0 } else { fh + 24 };
-        let room = ((r[1] + r[3] - y - foot) / per).clamp(1, FIELDS.len() as i32) as usize;
-        let first = at.saturating_sub(room - 1).min(FIELDS.len() - room);
-        for (k, name) in FIELDS.iter().enumerate().skip(first).take(room) {
+        let n = fields.len();
+        let room = ((r[1] + r[3] - y - foot) / per).clamp(1, n as i32) as usize;
+        let first = at.min(n - 1).saturating_sub(room - 1).min(n - room);
+        let year = ymd(self.today).0;
+        for (k, &f) in fields.iter().enumerate().skip(first).take(room) {
             let ry = y + (k - first) as i32 * per;
-            let dim = e.all && (k == 4 || k == 5);
-            label(o, x, self.ty(ry, fh), lw - 8, 0, if dim { TEXT3 } else { TEXT2 }, 8, name);
+            let on = f == field;
+            label(o, x, self.ty(ry, fh), lw - 8, 0, TEXT2, 8, f.name(e.todo));
             let fr = [x + lw, ry, w - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
-            match k {
-                0 => campo(o, fr, at == k, false, &e.title, "Che cosa"),
-                1 => campo(o, fr, at == k, false, &e.place, "Dove (facoltativo)"),
-                _ => {
-                    let year = ymd(self.today).0;
-                    let v = match k {
-                        2 => day_name(e.day, year),
-                        3 => (if e.all { "Sì" } else { "No" }).into(),
-                        4 => hm(e.from),
-                        5 => hm(e.to),
-                        6 => CALS[e.cal as usize % 3].into(),
-                        _ => REPEAT[e.rep as usize % 5].into(),
-                    };
-                    self.stepper(o, fr, &v, at == k, dim, (k == 6).then_some(COL[e.cal as usize % 3]));
-                    self.hits.push(([fr[0], fr[1], fr[3], fr[3]], Hit::Step(k, -1)));
-                    self.hits.push(([fr[0] + fr[2] - fr[3], fr[1], fr[3], fr[3]], Hit::Step(k, 1)));
-                }
+            let text = match f {
+                F::Title => Some((e.title.as_str(), "Che cosa")),
+                F::Place => Some((e.place.as_str(), "Dove (facoltativo)")),
+                F::People => Some((who.as_str(), "indirizzi email")),
+                F::Note => Some((e.note.as_str(), "")),
+                _ => None,
+            };
+            if let Some((t, hint)) = text {
+                campo(o, fr, on, false, &t.replace('\n', " "), hint);
+                continue;
             }
+            let yes = |b: bool| String::from(if b { "Sì" } else { "No" });
+            let v = match f {
+                F::Scope => (if series { "Tutta la serie" } else { "Solo questo" }).into(),
+                F::Day if e.day == SENZA => "Nessuna".into(),
+                F::Day => day_name(e.day, year),
+                F::AllDay => yes(e.all),
+                F::From => hm(e.from),
+                F::To if e.span > 0 => format!("{} (+{})", hm(e.to), e.span),
+                F::To if e.to == 1440 => "24:00".into(),
+                F::To => hm(e.to),
+                F::Last => day_name(e.day + e.span as i32, year),
+                F::Cal => self.books.get(e.cal as usize).map_or(String::new(), |b| b.name.clone()),
+                F::Repeat => {
+                    let base = rrule::split(&e.rule).0;
+                    crate::rrule::presets(e.day).into_iter().find(|p| p.1 == base).map_or_else(|| "Personalizzata".into(), |p| p.0)
+                }
+                F::Times => match (rrule::split(&e.rule).1, rrule::part(&e.rule, "UNTIL").and_then(crate::ics::when)) {
+                    (0, Some(u)) => format!("Fino al {}", day_name(u.0, year)),
+                    (0, _) => "Per sempre".into(),
+                    (c, _) => format!("{c} volte"),
+                },
+                F::Alarm => crate::modifica::alarm_name(e.alarm, e.all || e.todo),
+                F::Reply => {
+                    let mine = e.people.iter().find(|p| self.me.iter().any(|m| m.eq_ignore_ascii_case(&p.addr)));
+                    match mine {
+                        Some(p) => crate::ics::PARTSTAT[p.part as usize % 4].1.into(),
+                        None => format!("{} invitati", e.people.len()),
+                    }
+                }
+                _ => yes(e.done),
+            };
+            self.stepper(o, fr, &v, on, false, (f == F::Cal).then_some(hue(e.cal)));
+            self.hits.push(([fr[0], fr[1], fr[3], fr[3]], Hit::Step(k, -1)));
+            self.hits.push(([fr[0] + fr[2] - fr[3], fr[1], fr[3], fr[3]], Hit::Step(k, 1)));
         }
         if foot == 0 {
             return;
@@ -445,11 +508,39 @@ impl Cal {
         }
     }
 
+    /// «Collega un account»: tre campi e Collega.
+    fn account(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
+        self.hits.push((r, Hit::Nothing));
+        let Some(f) = &self.form else { return };
+        let (v, at) = (f.v.clone(), f.at);
+        let (fs, fh) = (self.m.fs, self.m.lh + 8);
+        let (x, w) = (r[0] + 16, r[2] - 32);
+        let mut y = r[1] + 12;
+        label(o, x, y, w, (fs * 6 / 5) as u8, TEXT, 1 | 8, "Collega un account");
+        y += self.m.lh + 14;
+        let hidden: String = v[1].chars().map(|_| '•').collect();
+        for (k, name) in crate::conto::LABELS.iter().enumerate() {
+            label(o, x, y, w, self.small() as u8, TEXT2, 8, name);
+            y += self.m.lh;
+            let fr = [x, y, w, fh];
+            let hint = ["nome@esempio.it", "password per le app", "https://…"][k];
+            campo(o, fr, at == k, false, if k == 1 { &hidden } else { &v[k] }, hint);
+            self.hits.push((fr, Hit::Input(k)));
+            y += fh + 10;
+        }
+        let d = [x + w - fs * 7, y + 6, fs * 7, fh];
+        button(o, d, true, "Collega");
+        self.hits.push((d, Hit::Done));
+    }
+
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
         let (w, h) = (self.m.w, self.m.h);
         rect(o, [0, 0, w, h], 0, WINDOW);
+        if self.narrow() && self.form.is_some() {
+            return self.account(o, [0, 0, w, h]);
+        }
         if self.narrow() && self.ed.is_some() {
             // Un foglio alla volta: l'evento prende tutto.
             return self.editor(o, [0, 0, w, h]);
@@ -460,7 +551,7 @@ impl Cal {
         }
         let x = sw;
         // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
-        let ew = if self.ed.is_some() { (w / 3).clamp(300, 400) } else { 0 };
+        let ew = if self.ed.is_some() || self.form.is_some() { (w / 3).clamp(300, 400) } else { 0 };
         let y = self.head(o, x, w - x - ew);
         let r = [x, y, w - x, h - y];
         match self.view {
@@ -468,10 +559,14 @@ impl Cal {
             AGENDA => self.agenda_view(o, r),
             v => self.hours(o, r, if v == SETTIMANA { 7 } else { 1 }),
         }
-        if self.ed.is_some() {
+        if ew > 0 {
             rect(o, [w - ew, 0, ew, h], 0, WINDOW);
             rect(o, [w - ew, 0, 1, h], 0, SEP);
-            self.editor(o, [w - ew, 0, ew, h]);
+            if self.form.is_some() {
+                self.account(o, [w - ew, 0, ew, h]);
+            } else {
+                self.editor(o, [w - ew, 0, ew, h]);
+            }
         }
         if let Some((_, col)) = self.posti().sopra(&self.m) {
             self.posti.velo(o, &self.m);
@@ -486,7 +581,11 @@ impl Cal {
         o.clear();
         o.push(6);
         menu(o, "Evento");
-        if let Some(ed) = &self.ed {
+        if self.form.is_some() {
+            item(o, 30, 0, "Invio", "Collega");
+            item(o, 31, 0, "Esc", "Annulla");
+            verb(o, 30, 0, 10, "Invio", "Collega");
+        } else if let Some(ed) = &self.ed {
             let old = ed.i.is_none() as u8;
             item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
@@ -501,6 +600,10 @@ impl Cal {
         } else {
             let none = (self.pick.is_none() && self.view != AGENDA) as u8;
             item(o, 1, 0, "Ctrl N", "Nuovo evento");
+            item(o, 6, 0, "Ctrl Maiusc N", "Nuova attività");
+            if self.picked().is_some_and(|i| self.evs[i].todo) {
+                item(o, 5, 0, "Spazio", "Fatta / da fare");
+            }
             item(o, 2, self.pick.is_none() as u8, "Invio", "Modifica");
             item(o, 3, none, "Canc", "Elimina");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
@@ -517,8 +620,14 @@ impl Cal {
             o.push(3);
             self.posti().declare(o, &self.m);
             menu(o, "Calendari");
-            for (k, c) in CALS.iter().enumerate() {
-                item(o, 20 + k as u16, (self.hide >> k & 1 == 0) as u8 * 2, "", c);
+            for (k, b) in self.books.iter().enumerate().take(10) {
+                item(o, 20 + k as u16, (!b.hidden) as u8 * 2, "", &b.name);
+            }
+            o.push(3);
+            item(o, 40, 0, "", "Collega un account…");
+            item(o, 41, self.sync.servers.is_empty() as u8, "", "Sincronizza ora");
+            for (k, (a, _)) in self.sync.servers.iter().enumerate().take(10) {
+                item(o, 50 + k as u16, 0, "", &format!("Scollega {a}"));
             }
             verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
             verb(o, 14, 0, 9, "Ctrl T", "Oggi");

@@ -189,7 +189,7 @@ fn comando_bluetooth() {
         accendi: |_| {},
         cerca: || su(|s| {
             let d = |n: u8, nome: &str, cosa| Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato: false, batteria: None, da_rifare: false };
-            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro)]);
+            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro), d(4, "Coso", Cosa::Ignoto)]);
         }),
         abbina: |id| {
             let id = *id;
@@ -202,13 +202,13 @@ fn comando_bluetooth() {
             })
         },
         rispondi: |_| su(|s| s.abbina = None),
+        collega: |id, si| {
+            let id = *id;
+            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = si))
+        },
         dimentica: |id| {
             let id = *id;
             su(|s| s.abbinati.retain(|d| d.id != id))
-        },
-        collega: |id| {
-            let id = *id;
-            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = true))
         },
         tasto: || None,
         chiavi: || vec![],
@@ -220,9 +220,13 @@ fn comando_bluetooth() {
     bluetooth::set(&RADIO);
     su(|_| {});
     assert_eq!(t.run("bluetooth"), "acceso");
-    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato");
+    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato\nCoso  Tipo da scoprire");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
+    t.run("bluetooth scollega Pebble");
+    assert_eq!(t.run("bluetooth"), "acceso\n  Pebble  Si collega da solo quando è acceso e vicino");
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble") && t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
     assert!(t.run_e("bluetooth abbina Stampante", 6).contains("non sappiamo ancora usarlo"));
     assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));
@@ -342,4 +346,65 @@ fn una_finestra_nuova_ricorda_comandi_e_testo_e_salva() {
     // SAFETY: la finestra `id` è un Terminale.
     let te = unsafe { &mut *(t.0.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
     assert_eq!((te.zoom, te.views[0].sh.hist.last().map(String::as_str)), (2, Some("echo ricordami")));
+}
+
+/// Il comando `adb` con un telefono finto al posto del kernel: aspetta, dice a che punto è, salva, installa.
+#[test]
+fn comando_adb() {
+    use haiku_desk::adb::{set_ganci, Esito, Ganci, Job, Passo, Telefono};
+    use std::sync::Mutex;
+    /// Lavoro in corso con i passi che mancano, e quelli chiesti finora.
+    static TEL: Mutex<(Option<(Job, u32)>, Vec<String>)> = Mutex::new((None, Vec::new()));
+    let mut t = T::new();
+    assert!(t.run("adb devices").contains("nessun telefono"));
+    set_ganci(Ganci {
+        elenco: || vec![Telefono { id: 3, nome: "Prova".into(), collegato: false, da_autorizzare: false }],
+        avvia: |id, j| {
+            let mut s = TEL.lock().unwrap();
+            let libero = id == 3 && s.0.is_none();
+            if libero {
+                s.1.push(match &j {
+                    Job::Shell(c) => format!("shell {c}"),
+                    Job::Pull(p) => format!("pull {p}"),
+                    Job::Push(p, d, ..) => format!("push {p} {}", d.len()),
+                });
+                s.0 = Some((j, 0));
+            }
+            libero
+        },
+        passo: |_| {
+            let mut s = TEL.lock().unwrap();
+            let Some((j, n)) = &mut s.0 else { return Passo::Fatto(Err("perso".into())) };
+            *n += 1;
+            match (&*j, *n) {
+                (_, 1) => Passo::Consenso,
+                (_, 2) => Passo::Fa(9),
+                (Job::Shell(c), _) if c == "dorme" => Passo::Fa(0),
+                (Job::Shell(c), _) if c == "no" => Passo::Fatto(Ok(Esito { uscita: b"a\r\n".to_vec(), errori: b"male\n".to_vec(), codice: 4 })),
+                (Job::Pull(p), _) if p == "/manca" => Passo::Fatto(Err("non c'è".into())),
+                (Job::Pull(_), _) => Passo::Fatto(Ok(Esito { uscita: b"dal telefono\n".to_vec(), ..Default::default() })),
+                _ => Passo::Fatto(Ok(Esito::default())),
+            }
+        },
+        ferma: |_| TEL.lock().unwrap().0 = None,
+    });
+    assert_eq!(t.run("adb devices"), "Prova  pronto");
+    assert!(t.run("adb").contains("uso: adb"));
+    assert_eq!(t.run_e("adb shell no; echo fine $?", 10), "a\nmale\nfine 4");
+    assert!(t.run_e("adb pull /sdcard/nota.txt && cat nota.txt", 10).ends_with("dal telefono"));
+    assert_eq!(t.run_e("adb pull /manca || echo pazienza", 10), "adb: non c'è\npazienza");
+    assert!(t.run("echo a | adb shell ls").contains("non legge da"));
+    t.run_e("adb push nota.txt /sdcard/", 10);
+    // Un pacchetto: prima si manda, poi si installa.
+    t.run("zip nota.txt; mv nota.zip a.apk");
+    assert!(t.run("adb install nota.txt").contains("non è un pacchetto Android"));
+    t.run_e("adb install a.apk", 20);
+    let s = TEL.lock().unwrap().1.clone();
+    assert!(s.contains(&"push /sdcard/nota.txt 13".into()), "{s:?}");
+    assert!(s[s.len() - 2].starts_with("push /data/local/tmp/haikuos.apk") && s[s.len() - 1].starts_with("shell pm install -r"), "{s:?}");
+    // Ctrl+C lo ferma, e il telefono torna libero.
+    t.run_e("adb shell dorme", 5);
+    assert!(TEL.lock().unwrap().0.is_some());
+    t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    assert!(TEL.lock().unwrap().0.is_none());
 }

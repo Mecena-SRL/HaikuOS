@@ -51,6 +51,8 @@ pub enum AppIcon {
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
     Archivi,
+    /// Proiettore: lo schermo acceso col fascio di luce.
+    Proiettore,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -207,7 +209,9 @@ pub enum Sym {
     Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
-    Mouse,
+    Mouse, Pad, Cuffie,
+    /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
+    Passaggio,
 }
 
 pub struct Icons {
@@ -359,7 +363,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩⋈";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -533,6 +537,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Proiettore => {
+                // Lo schermo con «avvia», sul blu della sala.
+                let r = plate(&mut p, n, LAGO);
+                rr(&mut p, r, 16, 24, 68, 44, 6, white);
+                shape(&mut p, r, &[Seg::M(43.0, 34.0), Seg::L(61.0, 46.0), Seg::L(43.0, 58.0), Seg::Z], rgb(LAGO));
+                rr(&mut p, r, 34, 75, 32, 5, 2, rgba(ink, 150));
             }
             AppIcon::Archivi => {
                 // La scatola col coperchio e la linguetta.
@@ -846,6 +857,9 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::WifiSpento => "wifi-assente",
         Sym::Bluetooth => "bluetooth",
         Sym::Mouse => "mouse",
+        Sym::Pad => "pad",
+        Sym::Cuffie => "cuffie",
+        Sym::Passaggio => "passaggio",
         Sym::Battery => "batteria",
         Sym::Moon => "luna",
         Sym::Sun => "sole",
@@ -1057,7 +1071,7 @@ mod tests {
 
     #[test]
     fn un_glifo_per_segno() {
-        assert_eq!(GLIFI.chars().count(), Sym::Mouse as usize + 1);
+        assert_eq!(GLIFI.chars().count(), Sym::Passaggio as usize + 1);
     }
 
     #[test]

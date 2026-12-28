@@ -593,6 +593,7 @@ dependencies = [
  "haiku-caps",
  "haiku-office",
  "haiku-servertls",
+ "haiku-sistema",
  "hdraw",
  "libc",
  "rustls",
@@ -667,6 +668,13 @@ dependencies = [
  "kintsugi",
  "pbkdf2",
  "sha2 0.11.2",
+]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
 ]
 
 [[package]]

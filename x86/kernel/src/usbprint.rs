@@ -12,16 +12,10 @@ use haiku_desk::stampa::{Ganci, Punto, Richiesta, Stampante};
 use haiku_print::ipp::{self, Caps, Plan, Response};
 use haiku_print::{http, usb, Out as Pezzo};
 
-use crate::blkdev::Dma;
 use crate::timer::now_us;
-use crate::xhci::{Dev, Event, Hc, Ring, EP_RING, IOC, ISP, RING, TRB_NORMAL};
+use crate::usbflow::{Flow, What};
+use crate::xhci::{Dev, Event, Hc};
 
-/// Buffer in uscita: 64 KB allineati (ordine 4), un TRB non attraversa il confine.
-const OUT_ORDER: usize = 4;
-/// Letture armate insieme, un pacchetto l'una: una risposta lunga un numero intero di pacchetti non
-/// resta in sospeso ad aspettarne uno corto. 1024 è il pacchetto più grande (SuperSpeed).
-const READS: usize = 8;
-const PACKET: usize = 1024;
 /// Risposta più lunga che si accetta.
 const MAX_REPLY: usize = 64 << 10;
 /// Quanto aspettare la risposta su che cosa sa fare, e quante volte ricominciare da capo.
@@ -59,17 +53,10 @@ enum State {
 }
 
 struct Channel {
-    /// Interfaccia, impostazione, endpoint e pacchetti.
     face: usb::PrinterIface,
-    /// Lettura e scrittura.
-    rings: [Ring; 2],
-    out: Dma,
-    input: Dma,
-    /// La prossima lettura che finisce.
-    read: usize,
-    /// Byte da mandare, e quanti ne porta il trasferimento in corso (0 = nessuno).
+    flow: Flow,
+    /// Byte da mandare: quelli in viaggio ci restano finché non sono arrivati.
     tx: Vec<u8>,
-    flying: usize,
     rx: Vec<u8>,
     tries: u8,
 }
@@ -91,10 +78,6 @@ pub struct Printer {
     ch: Option<Channel>,
 }
 
-fn dci(ep: u8) -> u32 {
-    2 * (ep & 0xF) as u32 + (ep >> 7) as u32
-}
-
 /// Nome che viene dalla stampante: niente caratteri di controllo.
 fn clean(b: &[u8]) -> String {
     let t: String = String::from_utf8_lossy(b).chars().map(|c| if c.is_control() { ' ' } else { c }).take(64).collect();
@@ -102,28 +85,11 @@ fn clean(b: &[u8]) -> String {
 }
 
 impl Channel {
-    fn eps(&self) -> [(u8, u32, u32, u32, u64); 2] {
-        let f = &self.face;
-        [(f.bulk_in, 6, f.in_packet as u32, 0, self.rings[0].base() as u64), (f.bulk_out, 2, f.out_packet as u32, 0, self.rings[1].base() as u64)]
-    }
-
-    fn arm(&mut self, hc: &Hc, slot: u8) {
-        let k = self.read;
-        self.rings[0].push(self.input.phys + (k * PACKET) as u64, self.face.in_packet as u32, TRB_NORMAL << 10 | ISP | IOC);
-        self.read = (k + 1) % READS;
-        hc.ring_db(slot, dci(self.face.bulk_in));
-    }
-
     /// Manda il prossimo pezzo, se niente è in viaggio.
     fn push(&mut self, hc: &Hc, slot: u8) {
-        if self.flying > 0 || self.tx.is_empty() {
-            return;
+        if !self.tx.is_empty() {
+            self.flow.send(hc, slot, &self.tx);
         }
-        let n = self.tx.len().min(self.out.len());
-        self.out.bytes()[..n].copy_from_slice(&self.tx[..n]);
-        self.flying = n;
-        self.rings[1].push(self.out.phys, n as u32, TRB_NORMAL << 10 | IOC);
-        hc.ring_db(slot, dci(self.face.bulk_out));
     }
 
     /// Un pezzo HTTP del corpo.
@@ -150,15 +116,14 @@ pub fn open(hc: &mut Hc, mut d: Dev, c: &[u8], product: &str) -> Result<Printer,
     }
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let mut p = Printer { d, id: NEXT.fetch_add(1, Relaxed), name: clean(product.as_bytes()), caps: Caps::default(), state: State::Broken(DRIVER), taken: false, since: 0, end: None, ch: None };
-    let ipp = usb::ipp_usb(&faces[..n]).next().copied().filter(|f| (8..=PACKET as u16).contains(&f.in_packet) && f.out_packet >= 8);
-    match (ipp, Dma::new(OUT_ORDER), Dma::new(1)) {
-        (Some(face), Some(out), Some(input)) => {
-            let rings = [Ring::new(p.d.at(EP_RING[0])), Ring::new(p.d.at(EP_RING[1]))];
-            p.ch = Some(Channel { face, rings, out, input, read: 0, tx: Vec::new(), flying: 0, rx: Vec::new(), tries: 0 });
+    let ipp = usb::ipp_usb(&faces[..n]).next().copied();
+    match ipp.map(|f| (f, Flow::new((f.bulk_in, f.in_packet), (f.bulk_out, f.out_packet)))) {
+        Some((face, Some(flow))) => {
+            p.ch = Some(Channel { face, flow, tx: Vec::new(), rx: Vec::new(), tries: 0 });
             p.start(hc, false);
         }
-        (Some(_), ..) => p.state = State::Broken("Memoria insufficiente"),
-        _ => {
+        Some(_) => p.state = State::Broken("Memoria insufficiente"),
+        None => {
             // Il nome che dà di sé (IEEE 1284), con la sola richiesta di lettura della classe.
             let s = usb::get_device_id(0, first.number, first.alt, 1024);
             if let Some(n) = hc.control(&mut p.d, s.request_type, s.request, s.value, s.index, s.length) {
@@ -184,15 +149,8 @@ impl Printer {
         let Printer { d, ch: Some(c), .. } = self else { return };
         let f = c.face;
         if again {
-            // Ferma e toglie gli endpoint: poi gli anelli si possono azzerare.
-            let _ = hc.endpoints(d, &[], &[f.bulk_in, f.bulk_out]);
-            for k in 0..2 {
-                // SAFETY: anello di questo dispositivo, `RING` TRB da 16 byte, che il controller non usa più.
-                unsafe { core::ptr::write_bytes(d.at(EP_RING[k]) as *mut u8, 0, RING * 16) };
-                c.rings[k] = Ring::new(d.at(EP_RING[k]));
-            }
+            c.flow.close(hc, d);
         }
-        (c.read, c.flying) = (0, 0);
         c.tx.clear();
         c.rx.clear();
         c.tries += 1;
@@ -209,13 +167,10 @@ impl Printer {
             c.tx.extend_from_slice(&b[..n]);
             Some(())
         });
-        if !set || ask.is_none() || !hc.endpoints(d, &c.eps(), &[]) {
+        if !set || ask.is_none() || !c.flow.open(hc, d) {
             let _ = writeln!(Out, "[stampa] il canale non si apre");
             self.state = State::Broken(SILENT);
             return;
-        }
-        for _ in 0..READS {
-            c.arm(hc, d.slot);
         }
         c.push(hc, d.slot);
         self.state = State::Asking(self.since);
@@ -225,26 +180,19 @@ impl Printer {
     pub fn event(&mut self, hc: &mut Hc, e: &Event) {
         let slot = self.d.slot;
         let Some(c) = &mut self.ch else { return };
-        let (rd, wr) = (dci(c.face.bulk_in), dci(c.face.bulk_out));
-        // I trasferimenti fermati apposta (26, 27, 28) non dicono niente.
-        if matches!(e.code(), 26..=28) || e.ep() != rd && e.ep() != wr {
-            return;
+        match c.flow.event(hc, slot, e, &mut c.rx) {
+            What::Other => return,
+            What::Failed(code) => {
+                let _ = writeln!(Out, "[stampa] trasferimento fallito, codice {code}");
+                return self.fail(hc, SILENT);
+            }
+            What::Sent(n) => {
+                c.tx.drain(..n.min(c.tx.len()));
+                c.push(hc, slot);
+                return self.settle();
+            }
+            What::Got => {}
         }
-        if !matches!(e.code(), 1 | 13) {
-            let _ = writeln!(Out, "[stampa] trasferimento fallito, codice {}", e.code());
-            return self.fail(hc, SILENT);
-        }
-        let left = (e.status & 0xFF_FFFF) as usize;
-        if e.ep() == wr {
-            c.tx.drain(..c.flying.min(c.tx.len()));
-            c.flying = 0;
-            c.push(hc, slot);
-            return self.settle();
-        }
-        // Le letture finiscono nell'ordine in cui sono armate: la più vecchia è la prossima da riarmare.
-        let (at, n) = (c.read * PACKET, (c.face.in_packet as usize).saturating_sub(left));
-        c.rx.extend_from_slice(&c.input.bytes()[at..at + n]);
-        c.arm(hc, slot);
         if c.rx.len() > MAX_REPLY {
             return self.fail(hc, SILENT);
         }
@@ -358,7 +306,7 @@ impl Printer {
             return r.map_or_else(Punto::Guasta, |_| Punto::Fatto);
         }
         match self.state {
-            State::Job(false) if self.ch.as_ref().is_some_and(|c| c.tx.len() <= c.out.len()) => Punto::Pronta,
+            State::Job(false) if self.ch.as_ref().is_some_and(|c| c.tx.len() <= c.flow.room().0) => Punto::Pronta,
             State::Job(_) => Punto::Piena,
             _ => Punto::Guasta(SILENT),
         }

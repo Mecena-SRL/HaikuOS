@@ -13,6 +13,10 @@ SECTIONS
     __rodata_end = .;
     .data : ALIGN(16) { *(.data .data.*) }
 
+    /* Qui, in coda all'immagine, arriva il pacco dei file (src/pacco.rs). */
+    . = ALIGN(4096);
+    __pak = .;
+
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.bss .bss.*) *(COMMON)

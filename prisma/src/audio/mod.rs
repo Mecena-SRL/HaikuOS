@@ -20,7 +20,7 @@ pub mod phys;
 pub mod resample;
 pub mod sf2;
 pub mod sfz;
-mod stream;
+pub(crate) mod stream;
 pub mod synth;
 pub mod tune;
 pub mod vorbis;

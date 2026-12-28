@@ -36,6 +36,8 @@ haiku-calendario = { path = "../apps/calendariocore" }
 haiku-calcolatrice = { path = "../apps/calcolatricecore" }
 haiku-contatti = { path = "../apps/contatticore" }
 haiku-messaggi = { path = "../apps/messaggicore" }
+haiku-ia = { path = "../ia" }
+libm = "0.2"
 # Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
 haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }
@@ -46,6 +48,8 @@ haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 # Stampa senza driver: IPP e pagine raster (docs/peripheral-classes.md §9).
 haiku-print = { path = "../print" }
+# Il comando `adb` del Terminale (src/adb.rs).
+haiku-adb = { path = "../adb" }
 haiku-office = { path = "../office" }
 # Cuore di Griglia: fogli, formule, xlsx/ods/csv.
 haiku-griglia = { path = "../apps/grigliacore" }
@@ -73,6 +77,8 @@ libc = "0.2"
 [features]
 default = ["disks"]
 disks = ["dep:haiku-disks"]
+# Per le app che si portano dietro i mattoni: senza i caratteri di riserva (emoji, cinese…), che pesano 3,5 MB.
+snella = []
 
 [workspace]
 

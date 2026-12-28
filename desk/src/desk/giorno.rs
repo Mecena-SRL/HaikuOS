@@ -128,7 +128,7 @@ impl Desk {
 
     /// Quel che le app hanno in programma nel giorno `n` (giorni dal 2000). I timer stanno nei cartellini.
     pub(super) fn programma(&self, n: i32) -> Vec<Voce> {
-        let mut v: Vec<&(AppKind, u32, String)> = self.alarms.iter().filter(|a| (a.1 / 86_400) as i32 == n && !a.2.starts_with("Timer finito")).collect();
+        let mut v: Vec<&(AppKind, u32, String)> = self.alarms.iter().filter(|a| (a.1 / 86_400) as i32 == n && !a.2.starts_with("Timer finito") && !(a.0 == AppKind::Calendar && a.1 % 60 == 2)).collect();
         v.sort_by_key(|a| a.1);
         v.into_iter()
             .map(|a| {

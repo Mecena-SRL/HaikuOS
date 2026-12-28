@@ -456,12 +456,14 @@ impl Session {
 
     /// `sendmsg` e `recvmsg`: dati e indirizzo; i descrittori allegati solo fra socket Unix (`unix.rs`).
     fn message(&mut self, w: &mut World, t: usize, fd: u64, a: u64, flags: u64, send: bool) -> Out {
-        let h = self.m(t)?.get(a, 56)?;
-        let v = self.iov(t, le(&h, 16, 8), le(&h, 24, 8))?;
+        // `struct msghdr`: nome (dove, quanto), pezzi (dove, quanti), allegati (dove, quanto), opzioni.
+        let m = self.m(t)?;
+        let (h, l) = (m.nums(a, 6)?, m.long());
+        let v = self.iov(t, h[2], h[3])?;
         self.eager(w, t, fd, flags, send)?;
         let n = match (self.pair(t, fd)?, send) {
             (true, true) => {
-                let fds = self.attached(t, le(&h, 32, 8), le(&h, 40, 8))?;
+                let fds = self.attached(t, h[4], h[5])?;
                 let n = self.writev(w, t, fd, &v, None)?;
                 self.attach(t, fd, fds, n)?;
                 return Ok(n);
@@ -469,21 +471,21 @@ impl Session {
             (true, false) if flags & 2 != 0 => self.peek(w, t, fd, &v)?,
             (true, false) => {
                 let n = self.readv(w, t, fd, &v, None)?;
-                let k = self.detach(t, fd, le(&h, 32, 8), le(&h, 40, 8), flags & 0x4000_0000 != 0)?;
-                self.m(t)?.write(a + 40, &pack(&[(k, 8), (0, 4)]))?;
+                let k = self.detach(t, fd, h[4], h[5], flags & 0x4000_0000 != 0)?;
+                self.m(t)?.write(a + 5 * l, &pack(&[(k, l as usize), (0, 4)]))?;
                 return Ok(n);
             }
             (_, true) => {
-                let to = self.addr_at(t, le(&h, 0, 8), le(&h, 8, 4))?;
+                let to = self.addr_at(t, h[0], h[1] as u32 as u64)?;
                 return self.give(w, t, fd, &v, flags, to);
             }
             _ => {
                 let (n, from) = self.take(w, t, fd, &v, flags)?;
-                self.addr_out(t, &from, le(&h, 0, 8), a + 8)?;
+                self.addr_out(t, &from, h[0], a + l)?;
                 n
             }
         };
-        self.m(t)?.write(a + 40, &[0; 12])?;
+        self.m(t)?.write(a + 5 * l, &pack(&[(0, l as usize), (0, 4)]))?;
         Ok(n)
     }
 
@@ -534,10 +536,11 @@ impl Session {
             46 | 47 => self.message(w, t, a[0], a[1], a[2], nr == 46),
             // `sendmmsg` manda quello che può; `recvmmsg` ne prende uno alla volta.
             299 | 307 => {
+                let l = self.m(t)?.long();
                 let mut k = 0;
                 while k < a[2].min(if nr == 307 { 64 } else { 1 }) {
-                    match self.message(w, t, a[0], a[1] + k * 64, a[3], nr == 307) {
-                        Ok(n) => self.m(t)?.write(a[1] + k * 64 + 56, &(n as u32).to_le_bytes())?,
+                    match self.message(w, t, a[0], a[1] + k * 8 * l, a[3], nr == 307) {
+                        Ok(n) => self.m(t)?.write(a[1] + (k * 8 + 7) * l, &(n as u32).to_le_bytes())?,
                         Err(e) if k == 0 => return Err(e),
                         Err(_) => break,
                     }

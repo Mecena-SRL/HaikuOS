@@ -145,3 +145,13 @@ fn capo() {
     assert!((0..b.len()).all(|n| Capo::parse(&b[..n], len).is_err()) && Capo::parse(&b, len - 1).is_err());
     assert!(Package::parse(&[&b[..], &t].concat()).is_err() && capo_len(&good()).is_none());
 }
+
+/// Un sito come app (`site`): solo `https`.
+#[test]
+fn sito() {
+    let m = |s: &str| format!("id = \"windows.sito.a\"\nname = \"A\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"a.exe\"\norigin = \"windows\"\nsite = \"{s}\"\n");
+    assert_eq!(Manifest::parse(&m("https://a.it/b?c=1")).unwrap().site, Some("https://a.it/b?c=1"));
+    for no in ["http://a.it", "https://", "https://a.it/ --x"] {
+        assert!(Manifest::parse(&m(no)).map_or(true, |m| m.site.is_none()), "{no}");
+    }
+}

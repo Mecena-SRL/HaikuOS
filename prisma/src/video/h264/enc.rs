@@ -38,14 +38,14 @@ impl Config {
 // ------------------------------------------------------------ bit
 
 #[derive(Default)]
-struct Bits {
-    v: Vec<u8>,
+pub(crate) struct Bits {
+    pub v: Vec<u8>,
     acc: u64,
-    n: u32,
+    pub n: u32,
 }
 
 impl Bits {
-    fn put(&mut self, len: u32, x: u32) {
+    pub fn put(&mut self, len: u32, x: u32) {
         self.acc = self.acc << len | (x as u64 & ((1u64 << len) - 1));
         self.n += len;
         while self.n >= 8 {
