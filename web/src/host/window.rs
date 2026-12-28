@@ -14,6 +14,7 @@ pub const JS_DOM: usize = 2;
 pub const JS_STORAGE: usize = 3;
 pub const JS_STREAM: usize = 4;
 pub const JS_WORKER: usize = 5;
+pub const JS_IDB: usize = 6;
 
 /// Dove la pagina ha chiesto di andare.
 pub enum Go {

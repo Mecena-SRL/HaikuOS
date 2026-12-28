@@ -272,7 +272,7 @@ impl Interp {
         self.ice(w, &parts)
     }
     /// La classe del motore da cui un oggetto discende: `Blob`, `EventTarget`… (`None` = è della pagina).
-    fn made_by(&mut self, o: O) -> Option<String> {
+    pub fn made_by(&mut self, o: O) -> Option<String> {
         let k = self.atoms.get("constructor");
         let mut at = self.heap[o].proto;
         while let Some(p) = at.filter(|p| *p != self.p.object) {

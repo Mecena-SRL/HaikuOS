@@ -97,7 +97,7 @@ impl Interp {
         new || film
     }
     /// Chiama un aiuto di un pezzo in JavaScript, se la pagina lo usa; vero se ha avuto qualcosa da dire.
-    pub(super) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
+    pub(crate) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
         if self.host.loaded >> i & 1 == 0 {
             return false;
         }

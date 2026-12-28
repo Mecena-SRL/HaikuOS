@@ -622,6 +622,11 @@ impl Interp {
     }
     /// Esegue il timer che scade per primo, se scade entro `limit`; con `skip` l'orologio salta alla scadenza.
     pub fn fire(&mut self, limit: f64, skip: bool) -> bool {
+        // un'altra pagina del sito ha cambiato qualcosa che questa può aspettare
+        if self.host.seat.as_mut().is_some_and(|s| s.news()) {
+            self.said(crate::host::window::JS_IDB, "idbNews", &[]);
+            return true;
+        }
         let Some(i) = (0..self.timers.len()).min_by(|a, b| {
             let (a, b) = (&self.timers[*a], &self.timers[*b]);
             a.at.total_cmp(&b.at).then(a.seq.cmp(&b.seq))
@@ -650,7 +655,11 @@ impl Interp {
             // `requestAnimationFrame`: l'argomento è l'ora del fotogramma
             args[0] = Value::Num(self.host.moves.now);
         }
-        let r = if let Value::Str(_) = f { self.indirect_eval(&f) } else { self.call(&f, &self.global.into(), &args) };
+        let r = match f {
+            Value::Str(_) => self.indirect_eval(&f).map(drop),
+            Value::Null => self.bring(&args),
+            _ => self.call(&f, &self.global.into(), &args).map(drop),
+        };
         if let Err(e) = r {
             self.report(&e);
         }

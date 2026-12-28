@@ -264,6 +264,32 @@ impl Interp {
     pub fn dispatch(&mut self, ev: O, target: O) -> bool {
         self.dispatch_as(ev, target, target)
     }
+    /// Un evento chiesto da un pezzo in JavaScript (`$.later`), senza script sotto: fra un ascoltatore e l'altro partono i
+    /// lavori brevi. Lo riceve ogni oggetto del giro; alla fine si sa se nessuno l'ha fermato, e se qualcuno ha sbagliato.
+    pub fn bring(&mut self, a: &[Value]) -> Result<(), Value> {
+        let [path, class, ty, init, fl, on, after] = a else { return Ok(()) };
+        a.iter().for_each(|v| self.hold(v));
+        let path: Vec<Step> = self.list(path)?.iter().filter_map(|v| v.obj().map(Step::Obj)).collect();
+        let (Some(Step::Obj(target)), Some(class), Some(ty)) = (path.first().copied(), class.str(), ty.str()) else { return Ok(()) };
+        if on.obj().is_some() {
+            self.call(on, &Value::Undef, &[])?;
+        }
+        let e = self.new_event(class.as_str(), ty.as_str(), fl.as_num().unwrap_or(0.0) as u16, &[]);
+        self.hold(&e.into());
+        if init.obj().is_some() {
+            self.fill(e, init)?;
+        }
+        self.host.threw = false;
+        let ok = self.dispatch_along(e, path, target);
+        if after.obj().is_some() {
+            self.call(after, &Value::Undef, &[ok.into(), self.host.threw.into()])?;
+        }
+        Ok(())
+    }
+    /// Qualcuno ascolta questo tipo di evento?
+    pub fn hears(&mut self, o: O, ty: &str) -> bool {
+        self.ears(o, false).is_some_and(|e| self.ear_list(e).iter().any(|e| e.ty.as_str() == ty))
+    }
     /// `seen` = da chi dice di venire.
     pub fn dispatch_as(&mut self, ev: O, target: O, seen: O) -> bool {
         self.hold(&ev.into());
@@ -281,6 +307,9 @@ impl Interp {
         } else {
             path.push(Step::Obj(target));
         }
+        self.dispatch_along(ev, path, seen)
+    }
+    fn dispatch_along(&mut self, ev: O, path: Vec<Step>, seen: O) -> bool {
         let e = self.ev(ev);
         e.target = seen.into();
         e.path = path.clone();
@@ -342,7 +371,10 @@ impl Interp {
                 self.get(&f, "handleEvent").and_then(|h| self.call(&h, &f, &[ev.into()]))
             };
             match r {
-                Err(e) => self.report(&e),
+                Err(e) => {
+                    self.host.threw = true;
+                    self.report(&e);
+                }
                 Ok(Value::Bool(b)) if fl & SLOT != 0 && b == special => self.ev(ev).prevent(),
                 _ => {}
             }
@@ -376,6 +408,10 @@ impl Interp {
             if self.dispatch(e, self.global) {
                 self.uncaught(&why);
             }
+        }
+        // le transazioni di IndexedDB nate in questo giro
+        if core::mem::take(&mut self.host.born) {
+            self.js(window::JS_IDB, "idbRest", &Value::Undef, &[]).unwrap_or_else(|e| { self.report(&e); e });
         }
     }
 

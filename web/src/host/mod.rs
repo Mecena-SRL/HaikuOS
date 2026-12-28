@@ -34,6 +34,7 @@ mod computed;
 pub mod event;
 pub mod faces;
 pub mod form;
+pub mod idb;
 pub mod input;
 pub mod lists;
 pub mod media;
@@ -227,6 +228,11 @@ pub struct Host {
     pub hidden: bool,
     pub online: bool,
     pub store: Option<crate::storage::Shared>,
+    /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
+    pub seat: Option<crate::common::Seat>,
+    /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
+    pub born: bool,
+    pub threw: bool,
     pub session: Option<crate::storage::Shared>,
     /// Quando si è aperta, un service worker copriva già la pagina.
     pub ruled: bool,
@@ -407,6 +413,7 @@ static JS: &[(&str, &str)] = &[
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
     // solo dentro un worker
     ("", include_str!("worker.js")),
+    ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
 ];
 
 impl Interp {
@@ -502,6 +509,7 @@ impl Interp {
         builtins::table(self, o, builtins::HELP);
         builtins::table(self, o, window::TOOLS);
         builtins::table(self, o, storage::TOOLS);
+        builtins::table(self, o, idb::TOOLS);
         builtins::table(self, o, motion::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {

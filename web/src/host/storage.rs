@@ -77,14 +77,14 @@ impl Interp {
 
 // ── Cache API e service worker ────────────────────────────────────────────────────────────────
 
-fn store(it: &mut Interp) -> Result<Shared, Value> {
+pub(super) fn store(it: &mut Interp) -> Result<Shared, Value> {
     match it.host.store.clone() {
         Some(s) => Ok(s),
         None => it.dom_error("SecurityError", "Access to storage is not allowed from this context."),
     }
 }
 /// Fatto, o non c'era posto.
-fn done(it: &mut Interp, r: Result<(), Full>) -> Res {
+pub(super) fn done(it: &mut Interp, r: Result<(), Full>) -> Res {
     if r.is_ok() { Ok(Value::Undef) } else { it.dom_error("QuotaExceededError", "Quota exceeded.") }
 }
 /// Una risposta salvata: codice, motivo, indirizzo, intestazioni a coppie, byte.
