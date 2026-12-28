@@ -7,7 +7,7 @@ use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_gpu::hal::Error;
-use haiku_gpudrv::intel::{Card, Intel, Panel, Regs};
+use haiku_gpudrv::intel::{sound, Card, Intel, Panel, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::gpus::{self, Kern};
@@ -48,6 +48,22 @@ pub fn panel() -> &'static mut Option<Panel<Kern, Mmio>> {
     unsafe { &mut *core::ptr::addr_of_mut!(PANEL) }
 }
 
+/// Haswell e Broadwell hanno una scheda audio solo per i monitor (0:3.0): va al passo dell'orologio dello schermo, e
+/// questi due numeri le dicono quanto è veloce. Restano anche quando il suo driver la fa ripartire.
+fn beat(pace: [u16; 2]) {
+    pci::scan(|d| {
+        if (d.vendor, d.class, d.bus, d.dev) == (0x8086, 4, 0, 3) {
+            pci::wake(d);
+            let (at, bytes) = pci::bar(d, 0);
+            if let Some(at) = blkdev::window(at, bytes) {
+                // SAFETY: registri della scheda appena mappati, che nessuno usa ancora.
+                unsafe { write_volatile((at + 0x100c) as *mut u16, pace[0]) };
+                unsafe { write_volatile((at + 0x1010) as *mut u16, pace[1]) };
+            }
+        }
+    });
+}
+
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x8086, "intel", |d, name| {
@@ -56,6 +72,10 @@ pub fn init() -> bool {
         pci::wake(d);
         let cfg = |at| pci::read(d.bus, d.dev, d.func, at);
         let card = Card { name, device: (cfg(0) >> 16) as u16, gmch: cfg(0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
+        // Il chipset sta sempre lì, e dice come sono numerati i fili dei monitor.
+        if let (_, Some(pace)) = sound(Kern, Mmio(regs), card, (pci::read(0, 0x1f, 0, 0) >> 16) as u16) {
+            beat(pace);
+        }
         *panel() = panel().take().or_else(|| Panel::find(Kern, Mmio(regs), card));
         Ok(Box::new(Intel::new(Kern, Mmio(regs), &gpus::LINES, card)?))
     })

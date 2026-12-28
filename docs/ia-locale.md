@@ -118,6 +118,13 @@ l'uscita vincolata (passo 3).
 
 Ancora da fare sulla velocità: squadra di fili fissa, contesto a 8/16 bit, NEON per ARM.
 
+**Impronta dei volti, `ia/src/volti.rs`** (per raggruppare le persone in Foto). SFace a 8 bit di opencv_zoo (Apache 2.0,
+9,9 MB; `ia/scarica.sh` lo prende e controlla): `Volti::new(file)?.impronta(px, larga, x, y, lato)` con il quadrato del
+rilevatore di Prisma dà 128 numeri, lunghi 1; stessa persona se il prodotto scalare passa `STESSA` (0,363). Il file in
+virgola mobile dà le stesse uscite di onnxruntime (coseno 1,000). Su 60 persone di LFW, 4 foto a testa: stesse coppie
+riconosciute 87%, persone diverse scambiate 0,4%; ~85 ms a volto su un core del server. Il rilevatore di Prisma, a 3
+conferme, ne trova 159 su 240. Il file del modello non è ancora nella ISO.
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>

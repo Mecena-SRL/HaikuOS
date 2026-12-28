@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 24] = [
+pub const PROGS: [Prog; 25] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -56,6 +56,7 @@ pub const PROGS: [Prog; 24] = [
     Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
     Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
+    Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -1263,6 +1264,10 @@ impl App for Iso {
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
+            // Testo: il doppio clic sceglie la parola, il triplo la riga.
+            if clicks > 1 && p.kind == AppKind::Editor {
+                self.send(KEY_MENU | if clicks == 2 { 8 } else { 9 });
+            }
         }
     }
     /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
