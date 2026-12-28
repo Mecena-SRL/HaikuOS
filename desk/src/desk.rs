@@ -10183,7 +10183,7 @@ impl Desk {
         let n = rec.frames.len() as u32;
         let (w, h) = (rec.frames[0].w, rec.frames[0].h);
         self.fs.captures.extend(rec.frames);
-        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let name = format!("Registrazione schermo {}.avi", self.stamp());
         let name = self.fs.free_name(self.fs.desktop, &name);
         let desk = self.fs.desktop;
         let now = self.now_min();
