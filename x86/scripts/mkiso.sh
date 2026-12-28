@@ -117,8 +117,7 @@ python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img b
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf - -C build/esp --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
-# Dietro ci va il microcodice (`settle_ucode` in mem.rs).
-limite build/iso/boot/inst.tgz $((0x1c00000 - 4096 - $(stat -c %s build/esp/boot/ucode.tar))) "IN_MAX in loader.asm, meno il microcodice"
+limite build/iso/boot/inst.tgz $((0x1c00000)) "IN_MAX in loader.asm"
 cp build/esp/boot/ucode.tar build/iso/boot/
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).

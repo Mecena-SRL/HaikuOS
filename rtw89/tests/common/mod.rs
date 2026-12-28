@@ -3,6 +3,7 @@
 //! dei due si possono confrontare una per una.
 #![allow(dead_code)]
 use haiku_nicdrv::{Hw, W};
+use haiku_rtw89::Model;
 use haiku_wifi::ccmp;
 use haiku_wifi::sae::{self, Sae};
 use haiku_wifi::wpa::{self, ap, Akm, Gtk, Igtk};
@@ -11,6 +12,7 @@ use std::collections::VecDeque;
 pub const OWN: [u8; 6] = [0x02, 0xe0, 0x4c, 0x88, 0x52, 0xbe];
 pub const BASE: u64 = 0x0140_0000;
 pub const FIRMWARE: &[u8] = include_bytes!("../../../firmware/rtw89/rtw8852b_fw-2.bin");
+pub const FIRMWARE_BT: &[u8] = include_bytes!("../../../firmware/rtw89/rtw8852bt_fw.bin");
 
 /// Un access point, aperto se la password è vuota.
 pub struct Ap {
@@ -77,7 +79,7 @@ const TX: [(u32, u32, u32); 7] = [
     (0x1080, 0x1038, 0x1160),
 ];
 /// Bit che la scheda vera tiene alti e che il driver aspetta.
-const STUCK: [(u32, u32); 21] = [
+const STUCK: [(u32, u32); 22] = [
     (0x1c180, 4),
     (0x1c15c, 4),
     (0x1c164, 1 << 31),
@@ -96,6 +98,7 @@ const STUCK: [(u32, u32); 21] = [
     (0x1bff8, 0x55),
     (0x180fc, 0x8000),
     (0x1c0d0, 8),
+    (0x1c0c8, 8),
     (0x1c0fc, 1),
     (0x1c1fc, 1),
     (0x8a9c, 0x1be),
@@ -112,6 +115,7 @@ pub struct Fake {
     /// Trame spedite: anello, descrittore, contenuto.
     pub sent: Vec<(usize, Vec<u8>, Vec<u8>)>,
     pub efuse: Vec<u8>,
+    pub model: Model,
     xtal: [u8; 256],
     mdio: [u16; 256],
     pub rf: [[u32; 256]; 2],
@@ -225,6 +229,7 @@ impl Fake {
             cmds: vec![],
             sent: vec![],
             efuse: efuse(),
+            model: Model::B,
             xtal: [0; 256],
             mdio: [0; 256],
             rf: [[0; 256]; 2],
@@ -654,7 +659,9 @@ pub fn seal(key: &[u8; 16], id: u8, pn: u64, f: &[u8]) -> Vec<u8> {
 
 impl Hw for Fake {
     fn read(&mut self, w: W, off: u32) -> u32 {
-        let v = self.get(off & !3) | STUCK.iter().find(|s| s.0 == off & !3).map_or(0, |s| s.1);
+        // Pagine libere: la RTL8852BT ha più memoria.
+        let pages = if off & !3 == 0x8a9c && self.model == Model::Bt { 0x3be } else { 0 };
+        let v = self.get(off & !3) | pages | STUCK.iter().find(|s| s.0 == off & !3).map_or(0, |s| s.1);
         let v = v >> (8 * (off & 3));
         match w {
             W::B8 => v & 0xff,

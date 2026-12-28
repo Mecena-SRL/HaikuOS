@@ -1,17 +1,21 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{seal, Fake, FIRMWARE, OWN};
+use common::{seal, Fake, FIRMWARE, FIRMWARE_BT, OWN};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, Nic};
 use haiku_rtw89::file::File;
-use haiku_rtw89::{regs, Error, Rtw};
+use haiku_rtw89::{regs, Error, Model, Rtw};
 use haiku_wifi::ht::Mode;
 use haiku_wifi::wpa::Gtk;
 
 type Card = Rtw<'static, Cage<Fake>>;
 
 fn start(f: Fake) -> Result<Card, Error> {
-    Rtw::start(Cage::new(f, regs::POLICY), FIRMWARE)
+    let m = f.model;
+    Rtw::start(Cage::new(f, regs::POLICY), m, firmware(m))
+}
+fn firmware(m: Model) -> &'static [u8] {
+    if m == Model::B { FIRMWARE } else { FIRMWARE_BT }
 }
 fn fake(w: &mut Card) -> &mut Fake {
     w.cage().inner()
@@ -56,7 +60,19 @@ const IP: [u8; 8] = [0xaa, 0xaa, 3, 0, 0, 0, 8, 0];
 
 #[test]
 fn avvio_e_scansione() {
-    let mut w = start(Fake::new()).unwrap();
+    for model in [Model::B, Model::Bt] {
+        avvio_e_scansione_di(model);
+    }
+}
+fn avvio_e_scansione_di(model: Model) {
+    let mut f = Fake::new();
+    f.model = model;
+    let mut w = start(f).unwrap();
+    // La scheda ha ricevuto le sezioni dell'immagine della sua versione, senza cambi.
+    let (got, file) = (fake(&mut w).image.clone(), firmware(model));
+    assert!(got.len() > 200_000);
+    assert!(file.windows(4096).any(|b| b == &got[..4096]));
+    assert!(file.windows(4096).any(|b| b == &got[got.len() - 4096..]));
     assert_eq!(w.mac(), OWN);
     fake(&mut w).signal = 121;
     let n = w.scan().unwrap();
@@ -88,7 +104,11 @@ fn stato_come_linux() {
         0x182ac, 0x182c8, 0x19fe8, 0x14860, 0x14b64, 0x14b74,
     ];
     const SKIP_RF: [usize; 8] = [0x1a, 0x33, 0x3e, 0x3f, 0x42, 0x83, 0x8c, 0x9e];
-    let digest = |log: &[(u8, u32, u32)]| {
+    // Tracce in più della predistorsione, che la RTL8852BT di Linux esegue.
+    const SKIP_BT: [u32; 3] = [0x1_8024, 0x1_802c, 0x1_8074];
+    const SKIP_RF_BT: [usize; 3] = [0, 0x1e, 0x98];
+    let digest = |model: Model, log: &[(u8, u32, u32)]| {
+        let bt = model == Model::Bt;
         let (mut m, mut rf) = (vec![0u8; 0x5_0000], [[0u32; 256]; 2]);
         for &(n, a, v) in log {
             m[a as usize..][..n as usize].copy_from_slice(&v.to_le_bytes()[..n as usize]);
@@ -100,18 +120,18 @@ fn stato_come_linux() {
         }
         let mut all: Vec<(u32, u32)> = (0..0x2_0000u32)
             .step_by(4)
-            .filter(|a| !SKIP.contains(a) && !(0x1000..0x1200).contains(a) && ![0x1_e004, 0x1_f004].contains(a))
+            .filter(|a| !SKIP.contains(a) && !(bt && SKIP_BT.contains(a)) && !(0x1000..0x1200).contains(a) && ![0x1_e004, 0x1_f004].contains(a))
             .map(|a| (a, u32::from_le_bytes(m[a as usize..a as usize + 4].try_into().unwrap())))
             .collect();
         for (p, r) in rf.iter().enumerate() {
-            all.extend((0..256).filter(|x| !SKIP_RF.contains(x)).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
+            all.extend((0..256).filter(|x| !SKIP_RF.contains(x) && !(bt && SKIP_RF_BT.contains(x))).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
         }
         all.retain(|x| x.1 != 0);
         let bytes = all.iter().flat_map(|x| [x.0.to_le_bytes(), x.1.to_le_bytes()]).flatten();
         (all.len(), bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)))
     };
     // Versione del chip, canali, impronte a 2.4 e a 5 GHz.
-    for (cv, ch, wide, want) in [
+    let b = [
         (1, (6, 36), None, [(1713, 0xb416_12c7_fc91_3c65), (1718, 0x29a1_09ca_5d30_c34f)]),
         (2, (11, 124), None, [(1711, 0x9ddf_b082_5df0_e345), (1717, 0x647c_f308_8dae_d6d7)]),
         // 802.11n e ac: larghezza e centro a 5 GHz.
@@ -121,8 +141,17 @@ fn stato_come_linux() {
         (1, (6, 36), Some((80, 42, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x84ba_8b69_7bfa_96e7)]),
         (1, (6, 124), Some((80, 122, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x1b34_3f74_8c65_c86a)]),
         (2, (11, 157), Some((80, 155, true)), [(1712, 0x4ab4_c4ab_86f9_d318), (1732, 0x90f5_f529_1319_ddae)]),
-    ] {
+    ];
+    let bt = [
+        (0, (6, 36), Some((20, 36, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2244, 0xbbbc_8cf6_3d66_c446)]),
+        (0, (13, 36), Some((40, 38, true)), [(2237, 0xffd7_8b7f_3558_28ff), (2250, 0xed77_bcb1_a54b_3570)]),
+        (0, (11, 124), Some((40, 126, true)), [(2236, 0xfa4c_2b57_c2f1_0d93), (2250, 0xbf1f_5f06_8b71_e0e8)]),
+        (0, (6, 36), Some((80, 42, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0xfb24_3ed8_e9b0_0d6c)]),
+        (0, (6, 157), Some((80, 155, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0x2d0d_dcee_2899_a86f)]),
+    ];
+    for (model, (cv, ch, wide, want)) in b.map(|c| (Model::B, c)).into_iter().chain(bt.map(|c| (Model::Bt, c))) {
         let mut f = Fake::new();
+        f.model = model;
         f.set(0xf0, cv << 12);
         (f.aps[0].channel, f.aps[1].channel) = ch;
         if let Some((width, center, vht)) = wide {
@@ -133,7 +162,7 @@ fn stato_come_linux() {
         w.scan().unwrap();
         for (ssid, want) in [&b"prova24"[..], b"prova50"].into_iter().zip(want) {
             w.connect(ssid, b"", [5; 96]).unwrap();
-            assert_eq!(digest(&fake(&mut w).log), want, "versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
+            assert_eq!(digest(model, &fake(&mut w).log), want, "{model:?} versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
             w.leave();
         }
         clean(&mut w);
@@ -141,21 +170,16 @@ fn stato_come_linux() {
 }
 
 #[test]
-fn firmware_intero_alla_scheda() {
-    let mut w = start(Fake::new()).unwrap();
-    // La scheda ha ricevuto le sezioni dell'immagine della sua versione, senza cambi.
-    let got = fake(&mut w).image.clone();
-    assert!(got.len() > 300_000);
-    assert!(FIRMWARE.windows(4096).any(|b| b == &got[..4096]));
-    assert!(FIRMWARE.windows(4096).any(|b| b == &got[got.len() - 4096..]));
-}
-
-#[test]
 fn file_rovinato() {
-    assert!(File::parse(FIRMWARE).is_some());
-    for n in [0, 1, 15, 16, 100, 5000, 400_000, 1_200_000, FIRMWARE.len() - 1] {
+    for file in [FIRMWARE, FIRMWARE_BT] {
+        rovina(file);
+    }
+}
+fn rovina(file: &'static [u8]) {
+    assert!(File::parse(file).is_some());
+    for n in [0, 1, 15, 16, 100, 5000, 400_000, 1_200_000, file.len() - 1] {
         // Un file tronco si riconosce o dà meno dati: mai un panico.
-        if let Some(f) = File::parse(&FIRMWARE[..n]) {
+        if let Some(f) = File::parse(&file[..n.min(file.len())]) {
             for cv in 0..4 {
                 if let Some(i) = f.image(cv) {
                     let _ = i.parts().count();
@@ -166,7 +190,7 @@ fn file_rovinato() {
     // Byte cambiati a caso nelle intestazioni.
     let mut x = 1u32;
     for _ in 0..300 {
-        let mut b = FIRMWARE.to_vec();
+        let mut b = file.to_vec();
         for _ in 0..4 {
             x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
             let at = (x >> 8) as usize % 600;
@@ -187,8 +211,9 @@ fn file_rovinato() {
 
 #[test]
 fn wpa2_fino_ai_dati() {
-    for i in [0, 1] {
+    for (i, model) in [(0, Model::B), (1, Model::B), (0, Model::Bt), (1, Model::Bt)] {
         let mut f = protected(i, false);
+        f.model = model;
         f.aps[i].repeat_m3 = 2; // il primo messaggio 4 si perde
         let mut w = joined(f, i);
         let bssid = fake(&mut w).aps[i].bssid;

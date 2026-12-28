@@ -5,9 +5,11 @@
 //! Sequenze e costanti da rtw89 di Linux (`rtw8852b_rfk.c`), Copyright(c) 2019-2020 Realtek
 //! Corporation, sotto licenza BSD-3-Clause (`rtw89/LICENSE-BSD`), riscritte. La scheda ha due
 //! percorsi radio uguali: i registri di B stanno 0x2000 (o 0x100) sopra quelli di A.
-use crate::bb::Chan;
-use crate::io::{Io, ALL, RF};
+//! La RTL8852BT ha convertitori e prova I/Q propri (`cal_bt.rs`).
+use crate::bb::{band, Chan};
+use crate::io::{Io, Model, ALL, RF};
 use crate::rfk_tbl::*;
+use crate::tbl_bt;
 use haiku_nicdrv::Hw;
 
 /// Percorsi radio.
@@ -132,6 +134,9 @@ impl<H: Hw> Io<H> {
 
     /// Convertitori: falso se uno non finisce (i valori restano quelli di riposo, si lavora lo stesso).
     pub fn dac(&mut self) -> bool {
+        if self.model == Model::Bt {
+            return self.dac_bt();
+        }
         let keep = [self.rf(0, 0, RF), self.rf(1, 0, RF)];
         self.w32(0x8040, 0xf);
         self.put(&AFE_INIT);
@@ -278,6 +283,10 @@ impl<H: Hw> Io<H> {
         // La taratura I/Q lascia gli orologi dei convertitori a modo suo: qui tornano a posto.
         self.pw(0x30c, 0xff00_0000, 0x13);
         self.pw(0x32c, 0xffff_0000, 0x41);
+        if self.model == Model::Bt {
+            self.pw(0x81bc, 1 << 24, 0);
+            return self.pw(0x82bc, 1 << 24, 0);
+        }
         for path in 0..PATHS {
             let order = 3 >> self.p(0x80a0, 3);
             self.pw(0x81bc + ((path as u32) << 8), 0xff00_0000, order << 1);
@@ -287,6 +296,9 @@ impl<H: Hw> Io<H> {
     /// Calibrazione I/Q di trasmissione e ricezione. Ritorna i percorsi (bit)
     /// in cui una prova è fallita: lì resta il filtro neutro.
     pub fn iqk(&mut self, at: Chan, times: u8) -> u8 {
+        if self.model == Model::Bt {
+            return self.iqk_bt(at);
+        }
         self.pw(0x9fe0, ALL, 0);
         let mut bad = 0;
         for path in 0..PATHS {
@@ -548,9 +560,16 @@ impl<H: Hw> Io<H> {
     /// Scrive il canale nel sintetizzatore e aspetta che si fermi. Vero: fermo.
     fn synth(&mut self, v: u32) -> bool {
         let keep = self.rf(0, 0xb1, RF);
+        let bt = self.model == Model::Bt;
         self.rfw(0, 0xb1, 0x1c0, 1);
+        if bt {
+            self.rfw(0, 0xd3, 0x100, 1);
+        }
         self.rfw(0, 0x18, RF, v);
         let ok = self.rf_wait(0, 0xb7, 0x100, 1000, |v| v == 0);
+        if bt {
+            self.rfw(0, 0xd3, 0x100, 0);
+        }
         self.rfw(0, 0xb1, RF, keep);
         ok
     }
@@ -590,9 +609,11 @@ impl<H: Hw> Io<H> {
         self.rfw(0, 0xd3, 0x100, 0);
     }
 
-    /// Misura della potenza trasmessa, con l'allineamento di fabbrica della banda.
-    pub fn tssi(&mut self, ch: u8, t: &[Tssi; PATHS], delta: &[Delta; PATHS]) {
-        let five = ch > 14;
+    /// Misura della potenza trasmessa, con l'allineamento di fabbrica della banda. Alla RTL8852BT,
+    /// se non è `full`, si danno solo i valori che cambiano col canale.
+    pub fn tssi(&mut self, at: Chan, t: &[Tssi; PATHS], delta: &[Delta; PATHS], full: bool) {
+        let (ch, five, bt) = (at.center, at.five(), self.model == Model::Bt);
+        let full = full || !bt;
         for o in [0x5800, 0x7800] {
             self.pw(o + 0x20, 1 << 31, 0);
             self.pw(o + 0x18, 0x1800_0000, 1);
@@ -600,7 +621,10 @@ impl<H: Hw> Io<H> {
         }
         for path in 0..PATHS {
             self.rfw(path, 0x7f, if five { 0x100 } else { 2 }, 1);
-            self.put(&TSSI_SYS);
+            self.put_or(&TSSI_SYS, &tbl_bt::TSSI_SYS);
+            if bt {
+                self.pw(0x704, 0x300, (at.width == 80) as u32);
+            }
             let a = path == 0;
             self.put(match (a, five) {
                 (true, false) => &TSSI_SYS_A_2G,
@@ -608,18 +632,23 @@ impl<H: Hw> Io<H> {
                 (false, false) => &TSSI_SYS_B_2G,
                 (false, true) => &TSSI_SYS_B_5G,
             });
-            self.put(if a { &TSSI_INIT_TXPWR_A } else { &TSSI_INIT_TXPWR_B });
-            self.put(if a { &TSSI_INIT_TXPWR_HE_TB_A } else { &TSSI_INIT_TXPWR_HE_TB_B });
-            self.put(if a { &TSSI_DCK_A } else { &TSSI_DCK_B });
+            if full {
+                self.put_or(if a { &TSSI_INIT_TXPWR_A } else { &TSSI_INIT_TXPWR_B }, &tbl_bt::TSSI_INIT_TXPWR[path]);
+                self.put(if a { &TSSI_INIT_TXPWR_HE_TB_A } else { &TSSI_INIT_TXPWR_HE_TB_B });
+                self.put(if a { &TSSI_DCK_A } else { &TSSI_DCK_B });
+            }
             self.thermal(path, t[path].thermal, &delta[path]);
-            self.put(if a { &TSSI_DAC_GAIN_A } else { &TSSI_DAC_GAIN_B });
-            self.put(match (a, five) {
-                (true, false) => &TSSI_SLOPE_A_2G,
-                (true, true) => &TSSI_SLOPE_A_5G,
-                (false, false) => &TSSI_SLOPE_B_2G,
-                (false, true) => &TSSI_SLOPE_B_5G,
-            });
-            self.put(match (a, ch) {
+            if full {
+                self.put(if a { &TSSI_DAC_GAIN_A } else { &TSSI_DAC_GAIN_B });
+                let slope = match (a, five) {
+                    (true, false) => &TSSI_SLOPE_A_2G,
+                    (true, true) => &TSSI_SLOPE_A_5G,
+                    (false, false) => &TSSI_SLOPE_B_2G,
+                    (false, true) => &TSSI_SLOPE_B_5G,
+                };
+                self.put_or(slope, if five { &tbl_bt::TSSI_SLOPE_5G[path] } else { &[] });
+            }
+            let align: &[_] = match (a, ch) {
                 (true, 0..=14) => &TSSI_ALIGN_A_2G_ALL,
                 (true, 15..=64) => &TSSI_ALIGN_A_5G1_ALL,
                 (true, 65..=144) => &TSSI_ALIGN_A_5G2_ALL,
@@ -628,8 +657,11 @@ impl<H: Hw> Io<H> {
                 (false, 15..=64) => &TSSI_ALIGN_B_5G1_ALL,
                 (false, 65..=144) => &TSSI_ALIGN_B_5G2_ALL,
                 (false, _) => &TSSI_ALIGN_B_5G3_ALL,
-            });
-            self.put(if a { &TSSI_SLOPE_A } else { &TSSI_SLOPE_B });
+            };
+            self.put_or(align, tbl_bt::TSSI_ALIGN[path][band(ch)]);
+            if full {
+                self.put(if a { &TSSI_SLOPE_A } else { &TSSI_SLOPE_B });
+            }
         }
         for path in 0..PATHS {
             let o = 0x5800 + ((path as u32) << 13);

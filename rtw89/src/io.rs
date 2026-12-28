@@ -38,8 +38,38 @@ const BB: u32 = 0x10000;
 pub const RF: u32 = 0xfffff;
 pub const ALL: u32 = u32::MAX;
 
+/// Le schede della famiglia scritte qui. Stesso controllore; cambiano alimentazione, memorie interne
+/// e la parte radio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    /// RTL8852BE.
+    B,
+    /// RTL8852BTE, la versione economica.
+    Bt,
+}
+
 pub struct Io<H: Hw> {
     pub hw: H,
+    pub model: Model,
+    /// Modello di radio montato, dalla memoria di fabbrica.
+    pub rfe: u8,
+}
+
+impl Op {
+    /// Scrive nello stesso posto di `o`? Allora ne prende il posto in una sequenza ritoccata.
+    fn same_place(self, o: Op) -> bool {
+        match (self, o) {
+            (Op::W32(a, _), Op::W32(b, _))
+            | (Op::S32(a, _), Op::S32(b, _))
+            | (Op::C32(a, _), Op::C32(b, _))
+            | (Op::R32(a, ..), Op::R32(b, ..))
+            | (Op::S8(a, _), Op::S8(b, _))
+            | (Op::C8(a, _), Op::C8(b, _))
+            | (Op::M16(a, ..), Op::M16(b, ..)) => a == b,
+            (Op::P(a, m, _), Op::P(b, n, _)) | (Op::M32(a, m, _), Op::M32(b, n, _)) => (a, m) == (b, n),
+            _ => false,
+        }
+    }
 }
 
 impl<H: Hw> Io<H> {
@@ -186,6 +216,24 @@ impl<H: Hw> Io<H> {
             }
         }
         Ok(())
+    }
+
+    /// Filtro delle trame in arrivo. La lunghezza massima, in unità da 512 byte, è della scheda.
+    pub fn filter(&mut self, v: u32) {
+        self.w32(0xce20, v | if self.model == Model::B { 0x16_0000 } else { 0x17_0000 });
+    }
+
+    /// Come `run`, ma sulla RTL8852BT i passi di `bt` valgono al posto di quelli con lo stesso registro.
+    pub fn run_or(&mut self, ops: &[Op], bt: &[Op]) -> Result<(), u32> {
+        if self.model == Model::B {
+            return self.run(ops);
+        }
+        ops.iter().try_for_each(|&o| self.run(&[bt.iter().copied().find(|b| b.same_place(o)).unwrap_or(o)]))
+    }
+
+    /// Come `run_or` per le sequenze di sole scritture.
+    pub fn put_or(&mut self, ops: &[Op], bt: &[Op]) {
+        let _ = self.run_or(ops, bt);
     }
 
     /// Come `run` per le sequenze di sole scritture, che non possono fallire.

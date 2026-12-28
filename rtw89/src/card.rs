@@ -1,7 +1,7 @@
 //! Il lato PCI: anelli di descrittori, comandi al firmware e loro risposte, pacchetti ricevuti.
 //! Formati dal driver rtw89 di Linux (BSD-3-Clause, vedi `LICENSE-BSD`).
 use crate::file::Image;
-use crate::io::{Io, Op::*};
+use crate::io::{Io, Model, Op::*};
 use crate::mac_tbl;
 use crate::Error;
 use haiku_nicdrv::Hw;
@@ -134,13 +134,13 @@ pub struct Card<H: Hw> {
 }
 
 impl<H: Hw> Card<H> {
-    pub fn new(hw: H) -> Result<Self, Error> {
+    pub fn new(hw: H, model: Model) -> Result<Self, Error> {
         let base = hw.dma_base();
         if hw.dma_len() < DMA_LEN || base & 0xfff != 0 || base > u32::MAX as u64 - DMA_LEN as u64 {
             return Err(Error::Memory);
         }
         Ok(Card {
-            io: Io { hw },
+            io: Io { hw, model, rfe: 0 },
             base: base as u32,
             write: [0; 3],
             held: [0; 3],

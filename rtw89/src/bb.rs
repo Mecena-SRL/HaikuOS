@@ -2,7 +2,7 @@
 //! Registri e valori dal driver rtw89 di Linux (BSD-3-Clause, vedi `LICENSE-BSD`).
 use crate::efuse::Efuse;
 use crate::file::{File, Table};
-use crate::io::{Io, ALL};
+use crate::io::{Io, Model, ALL};
 use haiku_nicdrv::Hw;
 
 /// Canale su cui si lavora: quello dell'AP (da 20 MHz) e quello largo che lo contiene.
@@ -51,7 +51,7 @@ pub struct Gains {
 }
 
 /// Quattro bande dei guadagni: 2.4, 36–64, 100–144, da 149.
-fn band(ch: u8) -> usize {
+pub(crate) fn band(ch: u8) -> usize {
     match ch {
         ..=14 => 0,
         ..=64 => 1,
@@ -192,7 +192,9 @@ impl<H: Hw> Io<H> {
         } else {
             self.ppdu(false);
         }
-        for a in [0x58dc, 0x5818, 0x78dc, 0x7818] {
+        // La RTL8852BT non sospende l'altro registro della misura di potenza.
+        let hold: &[u32] = if self.model == Model::B { &[0x58dc, 0x5818, 0x78dc, 0x7818] } else { &[0x5818, 0x7818] };
+        for &a in hold {
             self.pw(a, 1 << 30, !on as u32);
         }
         if on {
@@ -267,13 +269,22 @@ impl<H: Hw> Io<H> {
         if at.width == 40 {
             self.pw(0x237c, 1, (slot == 1) as u32);
         }
-        for (adc, wide) in [(0xc0ec, 0xc0e4), (0xc1ec, 0xc1e4)] {
-            self.pw(adc, 0x6000, 0);
-            self.pw(wide, 0x30, 2);
+        let b = self.model == Model::B;
+        if !b && at.width == 20 {
+            self.pw(0x4738, 0x1_0000, 1);
+            self.pw(0x4aa4, 0x1_0000, 1);
+        }
+        for path in 0..2 {
+            if b {
+                self.pw(0xc0ec + 0x100 * path, 0x6000, 0);
+                self.pw(0xc0e4 + 0x100 * path, 0x30, 2);
+            } else {
+                self.adc_bt(path as usize, at.bw());
+            }
         }
         self.pw(0x700, 0x20, two as u32);
         self.pw(0x2344, 1 << 31, !two as u32);
-        if !two {
+        if !two && b {
             // A 5 GHz il Bluetooth non divide l'antenna.
             for (a, m) in [
                 (0x4738, 0x8_0000),
@@ -288,6 +299,9 @@ impl<H: Hw> Io<H> {
                 self.pw(a, m, 0);
             }
         }
+        if !b {
+            self.spur(ch);
+        }
         self.pw(0x734, 0xff_0000, code(at.ch));
         // Ai bordi del canale largo si riconosce chi trasmette appena fuori (5 MHz).
         let edge = at.width == 40 || slot >= 3;
@@ -301,6 +315,17 @@ impl<H: Hw> Io<H> {
         }
         self.pw(0x4440, 1 << 31, edge as u32);
         self.bb_reset();
+    }
+
+    /// Disturbo fisso della RTL8852BT a 5760 MHz: sui canali larghi che lo contengono la banda base
+    /// salta quel tono. I toni si contano dal centro, ogni 78,125 kHz.
+    fn spur(&mut self, center: u8) {
+        let hit = matches!(center, 151 | 153 | 155 | 163);
+        if hit {
+            let khz = (5760 - (5000 + 5 * center as i32)) * 1000;
+            self.pw(0x42b0, 0x7ff, (khz * 8 / 625).rem_euclid(2048) as u32);
+        }
+        self.pw(0x42c8, 0x80_0000, hit as u32);
     }
 
     fn bb_reset(&mut self) {
@@ -324,6 +349,14 @@ impl<H: Hw> Io<H> {
                 let i = [0, 1, 3, 4][b];
                 self.pw(a, 0xff, byte((comp[path][i] as i32) << 2));
             }
+        }
+        let loss = |path: usize| e.gain.map_or(0, |o| ((-(o[path][1 + b] as i32) << 2) + (g.offset_base >> 2)) as i8 as i32);
+        if self.model == Model::Bt {
+            // Soglia di canale occupato, alzata della perdita media dei due percorsi (in potenza:
+            // 3 dB sotto la più alta, se sono diverse).
+            let (x, y) = (loss(0), loss(1));
+            let avg = if x == y { x } else { (x.max(y) - 3) as i8 as i32 };
+            self.pw(0x488c, 0x3e_0000, ((avg + 2 * avg.signum()) / 4 + 16).max(18) as u32);
         }
         let Some(offset) = &e.gain else { return };
         let of = |path: usize, i: usize| -(offset[path][i] as i32);

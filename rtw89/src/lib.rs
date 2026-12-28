@@ -1,5 +1,5 @@
-//! Wi-Fi Realtek RTL8852BE (famiglia rtw89), sans-io. Il driver accende la scheda, le dà il
-//! firmware chiuso di Realtek (non modificato, `rtw8852b_fw-2.bin`), tara la radio e gli parla a
+//! Wi-Fi Realtek RTL8852BE e RTL8852BTE (famiglia rtw89), sans-io. Il driver accende la scheda, le
+//! dà il firmware chiuso di Realtek (non modificato, vedi `Model::firmware`), tara la radio e gli parla a
 //! comandi: scansione, collegamento a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati
 //! Ethernet cifrati qui, in software (`haiku_wifi::ccmp`).
 //!
@@ -12,6 +12,7 @@
 
 pub mod bb;
 pub mod cal;
+mod cal_bt;
 pub mod card;
 pub mod efuse;
 pub mod file;
@@ -21,6 +22,7 @@ mod mac_tbl;
 pub mod pwr;
 pub mod regs;
 mod rfk_tbl;
+mod tbl_bt;
 
 use bb::{Chan, Gains};
 use card::{Card, Ch, Kind, Pkt, Way, H2C_MAX, STORE, STORE_LEN};
@@ -36,10 +38,30 @@ use haiku_wifi::wpa::Gtk;
 use pwr::Power;
 
 pub use card::DMA_LEN;
+pub use io::Model;
 
-/// Le schede che questo driver riconosce.
-pub fn known(vendor: u16, device: u16) -> bool {
-    matches!((vendor, device), (0x10ec, 0xb852 | 0xb85b))
+impl Model {
+    /// Le schede che questo driver riconosce.
+    pub fn of(vendor: u16, device: u16) -> Option<Model> {
+        match (vendor, device) {
+            (0x10ec, 0xb852 | 0xb85b) => Some(Model::B),
+            (0x10ec, 0xb520) => Some(Model::Bt),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::B => "RTL8852BE",
+            Model::Bt => "RTL8852BTE",
+        }
+    }
+    /// Il file del firmware che le serve.
+    pub fn firmware(self) -> &'static str {
+        match self {
+            Model::B => "rtw8852b_fw-2.bin",
+            Model::Bt => "rtw8852bt_fw.bin",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,8 +136,8 @@ mod id {
 }
 
 /// Filtro di ricezione: di norma, e durante una scansione (beacon di tutte le reti).
-const FILTER: u32 = 0x316_44be;
-const FILTER_SCAN: u32 = 0x316_4438;
+const FILTER: u32 = 0x300_44be;
+const FILTER_SCAN: u32 = 0x300_4438;
 /// Tempo massimo di un collegamento.
 const JOIN_US: u64 = 6_000_000;
 /// Senza niente dall'AP per questo tempo, la rete è persa.
@@ -224,9 +246,9 @@ pub struct Rtw<'f, H: Hw> {
 
 impl<'f, H: Hw> Rtw<'f, H> {
     /// Accende la scheda e la lascia pronta a cercare reti.
-    pub fn start(hw: H, firmware: &'f [u8]) -> Result<Self, Error> {
+    pub fn start(hw: H, model: Model, firmware: &'f [u8]) -> Result<Self, Error> {
         let file = File::parse(firmware).ok_or(Error::Firmware)?;
-        let mut card = Card::new(hw)?;
+        let mut card = Card::new(hw, model)?;
         let cv = card.io.version();
         // La memoria di fabbrica si legge a scheda accesa, e serve per riaccenderla bene.
         card.io.power_on(None).map_err(Error::Step)?;
@@ -240,6 +262,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if file.image(cv).is_none() || !bb::known(&file, efuse.rfe, cv) {
             return Err(Error::Unsupported(cv, efuse.rfe));
         }
+        card.io.rfe = efuse.rfe;
         let power = file.power(efuse.rfe, efuse.country);
         let mut w = Rtw {
             card,
@@ -273,6 +296,9 @@ impl<'f, H: Hw> Rtw<'f, H> {
     pub fn mac(&self) -> Mac {
         self.efuse.mac
     }
+    pub fn model(&self) -> Model {
+        self.card.io.model
+    }
     /// Versione del silicio, modello di radio, paese.
     pub fn about(&self) -> (u8, u8, [u8; 2]) {
         (self.cv, self.efuse.rfe, self.efuse.country)
@@ -302,13 +328,14 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.io.power_on(Some(&self.efuse)).map_err(e)?;
         // I due versi del traffico col computer.
         c.io.set32(0x8380, 3);
-        c.io.run(&mac_tbl::LOAD).map_err(e)?;
+        c.io.run_or(&mac_tbl::LOAD, &tbl_bt::LOAD).map_err(e)?;
         c.pci_up()?;
         c.download(&img)?;
 
         // Controllore, banda base e radio.
-        c.io.run(&mac_tbl::BB_ON).map_err(e)?;
-        c.io.run(&mac_tbl::TRX).map_err(e)?;
+        let bt = c.io.model == Model::Bt;
+        c.io.bb_on().map_err(e)?;
+        c.io.run_or(&mac_tbl::TRX, &tbl_bt::TRX).map_err(e)?;
         c.h2c(id::OFFLOAD, false, true, &[9, 0, 0, 0, 0x5e, 0, 0, 0])?;
         c.io.clr32(0x2f0, 0x2_0000);
         c.io.clr8(2, 3);
@@ -318,7 +345,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
                 return Err(Error::Step(0x270));
             }
         }
-        c.io.run(&mac_tbl::BB_ON).map_err(e)?;
+        c.io.bb_on().map_err(e)?;
         let bad = Error::Unsupported(cv, rfe);
         c.io.table(&self.file.bb, rfe, cv).then_some(()).ok_or(bad)?;
         c.io.w32(0xd248, 0x776_3333);
@@ -328,7 +355,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.io.mask32(0xd28c, 0x1f, 0);
         c.io.mask32(0xd290, 0x1f, 0x1d);
         self.gains = Gains::read(&self.file.gain, rfe, cv).ok_or(bad)?;
-        c.io.run(&mac_tbl::BB_RESET).map_err(e)?;
+        c.io.run(if bt { &tbl_bt::BB_RESET } else { &mac_tbl::BB_RESET }).map_err(e)?;
         for (path, cmd) in [id::RADIO_A, id::RADIO_B].into_iter().enumerate() {
             // Il firmware tiene una copia dei registri della seconda pagina: li riscrive quando
             // cambia canale da solo, in una scansione.
@@ -347,12 +374,14 @@ impl<'f, H: Hw> Rtw<'f, H> {
         }
 
         // L'arbitro col Bluetooth dà tutto alla Wi-Fi.
-        c.io.run(&mac_tbl::COEX).map_err(e)?;
+        c.io.run_or(&mac_tbl::COEX, &tbl_bt::COEX).map_err(e)?;
         let v = c.io.lte_read(0x3c);
         c.io.lte_write(0x3c, v & 0x100);
         c.io.run(&mac_tbl::COEX_WL).map_err(e)?;
         c.io.wifi_only();
-        for (path, group, v) in [(0, 0, 0x5ff), (1, 0, 0x5ff), (0, 2, 0x5ff), (1, 2, 0x55f)] {
+        // L'ultimo gruppo, la ricezione del Bluetooth, c'è solo sulla RTL8852BT.
+        let masks = [(0, 0, 0x5ff), (1, 0, 0x5ff), (0, 2, 0x5ff), (1, 2, 0x55f), (0, 3, 0x5df), (1, 3, 0x5df)];
+        for (path, group, v) in masks.into_iter().take(if bt { 6 } else { 4 }) {
             for (a, v) in [(0xef, 0x2_0000), (0x33, group), (0x3f, v), (0xef, 0)] {
                 c.io.rfw(path, a, io::RF, v);
             }
@@ -406,7 +435,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         self.address(None, None)?;
         self.control(None, Plan::default())?;
         self.access(false)?;
-        self.card.io.w32(0xce20, FILTER);
+        self.card.io.filter(FILTER);
         self.tune(Chan::narrow(1))?;
         self.calibrate(false)
     }
@@ -446,7 +475,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             c.io.iqk(at, 0);
             c.resume_tx(was);
         }
-        c.io.tssi(ch, &self.efuse.tssi, &delta);
+        c.io.tssi(at, &self.efuse.tssi, &delta, full);
         if full {
             let was = c.stop_tx();
             c.io.wait_rx_mode();
@@ -807,7 +836,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         let nets = self.nets.take().unwrap_or_default();
         // Si torna sul canale di prima, coi filtri di prima.
         let back = self.channel;
-        self.card.io.w32(0xce20, FILTER);
+        self.card.io.filter(FILTER);
         r.and_then(|_| self.tune(back))?;
         let now = self.card.io.hw.now_us();
         if let Some(j) = &mut self.join {
@@ -838,7 +867,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         }
         (b[0], b[1]) = (n as u8, 7);
         self.command(id::SCAN_LIST, &b[..4 + 28 * n])?;
-        self.card.io.w32(0xce20, FILTER_SCAN);
+        self.card.io.filter(FILTER_SCAN);
         let mut b = [0u8; 28];
         (b[2], b[4]) = (0x10, 1);
         self.command(id::SCAN, &b)?;
@@ -1023,7 +1052,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         self.card.h2c(id::RATES, false, false, &b)?;
         self.card.io.port(true, 100);
         self.invited(plan.he, aid, five);
-        self.card.io.w32(0xce20, FILTER);
+        self.card.io.filter(FILTER);
         Ok(())
     }
 

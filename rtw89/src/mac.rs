@@ -1,7 +1,9 @@
 //! Controllore: accensione, spegnimento, porta della rete, tabelle, arbitro col Bluetooth.
 //! Registri e ordine dal driver rtw89 di Linux (BSD-3-Clause, vedi `LICENSE-BSD`).
 use crate::efuse::Efuse;
-use crate::io::{Io, Op, Op::*};
+use crate::io::{Io, Model, Op, Op::*};
+use crate::mac_tbl::BB_ON;
+use crate::tbl_bt::LDO;
 use haiku_nicdrv::Hw;
 
 /// Attesa massima di un passo dell'accensione.
@@ -48,6 +50,17 @@ static POWER_ON_2: [Op; 28] = [
     C32(0, 0x4000),
     C32(0xcc, 4),
 ];
+/// La RTL8852BT ha l'alimentatore di un altro tipo, sempre a commutazione.
+static POWER_ON_BT: [Op; 8] = [
+    S32(0x218, 0x1_0000),
+    C32(4, 0x1800),
+    S32(4, 0x4_0000),
+    S32(0x90, 2),
+    C32(4, 0x8000),
+    C32(4, 0x400),
+    M32(0x200, 0xe000, 7),
+    Until(4, 0x2_0000, 0x2_0000, STEP),
+];
 static POWER_ON_3: [Op; 3] = [S32(0x8400, 0x7fff_8000), S32(0xc000, 0x7000_803f), M32(0x2d8, 0xf0, 1)];
 
 static POWER_OFF: [Op; 22] = [
@@ -82,8 +95,10 @@ impl<H: Hw> Io<H> {
         if self.r32(0x3f0) >> 8 & 3 == 1 {
             self.power_off()?;
         }
-        self.run(&POWER_ON_1)?;
-        if e.is_some_and(|e| e.rfe == 5) {
+        let bt = self.model == Model::Bt;
+        self.run(if bt { &POWER_ON_BT } else { &POWER_ON_1 })?;
+        if bt {
+        } else if e.is_some_and(|e| e.rfe == 5) {
             self.run(&[M32(0x400, 3, 1), M32(0x400, 0xc, 1), M32(0x400, 0x30, 2), M32(0x400, 0xc0, 1)])?;
         } else {
             self.run(&[M32(0x400, 3, 1), M32(0x400, 0x30, 3)])?;
@@ -91,7 +106,7 @@ impl<H: Hw> Io<H> {
         self.run(&POWER_ON_2)?;
         if e.is_some_and(|e| e.loaded && !e.power_k) {
             self.run(&[M32(0x200, 0xf, 9), M32(0x200, 0x3c0_0000, 0xa)])?;
-            if self.version() == 1 {
+            if !bt && self.version() == 1 {
                 self.run(&[S32(0xcc, 4), M16(0x7a, 0xf, 0xa), C32(0xcc, 4)])?;
             }
         }
@@ -100,8 +115,19 @@ impl<H: Hw> Io<H> {
         Ok(())
     }
 
+    /// Banda base e radio alimentate; sulla RTL8852BT, prima degli oscillatori, la loro tensione.
+    pub fn bb_on(&mut self) -> Result<(), u32> {
+        let (power, clocks) = BB_ON.split_at(5);
+        self.run(power)?;
+        if self.model == Model::Bt {
+            self.run(&LDO)?;
+        }
+        self.run(clocks)
+    }
+
     pub fn power_off(&mut self) -> Result<(), u32> {
-        self.run(&POWER_OFF)?;
+        // La prima riga regola l'alimentatore della RTL8852B, che l'altra non ha.
+        self.run(&POWER_OFF[(self.model == Model::Bt) as usize..])?;
         self.w8(0xaf, 0x80);
         Ok(())
     }

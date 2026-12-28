@@ -78,7 +78,7 @@ pub fn fw_module() -> Option<&'static [u8]> {
 }
 
 /// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 96 MB e lascia a 0x6A0
-/// 'UCOD', indirizzo e byte. Lì poi sta il buffer di lavoro dello schermo: `init_phys` lo toglie.
+/// 'UCOD', indirizzo e byte. Lì poi sta il buffer di lavoro dello schermo: `init_heap` lo toglie.
 const UC_BASE: usize = 0x0600_0000;
 const UC_MAX: usize = 0x0080_0000;
 
@@ -87,21 +87,20 @@ pub fn ucode_module() -> Option<&'static [u8]> {
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x6A8);
     let at = rd(0x6A4);
-    let ok = rd(0x6A0) == 0x444f_4355 && (at == UC_BASE || (IN_BASE..BIG_HEAP).contains(&at)) && len > 0 && len <= UC_MAX && ram_covers(at, at + len);
+    let ok = rd(0x6A0) == 0x444f_4355 && (at == UC_BASE || at == FRAMES_BASE) && len > 0 && len <= UC_MAX && ram_covers(at, at + len);
     // SAFETY: zona in identità verificata in RAM, che nessuno usa finché il segno c'è (vedi `settle_ucode`).
     ok.then(|| unsafe { core::slice::from_raw_parts(at as *const u8, len) })
 }
 
-/// Il posto dell'archivio del microcodice serve allo schermo. Sulla chiavetta live si sposta dietro l'archivio
-/// d'installazione, perché l'installer lo scrive sul disco; altrove non serve più. Lo spazio lo controlla `mkiso.sh`.
+/// Il posto dell'archivio del microcodice serve allo schermo. Sulla chiavetta live si sposta dietro l'heap grande
+/// (prima di `init_heap`, che ne tiene conto), perché l'installer lo scrive sul disco; altrove non serve più.
 fn settle_ucode() {
-    let to = inst_module().map(|i| (IN_BASE + i.len()).next_multiple_of(4096));
-    let moved = to.zip(ucode_module()).filter(|(to, u)| to + u.len() <= BIG_HEAP && ram_covers(*to, to + u.len()));
-    // SAFETY: memoria bassa del loader e zona fra i due archivi e l'heap grande, che nessuno usa; un solo core.
+    let moved = ucode_module().filter(|u| live() && ram_covers(BIG_HEAP, FRAMES_BASE + u.len()));
+    // SAFETY: memoria bassa del loader e zona dopo l'heap grande, non ancora data a nessuno; un solo core.
     unsafe {
-        if let Some((to, u)) = moved {
-            core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
-            core::ptr::write_volatile(0x6A4 as *mut u32, to as u32);
+        if let Some(u) = moved {
+            core::ptr::copy_nonoverlapping(u.as_ptr(), FRAMES_BASE as *mut u8, u.len());
+            core::ptr::write_volatile(0x6A4 as *mut u32, FRAMES_BASE as u32);
         } else {
             core::ptr::write_volatile(0x6A0 as *mut u32, 0);
         }
@@ -150,7 +149,6 @@ pub fn live() -> bool {
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
-    settle_ucode();
     // Buchi in ordine di indirizzo.
     let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
@@ -254,6 +252,7 @@ pub fn surface_pool() -> Option<(usize, usize)> {
 /// Inizializza il heap globale. Va chiamata una volta, prima di qualsiasi `alloc`.
 /// Con abbastanza RAM usa l'heap grande (scrivania a colori), altrimenti i 2 MB in .bss.
 pub fn init_heap() {
+    settle_ucode();
     unsafe {
         let (start, size) = if ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE) {
             (BIG_HEAP, BIG_HEAP_SIZE)
@@ -263,15 +262,16 @@ pub fn init_heap() {
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
         HEAP_TOTAL = size;
         // Quanto è lunga la RAM dopo il heap grande, a passi di 1 MB.
-        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
+        let first = ucode_module().filter(|u| u.as_ptr() as usize == FRAMES_BASE).map_or(FRAMES_BASE, |u| (FRAMES_BASE + u.len()).next_multiple_of(2 << 20));
+        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE).max(first);
         // La RAM dopo questa riserva è della memoria unificata (`unimem.rs`): se è poca, le si lascia
         // l'ultimo quarto. Le due zone non si toccano mai.
         let mut above = 0;
         each_ram(|b, n| above += (b + n).saturating_sub(b.max(end as u64)));
         if above < 64 << 20 {
-            end -= ((end - FRAMES_BASE) / 4).next_multiple_of(2 << 20).min(end - FRAMES_BASE);
+            end -= ((end - first) / 4).next_multiple_of(2 << 20).min(end - first);
         }
-        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: FRAMES_BASE, end, free: 0, count: (end - FRAMES_BASE) / 4096 };
+        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: first, end, free: 0, count: (end - first) / 4096 };
     }
 }
 
