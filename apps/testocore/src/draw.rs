@@ -1023,6 +1023,9 @@ impl<S: Side> Testo<S> {
         item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
         item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
         item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
+        o.push(3);
+        item(o, 33, (self.forma.crlf as u8) << 1, "", "Fine riga di Windows");
+        item(o, 34, (self.forma.cod == crate::forma::Codifica::Utf8) as u8, "", "Salva in UTF-8");
         if self.js {
             menu(o, "Programma");
             item(o, ESEGUI, 0, "F5", "Esegui");

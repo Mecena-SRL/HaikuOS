@@ -109,7 +109,7 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
   dal 2015 al 2021 una correzione di sicurezza l'ha resa lentissima: si fa una gara, 25 µs la prima volta.
 - **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
-- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
+- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore (anche se chi è il filo lo dicono il blocco e il posto nel blocco: un vettore sta sempre in un blocco solo, quando è di 8 fili o di un loro multiplo); sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
 - **In un sistema** (`jit::Prog`): `new` compila e mette il codice nella `Casa` che il sistema dà, pagine che si eseguono e non si scrivono; `run` divide i fili tra i suoi core. Nel kernel la casa è `smp::Squadra`: `paging::code` (voce 509 della PML4, 2 MB in tutto, restituite con `uncode`) e i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 
