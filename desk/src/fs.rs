@@ -680,6 +680,30 @@ impl Fs {
         (k + 1 < c.len()).then(|| c[k + 1..].iter().map(|&x| self.node(x).name.as_str()).collect::<Vec<_>>().join("/"))
     }
 
+    /// Un documento salvato sul disco (`Lavoro/Nota.md`, sotto Documenti): le cartelle si rifanno e
+    /// un documento di esempio con lo stesso nome lascia il posto.
+    pub fn documento(&mut self, name: String, data: Vec<u8>) {
+        let size = data.len() as u64;
+        let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
+        let kind = if testo {
+            let Ok(text) = String::from_utf8(data) else { return };
+            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
+        } else {
+            Kind::Office(data)
+        };
+        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
+        let docs = self.mkdirs(self.docs, &folders, 0);
+        match self.lookup(docs, &name) {
+            Some(id) => {
+                let n = self.node_mut(id);
+                (n.kind, n.size) = (kind, size);
+            }
+            None => {
+                self.add(docs, &name, kind, size, 0);
+            }
+        }
+    }
+
     /// Cartella `a/b` sotto `base`, creata dove manca.
     pub fn mkdirs(&mut self, base: Id, path: &str, now: u32) -> Id {
         let mut dir = base;

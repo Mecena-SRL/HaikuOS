@@ -616,3 +616,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
 - File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.
 - 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
+- Scrivania fuori, file: `desk/src/fs.rs` (`Fs::documento`), `x86/kernel/src/scrivania.rs` (chiamate 0x110 documenti, 0x111 salva), `apps/scrivania/src/main.rs`.
