@@ -228,7 +228,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
         || matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("ods")) {
         AppKind::Griglia
-    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
+    } else if matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("pptx") || ext.eq_ignore_ascii_case("odp")) {
         AppKind::Scena
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {

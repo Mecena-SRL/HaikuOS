@@ -34,6 +34,19 @@ pub struct Vol<D: hv::Disk> {
     pub(crate) ro: Option<Why>,
     /// Data e ora (formato DOS: data << 16 | ora) da dare a ciò che si scrive.
     pub stamp: u32,
+    /// Il file in scrittura a pezzi.
+    open: Option<Open>,
+    /// Da dove cercare il prossimo cluster libero.
+    next: u32,
+    handles: u64,
+}
+
+struct Open {
+    h: u64,
+    path: String,
+    replace: bool,
+    chain: Vec<u32>,
+    size: u64,
 }
 
 /// Una cartella letta: i suoi byte e, per ogni settore da 512, dove sta.
@@ -102,7 +115,7 @@ impl<D: hv::Disk> Vol<D> {
         raw.resize(n * w, 0);
         disk.read(v.fat, &mut raw)?;
         let fat = raw.chunks_exact(w).map(|c| if w == 2 { le16(c, 0) as u32 } else { le32(c, 0) }).collect();
-        let mut s = Vol { disk, v, boot, fat, map: Vec::new(), map_at: Vec::new(), system: Vec::new(), upcase: Vec::new(), dirty_fat: BTreeSet::new(), dirty_map: BTreeSet::new(), ro, stamp: (46 << 9 | 1 << 5 | 1) << 16 };
+        let mut s = Vol { disk, v, boot, fat, map: Vec::new(), map_at: Vec::new(), system: Vec::new(), upcase: Vec::new(), dirty_fat: BTreeSet::new(), dirty_map: BTreeSet::new(), ro, stamp: (46 << 9 | 1 << 5 | 1) << 16, open: None, next: 2, handles: 0 };
         if v.kind == Kind::ExFat {
             s.load_exfat()?;
         }
@@ -400,6 +413,37 @@ impl<D: hv::Disk> Vol<D> {
         self.set_dirty(false)
     }
 
+    /// Allunga il file aperto: cluster in più, poi i dati.
+    fn extend(&mut self, o: &mut Open, data: &[u8]) -> Result<(), Error> {
+        self.writable()?;
+        let size = o.size + data.len() as u64;
+        if !self.exfat() && size > u32::MAX as u64 {
+            return Err(Error::Unsupported("file oltre 4 GB su FAT"));
+        }
+        let cl = self.v.cluster;
+        let more = size.div_ceil(cl) - o.chain.len() as u64;
+        if more > 0 {
+            self.room((more - 1) * cl + 1)?;
+            let got = self.alloc(more as usize)?;
+            if let Some(&last) = o.chain.last() {
+                self.set(last, got[0]);
+            }
+            o.chain.extend(got);
+        }
+        let mut done = 0;
+        while done < data.len() {
+            let pos = o.size + done as u64;
+            let n = (cl - pos % cl).min((data.len() - done) as u64) as usize;
+            if let Err(e) = self.disk.write(self.at(o.chain[(pos / cl) as usize]) + pos % cl, &data[done..done + n]) {
+                self.ro = Some(Why::Dirty);
+                return Err(e);
+            }
+            done += n;
+        }
+        o.size = size;
+        Ok(())
+    }
+
     /// Un'operazione intera; se fallisce a metà non si scrive più.
     fn change(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
         self.writable()?;
@@ -421,9 +465,13 @@ impl<D: hv::Disk> Vol<D> {
 
     /// Prende `n` cluster liberi e li incatena, in memoria.
     fn alloc(&mut self, n: usize) -> Result<Vec<u32>, Error> {
-        let got: Vec<u32> = (2..self.v.clusters + 2).filter(|&c| !self.used(c) && self.value(c) != self.bad()).take(n).collect();
+        let end = self.v.clusters + 2;
+        let got: Vec<u32> = (self.next..end).chain(2..self.next).filter(|&c| !self.used(c) && self.value(c) != self.bad()).take(n).collect();
         if got.len() < n {
             return Err(Error::Full);
+        }
+        if let Some(&c) = got.last() {
+            self.next = if c + 1 < end { c + 1 } else { 2 };
         }
         for (k, &c) in got.iter().enumerate() {
             self.set(c, got.get(k + 1).copied().unwrap_or(EOC));
@@ -693,17 +741,6 @@ impl<D: hv::Disk> Vol<D> {
         Ok(())
     }
 
-    /// Scrive i dati in cluster nuovi, non ancora di nessuno.
-    fn store(&mut self, data: &[u8]) -> Result<u32, Error> {
-        let chain = self.alloc(data.len().div_ceil(self.v.cluster as usize))?;
-        for (&c, b) in chain.iter().zip(data.chunks(self.v.cluster as usize)) {
-            self.disk.write(self.at(c), b)?;
-        }
-        self.sync()?;
-        self.disk.flush()?;
-        Ok(chain.first().copied().unwrap_or(0))
-    }
-
     /// Dà un nome alla catena nuova; se la cartella è piena i cluster tornano liberi.
     fn link(&mut self, up: &[&str], set: Vec<u8>, first: u32) -> Result<(), Error> {
         let Err(e) = self.add(up, set) else { return Ok(()) };
@@ -765,24 +802,61 @@ impl<D: hv::Disk> hv::Fs for Vol<D> {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        let h = self.create(path, true, Some(data.len() as u64))?;
+        let r = self.append(h, data);
+        let end = self.close(h, r.is_ok());
+        r.and(end)
+    }
+
+    fn create(&mut self, path: &str, replace: bool, size: Option<u64>) -> Result<u64, Error> {
         self.writable()?;
-        if !self.exfat() && data.len() as u64 > u32::MAX as u64 {
+        if self.open.is_some() {
+            return Err(Error::Busy);
+        }
+        if !self.exfat() && size.is_some_and(|n| n > u32::MAX as u64) {
             return Err(Error::Unsupported("file oltre 4 GB su FAT"));
         }
-        let (up, name, d) = self.target(path)?;
-        let old = self.lookup(&d, name)?;
-        if old.as_ref().is_some_and(|e| e.is_dir) {
-            return Err(Error::IsDir);
+        let (_, name, d) = self.target(path)?;
+        match self.lookup(&d, name)? {
+            Some(e) if e.is_dir => return Err(Error::IsDir),
+            Some(_) if !replace => return Err(Error::Exists),
+            Some(_) => {}
+            None => drop(self.build(&d, name, &self.meta(false, 0, 0))?), // nome buono?
         }
-        if old.is_none() {
-            self.build(&d, name, &self.meta(false, 0, 0))?; // nome buono?
-        }
-        self.room(data.len() as u64)?;
-        let size = data.len() as u64;
+        self.room(size.unwrap_or(0))?;
+        self.set_dirty(true)?;
+        self.handles += 1;
+        self.open = Some(Open { h: self.handles, path: path.into(), replace, chain: Vec::new(), size: 0 });
+        Ok(self.handles)
+    }
+
+    fn append(&mut self, h: u64, data: &[u8]) -> Result<(), Error> {
+        let mut o = self.open.take().filter(|o| o.h == h).ok_or(Error::NotFound)?;
+        let r = self.extend(&mut o, data);
+        self.open = Some(o);
+        r
+    }
+
+    fn close(&mut self, h: u64, keep: bool) -> Result<(), Error> {
+        let o = self.open.take().filter(|o| o.h == h).ok_or(Error::NotFound)?;
+        let first = o.chain.first().copied().unwrap_or(0);
         self.change(|s| {
-            let first = s.store(data)?;
+            s.sync()?;
+            s.disk.flush()?;
+            if !keep {
+                return s.release(&o.chain);
+            }
+            // Nel frattempo la cartella può essere cambiata: si rilegge.
+            let found = s.target(&o.path).and_then(|(up, name, d)| Ok((s.lookup(&d, name)?, up, name, d)));
+            let (old, up, name, d) = match found {
+                Ok(x) if x.0.as_ref().is_none_or(|e| o.replace && !e.is_dir) => x,
+                r => {
+                    s.release(&o.chain)?;
+                    return Err(r.err().unwrap_or(Error::Exists));
+                }
+            };
             let Some(mut old) = old else {
-                let set = s.build(&d, name, &s.meta(false, first, size))?;
+                let set = s.build(&d, name, &s.meta(false, first, o.size))?;
                 return s.link(&up, set, first);
             };
             let gone = s.chain_of(&old)?;
@@ -791,7 +865,7 @@ impl<D: hv::Disk> hv::Fs for Vol<D> {
                 full.push(name);
                 old = s.align(&full, old)?;
             }
-            s.update(&up, &old, first, size)?;
+            s.update(&up, &old, first, o.size)?;
             s.release(&gone)
         })
     }

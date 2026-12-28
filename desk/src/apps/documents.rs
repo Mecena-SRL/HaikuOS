@@ -137,6 +137,10 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     Some(c)
 }
 
+/// Il più grande documento che il disco accetta (`CARTA_MAX` del kernel).
+const TETTO: usize = 4 << 20;
+const PIENO: &str = "Il documento è pieno: togli qualche immagine.";
+
 pub struct Documents {
     pub file: Option<Id>,
     pub c: Carta,
@@ -230,7 +234,7 @@ impl Documents {
             None => cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", self.base(cx.fs))),
         };
         if cx.office_store.is_some_and(|write| !write(&name, text.as_bytes(), own.is_some())) {
-            Self::fail(cx, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            Self::fail(cx, if text.len() > TETTO { PIENO } else { "Salvataggio su disco non riuscito. Le modifiche restano nella finestra." });
             self.errore = true;
             return;
         }
@@ -476,6 +480,8 @@ impl App for Documents {
             if let Some(Scelto::File(v)) = scelto {
                 for id in v {
                     match crate::importa::file_of(cx.fs, id, prisma::image::Format::Jpeg).and_then(|f| figure::immagine(&f, 0)) {
+                        // Un'immagine che non ci starebbe non entra: se no il documento non si salva più.
+                        Some(i) if self.c.hdoc().len() + i.jpg.len() * 4 / 3 + 64 > TETTO => Self::fail(cx, PIENO),
                         Some(i) => self.dirty |= self.c.inserisci_figura(i),
                         None => Self::fail(cx, "L'immagine non si legge."),
                     }

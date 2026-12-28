@@ -992,8 +992,13 @@ impl Sh {
         // Ha le finestre: si apre come dal dock, o come il suo file.
         if let Some(r) = match &p {
             Prog::App(n, _) if crate::pacchetti::app(*n).is_some_and(|a| a.window.is_some()) => {
-                let (k, f) = (AppKind::Pkg(*n), a.get(1).and_then(|x| cx.fs.resolve(self.cwd, x)));
-                Some(f.map_or(Req::Launch(k), |f| Req::OpenWith(k, f)))
+                let (k, file) = (AppKind::Pkg(*n), |x: &String| cx.fs.resolve(self.cwd, x));
+                Some(match &a[1..] {
+                    [] => Req::Launch(k),
+                    [x] if file(x).is_some() => Req::OpenWith(k, file(x).unwrap_or(0)),
+                    // Opzioni e indirizzi com'erano scritti, i file col loro percorso intero.
+                    v => Req::To(k, v.iter().map(|x| file(x).map_or(x.clone(), |f| cx.fs.path(f))).collect::<Vec<_>>().join("\0")),
+                })
             }
             Prog::File(i) if crate::exe::con_finestre(cx.fs, *i) => Some(Req::Open(*i)),
             _ => None,

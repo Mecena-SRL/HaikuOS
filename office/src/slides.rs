@@ -800,7 +800,7 @@ fn slide_number(rels: &[u8], id: &[u8]) -> Result<usize, Error> {
     result.ok_or(Error::Corrupt)
 }
 
-fn for_tags<'x>(
+pub(crate) fn for_tags<'x>(
     xml: &'x [u8], mut f: impl FnMut(&'x [u8], bool, &'x [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut i = 0;
@@ -813,7 +813,7 @@ fn for_tags<'x>(
     Ok(())
 }
 
-fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let i = tag.iter().position(u8::is_ascii_whitespace)?;
     let mut src = &tag[i..];
     let trim = |s: &'a [u8]| &s[s.iter().take_while(|b| b.is_ascii_whitespace()).count()..];

@@ -22,6 +22,7 @@ use crate::ui;
 use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_cushion::screen::Pick;
+use haiku_office::odp::{read_odp, Pezzo};
 use haiku_office::pdf::Foglio;
 use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_objects, read_pptx_slides, read_pptx_transitions, write_pptx_objects, MAX_IMAGES, MAX_SLIDES, SIGILLO};
 
@@ -166,9 +167,58 @@ impl Slide {
 }
 
 /// Le diapositive e il colore della presentazione.
+/// Un oggetto letto da un file, se ci sta; il testo che non ci sta resta fuori.
+fn metti(s: &mut Slide, images: &mut usize, o: haiku_office::slides::Oggetto) {
+    if s.obj.len() >= OBJECTS || o.forma == IMMAGINE && *images >= MAX_IMAGES {
+        return;
+    }
+    let foto = if o.forma == IMMAGINE { Foto::new(o.media.to_vec()) } else { None };
+    if o.forma == IMMAGINE && foto.is_none() {
+        return;
+    }
+    *images += usize::from(foto.is_some());
+    let testo = core::str::from_utf8(o.testo).unwrap_or("");
+    let testo = if s.bytes() + testo.len() < SLIDE_BYTES { testo.into() } else { String::new() };
+    s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto });
+}
+
+/// Una presentazione di LibreOffice.
+fn unpack_odp(odp: &[u8]) -> Option<(Vec<Slide>, u32)> {
+    let mut scratch = vec![0; (odp.len() * 8).clamp(1 << 20, 2 * FILE_BYTES)];
+    let (mut v, mut images) = (vec![Slide::default(); MAX_SLIDES], 0);
+    let n = read_odp(odp, &mut scratch, &mut vec![0; SLIDE_BYTES], |k, pezzo| {
+        let s = &mut v[k];
+        // Quel che non sta nella diapositiva resta fuori: l'originale non si tocca.
+        let aggiungi = |a: &mut String, t: &[u8], resta: usize| {
+            let t = core::str::from_utf8(t).unwrap_or("");
+            if !t.is_empty() && t.len() < resta {
+                if !a.is_empty() {
+                    a.push('\n');
+                }
+                a.push_str(t);
+            }
+        };
+        let resta = SLIDE_BYTES.saturating_sub(s.bytes() + 1);
+        match pezzo {
+            Pezzo::Titolo(t) => aggiungi(&mut s.title, t, resta),
+            Pezzo::Testo(t) => aggiungi(&mut s.body, t, resta),
+            Pezzo::Nota(t) => aggiungi(&mut s.note, t, resta),
+            Pezzo::Oggetto(o) => metti(s, &mut images, o),
+        }
+    })
+    .ok()?;
+    v.truncate(n.max(1));
+    // Il titolo è una riga sola.
+    v.iter_mut().for_each(|s| s.title = s.title.replace('\n', " "));
+    Some((v, SIGILLO))
+}
+
 fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     if pptx.len() > FILE_BYTES {
         return None;
+    }
+    if pptx.get(30..).is_some_and(|p| p.starts_with(b"mimetypeapplication/vnd.oasis.opendocument.presentation")) {
+        return unpack_odp(pptx);
     }
     // L'XML di una diapositiva e, dietro, l'immagine che si sta leggendo.
     let mut scratch = vec![0; (pptx.len() * 2).clamp(256 * 1024, FILE_BYTES)];
@@ -212,19 +262,7 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     let mut images = 0;
     for (i, s) in v.iter_mut().enumerate() {
         // Un oggetto che non si legge resta fuori, il testo c'è comunque.
-        let _ = read_pptx_objects(pptx, i, &mut scratch, &mut text[..SLIDE_BYTES], |o| {
-            if s.obj.len() >= OBJECTS || o.forma == IMMAGINE && images >= MAX_IMAGES {
-                return;
-            }
-            let foto = if o.forma == IMMAGINE { Foto::new(o.media.to_vec()) } else { None };
-            if o.forma == IMMAGINE && foto.is_none() {
-                return;
-            }
-            images += usize::from(foto.is_some());
-            let testo = core::str::from_utf8(o.testo).unwrap_or("");
-            let testo = if s.bytes() + testo.len() < SLIDE_BYTES { testo.into() } else { String::new() };
-            s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto });
-        });
+        let _ = read_pptx_objects(pptx, i, &mut scratch, &mut text[..SLIDE_BYTES], |o| metti(s, &mut images, o));
     }
     Some((v, pptx_color(pptx, &mut scratch).unwrap_or(SIGILLO)))
 }
@@ -543,7 +581,7 @@ pub struct Scena {
 impl Scena {
     pub fn new(fs: &Fs, file: Option<Id>) -> Self {
         let data = file.and_then(|f| fs.get(f)).and_then(|n| match &n.kind {
-            Kind::Office(d) if n.name.to_ascii_lowercase().ends_with(".pptx") => Some(d.as_slice()),
+            Kind::Office(d) if [".pptx", ".odp"].iter().any(|e| n.name.to_ascii_lowercase().ends_with(e)) => Some(d.as_slice()),
             _ => None,
         });
         let read = data.and_then(unpack);
@@ -2122,6 +2160,14 @@ mod tests {
         let mut fs = Fs::new();
         let f = fs.add(fs.docs, "Prova.pptx", Kind::Office(bytes), 0, 0);
         assert!(Scena::new(&fs, Some(f)).own);
+    }
+
+    #[test]
+    fn si_apre_un_odp_di_libreoffice() {
+        let b = include_bytes!("../../../office/tests/fixtures/impress.odp");
+        let (s, _) = unpack(b).unwrap();
+        assert_eq!((s.len(), s[0].title.as_str(), s[1].body.as_str(), s[1].note.as_str()), (3, "Titolo esterno", "uno\ndue\ntre", "nota del relatore"));
+        assert_eq!(s[2].obj.iter().map(|o| o.forma).collect::<Vec<_>>(), [RETT, TESTO, IMMAGINE]);
     }
 
     #[test]

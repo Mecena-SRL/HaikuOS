@@ -1391,7 +1391,7 @@ fn app_riaperta() {
     let i = eco.windows(6).position(|b| b == [0x48, 0x83, 0x3C, 0x24, 2, 0x7C]).unwrap();
     eco[i + 6] = 0xFE;
     let mut v = vec![Voce { path: "eco".into(), at: 0, size: eco.len() as u64, sha256: [0; 32], flags: 1 }];
-    let (mut b, _) = Capo::build("id = \"linux.riaperta\"\nname = \"Riaperta\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"eco\"\norigin = \"linux\"\nwindow = \"640x480\"\n", &mut v).unwrap();
+    let (mut b, _) = Capo::build("id = \"linux.riaperta\"\nname = \"Riaperta\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"eco\"\norigin = \"linux\"\nwindow = \"640x480\"\ncommands = \"riaperta\"\n", &mut v).unwrap();
     b.resize(v[0].at as usize, 0);
     b.extend(&eco);
     let mut d = Desk::new(1280, 800, 256);
@@ -1404,10 +1404,23 @@ fn app_riaperta() {
     let id = d.open(AppKind::Pkg(n), None);
     let mut t = T(d, id, 1000);
     drop(disegna(&mut t, 2));
+    // Quanto serve, anche su un computer occupato.
+    let vuoto = |t: &mut T, nome: &str| (0..60).any(|_| { drop(disegna(t, 1)); t.file(nome).is_empty() });
     // Il primo gira ancora; il secondo copia nel file quello che legge, cioè niente, e finisce.
     assert_eq!(t.0.open(AppKind::Pkg(n), Some(f)), id);
-    drop(disegna(&mut t, 2));
+    vuoto(&mut t, "nota.txt");
     assert_eq!((t.file("nota.txt").as_str(), t.0.window_ids().len()), ("", 1));
+    // Dal Terminale con più parole: un file arriva col suo percorso e si può scrivere, il resto com'è.
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.term().cd(docs);
+    t.run("echo piena > altra.txt; riaperta altra.txt --piano");
+    assert!(vuoto(&mut t, "altra.txt"));
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.run("riaperta parola --piano");
+    drop(disegna(&mut t, 20));
+    t.0.close(id);
+    drop(disegna(&mut t, 2));
+    assert_eq!(casa("linux.riaperta"), [("parola".into(), Vec::new())].into());
 }
 
 /// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
