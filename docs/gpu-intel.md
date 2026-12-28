@@ -35,7 +35,7 @@ Come si lancia un programma lo dice la testa del file (`Kernel`, `HEAD`).
 Nessuna scheda vera, per ora. Tre controlli indipendenti:
 
 1. **Simulatore nostro** della scheda, istruzione per istruzione: programmi a caso (400 di norma, `SEMI=3000` per di più) su sette schede, e i programmi del sistema. I risultati devono essere bit per bit quelli dell'interprete. Divisione, radice, logaritmo ed esponente però il simulatore li calcola come l'interprete: la loro precisione la dirà la scheda. Alla 12ª i risultati lenti arrivano solo quando qualcuno li aspetta, e un thread può trascinarsi dietro il compagno a corsie spente: chi dimentica un'attesa legge roba vecchia.
-2. **`iga64`, lo strumento ufficiale di Intel**, rilegge ciò che scriviamo: deve vederci le stesse istruzioni. 361 mila istruzioni di quattro generazioni, zero differenze. Prova a parte: `SEMI=1500 cargo test --release --test eu -- --ignored`.
+2. **`iga64`, lo strumento ufficiale di Intel**, rilegge ciò che scriviamo: deve vederci le stesse istruzioni. 365 mila istruzioni di cinque generazioni, zero differenze; Ivy Bridge, che lo strumento non conosce, è confrontata con le istruzioni di prova di Mesa. Prova a parte: `SEMI=1500 cargo test --release --test eu -- --ignored`.
 3. **Bit che non usiamo** sempre a zero.
 
 Un errore che nessuna delle tre vedeva, corretto il 27/12/2026 confrontandoci con `iga64` usato da assemblatore: una costante a 16 bit va scritta uguale nelle due metà della parola (lo chiede il manuale della Skylake), noi riempivamo solo quella bassa. Ora il simulatore si ferma se le due metà sono diverse.
