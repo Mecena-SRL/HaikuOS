@@ -109,6 +109,14 @@ pub trait Machine {
     /// Mette (o toglie) una pagina. Chi chiama la tiene viva finché è nelle tabelle.
     fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool;
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap;
+    /// Quanti programmi può far girare nello stesso momento.
+    fn crew(&self) -> usize {
+        1
+    }
+    /// Li fa girare insieme: appena uno si ferma si fermano tutti, gli altri con `Trap::Slice`.
+    fn together(&mut self, jobs: &mut [(u32, &mut Cpu, Trap)]) {
+        jobs.iter_mut().for_each(|j| j.2 = self.run(j.0, j.1));
+    }
     /// Pagine che il sistema può ancora dare.
     fn free(&self) -> usize {
         usize::MAX
@@ -293,6 +301,12 @@ pub(crate) struct Task {
     /// Fermo in una syscall da riprovare; fino a quando, se c'è un termine.
     waiting: bool,
     until: Option<u64>,
+    /// `Session::moves` all'ultima prova andata a vuoto.
+    seen: u64,
+    /// Calcola a lungo senza chiedere niente: può girare insieme ad altri (`Session::drive`).
+    hot: bool,
+    /// Si è fermato mentre toccava a un altro: perché, e con quali registri. Se non sono più quelli, non vale più.
+    trap: Option<(Trap, Regs)>,
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
@@ -310,7 +324,12 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+    }
+
+    /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.
+    fn warm(&mut self, trap: Trap, ns: u64) {
+        self.hot = ns > 50_000 || self.hot && trap == Trap::Slice;
     }
 }
 
@@ -340,6 +359,13 @@ pub struct Session {
     turn: usize,
     /// Il thread che gira ha detto «tocca a un altro».
     pass: bool,
+    /// Quante volte è successo qualcosa per cui chi aspetta deve riprovare, e quando si è riprovato comunque.
+    moves: u64,
+    looked: u64,
+    /// `moves` quando hanno risposto i nostri servizi (finestre, D-Bus, suono).
+    served: u64,
+    /// L'ultimo turno ha solo calcolato, o chiesto che ore sono: non riguarda nessun altro.
+    quiet: bool,
     next: i32,
     root: i32,
     /// Chi è stato aperto con `again`: finché ne resta uno, l'app non è finita.
@@ -368,6 +394,10 @@ pub struct Session {
     gone: Vec<u32>,
     /// File cancellati, da buttare quando nessuno li tiene più aperti.
     orphans: Vec<u64>,
+    /// Quando si sono guardati l'ultima volta.
+    swept: u64,
+    /// Pagine contate più di una volta in `pages`, all'ultimo conto preciso (`over`).
+    twice: usize,
     /// Socket aperti: si chiudono quando resta solo questo riferimento.
     socks: Vec<net::SockRef>,
     /// Eventi e memorie con un nome (`win.rs`).
@@ -403,7 +433,10 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
+        // Ogni avvio ha numeri suoi: chi lascia scritto il suo nella casa (Steam, Firefox) e viene spento di colpo, la volta
+        // dopo non deve ritrovarsi lì e credersi già aperto.
+        let root = 300 + ((w.random)() % 29_700) as i32;
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -450,22 +483,53 @@ impl Session {
     pub fn step(&mut self, m: &mut dyn Machine, w: &mut World, ns: u64) -> bool {
         let end = (w.mono)().saturating_add(ns);
         let mut idle = 0;
-        self.sweep(w);
+        // Guardare chi tiene ogni file cancellato costa: due volte al secondo bastano.
+        if end - ns > self.swept + 500_000_000 {
+            self.swept = end - ns;
+            self.sweep(w);
+        }
         self.hang_up(w);
         self.clock(m, w);
         self.wayland_turn(w);
+        self.moves += 1;
+        let mut now = (w.mono)();
         while self.code.is_none() && idle < self.tasks.len() {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
-            let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
-            idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
-            if self.wayland(w) | self.xwm() | self.dbus(w) | self.pulse.turn(w) {
+            let x = &self.tasks[self.turn];
+            // Da quando ha provato non è successo niente: aspetta ancora.
+            if x.waiting && x.seen == self.moves && x.until.is_none_or(|u| now < u) {
+                idle += 1;
+                continue;
+            }
+            let (pid, a) = (x.pid, (w.mono)());
+            now = a;
+            // Sveglie e rete non passano di qui: una prova per tutti ogni 4 millesimi.
+            if a > self.looked + 4_000_000 {
+                (self.looked, self.moves) = (a, self.moves + 1);
+            }
+            self.quiet = false;
+            if self.go(m, w, self.turn, end) {
                 idle = 0;
+                self.moves += !self.quiet as u64;
+            } else {
+                idle += 1;
+                self.tasks[self.turn].seen = self.moves;
+            }
+            if self.served != self.moves {
+                self.served = self.moves;
+                if self.wayland(w) | self.xwm() | self.dbus(w) | self.pulse.turn(w) {
+                    idle = 0;
+                    self.moves += 1;
+                }
             }
             if let Some(p) = self.procs.get_mut(&pid) {
                 p.ran += (w.mono)() - a;
             }
             self.gone.drain(..).for_each(|s| m.drop_space(s));
-            self.settle(w);
+            // Chi aspetta non lascia nessun file: si guarda solo dopo chi ha fatto qualcosa.
+            if idle == 0 {
+                self.settle(w);
+            }
             // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
             if (w.mono)() >= end || self.term.out.len() > OUT_STEP {
                 break;
@@ -503,9 +567,23 @@ impl Session {
         self.procs.values_mut().for_each(|p| p.mem.max = pages);
     }
 
-    /// Pagine vere di tutti: quelle in comune una volta sola.
+    /// Pagine di tutti; quelle in comune fra più processi contano per ognuno (`over`).
     fn pages(&self) -> usize {
         self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
+    }
+
+    /// Ha passato il limite. Il conto preciso, con le pagine in comune una volta sola, si fa solo quando quello svelto lo passa.
+    fn over(&mut self) -> bool {
+        if self.pages().saturating_sub(self.twice) <= self.max_pages {
+            return false;
+        }
+        let mut v = Vec::with_capacity(self.pages());
+        self.procs.values().for_each(|p| v.extend(p.mem.each()));
+        let all = v.len();
+        v.sort_unstable();
+        v.dedup();
+        self.twice = all - v.len();
+        self.pages() - self.twice > self.max_pages
     }
 
     /// Un turno del thread `t`. Falso se aspetta.
@@ -515,7 +593,7 @@ impl Session {
         if self.procs.values().any(|p| p.vfork == Some(pid)) {
             return false;
         }
-        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.pages() > s.max_pages;
+        let full = |s: &mut Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.over();
         if self.cache.len() > self.cache_max || full(self, m) {
             self.images.borrow_mut().retain(|i| i.upgrade().is_some_and(|i| {
                 i.trim();
@@ -529,7 +607,8 @@ impl Session {
             self.kill(pid, 9);
             return true;
         }
-        let mut did = false;
+        // Se fin qui ha solo calcolato, o chiesto cose che non cambiano niente.
+        let (mut did, mut still) = (false, true);
         for k in 0..2000 {
             if self.term.out.len() > OUT_STEP {
                 return true;
@@ -540,24 +619,13 @@ impl Session {
             }
             if !self.tasks[t].waiting {
                 did = true;
-                let Some(p) = self.procs.get_mut(&pid) else { return true };
-                if p.space == u32::MAX {
-                    p.space = m.space().unwrap_or(u32::MAX);
-                }
-                if p.win.is_some() {
-                    win::Win::tick(&mut p.mem, w, m.tsc());
-                }
-                let mut d = core::mem::take(&mut p.mem.dirty);
-                d.sort_unstable();
-                d.dedup();
-                if p.space == u32::MAX || d.into_iter().any(|a| !m.map(p.space, a, p.mem.entry(a))) {
+                if !self.tables(m, w, pid) {
                     self.say(pid, "memoria finita");
                     self.kill(pid, 9);
                     return true;
                 }
-                let c = &mut self.tasks[t].cpu;
-                // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
-                let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
+                let trap = self.drive(m, w, t);
+                let Some(p) = self.procs.get_mut(&pid) else { return true };
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
                 }
@@ -571,7 +639,10 @@ impl Session {
                     }
                     Trap::Page(a, need) => (11, a, need),
                     Trap::Signal(s) => (s as u64, 0, 0),
-                    Trap::Slice => return true,
+                    Trap::Slice => {
+                        self.quiet = still;
+                        return true;
+                    }
                     Trap::Killed => {
                         self.code = Some(128 + 9);
                         return true;
@@ -626,11 +697,87 @@ impl Session {
             (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
             did = true;
             // Dopo `clone` si riguarda chi può girare: una `vfork` ferma il padre.
-            if core::mem::take(&mut self.pass) || i != t || !win && matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
+            // Chi cede il posto, o chiede se un altro è ancora vivo (`kill` 0), aspetta a modo suo: tocca agli altri.
+            let poll = !win && (r[RAX] == 24 || r[RAX] == 62 && r[RSI] == 0);
+            still &= poll || !win && matches!(r[RAX], 39 | 96 | 98 | 186 | 201 | 228);
+            if core::mem::take(&mut self.pass) || i != t || poll || !win && matches!(r[RAX], 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
+                self.quiet = still;
                 return true;
             }
         }
         true
+    }
+
+    /// Le tabelle delle pagine di `pid` sono come dice la sua memoria. Falso se il sistema non ne ha più.
+    fn tables(&mut self, m: &mut dyn Machine, w: &World, pid: i32) -> bool {
+        let Some(p) = self.procs.get_mut(&pid) else { return false };
+        if p.space == u32::MAX {
+            p.space = m.space().unwrap_or(u32::MAX);
+        }
+        if p.win.is_some() {
+            win::Win::tick(&mut p.mem, w, m.tsc());
+        }
+        let mut d = core::mem::take(&mut p.mem.dirty);
+        d.sort_unstable();
+        d.dedup();
+        let ok = p.space != u32::MAX && d.iter().all(|&a| m.map(p.space, a, p.mem.entry(a)));
+        if !ok {
+            p.mem.dirty = d;
+        }
+        ok
+    }
+
+    /// Fa girare il thread `t` finché si ferma. Se è uno che calcola, sugli altri core girano insieme a lui quelli come lui: chi
+    /// di loro si ferma per chiedere qualcosa lo dice quando gli tocca, così le richieste si servono sempre una alla volta.
+    fn drive(&mut self, m: &mut dyn Machine, w: &World, t: usize) -> Trap {
+        // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
+        let good = |c: &Cpu| (LOW..HIGH).contains(&c.regs[RIP]);
+        let x = &mut self.tasks[t];
+        if let Some((trap, _)) = x.trap.take().filter(|k| k.1 == x.cpu.regs) {
+            return trap;
+        }
+        if !good(&x.cpu) {
+            return Trap::Page(x.cpu.regs[RIP], X);
+        }
+        let (hot, crew, n) = (x.hot, m.crew(), self.tasks.len());
+        let da = if crew > 1 { (w.mono)() } else { 0 };
+        let mut team = Vec::new();
+        for i in (t + 1..n).chain(0..t).filter(|_| crew > 1 && hot) {
+            let x = &self.tasks[i];
+            let si = team.len() + 1 < crew && x.hot && !x.waiting && x.trap.is_none() && good(&x.cpu);
+            let pid = x.pid;
+            if si && self.procs.get(&pid).is_some_and(|p| p.space != u32::MAX) && !self.procs.values().any(|p| p.vfork == Some(pid)) && self.tables(m, w, pid) {
+                team.push(i);
+            }
+        }
+        let x = &mut self.tasks[t];
+        let space = |p: &BTreeMap<i32, Proc>, pid| p.get(&pid).map_or(u32::MAX, |p| p.space);
+        if team.is_empty() {
+            let trap = m.run(space(&self.procs, x.pid), &mut x.cpu);
+            if crew > 1 {
+                x.warm(trap, (w.mono)() - da);
+            }
+            return trap;
+        }
+        team.push(t);
+        let mut jobs: Vec<_> = self.tasks.iter_mut().enumerate().filter(|x| team.contains(&x.0)).map(|(_, x)| (space(&self.procs, x.pid), &mut x.cpu, Trap::Slice)).collect();
+        team.sort_unstable();
+        let first = team.iter().position(|&i| i == t).unwrap_or(0);
+        jobs.swap(0, first);
+        m.together(&mut jobs);
+        jobs.swap(0, first);
+        let traps: Vec<Trap> = jobs.into_iter().map(|j| j.2).collect();
+        let ns = (w.mono)() - da;
+        for (&i, &trap) in team.iter().zip(&traps).filter(|x| *x.0 != t) {
+            let x = &mut self.tasks[i];
+            x.warm(trap, ns);
+            x.trap = (trap != Trap::Slice).then_some((trap, x.cpu.regs));
+            if let Some(p) = self.procs.get_mut(&x.pid) {
+                p.ran += ns;
+            }
+        }
+        self.tasks[t].warm(traps[first], ns);
+        traps[first]
     }
 
     fn say(&mut self, pid: i32, what: &str) {
@@ -679,6 +826,7 @@ impl Session {
         }
         p.fds.clear();
         p.mem = Mem::default();
+        self.twice = 0;
         self.screen.windows.retain(|w| w.pid != pid);
         if p.space != u32::MAX {
             self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
@@ -852,11 +1000,11 @@ impl Session {
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
     fn fetch(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
-        if mem.file(a).is_none() || win::image::Image::bring(w, mem, a) {
-            return;
-        }
-        for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
-            if let Some((f, off)) = mem.file(b) {
+        let Some((f, off)) = mem.file(a).filter(|_| !win::image::Image::bring(w, mem, a)) else { return };
+        // Le vicine sono quelle del suo pezzo del file (64 KB): il disco ne legge e ne scioglie uno intero, e uno solo.
+        let da = a.saturating_sub(off % (16 * PAGE));
+        for b in (da..).step_by(PAGE as usize).take(16) {
+            if let Some((f, off)) = mem.file(b).filter(|x| *x == (f, off.wrapping_add(b).wrapping_sub(a))) {
                 // Un file in comune: la pagina è la stessa per tutti quelli che lo tengono in memoria.
                 if let Some((z, k)) = mem.zone(b) {
                     let p = z.born(k, || {

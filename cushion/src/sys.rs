@@ -274,7 +274,7 @@ impl Session {
             "" => return Ok(Some(Obj::Proc(String::new()))),
             "stat" => {
                 let c = |n: &str| format!("cpu{n} {} 0 0 {} 0 0 0 0 0 0\n", ran / TICK, now.saturating_sub(ran) / TICK);
-                return txt(format!("{}{}ctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n", c(" "), c("0"), w.real / 1_000_000_000, self.next - 100));
+                return txt(format!("{}{}ctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n", c(" "), c("0"), w.real / 1_000_000_000, self.next));
             }
             "mounts" => return txt("haiku / haiku rw 0 0\n".into()),
             "filesystems" => return txt("nodev\tproc\n\thaiku\n".into()),
@@ -2218,6 +2218,11 @@ impl Session {
     /// Processi e thread, con la chiamata in cui ognuno aspetta: per capire chi si è fermato.
     pub fn state(&self) -> String {
         self.tasks.iter().map(|t| format!("{} {} {} {:x?}\n", t.pid, t.tid, self.procs.get(&t.pid).map_or("", |p| &p.name), t.waiting.then_some([RAX, RDI, RSI, RDX].map(|r| t.cpu.regs[r])))).collect()
+    }
+
+    /// Quando si sveglia il primo che aspetta un'ora precisa.
+    pub fn alarm(&self) -> Option<u64> {
+        self.tasks.iter().filter(|t| t.waiting).filter_map(|t| t.until).min()
     }
 
     /// Le chiamate che mancavano al programma, da dire a chi lo ha avviato.

@@ -361,13 +361,6 @@ fn instance(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let c = it.to_object(arg(a, 1))?;
     it.has_instance(arg(a, 0), c).map(Value::Bool)
 }
-/// Il valore dentro `Object(1)`.
-fn prim(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
-    Ok(match arg(a, 0).obj().map(|o| &it.heap[o].kind) {
-        Some(Kind::Prim(v)) => v.clone(),
-        _ => Value::Undef,
-    })
-}
 /// `a[1]` o `a[2]` quando la promessa `a[0]` finisce, senza creare altre promesse.
 fn settled(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     if let Value::Obj(p) = arg(a, 0) {
@@ -403,22 +396,9 @@ pub static HELP: &[Def] = &[
     Def("def", 2, def), Def("ctor", 1, ctor), Def("isCtor", 1, is_ctor), Def("obj", 1, to_obj), Def("speciesOf", 2, species_of), Def("blank", 1, blank), Def("kind", 1, kind), Def("now", 0, now), Def("tz", 0, tz),
     Def("len", 1, array::len), Def("species", 2, array::species), Def("gather", 2, array::gather), Def("sortText", 1, array::sort_text), Def("scatter", 4, array::scatter), Def("list", 1, array::list),
     Def("valid", 1, typed::valid), Def("typedSpecies", 1, typed::species_new), Def("typedCreate", 2, typed::create), Def("sortNum", 1, typed::sort_num), Def("clone", 1, typed::clone), Def("show", 1, show),
-    Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("prim", 1, prim), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin), Def("times", 0, times),
-    Def("apply", 3, proxy::r_apply), Def("names", 1, names),
+    Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin), Def("times", 0, times),
+    Def("apply", 3, proxy::r_apply), Def("copyOf", 3, clone::copy), Def("pack", 4, clone::pack), Def("unpack", 2, clone::unpack),
 ];
-/// Quanti elementi di un array si leggono per posizione, poi le altre chiavi visibili.
-fn names(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
-    let Value::Obj(o) = arg(a, 0) else { return Ok(Value::Undef) };
-    let ob = &it.heap[*o];
-    let n = if it.dense(*o) { ob.elems.len() } else { 0 };
-    let mut v = alloc::vec![n.into()];
-    if n > 0 {
-        v.extend(ob.props.iter().filter(|(k, p)| !k.is(SYM) && p.f & E != 0).map(|x| Value::from(x.0.clone())));
-    } else if let Value::Obj(all) = object::list::<0>(it, t, a)? {
-        v.append(&mut it.heap[all].elems);
-    }
-    Ok(it.new_array(v))
-}
 
 impl Interp {
     /// Codice del motore, scritto in JavaScript: torna il valore dell'ultima espressione.
@@ -428,6 +408,10 @@ impl Interp {
         self.exec(c, Value::Undef, None)
     }
     /// Le funzioni di un oggetto diventano chiamabili con `help`.
+    /// Una funzione che un pezzo in JavaScript mette a disposizione.
+    pub fn helper(&self, name: &str) -> Option<Value> {
+        self.helpers.iter().find(|h| h.0.as_str() == name).map(|h| h.1.into())
+    }
     pub fn add_helpers(&mut self, v: &Value) {
         let Value::Obj(o) = v else { return };
         for k in self.own_keys(*o).unwrap_or_default() {
@@ -638,6 +622,13 @@ impl Interp {
     }
     /// Esegue il timer che scade per primo, se scade entro `limit`; con `skip` l'orologio salta alla scadenza.
     pub fn fire(&mut self, limit: f64, skip: bool) -> bool {
+        // è successo qualcosa che la pagina aspettava, qui o in un'altra scheda del sito
+        if let Some(v) = self.host.seat.as_ref().and_then(|s| s.news()) {
+            let v = self.new_array(v.as_flattened().iter().map(|n| Value::num(*n)).collect());
+            self.said(crate::host::window::JS_TABS, "tabNews", &[v.clone()]);
+            self.said(crate::host::window::JS_IDB, "idbNews", &[v]);
+            return true;
+        }
         let Some(i) = (0..self.timers.len()).min_by(|a, b| {
             let (a, b) = (&self.timers[*a], &self.timers[*b]);
             a.at.total_cmp(&b.at).then(a.seq.cmp(&b.seq))
@@ -666,7 +657,11 @@ impl Interp {
             // `requestAnimationFrame`: l'argomento è l'ora del fotogramma
             args[0] = Value::Num(self.host.moves.now);
         }
-        let r = if let Value::Str(_) = f { self.indirect_eval(&f) } else { self.call(&f, &self.global.into(), &args) };
+        let r = match f {
+            Value::Str(_) => self.indirect_eval(&f).map(drop),
+            Value::Null => self.bring(&args),
+            _ => self.call(&f, &self.global.into(), &args).map(drop),
+        };
         if let Err(e) = r {
             self.report(&e);
         }

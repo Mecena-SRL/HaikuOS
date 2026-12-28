@@ -1,0 +1,25 @@
+# Il processo isolato per i driver
+
+Un driver (nostro o chiuso) gira in ring 3, in uno spazio suo. Vede **solo** la sua scheda: registri, memoria DMA, configurazione PCI. È la base per portare fuori dal kernel rete, dischi e gli altri driver. Il patto sta in `drv/abi.rs`, il kernel in `x86/kernel/src/{processo,driver}.rs`, l'esempio in `apps/driver-prova/`.
+
+## Come si usa
+
+1. Il driver è un programma PIE come `apps/driver-prova` (stesso `.json` e `.ld` della scrivania). `_start(c: &Concessione)`.
+2. Il kernel: `driver::avvia(&elf, scheda_pci)`, poi `driver::chiama(op, arg)` quando gli serve qualcosa.
+3. Il driver fa il lavoro e torna con `RITORNA(esito)`. Le variabili statiche restano fino alla chiamata dopo; lo stack riparte.
+
+| Nella concessione | |
+|---|---|
+| `bar[n]` | le BAR di memoria, senza cache; fino a 8 MB in tutto, da 4 KB in su |
+| `dma` | 4 MB contigui: indirizzo per il programma (`va`) e per la scheda (`pa`) |
+| `confinato` | vero se l'IOMMU chiude la scheda dentro `dma` |
+| chiamate | `CFG_LEGGI`, `CFG_SCRIVI` (non le BAR, la ROM, MSI e MSI-X), `ORA_US`, `SCRIVI` |
+
+## Limiti della prima versione
+
+- **Senza IOMMU il DMA non è confinato:** la scheda, comandata dal driver, può scrivere in tutta la memoria. L'IOMMU oggi è solo con la feature `iommu` e solo per i bus che il kernel nega (PCIe esterno): per le schede interne `confinato` è falso. È il prossimo lavoro prima di fidarsi di un driver chiuso.
+- Un driver alla volta, sul core 0, senza interruzioni: si interroga la scheda.
+- Ogni `chiama` deve tornare entro 1 secondo, se no il driver è fermato e la scheda perde il DMA. Intanto la scrivania aspetta: i lavori lunghi vanno a pezzi.
+- Non si riavvia da solo.
+
+Prova: `x86/scripts/test-driver.sh` (dispositivo `edu` di QEMU: registri, PCI, DMA avanti e indietro, e un accesso fuori posto che lo ferma).

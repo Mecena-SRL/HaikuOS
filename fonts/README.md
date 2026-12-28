@@ -22,7 +22,8 @@ DejaVu e Twemoji ne hanno una propria (`LICENSE.txt`), libera come le altre.
 | Gelasio | Gelasio/Gelasio-{Roman,Italic}.ttf | OFL | pagine web: Georgia (variabile, 400-700) |
 | Inter per le pagine | Inter/Inter-Pagine.ttf | OFL | pagine web: `system-ui` (variabile, 100-900) |
 | HaikuOS Segni | DejaVu/Segni.ttf | Bitstream Vera | pagine web: Verdana, simboli, frecce, matematica e gli altri alfabeti (DejaVu Sans ridotto) |
-| Twemoji | Twemoji/Twemoji.ttf | CC-BY 4.0 (disegni), OFL (file) | emoji a colori delle pagine web |
+| Twemoji | Twemoji/Twemoji.ttf | CC-BY 4.0 (disegni), OFL (file) | emoji a colori di tutto il sistema |
+| HaikuOS CJK (WenQuanYi Micro Hei) | CJK/Cjk.woff2 | Apache 2.0 | cinese, giapponese, coreano: ripiego della scrivania |
 
 Tutti i file sono TrueType (contorni vettoriali). Default scelti in `gui/src/vfont.rs` (`default_font`); i file sono incorporati in `gui/src/fonts.rs` e letti da `gui/src/ttf.rs`.
 I caratteri delle pagine web sono copie ridotte: le rifà `fonts/riduci.py`, l'elenco dei nomi sta in `apps/browser/src/faces.rs` (`SYSTEM`).

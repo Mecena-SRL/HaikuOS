@@ -90,6 +90,31 @@ comando un'altra volta **dentro la stessa sessione** (`Session::again`): come su
 profilo. L'app finisce quando ha finito l'ultimo avviato. Prove: `riaperta` (`cushion/tests/linux.rs`), `app_riaperta`
 (`desk/tests/linux.rs`), il passo `n comando` di `cushion/tests/way.rs`.
 
+**Numeri suoi a ogni avvio.** Il primo processo ha un numero a caso (300-29.999). Chi lascia il suo scritto nella casa (Steam,
+Firefox) e viene spento di colpo, la volta dopo non si ritrova lì e non si crede già aperto. Prova: `numeri_nuovi`.
+
+**Il processore va a chi ha da fare.** Fra un fotogramma e l'altro il tempo che avanza è dei programmi aperti (`App::avanza`, 2 ms per
+volta, poi si rilegge l'input); se nessuno ne ha bisogno la CPU si ferma. Dentro una sessione chi aspetta si riprova solo quando è successo
+qualcosa o scade il suo termine, e comunque ogni 4 ms (`Session::moves`); chi chiede «hai finito?» (`kill` 0, `sched_yield`) cede il turno. Il
+limite di memoria conta una volta sola le pagine in comune fra i processi (`Session::over`).
+
+**Su tutti i core.** I thread che calcolano a lungo (`Task::hot`: più di 50 µs senza chiedere niente) girano insieme, uno per core, fino a 8
+(`Session::drive`, `Machine::together`). Appena uno si ferma si fermano tutti, e le richieste si servono una alla volta sul core 0: mentre
+girano nessuno tocca tabelle, file o memoria, quindi il resto del cuscinetto non ha serrature. Chi si è fermato fuori turno tiene da parte il
+motivo coi suoi registri; se nel frattempo i registri cambiano (un segnale) si butta, e l'istruzione si ferma di nuovo da sola. I core sono
+quelli della squadra del sistema (`smp::POOL`); la CPU ci entra dalla stessa finestra, con dati e stack uno per core (`kpti::entry`). Prova:
+`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: un
+disegno ogni 10 secondi invece di 26, pista pronta in meno di 3 minuti invece di 4. I core lavorano per il gioco tre quarti del tempo. Per
+giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore è finto e disegna tutto lui.
+
+**Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
+i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
+con l'indice in `ymm4` (lo prende per «nessun indice») e il disegno di Chromium cade: per le app Chromium usare `-cpu max,-avx2`.
+
+**Dal Terminale con altre parole.** `nome parole…` di un'app con le finestre (Linux, Windows, Mac) le dà al programma come sono scritte
+(`msedge https://…`, `vlc --fullscreen film.mp4`); quelle che sono un file diventano il suo percorso, e il programma lo può aprire
+(`Req::To`, `Finestra::go`, `Programma::argomenti`). Una parola sola che è un file vale come aprire quel file con l'app.
+
 | Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
 |---|---|---|
 | htop, nano | 9 MB | 7 s |
@@ -160,7 +185,8 @@ della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno
 fra i programmi di una stessa app, a messaggi o a flusso, e finiscono in una coda (`CreateIoCompletionPort`) come la rete. Un programma può
 scrivere codice e poi eseguirlo; una pagina resta comunque una cosa per volta. Ogni libreria di sistema ha la sua maniglia, così una funzione
 chiesta per numero si sa di chi è. Prove: `apps/win/tubi.c` e `chiede.c` (quello che Chromium chiede prima di fidarsi del sistema: maniglie in
-sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`).
+sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`, per Chrome
+ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
 - **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
@@ -190,17 +216,20 @@ nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Qu
 chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
-riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre. Confrontati file per file con `msiextract`,
+riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre; quelli fatti come Chrome
+(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe` (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
+programma che lo tiene aggiornato e in un `.msi`, e si apre lo stesso. Confrontati file per file con `msiextract`,
 7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
-WinRAR 7.23, VLC 3.0.24, LibreOffice 26.8 (376 MB, 13 000 file: si leggono un pezzo per volta). Delle lingue di un `.msi` si tengono italiano e
+WinRAR 7.23, VLC 3.0.24, LibreOffice 26.8 (376 MB, 13 000 file: si leggono un pezzo per volta), Edge 159 (296 MB, 1 GB aperto: per prepararlo
+servono 2,2 GB di memoria). Delle lingue di un `.msi` si tengono italiano e
 inglese. **Non ancora:** setup chiusi con una password, divisi in più
 file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
 
 **Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
 l'**officina** (§0), che gira nel layer con la memoria delle app e scrive il pacchetto a pezzi sul disco: stesso lettore (`scarta/`), stesso
 risultato (`scarta/src/app.rs`). È lei anche quando in Installa si incolla l'indirizzo `https` di un `.exe`, di un `.msi` o di uno `.zip`:
-lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup (51 MB) e Chrome dal suo link (717 MB).
+lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup (51 MB) e Chrome (717 MB) ed Edge dai loro link.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
@@ -262,16 +291,25 @@ disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
 
-**I programmi fatti con Qt** si disegnano tutto da soli: li avviamo con lo stile Fusion (`QT_STYLE_OVERRIDE`), che prende da noi colori
-(`GetSysColor`), carattere (`SystemParametersInfo`) e forme delle lettere (`glyph.rs`), così restano di casa senza toccarli. I loro menu sono finestre
-senza titolo né padrone, messe sopra a tutto: `screen()` in `wnd.rs` le mostra come menu della finestra davanti.
+**Trascinare** (`apps/huser/src/drag.rs`). La scrivania sa quali finestre prendono file (`Window::drops`); quando la persona ne lascia lì,
+li dà al programma come se li avesse scelti in «Apri» (`App::molla`, `Event::Drop`), e niente altro. Il programma li riceve con
+`WM_DROPFILES` o con `IDropTarget`: a questo si chiede per due secondi se li vuole, perché Chrome lo domanda a un altro processo. Si
+possono copiare o usare dove sono, mai spostare. `DoDragDrop` porta quello che vuole il programma da una parte all'altra delle **sue**
+finestre: fuori non esce niente. Mancano: trascinare da un programma alla scrivania, l'immagine sotto il puntatore.
+
+**I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
+temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).
+Un tipo che non conosciamo non ha tema, e il programma fa come farebbe senza. Colori, carattere e forme delle lettere vengono sempre da
+noi (`GetSysColor`, `SystemParametersInfo`, `glyph.rs`). Sulle immagini con la trasparenza i pezzi lasciano vuoti gli angoli (`Job::keep`).
+
+**I menu dei programmi fatti con Qt**: sono finestre senza titolo né padrone, messe sopra a tutto: `screen()` in `wnd.rs` le mostra come menu della finestra davanti.
 
 **Come si presenta ogni famiglia di programmi.** La barra del titolo è sempre la nostra; quello che sta sotto dipende da chi lo disegna:
 
 | Famiglia | Esempi | Chi disegna | Che cosa facciamo |
 |---|---|---|---|
 | Controlli di Windows | 7-Zip, WinMerge, PuTTY, WinRAR | noi (`huser`) | tutto col nostro aspetto; le funzioni restano dove le mette il programma |
-| Qt, GTK | mGBA, VLC | la libreria del programma | le diamo colori, carattere e uno stile semplice; menu nostri dove li chiede al sistema |
+| Qt, GTK | mGBA, VLC | la libreria del programma | i pezzi li chiede ai temi (`theme.rs`) o prende colori e carattere nostri; menu nostri dove li chiede al sistema |
 | Schede nel titolo | Chrome, Edge, WinMerge | il programma | i suoi tasti spariscono; le schede salgono nella barra nostra (`Head`) |
 | Identità propria | DaVinci Resolve, Office | il programma | sotto la barra non si tocca niente |
 | Schermo intero | giochi, emulatori | il programma | tutto lo schermo; F11 li riporta in un foglio |
@@ -285,6 +323,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
+| Microsoft Edge 159 in italiano (quello ufficiale, dal suo `.msi`, 296 MB) | pagina iniziale con immagine, preferiti, schede nella barra nostra, indirizzo scritto a mano, una voce di Wikipedia dalla rete vera. Nel kernel in QEMU, con 8 GB: installato dal link ufficiale con `apt install` in circa 18 minuti, la pagina iniziale e la stessa voce di Wikipedia, aperta con `msedge it.wikipedia.org/wiki/Haiku` (3-4 minuti: l'emulatore è lento, ed Edge ogni tanto avvisa che la pagina non risponde). Non provati: Copilot, accesso a un account, video, suono, file scaricati, le app fatte con WebView2 |
 | VLC 3.0.24 (quello ufficiale, dal suo `.msi`) | un video e una canzone, col suono a tempo; schermo intero, menu col tasto destro, scelta dei file, preferenze; in italiano. I video li disegna il processore. Nel kernel in QEMU: installato, aperto, un video scelto con «Apri file» (a scatti: l'emulatore è lento) |
 | WinRAR 7.23 in italiano (quello ufficiale, dal suo setup) | archivio RAR e ZIP creati e riaperti, uno ZIP fatto altrove, «Estrai in» con l'albero delle cartelle, parola chiave (quella sbagliata è rifiutata), vedere un file e cercarci dentro, Assistente, configurazione; dal Terminale anche `Rar.exe`. L'avviso della versione di prova è una pagina web: per ora la sua finestra esce bianca, col solo «Ok». Nel kernel in QEMU: installato, aperto, un archivio creato |
 | LibreOffice 26.8.3 in italiano (quello ufficiale, dal suo `.msi`, 376 MB) | Writer: un documento scritto, salvato in `.odt`, riaperto, copia e incolla, esportato in PDF; Calc: numeri e una somma; Impress: una presentazione nuova. I suoi 127 caratteri per i documenti, il correttore, l'aiuto. La prima volta si riavvia da sé, come su Windows, e chiede la rete per cercare aggiornamenti: si può dire di no. Nel kernel in QEMU, con 6 GB: installato dal link ufficiale con `apt install` in circa 9 minuti, una lettera scritta e salvata. Non provati: Base, Draw, stampa, macro, oggetti di altri programmi in un documento |

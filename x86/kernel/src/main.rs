@@ -22,15 +22,20 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(feature = "win-test")]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
+mod pcie;
 mod agpu;
 mod ahci;
 mod timer;
 mod storage;
 mod desk;
+#[cfg(feature = "scrivania-fuori")]
+mod scrivania;
+mod driver;
+mod processo;
 mod kfs;
 mod idt;
 mod drivers;
@@ -58,6 +63,8 @@ mod trama_net;
 mod usbnet;
 mod usbradio;
 mod usbhid;
+mod usbprint;
+mod usbtouch;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
@@ -77,6 +84,7 @@ mod fpu;
 mod smp;
 mod snd;
 mod sndhw;
+mod sndpci;
 mod synth;
 mod system;
 mod cpumk;
@@ -367,6 +375,9 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
+    if let Some((x, n)) = linux::speed() {
+        kprintln!(&alloc::format!("[ok] programmi Linux su {n} core insieme: {}.{} volte la velocita' di uno", x / 10, x % 10));
+    }
     if cores >= 3 {
         // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
         let two = cpumk::app_cores(1, 2, cores as usize);
@@ -473,6 +484,8 @@ pub extern "C" fn kmain() -> ! {
         Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
         None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
     });
+    // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
+    pcie::init();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
@@ -559,6 +572,10 @@ pub extern "C" fn kmain() -> ! {
             }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
+                #[cfg(feature = "driver-prova")]
+                driver::prova();
+                #[cfg(feature = "scrivania-fuori")]
+                desk::run_fuori(&f);
                 desk::run(Some(&f));
             }
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
@@ -626,6 +643,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                pcie::poll();
                 cpumk::organize();
                 unimem::idle();
                 if shell.fs_dirty {

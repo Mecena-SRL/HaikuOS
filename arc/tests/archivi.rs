@@ -6,8 +6,16 @@ use std::fs;
 
 const MAX: usize = 1 << 20;
 
+fn byte(n: &str) -> Vec<u8> {
+    fs::read(format!("tests/fixtures/{n}")).unwrap()
+}
+
+fn mem(b: Vec<u8>) -> Dati {
+    std::rc::Rc::new(b)
+}
+
 fn dati(n: &str) -> Dati {
-    fs::read(format!("tests/fixtures/{n}")).unwrap().into()
+    mem(byte(n))
 }
 
 fn leggi(b: Dati, nome: &str, pass: Option<&str>) -> Esito<BTreeMap<String, Vec<u8>>> {
@@ -81,12 +89,12 @@ fn andata_e_ritorno() {
         if let Ok(d) = std::env::var("HAIKU_ARC_FUORI") {
             fs::write(format!("{d}/{n}"), &b).unwrap();
         }
-        assert_eq!(leggi(b.clone().into(), &n, pass).unwrap_or_else(|e| panic!("{n}: {e:?}")), atteso, "{n}");
+        assert_eq!(leggi(mem(b.clone()), &n, pass).unwrap_or_else(|e| panic!("{n}: {e:?}")), atteso, "{n}");
         if pass.is_some() {
             // Senza password, niente nomi: né in chiaro nei byte, né dall'elenco (ZIP li lascia, per formato).
-            assert!(leggi(b.clone().into(), &n, None).is_err(), "{n}");
+            assert!(leggi(mem(b.clone()), &n, None).is_err(), "{n}");
             if !n.ends_with("zip") {
-                assert!(Archivio::apri(b.clone().into(), &n, None, MAX).is_err(), "{n}");
+                assert!(Archivio::apri(mem(b.clone()), &n, None, MAX).is_err(), "{n}");
                 assert!(!b.windows(8).any(|w| w == b"cartella"), "{n}");
             }
         }
@@ -99,7 +107,7 @@ fn rovinati() {
     let mut tutti = nostri();
     for e in fs::read_dir("tests/fixtures").unwrap() {
         let n = e.unwrap().file_name().into_string().unwrap();
-        tutti.push((n.clone(), dati(&n).to_vec(), Some("segreta")));
+        tutti.push((n.clone(), byte(&n), Some("segreta")));
     }
     let mut seme = 1u64;
     let mut caso = move |n: usize| {
@@ -124,7 +132,7 @@ fn rovinati() {
             if (n.contains("v4hp") || n.contains("v4pw") || n.contains("enc.7z") || n.starts_with("chiuso")) && giro % 8 != 1 {
                 continue;
             }
-            let r = std::panic::catch_unwind(|| leggi(x.clone().into(), n, *pass));
+            let r = std::panic::catch_unwind(|| leggi(mem(x.clone()), n, *pass));
             let r = r.unwrap_or_else(|_| {
                 fs::write("/tmp/arc-panico", &x).unwrap();
                 panic!("{n} giro {giro}")
@@ -145,7 +153,7 @@ fn percorsi_e_bombe() {
     let f = [File { nome: "../../etc/passwd", cartella: false, dati: b"x", mtime: 0 }, File { nome: "C:\\zeri", cartella: false, dati: &zeri, mtime: 0 }];
     for come in [Crea::Origami, Crea::Zip, Crea::SetteZ, Crea::Tar] {
         let b = crea(come, &f, None, &[0; 32]).unwrap();
-        let mut a = Archivio::apri(b.into(), "a", None, MAX).unwrap();
+        let mut a = Archivio::apri(std::rc::Rc::new(b), "a", None, MAX).unwrap();
         let mut nomi: Vec<&str> = a.voci().iter().map(|v| v.nome.as_str()).collect();
         nomi.sort();
         assert_eq!(nomi, ["etc/passwd", "zeri"], "{come:?}");
@@ -154,5 +162,5 @@ fn percorsi_e_bombe() {
     }
     // Un flusso che si gonfia oltre il concesso si ferma.
     let b = crea(Crea::TarGz, &f, None, &[0; 32]).unwrap();
-    assert_eq!(Archivio::apri(b.into(), "a.tar.gz", None, MAX).err(), Some(Errore::Troppo));
+    assert_eq!(Archivio::apri(std::rc::Rc::new(b), "a.tar.gz", None, MAX).err(), Some(Errore::Troppo));
 }

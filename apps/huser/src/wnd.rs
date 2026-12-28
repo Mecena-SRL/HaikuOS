@@ -222,6 +222,7 @@ unsafe fn screen(h: Hwnd) {
         HaikuWindow(h as u32, 2, text.as_ptr() as usize, text.len());
         st(|s| { if let Some(w) = s.wnds.get_mut(h) { w.open = true; } moved(s, h) });
         menu::bar(h);
+        drag::known(h);
     } else {
         HaikuWindow(h as u32, 1, 0, 0);
         st(|s| if let Some(w) = s.wnds.get_mut(h) { w.open = false; });
@@ -392,6 +393,7 @@ unsafe fn kill(h: Hwnd) {
         s.caret = s.caret.filter(|c| c.wnd != h);
         s.epoch = s.epoch.wrapping_add(1);
         msg::forget(s, h);
+        drag::gone(s, h);
     });
 }
 
@@ -865,10 +867,11 @@ w! {
         })
     }
     fn FindWindowW(class: *const u16, name: *const u16) -> Hwnd { FindWindowExW(0, 0, class, name) }
-    fn FindWindowA(class: *const u8, name: *const u8) -> Hwnd {
+    fn FindWindowExA(p: Hwnd, after: Hwnd, class: *const u8, name: *const u8) -> Hwnd {
         let (c, n) = (wide_ptr(class), wide_ptr(name));
-        FindWindowW(if class.is_null() { core::ptr::null() } else { c.as_ptr() }, if name.is_null() { core::ptr::null() } else { n.as_ptr() })
+        FindWindowExW(p, after, if class.is_null() { core::ptr::null() } else { c.as_ptr() }, if name.is_null() { core::ptr::null() } else { n.as_ptr() })
     }
+    fn FindWindowA(class: *const u8, name: *const u8) -> Hwnd { FindWindowExA(0, 0, class, name) }
     fn WindowFromPoint(p: u64) -> Hwnd { let (x, y) = (p as i32, (p >> 32) as i32); st(|s| s.tops.iter().copied().find(|&t| visible(s, t) && s.wnds.get(t).is_some_and(|w| w.r.has(x, y))).map_or(0, |t| child_at(s, t, x, y))) }
     fn ChildWindowFromPoint(h: Hwnd, p: u64) -> Hwnd { ChildWindowFromPointEx(h, p, 0) }
     fn ChildWindowFromPointEx(h: Hwnd, p: u64, f: u32) -> Hwnd {
@@ -954,7 +957,6 @@ w! {
     fn ClipCursor(_r: *const Rect) -> i32 { 1 }
     fn TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { st(|s| if (*p).1 & 2 != 0 { s.leave = if (*p).1 & 0x8000_0000 != 0 { 0 } else { (*p).2 } }); 1 }
     fn _TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { TrackMouseEvent(p) }
-    fn DragDetect(_h: Hwnd, _p: u64) -> i32 { 0 }
 
     // ---- Schermo ----
     fn GetSystemMetrics(i: i32) -> i32 {

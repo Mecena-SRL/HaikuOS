@@ -20,6 +20,15 @@ pub enum Format {
     Wipe,
     Kintsugi { compress: bool, passphrase: Option<String> },
     Fat32 { label: String },
+    ExFat { label: String },
+    Ntfs { label: String },
+    Ext4 { label: String },
+    HfsPlus { label: String },
+    Btrfs { label: String },
+    Apfs { label: String },
+    Xfs { label: String },
+    Ext3 { label: String },
+    Ext2 { label: String },
 }
 
 impl Format {
@@ -29,6 +38,15 @@ impl Format {
             Format::Kintsugi { passphrase: Some(_), .. } => "Kintsugi cifrato",
             Format::Kintsugi { .. } => "Kintsugi",
             Format::Fat32 { .. } => "FAT32",
+            Format::ExFat { .. } => "exFAT",
+            Format::Ntfs { .. } => "NTFS",
+            Format::Ext4 { .. } => "ext4",
+            Format::HfsPlus { .. } => "HFS+",
+            Format::Btrfs { .. } => "Btrfs",
+            Format::Apfs { .. } => "APFS",
+            Format::Xfs { .. } => "XFS",
+            Format::Ext3 { .. } => "ext3",
+            Format::Ext2 { .. } => "ext2",
         }
     }
 }
@@ -178,11 +196,17 @@ fn check_name(n: &str) -> Result<(), OpError> {
 }
 
 fn check_format(f: &Format, sectors: u64) -> Result<(), OpError> {
-    if let Format::Fat32 { .. } = f {
+    let (min, why) = match f {
         // Almeno 65525 cluster da 512 byte più FAT e area riservata.
-        if sectors < 66_600 + 32 + 2 * 520 {
-            return Err(OpError::Unsupported("FAT32 richiede almeno 34 MB"));
-        }
+        Format::Fat32 { .. } => (66_600 + 32 + 2 * 520, "FAT32 richiede almeno 34 MB"),
+        Format::ExFat { .. } | Format::Ntfs { .. } | Format::Ext4 { .. } | Format::Ext3 { .. } | Format::Ext2 { .. } | Format::HfsPlus { .. } => (32 * 2048, "Servono almeno 32 MB"),
+        Format::Btrfs { .. } => (128 * 2048, "Btrfs richiede almeno 128 MB"),
+        Format::Xfs { .. } => (300 * 2048, "XFS richiede almeno 300 MB"),
+        Format::Apfs { .. } => (512 * 2048, "APFS richiede almeno 512 MB"),
+        _ => return Ok(()),
+    };
+    if sectors < min {
+        return Err(OpError::Unsupported(why));
     }
     Ok(())
 }
@@ -192,6 +216,14 @@ fn formatted(f: &Format) -> Volume {
         Format::Wipe => Volume::empty(),
         Format::Kintsugi { .. } => Volume { fs: Fs::Kintsugi, label: "root".into(), used: Some(0), pool: None },
         Format::Fat32 { label } => Volume { fs: Fs::Fat32, label: label.clone(), used: Some(0), pool: None },
+        Format::ExFat { label } => Volume { fs: Fs::ExFat, label: label.clone(), used: None, pool: None },
+        Format::Ntfs { label } => Volume { fs: Fs::Ntfs, label: label.clone(), used: Some(0), pool: None },
+        Format::Ext4 { label } => Volume { fs: Fs::Ext, label: label.clone(), used: Some(0), pool: None },
+        Format::HfsPlus { label } => Volume { fs: Fs::HfsPlus, label: label.clone(), used: None, pool: None },
+        Format::Btrfs { label } => Volume { fs: Fs::Btrfs, label: label.clone(), used: None, pool: None },
+        Format::Apfs { label } => Volume { fs: Fs::Apfs, label: label.clone(), used: None, pool: None },
+        Format::Xfs { label } => Volume { fs: Fs::Xfs, label: label.clone(), used: None, pool: None },
+        Format::Ext3 { label } | Format::Ext2 { label } => Volume { fs: Fs::Ext, label: label.clone(), used: Some(0), pool: None },
     }
 }
 
@@ -323,7 +355,19 @@ fn wipe(d: &Dev, p: &Part) -> Result<(), OpError> {
 
 fn do_format(d: &Dev, p: &Part, f: &Format, seed: &[u8]) -> Result<(), OpError> {
     wipe(d, p)?;
+    let h = kintsugi::blake3::hash(seed);
+    let serial = u64::from_le_bytes(h[..8].try_into().unwrap());
+    let fs = |r: Result<(), haiku_vol::Error>| r.map_err(|e| OpError::Fs(format!("{e:?}")));
     match f {
+        Format::ExFat { label } => fs(crate::vols::exfat(d, p, label, serial as u32)),
+        Format::Ntfs { label } => fs(crate::vols::ntfs(d, p, label, serial)),
+        Format::Ext4 { label } => fs(crate::vols::ext4(d, p, label, serial)),
+        Format::HfsPlus { label } => fs(crate::vols::hfs(d, p, label, serial)),
+        Format::Btrfs { label } => fs(crate::vols::btrfs(d, p, label, serial)),
+        Format::Apfs { label } => fs(crate::vols::apfs(d, p, label, serial)),
+        Format::Xfs { label } => fs(crate::vols::xfs(d, p, label, serial)),
+        Format::Ext3 { label } => fs(crate::vols::ext_old(d, p, label, serial, 3)),
+        Format::Ext2 { label } => fs(crate::vols::ext_old(d, p, label, serial, 2)),
         Format::Wipe => Ok(()),
         Format::Fat32 { label } => {
             let id = u32::from_le_bytes(kintsugi::blake3::hash(seed)[..4].try_into().unwrap());

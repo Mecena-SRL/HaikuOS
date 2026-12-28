@@ -223,6 +223,14 @@ impl Cmds<'_> {
         }
         self.put(&[st, 0, 0]);
     }
+    /// Ritaglio (comando 15) per ciò che segue; con larghezza 0 lo chiude (e `h` è l'altezza intera).
+    #[allow(dead_code)]
+    pub fn zona(&mut self, r: [u16; 4]) {
+        self.put(&[15]);
+        for v in [r[0], r[1], r[2], r[3], 0] {
+            self.put(&v.to_le_bytes());
+        }
+    }
     /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
     #[allow(dead_code)]
     /// Testata di una cosa (comando 21): la figura la disegna l'app (120 in mezzo, o 44 a sinistra se `bassa`), qui
@@ -283,6 +291,22 @@ impl Cmds<'_> {
     pub fn sym(&mut self, x: u16, y: u16, size: u8, seg: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
+    }
+    /// Riga di un elenco (comando 14, pezzo 2, lo stesso `lato::Voce` di File): segno, nome (dell'utente),
+    /// coda a destra; `scelta` accesa.
+    #[allow(dead_code)]
+    pub fn riga(&mut self, r: [u16; 4], seg: u8, nome: &[u8], coda: &[u8], scelta: bool) {
+        let n = nome.len().min(200);
+        if self.n + 15 + n + coda.len() <= self.b.len() {
+            self.put(&[14, 2]);
+            for v in r {
+                self.put(&v.to_le_bytes());
+            }
+            self.put(&[seg, 0, 2 | scelta as u8, n as u8]);
+            self.put(&nome[..n]);
+            self.put(&[coda.len() as u8]);
+            self.put(coda);
+        }
     }
     /// Niente da mostrare (record 16, `ui::vuoto`): segno, che cosa manca, una frase; in mezzo alla zona.
     #[allow(dead_code)]
@@ -374,6 +398,13 @@ impl Cmds<'_> {
         let k = (n as u16).to_le_bytes();
         self.put(&[11, seg, k[0], k[1], parola.len() as u8]);
         self.put(parola);
+    }
+    /// Una cosa appena fatta (record 17): il sistema la dice con «Annulla», che manda la voce `id`.
+    #[allow(dead_code)]
+    pub fn fatto(&mut self, id: u16, n: u8, frase: &[u8]) {
+        let k = id.to_le_bytes();
+        self.put(&[17, k[0], k[1], n, frase.len() as u8]);
+        self.put(frase);
     }
     pub fn sep(&mut self) {
         self.put(&[3]);

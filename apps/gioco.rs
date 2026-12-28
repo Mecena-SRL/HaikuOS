@@ -1,0 +1,222 @@
+//! Parte comune dei giochi in finestra (app isolate a pixel, `Prog::pix` della scrivania): due bitmap, i tasti,
+//! il puntatore e il giro. Ogni gioco dà solo il suo `Gioco`. Si include con `#[path = "../../gioco.rs"] mod gioco;`.
+#[path = "kit.rs"]
+pub mod kit;
+
+use core::ptr::addr_of_mut;
+use kit::*;
+
+/// Pixel al massimo di una bitmap: una finestra più grande si disegna più piccola e la scrivania la ingrandisce.
+const BUDGET: usize = 1_100_000;
+/// Pila propria (quella utente è una pagina).
+const STACK: usize = 512 * 1024;
+const KEY_SYS: u32 = 0x8000_0000;
+const SYS_PTR: u32 = 1 << 27;
+const SYS_AREA: u32 = 1 << 28;
+const PTR_LEFT: u32 = 1 << 29;
+const SYS_TEMA: u32 = 1 << 30;
+const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+pub trait Gioco {
+    /// Nuova misura del disegno, in pixel.
+    fn misura(&mut self, _w: i32, _h: i32) {}
+    /// Un tasto (`kit::K_*` o un carattere).
+    fn tasto(&mut self, k: u32);
+    /// Un tasto tornato su, per chi vuole sapere cosa è tenuto.
+    fn su(&mut self, _k: u32) {}
+    /// Pixel al massimo del disegno: chi è pesante ne chiede meno e la scrivania ingrandisce.
+    fn punti(&self) -> usize {
+        BUDGET
+    }
+    /// Tema del sistema (`scuro`, colore d'accento).
+    fn tema(&mut self, _scuro: bool, _accento: u32) {}
+    /// Verbi e menu della finestra: li disegna il sistema, la scelta torna a `voce`.
+    fn barra(&self, _d: &mut Cmds) {}
+    fn voce(&mut self, _id: u16) {}
+    /// Cambia quando `barra` va ridetta.
+    fn stato(&self) -> u32 {
+        0
+    }
+    /// Quel che si ritrova alla riapertura: scritto in `b`, quanti byte (0 = niente).
+    fn salva(&self, _b: &mut [u8]) -> usize {
+        0
+    }
+    fn carica(&mut self, _b: &[u8]) {}
+    /// Un suono da fare adesso: (Hz, millisecondi).
+    fn suono(&mut self) -> Option<(u32, u32)> {
+        None
+    }
+    /// Il tasto sinistro premuto in (x, y) del disegno.
+    fn clic(&mut self, x: i32, y: i32, w: i32, h: i32);
+    /// Un giro: ridisegna `px` se qualcosa è cambiato (`nuovo`: la bitmap va rifatta comunque).
+    fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool;
+}
+
+#[repr(C)]
+struct Mail {
+    cmds: [u8; 16384],
+    reply: [u8; 16],
+}
+#[used]
+#[link_section = ".note.haiku"]
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x07];
+/// Primo e unico in `.bss.app`: è la pagina che il kernel legge.
+#[link_section = ".bss.app"]
+static mut MAIL: Mail = Mail { cmds: [0; 16384], reply: [0; 16] };
+static mut SURF: [[u32; BUDGET]; 2] = [[0; BUDGET]; 2];
+#[repr(align(16))]
+pub struct Pila([u8; STACK]);
+pub static mut PILA: Pila = Pila([0; STACK]);
+pub const PILA_LEN: usize = STACK;
+
+/// Salvataggio, nella cartella dell'app: quello di adesso e l'ultimo scritto.
+const NOME: &[u8] = b"salvataggio";
+const HZ: u32 = 22_050;
+static mut SALVATI: [[u8; 4000]; 2] = [[0; 4000]; 2];
+
+/// Un'onda quadra che si spegne.
+fn suona(s: &Suono, cmds: &mut [u8], hz: u32, ms: u32) {
+    let n = (HZ * ms / 1000).min(cmds.len() as u32 / 2);
+    for i in 0..n {
+        let v = 5000 * (n - i) as i32 / n as i32;
+        let v = if i * hz * 2 / HZ % 2 == 0 { v } else { -v } as i16;
+        cmds[2 * i as usize..][..2].copy_from_slice(&v.to_le_bytes());
+    }
+    s.dati(2 * n as usize);
+}
+
+/// Millisecondi dal sistema.
+pub fn ms() -> u32 {
+    let mut r = [0u8; 16];
+    call(&TIME, &mut r);
+    u32_at(&r, 1)
+}
+
+pub fn gira(g: &mut dyn Gioco) -> ! {
+    // SAFETY: un solo thread; `MAIL` e `SURF` li usa solo questo giro.
+    let m = unsafe { &mut *addr_of_mut!(MAIL) };
+    let surf = unsafe { &mut *addr_of_mut!(SURF) };
+    call(&WANT, &mut m.reply);
+    // SAFETY: li usa solo questo giro.
+    let [ora, scritto] = unsafe { &mut *addr_of_mut!(SALVATI) };
+    let mut lungo = 0;
+    let mut d = Cmds { b: &mut m.cmds, n: 0 };
+    d.req(1, 0, NOME, 0, &[], &mut m.reply);
+    if let Some(n) = d.file_wait(&mut m.reply) {
+        lungo = n.min(scritto.len());
+        scritto[..lungo].copy_from_slice(&m.cmds[..lungo]);
+        g.carica(&scritto[..lungo]);
+    }
+    let (mut visto, mut casse) = (0u32, None);
+    let mut detto = None;
+    let (mut area, mut size, mut back, mut premuto, mut nuovo) = ((0, 0), (0, 0), 0, false, true);
+    loop {
+        while let Some(k) = next_key(&mut m.reply) {
+            if k & KEY_SYS == 0 {
+                if k & 0xFF00_0000 == K_MENU {
+                    g.voce(k as u16);
+                } else if k & 0xF800_0000 == 0 {
+                    g.tasto(k);
+                }
+                continue;
+            }
+            if k & SYS_PTR == 0 {
+                g.su(k & !KEY_SYS);
+                continue;
+            }
+            if k & SYS_TEMA != 0 {
+                g.tema(k & 1 << 24 != 0, k & 0xFF_FFFF);
+                nuovo = true;
+                continue;
+            }
+            let (x, y) = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            if k & SYS_AREA != 0 {
+                if (x, y) != area && x > 0 && y > 0 {
+                    area = (x, y);
+                    let mut q = 4;
+                    while ((x * 4 / q) * (y * 4 / q)) as usize > g.punti().min(BUDGET) {
+                        q += 1;
+                    }
+                    size = ((x * 4 / q).max(1), (y * 4 / q).max(1));
+                    g.misura(size.0, size.1);
+                    nuovo = true;
+                }
+            } else {
+                let giu = k & PTR_LEFT != 0;
+                if giu && !premuto && area.0 > 0 {
+                    g.clic(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1);
+                }
+                premuto = giu;
+            }
+        }
+        if detto != Some(g.stato()) {
+            detto = Some(g.stato());
+            let mut d = Cmds { b: &mut m.cmds, n: 0 };
+            d.sys();
+            g.barra(&mut d);
+            d.declare(&mut m.reply);
+        }
+        if let Some((hz, t)) = g.suono() {
+            if let Some(s) = casse.get_or_insert_with(|| Suono::apri(CASSE, HZ, 1, S16, 100)) {
+                suona(s, &mut m.cmds, hz, t);
+            }
+        }
+        // Si salva da sé, al più due volte al secondo e solo se è cambiato qualcosa.
+        if ms().wrapping_sub(visto) >= 500 {
+            visto = ms();
+            let n = g.salva(&mut ora[..]);
+            if n > 0 && ora[..n] != scritto[..lungo] {
+                let mut d = Cmds { b: &mut m.cmds, n: 0 };
+                d.req(2, 0, NOME, 0, &ora[..n], &mut m.reply);
+                if d.file_wait(&mut m.reply).is_some() {
+                    scritto[..n].copy_from_slice(&ora[..n]);
+                    lungo = n;
+                }
+            }
+        }
+        let (w, h) = size;
+        if w > 0 {
+            let buf = &mut surf[back];
+            // Le due bitmap non hanno lo stesso contenuto: chi disegna, disegna tutto.
+            if g.disegna(ms(), &mut buf[..(w * h) as usize], w, h, nuovo) {
+                nuovo = false;
+                m.cmds[..8].copy_from_slice(&(buf.as_ptr() as u64).to_le_bytes());
+                m.cmds[8..12].copy_from_slice(&(w as u32).to_le_bytes());
+                m.cmds[12..14].copy_from_slice(&(w as u16).to_le_bytes());
+                m.cmds[14..16].copy_from_slice(&(h as u16).to_le_bytes());
+                call(&PIXELS, &mut m.reply);
+                back ^= 1;
+            }
+        }
+        call(&IDLE, &mut m.reply);
+    }
+}
+
+/// Il punto d'ingresso: pila propria, poi `$run` (che chiama `gira` e non ritorna).
+macro_rules! avvio {
+    ($run:ident) => {
+        #[no_mangle]
+        #[link_section = ".text._start"]
+        unsafe extern "C" fn _start() -> ! {
+            core::arch::asm!(
+                "lea rsp, [rip + {pila} + {n}]",
+                "xor ebp, ebp",
+                "call {run}",
+                "ud2",
+                pila = sym gioco::PILA,
+                n = const gioco::PILA_LEN,
+                run = sym $run,
+                options(noreturn)
+            );
+        }
+    };
+}
+pub(crate) use avvio;
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    let mut r = [0u8; 16];
+    call(&EXIT, &mut r);
+    loop {}
+}

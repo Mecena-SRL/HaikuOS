@@ -99,12 +99,37 @@ pub struct Style {
     pub fill: u32,
 }
 
+/// Una frase di un commento: chi, quando (minuti dal 1/1/2026) e che cosa.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Voce {
+    pub chi: String,
+    pub quando: u32,
+    pub testo: String,
+}
+
 #[derive(Clone, Default)]
 pub struct Cell {
     /// Come scritto: testo, numero col punto o formula «=…» in inglese.
     pub input: Box<str>,
     pub style: Style,
+    /// Il commento sta con la cella: la segue ordinando, tagliando e inserendo righe.
+    pub note: Option<Rc<Vec<Voce>>>,
     expr: Option<Rc<formula::Expr>>,
+}
+
+mod extra;
+pub use extra::{Area, Condizione, Extra, Filtro, Regola, Tinta, REGOLE};
+pub use haiku_grafici::{Dati, Tipo};
+
+/// Un grafico posato sul foglio: che cosa mostra, da quale area, in quale cella sta il suo angolo e quanto è grande
+/// (punti, con le celle alla misura normale: 78×23).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Grafico {
+    pub tipo: Tipo,
+    pub area: (u32, u16, u32, u16),
+    pub titolo: String,
+    pub pos: (u32, u16),
+    pub misura: (u16, u16),
 }
 
 #[derive(Clone, Default)]
@@ -115,6 +140,8 @@ pub struct Sheet {
     pub widths: BTreeMap<u16, u16>,
     /// Righe e colonne bloccate in alto e a sinistra.
     pub freeze: (u32, u16),
+    pub grafici: Vec<Grafico>,
+    pub extra: Extra,
 }
 
 impl Sheet {
@@ -129,6 +156,8 @@ impl Sheet {
 enum Op {
     Cell(usize, (u32, u16), Option<Cell>),
     Width(usize, u16, Option<u16>),
+    Grafici(usize, Vec<Grafico>),
+    Extra(usize, Box<Extra>),
     /// Righe, colonne o fogli spostati: tutto com'era.
     Sheets(Vec<Sheet>),
 }
@@ -174,7 +203,7 @@ impl Book {
     fn make(input: &str, style: Style) -> Option<Cell> {
         if input.is_empty() && style == Style::default() { return None; }
         let expr = input.strip_prefix('=').filter(|f| !f.is_empty() && style.fmt.kind != Kind::Text).map(|f| Rc::new(formula::parse(f)));
-        Some(Cell { input: input.into(), style, expr })
+        Some(Cell { input: input.into(), style, note: None, expr })
     }
 
     fn swap(&mut self, op: Op) -> Op {
@@ -187,6 +216,8 @@ impl Book {
                 let m = &mut self.sheets[s].widths;
                 Op::Width(s, c, match v { Some(v) => m.insert(c, v), None => m.remove(&c) })
             }
+            Op::Grafici(s, v) => Op::Grafici(s, core::mem::replace(&mut self.sheets[s].grafici, v)),
+            Op::Extra(s, v) => Op::Extra(s, Box::new(core::mem::replace(&mut self.sheets[s].extra, *v))),
             Op::Sheets(v) => Op::Sheets(core::mem::replace(&mut self.sheets, v)),
         }
     }
@@ -210,7 +241,37 @@ impl Book {
     pub fn put(&mut self, s: usize, r: u32, c: u16, input: &str, style: Style) {
         if s >= self.sheets.len() || r >= MAXR || c >= MAXC || input.len() > CELL_MAX { return; }
         if self.input(s, r, c) == input && self.style(s, r, c) == style { return; }
-        self.apply(Op::Cell(s, (r, c), Self::make(input, style)));
+        let note = self.sheets[s].cells.get(&(r, c)).and_then(|c| c.note.clone());
+        let mut new = Self::make(input, style);
+        if note.is_some() { new.get_or_insert_with(Cell::default).note = note; }
+        self.apply(Op::Cell(s, (r, c), new));
+    }
+
+    pub fn cell(&self, s: usize, r: u32, c: u16) -> Option<&Cell> {
+        self.sheets.get(s)?.cells.get(&(r, c))
+    }
+
+    /// Mette una cella intera, col suo commento (spostare, tagliare, ordinare).
+    pub fn place(&mut self, s: usize, r: u32, c: u16, cell: Option<Cell>) {
+        if s >= self.sheets.len() || r >= MAXR || c >= MAXC || cell.is_none() && self.cell(s, r, c).is_none() { return; }
+        self.apply(Op::Cell(s, (r, c), cell));
+    }
+
+    pub fn note(&self, s: usize, r: u32, c: u16) -> &[Voce] {
+        self.cell(s, r, c).and_then(|c| c.note.as_deref()).map_or(&[], |v| v)
+    }
+
+    pub fn set_note(&mut self, s: usize, r: u32, c: u16, voci: Vec<Voce>) {
+        if self.note(s, r, c) == voci { return; }
+        let mut cell = self.cell(s, r, c).cloned().unwrap_or_default();
+        cell.note = (!voci.is_empty()).then(|| Rc::new(voci));
+        let empty = cell.input.is_empty() && cell.style == Style::default() && cell.note.is_none();
+        self.place(s, r, c, (!empty).then_some(cell));
+    }
+
+    /// Le celle commentate di un foglio, in ordine.
+    pub fn notes(&self, s: usize) -> impl Iterator<Item = ((u32, u16), &[Voce])> {
+        self.sheets[s].cells.iter().filter_map(|(k, c)| Some((*k, c.note.as_deref()?.as_slice())))
     }
 
     /// Come `put` su un foglio appena letto da un file: niente Annulla.
@@ -284,6 +345,14 @@ impl Book {
         true
     }
 
+    /// Disfa il gesto non ancora chiuso.
+    pub fn rollback(&mut self) {
+        for o in core::mem::take(&mut self.step).into_iter().rev() {
+            self.swap(o);
+        }
+        self.changed();
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -298,6 +367,30 @@ impl Book {
         if redo { self.undo.push(back) } else { self.redo.push(back) }
         self.changed();
         spot.or(Some((0, 0, 0)))
+    }
+
+    /// I grafici del foglio come devono essere (senza chiudere il gesto).
+    pub fn set_grafici(&mut self, s: usize, g: Vec<Grafico>) {
+        if self.sheets[s].grafici != g { self.apply(Op::Grafici(s, g)); }
+    }
+
+    /// I numeri di un'area, come li prende Calc: la prima riga di parole dà i nomi alle serie, la prima colonna di
+    /// parole le categorie, ogni altra colonna coi numeri è una serie. Al più 1000 righe e 12 serie.
+    pub fn serie(&self, s: usize, (r0, c0, r1, c1): (u32, u16, u32, u16), it: bool) -> Dati {
+        let (rows, cols) = self.sheets[s].used();
+        let (r1, c1) = (r1.min(rows), c1.min(cols));
+        let parola = |r: u32, c: u16| matches!(self.value(s, r, c), Value::Text(_));
+        let testa = r1 > r0 && (c0 + (c1 > c0) as u16..=c1).any(|c| parola(r0, c));
+        let da = r0 + testa as u32;
+        let r1 = r1.min(da.saturating_add(999));
+        let nomi = c1 > c0 && (da..=r1).any(|r| parola(r, c0));
+        let mut d = Dati { categorie: (da..=r1).map(|r| if nomi { self.shown(s, r, c0, it) } else { format!("{}", r - da + 1) }).collect(), serie: Vec::new() };
+        for c in c0 + nomi as u16..=c1 {
+            if d.serie.len() == 12 { break; }
+            let v: Vec<f64> = (da..=r1).map(|r| match self.value(s, r, c) { Value::Num(n) => n, _ => f64::NAN }).collect();
+            if v.iter().any(|v| !v.is_nan()) { d.serie.push((if testa { self.shown(s, r0, c, it) } else { formula::col_name(c) }, v)); }
+        }
+        d
     }
 
     fn structural(&mut self, f: impl FnOnce(&mut Vec<Sheet>)) {
@@ -342,6 +435,14 @@ impl Book {
             if !rows {
                 let w = core::mem::take(&mut sheet.widths);
                 sheet.widths = w.into_iter().filter_map(|(c, w)| Some((mv(c as u32)? as u16, w))).collect();
+            }
+            sheet.extra.sposta(rows, at, mv);
+            // I grafici seguono i loro dati, e l'angolo la sua cella.
+            for g in &mut sheet.grafici {
+                let (a, b) = if rows { (g.area.0, g.area.2) } else { (g.area.1 as u32, g.area.3 as u32) };
+                let (a, b) = (mv(a).unwrap_or(at), mv(b).unwrap_or(at.saturating_sub(1)));
+                let p = mv(if rows { g.pos.0 } else { g.pos.1 as u32 }).unwrap_or(at);
+                if rows { (g.area.0, g.area.2, g.pos.0) = (a, b.max(a), p); } else { (g.area.1, g.area.3, g.pos.1) = (a as u16, b.max(a) as u16, p as u16); }
             }
             Self::rewrite(sheets, |i, f| {
                 formula::map_refs(f, |mut r| {
@@ -426,6 +527,13 @@ impl Book {
         true
     }
 
+    /// La cella spostata di (dr, dc), coi riferimenti relativi che la seguono.
+    pub fn moved(cell: &Cell, dr: i64, dc: i64) -> Cell {
+        let mut new = Self::make(&formula::shift(&cell.input, dr, dc), cell.style).unwrap_or_default();
+        new.note = cell.note.clone();
+        new
+    }
+
     /// Ordina le righe `r0..=r1` delle colonne `c0..=c1` sulla colonna `key`: numeri, testo, poi vuote.
     pub fn sort(&mut self, s: usize, (r0, c0, r1, c1): (u32, u16, u32, u16), key: u16, desc: bool) {
         let used = self.sheets[s].used();
@@ -450,9 +558,8 @@ impl Book {
             let to = r0 + i as u32;
             if row.1 == to { continue; }
             for c in c0..=c1 {
-                let cell = old[(row.1 - r0) as usize][(c - c0) as usize].clone().unwrap_or_default();
-                let input = formula::shift(&cell.input, to as i64 - row.1 as i64, 0);
-                self.put(s, to, c, &input, cell.style);
+                let new = old[(row.1 - r0) as usize][(c - c0) as usize].as_ref().map(|cell| Self::moved(cell, to as i64 - row.1 as i64, 0));
+                self.place(s, to, c, new);
             }
         }
         self.commit();

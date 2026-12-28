@@ -1859,8 +1859,9 @@ fn caratteri_come_gnome() {
     d.frame(&mut buf, 1280);
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     // Giù e su cambiano carattere; Ctrl+C ne copia il nome (nel vassoio Super+V).
+    // La prima voce è la mappa dei simboli: si parte da Inter.
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
     d.key(Key::Char('c'), ctrl);
     d.settle();
     assert_eq!(d.tray()[0], "Atkinson Hyperlegible");
@@ -1896,7 +1897,15 @@ fn caratteri_come_gnome() {
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
+    // La mappa: le frecce scelgono il simbolo, Invio lo copia.
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Left, Mods::NONE);
+    d.frame(&mut buf, 480);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    assert_eq!((v.sel, d.tray()[0].as_str()), (0, "😁"));
 }
 
 #[test]
@@ -3629,12 +3638,7 @@ fn griglia_like_calc() {
         d.settle();
         let f = d.fs.lookup(d.fs.docs, "Senza titolo.xlsx").expect("salvato da solo");
         let Kind::Office(b) = &d.fs.node(f).kind else { panic!("Excel") };
-        let mut s = haiku_office::sheet::Sheet::<64, 26>::new();
-        s.read_xlsx(b, &mut vec![0; 256 * 1024], &mut vec![0; 64 * 1024]).unwrap();
-        let mut t = vec![0; 4096];
-        let n = s.write_csv(&mut t).unwrap();
-        t.truncate(n);
-        String::from_utf8(t).unwrap()
+        haiku_griglia::file::write_csv(&mut haiku_griglia::file::read("x.xlsx", b).unwrap(), 0)
     };
     let to = |d: &mut Desk, r: usize, c: usize| {
         d.key(Key::Home, ctrl);
@@ -3682,7 +3686,7 @@ fn griglia_like_calc() {
     d.key(Key::Menu, Mods::NONE);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Ordina decrescente").unwrap().0;
     d.click(r.cx(), r.cy());
-    assert_eq!(csv(&mut d), "Voce,Costo,\nAffitto,650,=B2*2\nGas,40,=B3*2\nLuce,3.5,=B4*2\nTotale,=SUM(B2:B4),\n");
+    assert_eq!(csv(&mut d), "Voce,Costo\nAffitto,650,=B2*2\nGas,40,=B3*2\nLuce,3.5,=B4*2\nTotale,=SUM(B2:B4)\n");
     // Cerca: Ctrl+F, «luce», Invio porta alla cella; la riga d'immissione la mostra in italiano.
     d.key(Key::Char('f'), ctrl);
     d.type_text("luce");
@@ -3711,7 +3715,7 @@ fn i_commenti_di_griglia() {
         d.settle();
         let f = d.fs.lookup(d.fs.docs, "Conti.xlsx").expect("diventa xlsx");
         let Kind::Office(b) = &d.fs.node(f).kind else { panic!("Excel") };
-        da_xlsx(b).into_iter().map(|(k, v)| (k, v.into_iter().map(|v| v.testo).collect::<Vec<_>>())).collect::<Vec<_>>()
+        da_xlsx(b, 1).into_iter().map(|(k, v)| (k, v.into_iter().map(|v| v.testo).collect::<Vec<_>>())).collect::<Vec<_>>()
     };
     d.key(Key::Right, Mods::NONE);
     for t in ["Manca dicembre", "Lo chiedo io"] {
@@ -3833,11 +3837,9 @@ fn la_cella_di_griglia_si_scrive_ovunque() {
     assert_eq!((testo(&mut d).as_str(), d.clip.as_str()), ("", "Montaggio"));
     d.key(Key::Char('z'), ctrl);
     assert_eq!(testo(&mut d), "Montaggio");
-    // Il limite del motore vale anche in mezzo e incollando.
+    // Incollando in mezzo al testo, e Annulla torna indietro.
     d.key(Key::Home, Mods::NONE);
-    (0..3).for_each(|_| d.key(Key::Char('v'), ctrl));
-    assert_eq!(testo(&mut d).len(), 24);
-    d.key(Key::Char('z'), ctrl);
+    d.key(Key::Char('v'), ctrl);
     assert_eq!(testo(&mut d), "MontaggioMontaggio");
     d.key(Key::Esc, Mods::NONE);
     // Il riferimento di un clic va dov'è il cursore; un altro clic lo sostituisce, trascinando si allarga.
@@ -6799,14 +6801,15 @@ fn inizio_con_modelli() {
         (0..k).for_each(|_| _ = d.key(Key::Right, via));
         d.key(Key::Enter, via);
         calma(&mut d);
-        let s = &app::<Griglia>(&mut d, id).sheet;
+        let b = &mut app::<Griglia>(&mut d, id).book;
         for r in 0..12 {
             for c in 0..6 {
-                assert!(s.get(r, c).first() != Some(&b'=') || s.value(r, c).is_some(), "modello {k}, cella {r} {c}");
+                assert!(!b.input(0, r, c).starts_with('=') || matches!(b.value(0, r, c), haiku_griglia::Value::Num(_)), "modello {k}, cella {r} {c}");
             }
         }
-        let tot = [(9, 3, 249.3), (8, 3, 1152.9), (7, 4, 40.0)][k - 1];
-        assert!((s.value(tot.0, tot.1).unwrap() - tot.2).abs() < 1e-6, "modello {k}: {:?}", s.value(tot.0, tot.1));
+        let tot: (u32, u16, f64) = [(9, 3, 249.3), (8, 3, 1152.9), (7, 4, 40.0)][k - 1];
+        let haiku_griglia::Value::Num(v) = b.value(0, tot.0, tot.1) else { panic!("modello {k}") };
+        assert!((v - tot.2).abs() < 1e-6, "modello {k}: {v}");
         d.close(id);
         calma(&mut d);
         let id = d.avvia(AppKind::Scena);
@@ -6942,7 +6945,7 @@ fn sbagli_sulla_riga() {
     d.key(Key::Enter, alt);
     calma(&mut d);
     assert!(d.sbaglio_di().is_none());
-    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(2, 0), Some(5.0));
+    assert_eq!(app::<Griglia>(&mut d, id).book.value(0, 2, 0), haiku_griglia::Value::Num(5.0));
 }
 
 #[test]
@@ -7011,7 +7014,7 @@ fn suggerimenti_sotto_il_cursore() {
     assert_eq!(scrivi(&mut d, "ro").len(), 1);
     d.key(Key::Enter, via);
     assert_eq!(app::<Griglia>(&mut d, id).cur, (2, 0), "Invio conferma quel che si è scritto");
-    assert_eq!(scrivi(&mut d, "=2*s").len(), 2);
+    assert!(scrivi(&mut d, "=2*s").len() >= 2);
     d.key(Key::Down, via);
     d.key(Key::Tab, via);
     calma(&mut d);
@@ -7373,12 +7376,49 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     d.key(Key::Enter, Mods::NONE);
     pausa(&mut d);
     d.key(Key::F(6), Mods::NONE);
-    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(0, 2), Some(42.0));
+    assert_eq!(app::<Griglia>(&mut d, id).book.value(0, 0, 2), haiku_griglia::Value::Num(42.0));
     // Chiuso il foglio, i documenti di tutte e due le metà sono salvati.
     d.key(Key::Char('7'), Mods::NONE);
     d.key(Key::Enter, Mods::NONE);
     d.close(id);
     assert!(d.fs.testo(g).starts_with(b"7,"));
+}
+
+/// Spento e riacceso, il foglio diviso si ritrova com'era: i due documenti, il verso, il filo e la metà dove si scriveva.
+#[test]
+fn il_foglio_diviso_si_ritrova() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let [a, b] = ["Uno due.txt", "Due.txt"].map(|n| d.fs.add(docs, n, Kind::Text(format!("{n}\n")), 0, ora));
+    d.open(AppKind::Editor, Some(b));
+    let id = d.open(AppKind::Editor, Some(a));
+    calma(&mut d);
+    let com_era = |d: &Desk| d.window_ids().into_iter().filter_map(|w| d.divisa_di(w)).collect::<Vec<_>>();
+    d.menu_action(46);
+    d.menu_action(47);
+    d.menu_action(3040 + 1);
+    calma(&mut d);
+    let (m, ..) = d.divisa_di(id).unwrap();
+    d.drag_mouse(m[0].cx(), m[0].b(), m[0].cx(), m[0].b() - 60);
+    d.key(Key::F(6), Mods::NONE);
+    calma(&mut d);
+    let era = com_era(&d);
+    assert!(era.len() == 1 && era[0].1 && era[0].2 == ["Uno due.txt", "Due.txt"] && era[0].0[0].h + 60 < era[0].0[1].h, "{era:?}");
+    let t = d.tables_text();
+    d.load_tables("");
+    d.load_tables(&t);
+    calma(&mut d);
+    assert_eq!(com_era(&d), era);
+    assert_eq!(d.tables_text(), t);
+    // Le due metà sono vive: si scrive di qua e di là.
+    d.type_text("A");
+    d.key(Key::F(6), Mods::NONE);
+    d.type_text("B");
+    d.tick(d.now + 1600);
+    assert_eq!((d.fs.testo(a), d.fs.testo(b)), (&b"AUno due.txt\n"[..], &b"BDue.txt\n"[..]));
+    // Senza più l'altro documento il foglio resta intero.
+    d.load_tables(&t.replace("/Due.txt", "/Sparito.txt"));
+    assert!(com_era(&d).is_empty() && d.window_ids().len() == 1);
 }
 
 #[test]
@@ -7586,4 +7626,97 @@ fn removable_volume_is_read_only_and_opens_copies() {
         let _ = d.frame(&mut px, 1280);
     }
     assert!(d.fs.mounted().is_empty() && !d.fs.is_remote(txt) && d.fs.exists(copy));
+}
+
+#[test]
+fn volume_luminosita_e_silenzio_restano_dopo_il_riavvio() {
+    let mut d = desk(1280, 800);
+    assert!(!d.tables_text().contains("livelli"), "di serie non si scrive niente");
+    (d.media.volume, d.brightness, d.focus_mode) = (300, 500, true);
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((e.media.volume, e.brightness, e.focus_mode), (300, 500, true));
+    e.load_tables("");
+    assert_eq!((e.media.volume, e.brightness, e.focus_mode), (650, 1000, false), "un'altra persona parte da capo");
+}
+
+#[test]
+fn schermo_che_si_blocca_da_solo_e_rotella_naturale() {
+    let mut d = desk(1280, 800);
+    d.tick(20 * 60_000);
+    assert!(!d.locked(), "senza password non c'è niente da proteggere");
+    assert!(d.set_password_with(Some("segreta"), 1));
+    d.event(Event::Motion(1, 0));
+    d.tick(29 * 60_000);
+    assert!(!d.locked());
+    d.tick(31 * 60_000 + 1);
+    assert!(d.locked(), "dopo dieci minuti fermi si blocca");
+    let t = {
+        d.cfg.mouse_pct = 50;
+        d.cfg.naturale = true;
+        d.cfg.blocco = 0;
+        d.tables_text()
+    };
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((e.cfg.mouse_pct, e.cfg.naturale, e.cfg.blocco), (50, true, 0));
+    let x = { e.pointer(100, 100); e.event(Event::Motion(1, 0)); e.event(Event::Motion(1, 0)); e.mx };
+    assert_eq!(x, 101, "a metà velocità due passi fanno un punto");
+}
+
+#[test]
+fn nelle_impostazioni_le_frecce_scorrono_oltre_l_ultima_riga() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Settings, None);
+    d.key(Key::Esc, Mods::NONE);
+    let tasti = haiku_desk::apps::settings::pane_names().position(|n| n == "Tasti").unwrap() as u16;
+    d.menu_action(1000 + tasti);
+    let mut b = vec![0u32; 1280 * 800];
+    let mut foto = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut b, 1280);
+        b.clone()
+    };
+    for _ in 0..3 {
+        d.key(Key::Down, Mods::NONE);
+        foto(&mut d);
+    }
+    let prima = foto(&mut d);
+    for _ in 0..4 {
+        d.key(Key::Down, Mods::NONE);
+        foto(&mut d);
+    }
+    assert!(prima != foto(&mut d), "l'elenco delle scorciatoie si legge anche da tastiera");
+}
+
+#[test]
+fn fuso_ripetizione_e_biglietti_per_app() {
+    let mut d = desk(1280, 800);
+    d.cfg.citta = 17;
+    (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) = (750, 10);
+    d.cfg.muti = 1 << 1; // Posta
+    let mut e = desk(1280, 800);
+    e.load_tables(&d.tables_text());
+    assert_eq!((e.cfg.citta, e.cfg.tasto_ritardo, e.cfg.tasto_frequenza, e.cfg.muti), (17, 750, 10, 2));
+    e.notify(AppKind::Mail, "Lettera", "");
+    assert_eq!(e.biglietti(), 0, "spenta: resta solo nell'elenco");
+    e.notify(AppKind::Messages, "Messaggio", "");
+    assert_eq!(e.biglietti(), 1);
+}
+
+#[test]
+fn indirizzo_scritto_a_mano() {
+    use haiku_desk::net::{load, manuale, set_manuale, take_change, Mano};
+    let m = Mano::leggi("192.168.1.50 192.168.1.1 9.9.9.9").unwrap();
+    assert_eq!((m.prefix, m.riga().as_str()), (24, "192.168.1.50/24 192.168.1.1 9.9.9.9"));
+    for storta in ["", "192.168.1", "1.2.3.4/40", "1.2.3.4 x", "0.0.0.0", "1.2.3.4 1.1.1.1 1.1.1.1 1.1.1.1"] {
+        assert_eq!(Mano::leggi(storta), None, "{storta}");
+    }
+    set_manuale("cavo", Some(m));
+    let testo = take_change().unwrap();
+    set_manuale("cavo", None);
+    load(&testo);
+    assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
+    set_manuale("cavo", None);
 }

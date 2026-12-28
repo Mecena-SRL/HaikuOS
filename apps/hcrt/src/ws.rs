@@ -481,6 +481,31 @@ unsafe fn to_binary(af: i32, s: &[u8], o: *mut u8) -> i32 {
         _ => bad(10047),
     }
 }
+/// Un numero come lo scrive il C: `10`, `0xA`, `012`.
+fn numero(s: &str) -> Option<u32> {
+    let (s, b) = if let Some(x) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) { (x, 16) } else if s.len() > 1 && s.starts_with('0') { (&s[1..], 8) } else { (s, 10) };
+    if s.starts_with('+') { None } else { u32::from_str_radix(s, b).ok() }
+}
+/// Un indirizzo anche nelle forme di una volta, coi numeri del C e meno di quattro pezzi: l'ultimo vale per tutti i byte che restano.
+fn alla_vecchia(s: &str) -> Option<Ipv4Addr> {
+    let n = s.split('.').count() as u32;
+    if n > 4 { return None; }
+    s.split('.').zip(1..).try_fold(0u32, |a, (p, i)| {
+        let (v, qui) = (numero(p)?, if i == n { 8 * (5 - n) } else { 8 });
+        (v as u64 >> qui == 0).then(|| a | v << (32 - 8 * (i - 1) - qui))
+    }).map(Ipv4Addr::from)
+}
+/// `ip`, `ip:porta`, `[ip%zona]:porta`: l'indirizzo, la zona e la porta.
+fn con_porta<T>(s: &str, sei: bool, leggi: impl Fn(&str) -> Option<T>) -> Option<(T, u32, u16)> {
+    let (ip, porta) = match s.strip_prefix('[').filter(|_| sei) {
+        Some(r) => { let (a, p) = r.split_once(']')?; (a, if p.is_empty() { None } else { Some(p.strip_prefix(':')?) }) }
+        None if sei => (s, None),
+        None => s.split_once(':').map_or((s, None), |(a, p)| (a, Some(p))),
+    };
+    let (ip, zona) = if sei { ip.split_once('%').map_or(Some((ip, 0)), |(a, z)| Some((a, z.parse().ok()?)))? } else { (ip, 0) };
+    let porta = match porta { Some(p) => numero(p).filter(|p| (1..65536).contains(p))? as u16, None => 0 };
+    Some((leggi(ip)?, zona, porta))
+}
 /// `ip:porta`, o solo l'indirizzo se la porta è zero.
 unsafe fn text(p: *const u8, n: i32) -> Option<Vec<u8>> {
     read_addr(p, n).map(|(ip, port)| if port == 0 { format!("{ip}") } else { format!("{}", core::net::SocketAddr::new(ip, port)) }.into_bytes())
@@ -813,7 +838,21 @@ k! {
     fn ntohs(v: u16) -> u16 { v.to_be() }
     fn htonl(v: u32) -> u32 { v.to_be() }
     fn ntohl(v: u32) -> u32 { v.to_be() }
-    fn inet_addr(p: *const u8) -> u32 { core::str::from_utf8(bytes(p)).ok().and_then(|s| s.parse::<Ipv4Addr>().ok()).map_or(u32::MAX, |a| u32::from_le_bytes(a.octets())) }
+    fn inet_addr(p: *const u8) -> u32 { core::str::from_utf8(bytes(p)).ok().and_then(alla_vecchia).map_or(u32::MAX, |a| u32::from_le_bytes(a.octets())) }
+    fn RtlIpv4StringToAddressExA(s: *const u8, preciso: u8, o: *mut [u8; 4], porta: *mut u16) -> u32 {
+        let r = core::str::from_utf8(bytes(s)).ok().and_then(|s| con_porta(s, false, |a| if preciso != 0 { a.parse().ok() } else { alla_vecchia(a) }));
+        let Some((a, _, p)) = r else { return 0xC000_000D };
+        (*o, *porta) = (a.octets(), p.to_be());
+        0
+    }
+    fn RtlIpv4StringToAddressExW(s: *const u16, preciso: u8, o: *mut [u8; 4], porta: *mut u16) -> u32 { let mut b = narrow(units(s)); b.push(0); RtlIpv4StringToAddressExA(b.as_ptr(), preciso, o, porta) }
+    fn RtlIpv6StringToAddressExA(s: *const u8, o: *mut [u8; 16], zona: *mut u32, porta: *mut u16) -> u32 {
+        let r = core::str::from_utf8(bytes(s)).ok().and_then(|s| con_porta(s, true, |a| a.parse::<Ipv6Addr>().ok()));
+        let Some((a, z, p)) = r else { return 0xC000_000D };
+        (*o, *zona, *porta) = (a.octets(), z, p.to_be());
+        0
+    }
+    fn RtlIpv6StringToAddressExW(s: *const u16, o: *mut [u8; 16], zona: *mut u32, porta: *mut u16) -> u32 { let mut b = narrow(units(s)); b.push(0); RtlIpv6StringToAddressExA(b.as_ptr(), o, zona, porta) }
     fn inet_ntoa(a: u32) -> *const u8 {
         static mut T: [u8; 16] = [0; 16];
         let o = &raw mut T as *mut u8;

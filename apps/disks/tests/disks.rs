@@ -908,3 +908,50 @@ fn a_changing_protection_can_be_changed_again() {
     app.handle(Action::Ok);
     assert_eq!(app.pool_reqs, [PoolReq::Protect { name: "Documenti".into(), protection: from }]);
 }
+
+#[test]
+fn formatta_e_controlla_i_volumi_altrui() {
+    let d = mem(1100);
+    let mut t = Table::new(sector::sectors(&d), g("11111111-2222-3333-4444-555555555555"));
+    let ids: Vec<Guid> = (1..=5).map(|k| g(&format!("C0000000-0000-4000-8000-00000000000{k}"))).collect();
+    let formats = [Format::ExFat { label: "SCAMBIO".into() }, Format::Ntfs { label: "Windows".into() }, Format::Ext4 { label: "linux".into() }, Format::Btrfs { label: "linux2".into() }, Format::HfsPlus { label: "Mac".into() }];
+    for (k, id) in ids.iter().enumerate() {
+        let first = 2048 + k as u64 * 200 * MB;
+        t.parts.push(Part { kind: Kind::BasicData, guid: *id, first, last: first + 140 * MB - 1, attrs: 0, name: String::new() });
+    }
+    t.write(&d).unwrap();
+    let v = View::load(&d, BTreeSet::new()).0;
+    let plan: Vec<Op> = ids.iter().zip(formats).map(|(id, format)| Op::Format { guid: *id, format }).collect();
+    ops::apply(&d, &v, &plan, b"prova").unwrap();
+    let v = View::load(&d, BTreeSet::new()).0;
+    let fs: Vec<Fs> = ids.iter().map(|id| v.vols[id].fs.clone()).collect();
+    assert_eq!(fs, [Fs::ExFat, Fs::Ntfs, Fs::Ext, Fs::Btrfs, Fs::HfsPlus]);
+    let mut app = App::new(vec![Disk::new(DiskInfo { model: "Prova".into(), bus: Bus::Usb }, d, BTreeSet::new())], b"x");
+    app.handle(Action::Tool(Tool::FirstAid));
+    let Dialog::Report(r) = &app.dialog else { panic!("{:?}", app.dialog) };
+    assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 5, "{r:?}");
+}
+
+#[test]
+fn formatta_apfs_xfs_ed_ext_vecchi() {
+    let d = mem(1200);
+    let mut t = Table::new(sector::sectors(&d), g("11111111-2222-3333-4444-555555555555"));
+    let parts = [(520, Format::Apfs { label: "Mac".into() }, Fs::Apfs), (320, Format::Xfs { label: "linux".into() }, Fs::Xfs), (64, Format::Ext3 { label: "tre".into() }, Fs::Ext), (64, Format::Ext2 { label: "due".into() }, Fs::Ext)];
+    let mut first = 2048;
+    let mut plan = Vec::new();
+    for (k, (mb, format, _)) in parts.iter().enumerate() {
+        let id = g(&format!("D0000000-0000-4000-8000-00000000000{k}"));
+        t.parts.push(Part { kind: Kind::BasicData, guid: id, first, last: first + mb * MB - 1, attrs: 0, name: String::new() });
+        plan.push(Op::Format { guid: id, format: format.clone() });
+        first += mb * MB;
+    }
+    t.write(&d).unwrap();
+    ops::apply(&d, &View::load(&d, BTreeSet::new()).0, &plan, b"prova").unwrap();
+    let v = View::load(&d, BTreeSet::new()).0;
+    let found: Vec<Fs> = t.parts.iter().map(|p| v.vols[&p.guid].fs.clone()).collect();
+    assert_eq!(found, parts.map(|p| p.2));
+    let mut app = App::new(vec![Disk::new(DiskInfo { model: "Prova".into(), bus: Bus::Usb }, d, BTreeSet::new())], b"x");
+    app.handle(Action::Tool(Tool::FirstAid));
+    let Dialog::Report(r) = &app.dialog else { panic!("{:?}", app.dialog) };
+    assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 4, "{r:?}");
+}

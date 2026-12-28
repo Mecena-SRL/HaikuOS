@@ -1,0 +1,132 @@
+//! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
+//! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
+use haiku_desk::servizio::Modo;
+use crate::kfs::SERVIZIO;
+
+use crate::processo::Processo;
+use crate::{console, fb, rtc, timer, user};
+
+static mut SCHERMO: Option<&'static fb::Fb> = None;
+static mut PROC: Option<Processo> = None;
+
+/// Carica e avvia il programma se QEMU lo passa (`-fw_cfg name=opt/prova/scrivania`). Se manca torna,
+/// e parte la scrivania interna.
+pub fn run(f: &'static fb::Fb, wheel: bool) {
+    let Some((_, elf)) = crate::fwcfg::file("scrivania").into_iter().next() else { return };
+    let screen = f.w as usize * f.h as usize * 4;
+    match Processo::carica(0, &elf, (fb::BACK as u64, screen), &[]) {
+        Some(p) => {
+            let stride = f.w as u64;
+            let arg = f.w as u64 | (f.h as u64) << 16 | stride << 32 | (wheel as u64) << 48;
+            let (cr3, entry, rsp) = (p.cr3, p.entry, p.rsp);
+            // SAFETY: un thread solo, prima di partire.
+            unsafe {
+                *core::ptr::addr_of_mut!(SCHERMO) = Some(f);
+                *core::ptr::addr_of_mut!(PROC) = Some(p);
+            }
+            drop(elf);
+            user::run_desk(cr3, entry, rsp, arg);
+            console::puts("[ERRORE] scrivania fuori dal kernel fermata\n");
+        }
+        None => console::puts("[ERRORE] scrivania fuori dal kernel: non si carica\n"),
+    }
+}
+
+/// Byte del processo in `[va, va+len)`, visti dal kernel.
+fn bytes(va: u64, len: u64) -> Option<&'static [u8]> {
+    // SAFETY: scritto prima della partenza.
+    unsafe { (*core::ptr::addr_of!(PROC)).as_ref()?.bytes(va, len) }
+}
+
+/// I documenti salvati, uno dopo l'altro: lunghezza del nome, dei dati, nome, dati. Torna i byte che
+/// servono; scrive in `[va, va+len)` solo se ci stanno tutti.
+fn docs(va: u64, len: u64) -> u64 {
+    let files = crate::kfs::carta_files();
+    let need: usize = files.iter().map(|(n, d)| 8 + n.len() + d.len()).sum();
+    if let Some(mut out) = bytes(va, len).filter(|_| need as u64 <= len).map(|o| o.as_ptr() as *mut u8) {
+        for (n, d) in &files {
+            for part in [&(n.len() as u32).to_le_bytes()[..], &(d.len() as u32).to_le_bytes(), n.as_bytes(), d] {
+                // SAFETY: `need <= len` byte dentro la memoria del processo, fermo in questa chiamata.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(part.as_ptr(), out, part.len());
+                    out = out.add(part.len());
+                }
+            }
+        }
+    }
+    need as u64
+}
+
+/// `open(modo, percorso)`: il primo byte è il modo (0 leggi, 1 nuovo, 2 sostituisci, 3 modifica).
+fn apri(va: u64, len: u64) -> Option<u64> {
+    let (&m, path) = bytes(va, len.min(512))?.split_first()?;
+    let modo = [Modo::Leggi, Modo::Nuovo, Modo::Sostituisci, Modo::Modifica].into_iter().nth(m as usize)?;
+    let path = core::str::from_utf8(path).ok()?;
+    let h = (SERVIZIO.apri)(path, modo)?;
+    if modo != Modo::Leggi {
+        console::puts("[scrivania] scrivo ");
+        console::puts(path);
+        console::puts("\n");
+    }
+    Some(h)
+}
+
+/// `read` (`scrivi` falso) e `write`: `args` punta a `[da, indirizzo, lunghezza]`. Torna i byte fatti.
+fn pezzo(h: u64, args: u64, scrivi: bool) -> Option<u64> {
+    let a = bytes(args, 24)?;
+    let v = |i: usize| u64::from_le_bytes(core::array::from_fn(|k| a[8 * i + k]));
+    let (off, buf) = (v(0), bytes(v(1), v(2))?);
+    if scrivi {
+        return (SERVIZIO.scrivi)(h, off, buf).then_some(buf.len() as u64);
+    }
+    // SAFETY: memoria del processo, fermo in questa chiamata; nessun altro la guarda.
+    let buf = unsafe { core::slice::from_raw_parts_mut(buf.as_ptr() as *mut u8, buf.len()) };
+    (SERVIZIO.leggi)(h, off, buf).map(|n| n as u64)
+}
+
+/// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
+pub fn call(nr: u64, a: u64, b: u64) -> u64 {
+    match nr {
+        // Un byte di tastiera o mouse (bit 8 = mouse), o niente.
+        0x100 => crate::input::byte().map_or(u64::MAX, |(v, mouse)| v as u64 | (mouse as u64) << 8),
+        0x101 => timer::now_us(),
+        0x102 => {
+            let (y, mo, d, h, mi, s) = rtc::datetime();
+            (y as u64) << 40 | (mo as u64) << 32 | (d as u64) << 24 | (h as u64) << 16 | (mi as u64) << 8 | s as u64
+        }
+        0x103 => {
+            let v = |n: u32| (a >> n & 0xffff) as i32;
+            // SAFETY: scritto prima della partenza.
+            if let Some(f) = unsafe { *core::ptr::addr_of!(SCHERMO) } {
+                let (x, y) = (v(0).min(f.w), v(16).min(f.h));
+                f.flush_rect(x, y, v(32).min(f.w - x), v(48).min(f.h - y));
+                // Il processo torna subito a disegnare nello stesso buffer: la scheda deve averlo letto.
+                crate::gpus::sync();
+            }
+            0
+        }
+        // Niente da fare: il lavoro periodico del kernel, poi CPU ferma fino al prossimo tick.
+        0x104 => {
+            crate::nic::poll_all();
+            crate::cpumk::organize();
+            crate::unimem::idle();
+            // SAFETY: il timer è attivo; l'interrupt in ring 0 torna qui.
+            unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+            0
+        }
+        0x105 => {
+            if let Some(t) = bytes(a, b.min(512)).and_then(|t| core::str::from_utf8(t).ok()) {
+                console::puts(t);
+            }
+            0
+        }
+        0x110 => docs(a, b),
+        // Servizio dei file a pezzi (docs/servizio-file.md). Errore = `u64::MAX`.
+        0x120 => apri(a, b).unwrap_or(u64::MAX),
+        0x121 => pezzo(a, b, false).unwrap_or(u64::MAX),
+        0x122 => pezzo(a, b, true).unwrap_or(u64::MAX),
+        0x123 => u64::from((SERVIZIO.chiudi)(a, b != 0)),
+        0x124 => (SERVIZIO.misura)(a).unwrap_or(u64::MAX),
+        _ => u64::MAX,
+    }
+}

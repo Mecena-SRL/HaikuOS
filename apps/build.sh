@@ -6,12 +6,17 @@ cd "$(dirname "$0")"
 # Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
 x86="-C relocation-model=pie -Zcf-protection=branch"
 arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
-for app in ciao punto calc orologio dizionario calendario contatti posta telefono strumenti-iso testo foto musica anteprima; do
+for app in ciao punto calc orologio dizionario calendario contatti posta telefono strumenti-iso testo foto musica anteprima archivi; do
     for t in x86_64 aarch64; do
         if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
+        # Archivi: AES senza istruzioni vettoriali (le app isolate sono senza virgola mobile), e solo x86-64:
+        # ARM64 tiene le app in pagine troppo piccole per lui.
+        if [ "$app" = archivi ]; then [ "$t" = aarch64 ] && continue; f="$f --cfg aes_force_soft"; fi
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
         std=""
         if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
+        # Anche l'ordinamento di `core` (Musica) porta con sé tabelle non PIC.
+        if [ "$t" = aarch64 ] && grep -q "sort_unstable" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
         (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none" $std)
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done
@@ -34,8 +39,19 @@ cp hgtk/target/x86_64-unknown-linux-gnu/release/libhgtk.so bin/hgtk-x86_64.so
 # L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
 (cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
 gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
+# I PDF di Anteprima: solo x86-64, con la virgola mobile vera.
+(cd pagine && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86 --cfg aes_force_soft" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
+cp pagine/target/x86_64-scrivania/release/pagine bin/pagine-x86_64.elf
+# Haiku Studio isolato: solo x86-64 (ha bisogno di 16 MB di spazio: l'heap grande del kernel).
+(cd studio && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp studio/target/x86_64-unknown-none/release/studio bin/studio-x86_64.elf
+# I giochi in finestra: con la virgola mobile vera, come la scrivania.
+for g in scacchi carte wilkanoid ottone kart avventura; do
+    (cd $g && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
+    cp $g/target/x86_64-scrivania/release/$g bin/$g-x86_64.elf
+done
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-for p in "ciao -T linux/linux.ld" muro eco vettori; do
+for p in "ciao -T linux/linux.ld" muro eco vettori coro; do
     set -- $p
     as "linux/$1.s" -o linux/p.o
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"

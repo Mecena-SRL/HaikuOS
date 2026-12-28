@@ -152,6 +152,10 @@ impl Machine for Host {
     fn tsc(&self) -> Option<(u64, u64)> {
         Some((0, hz()))
     }
+    /// Qui uno dopo l'altro, ma chi li serve non lo sa: le prove passano tutte anche da lì.
+    fn crew(&self) -> usize {
+        3
+    }
     fn space(&mut self) -> Option<u32> {
         unsafe {
             let tavola = libc::mmap(std::ptr::null_mut(), FILA * 56, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast();
@@ -289,7 +293,7 @@ impl Real {
         let r = Real::default();
         // `RADICE=cartella`: il programma vede quella come tutto il disco (un'app già spacchettata).
         r.from.borrow_mut().insert(0, std::env::var("RADICE").unwrap_or("/".into()).into());
-        r.tree.borrow_mut().max = 1 << 30;
+        r.tree.borrow_mut().max = 3 << 30;
         r
     }
     fn warm(&self, id: u64) {

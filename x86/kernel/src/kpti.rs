@@ -205,6 +205,12 @@ struct Kstack([u8; 8192]);
 static mut NMI: [Kstack; CPUS] = [const { Kstack([0; 8192]) }; CPUS];
 
 static ON: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Le pagine di ogni core sono nella finestra.
+pub fn window() -> bool {
+    WINDOW.load(Ordering::Relaxed)
+}
 
 /// Il kernel non è nelle tabelle delle app.
 pub fn on() -> bool {
@@ -250,6 +256,11 @@ extern "C" fn grave(f: &mut Frame) {
 /// Accende la protezione se la CPU ne ha bisogno. Dopo `linux::init` (che prepara la finestra) e prima dei
 /// core secondari e delle app.
 pub fn init() -> bool {
+    // Quattro pagine a core: servono anche ai programmi Linux, su qualunque CPU (`linux.rs`).
+    // SAFETY: solo indirizzi.
+    let at = |c: usize| unsafe { addr_of!(CPU[c]) as u64 };
+    let ok = (0..CPUS).all(|c| paging::window_add(FIRST + 4 + 4 * c, &[0, 1, 2, 3].map(|i| (at(c) + i * 4096, true))));
+    WINDOW.store(ok, Ordering::SeqCst);
     if !vulnerable().meltdown {
         return true;
     }
@@ -260,15 +271,9 @@ pub fn init() -> bool {
         }
         (*addr_of_mut!(SH)).cr3 = paging::kernel_cr3();
         (*addr_of_mut!(SH)).handler[GRAVE] = grave as *const () as u64;
-        // Condivise (sola lettura), codice, una pagina vuota, poi quattro pagine a core.
-        if !paging::window_add(FIRST, &[(addr_of!(SH) as u64, false), (addr_of!(IDT) as u64, false), (addr_of!(kp_code) as u64, false)]) {
+        // Condivise (sola lettura), codice, una pagina vuota.
+        if !ok || !paging::window_add(FIRST, &[(addr_of!(SH) as u64, false), (addr_of!(IDT) as u64, false), (addr_of!(kp_code) as u64, false)]) {
             return false;
-        }
-        for c in 0..CPUS {
-            let at = addr_of!(CPU[c]) as u64;
-            if !paging::window_add(FIRST + 4 + 4 * c, &[0, 1, 2, 3].map(|i| (at + i * 4096, true))) {
-                return false;
-            }
         }
     }
     ON.store(true, Ordering::SeqCst);
@@ -310,6 +315,11 @@ pub fn cpu_of(base: u64) -> Option<usize> {
     (c < CPUS as u64).then_some(c as usize)
 }
 
+/// Pagina d'ingresso del core `c` (1..): la usa anche `linux.rs`, che non gira mai insieme a un'app sullo stesso core.
+pub fn entry(c: usize) -> u64 {
+    CPU0 + c as u64 * PER_CPU + 4096
+}
+
 /// Stack e IDT del core `c`, che chiama. Dopo che ha caricato GDT e TSS dalla finestra.
 pub fn cpu_init(c: usize) {
     if !on() {
@@ -345,7 +355,7 @@ pub fn arm(ktop: u64, cr3: u64) -> u64 {
         e[0] = ktop;
         e[1] = cr3;
     }
-    let top = CPU0 + c as u64 * PER_CPU + 2 * 4096;
+    let top = entry(c) + 4096;
     idt::set_rsp0(top);
     top
 }

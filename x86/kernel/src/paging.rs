@@ -204,6 +204,63 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
     }
 }
 
+/// Tabelle dei processi grandi (la scrivania fuori dal kernel, un driver isolato): PML4, PDPT, PD e
+/// quattro PT per le finestre a pagine da 4 KB.
+static mut GRANDI: [[Table; 7]; 2] = [const { [EMPTY; 7] }; 2];
+/// Byte che le finestre a 4 KB di un processo grande possono coprire in tutto.
+pub const FINESTRE: usize = 4 * 512 * 4096;
+
+/// Spazio del processo grande `quale` (0 scrivania, 1 driver), entro 1 GB da `USER_BASE`. `parti`:
+/// (scostamento, fisico, byte, scrivibile) a pagine da 2 MB; le scrivibili non si eseguono.
+/// `registri`: (fisico, byte) dei registri di una scheda, a pagine da 4 KB senza cache, in fila da
+/// `registri_a`.
+pub fn big_space(quale: usize, parti: &[(usize, u64, usize, bool)], registri_a: usize, registri: &[(u64, usize)]) -> Result<u64, &'static str> {
+    const MB2: usize = 2 << 20;
+    // SAFETY: tabelle di `quale`, scritte mentre il suo processo è fermo.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
+        let [pml4, updpt, upd, pt @ ..] = &mut (*addr_of_mut!(GRANDI))[quale];
+        upd.0 = [0; 512];
+        for &(off, phys, len, w) in parti {
+            if off % MB2 != 0 || phys % MB2 as u64 != 0 || off + len > 512 * MB2 {
+                return Err("zona non valida");
+            }
+            for i in 0..len.div_ceil(MB2) {
+                upd.0[off / MB2 + i] = (phys + (i * MB2) as u64) | P | U | PS | if w { W | nx } else { 0 };
+            }
+        }
+        pt.iter_mut().for_each(|t| t.0 = [0; 512]);
+        let mut n = 0;
+        for &(phys, len) in registri {
+            for i in 0..len.div_ceil(4096) {
+                if phys % 4096 != 0 || n >= 4 * 512 {
+                    return Err("registri non validi");
+                }
+                pt[n / 512].0[n % 512] = (phys + (i * 4096) as u64) | P | W | U | PCD | PWT | nx;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            if registri_a % MB2 != 0 || registri_a / MB2 + 4 > 512 {
+                return Err("registri non validi");
+            }
+            for (i, t) in pt.iter().enumerate() {
+                upd.0[registri_a / MB2 + i] = t as *const Table as u64 | P | W | U;
+            }
+        }
+        updpt.0 = [0; 512];
+        updpt.0[0] = upd as *const Table as u64 | P | W | U;
+        if crate::kpti::on() {
+            pml4.0 = [0; 512];
+            pml4.0[510] = (*addr_of_mut!(PML4)).0[510];
+        } else {
+            pml4.0 = (*addr_of_mut!(PML4)).0;
+        }
+        pml4.0[1] = updpt as *const Table as u64 | P | W | U;
+        Ok(pml4 as *const Table as u64)
+    }
+}
+
 /// Voce della pagina `i` dell'app `app`, nelle tabelle preparate da `app_space`.
 pub fn app_pte(app: usize, i: usize) -> &'static core::sync::atomic::AtomicU64 {
     // SAFETY: tabelle statiche; le voci si toccano solo in modo atomico mentre l'app gira.

@@ -1391,7 +1391,7 @@ fn app_riaperta() {
     let i = eco.windows(6).position(|b| b == [0x48, 0x83, 0x3C, 0x24, 2, 0x7C]).unwrap();
     eco[i + 6] = 0xFE;
     let mut v = vec![Voce { path: "eco".into(), at: 0, size: eco.len() as u64, sha256: [0; 32], flags: 1 }];
-    let (mut b, _) = Capo::build("id = \"linux.riaperta\"\nname = \"Riaperta\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"eco\"\norigin = \"linux\"\nwindow = \"640x480\"\n", &mut v).unwrap();
+    let (mut b, _) = Capo::build("id = \"linux.riaperta\"\nname = \"Riaperta\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"eco\"\norigin = \"linux\"\nwindow = \"640x480\"\ncommands = \"riaperta\"\n", &mut v).unwrap();
     b.resize(v[0].at as usize, 0);
     b.extend(&eco);
     let mut d = Desk::new(1280, 800, 256);
@@ -1404,10 +1404,29 @@ fn app_riaperta() {
     let id = d.open(AppKind::Pkg(n), None);
     let mut t = T(d, id, 1000);
     drop(disegna(&mut t, 2));
+    // Quanto serve, anche su un computer occupato: quello che scrive arriva ogni mezzo secondo vero (`Run::step`).
+    let vuoto = |t: &mut T, nome: &str| {
+        let da = Instant::now();
+        while !t.file(nome).is_empty() && da.elapsed().as_secs() < 20 {
+            drop(disegna(t, 1));
+        }
+        t.file(nome).is_empty()
+    };
     // Il primo gira ancora; il secondo copia nel file quello che legge, cioè niente, e finisce.
     assert_eq!(t.0.open(AppKind::Pkg(n), Some(f)), id);
-    drop(disegna(&mut t, 2));
+    vuoto(&mut t, "nota.txt");
     assert_eq!((t.file("nota.txt").as_str(), t.0.window_ids().len()), ("", 1));
+    // Dal Terminale con più parole: un file arriva col suo percorso e si può scrivere, il resto com'è.
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.term().cd(docs);
+    t.run("echo piena > altra.txt; riaperta altra.txt --piano");
+    assert!(vuoto(&mut t, "altra.txt"));
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.run("riaperta parola --piano");
+    drop(disegna(&mut t, 20));
+    t.0.close(id);
+    drop(disegna(&mut t, 2));
+    assert_eq!(casa("linux.riaperta"), [("parola".into(), Vec::new())].into());
 }
 
 /// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
@@ -1556,7 +1575,7 @@ fn gira(t: &mut T, ms: u64) {
 }
 
 /// Un passo di `PASSI`: `x,y` clic, `@x,y` e `su:x,y` clic e puntatore in un punto dello schermo, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`. I punti sono della finestra davanti.
+/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`, `porta:x,y,a,b` da un punto all'altro, `scrivania:/file` ce lo mette. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
@@ -1605,6 +1624,29 @@ fn passo(t: &mut T, p: &str) {
         gira(t, 80);
         t.0.event(Event::Button { left: false, right: false, middle: false });
         gira(t, 60);
+    } else if let Some(x) = p.strip_prefix("scrivania:") {
+        // Un file vero sulla scrivania.
+        let (b, d) = (std::fs::read(x).unwrap(), t.0.fs.desktop);
+        let n = b.len() as u64;
+        t.0.fs.add(d, x.rsplit('/').next().unwrap(), Kind::Office(b), n, 0);
+    } else if let Some(x) = p.strip_prefix("porta:") {
+        // Premuto nel primo punto (con `@` è dello schermo: un file della scrivania), portato nel secondo e lasciato.
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        let n: Vec<i32> = x.trim_start_matches('@').split(',').map(|n| n.parse().unwrap()).collect();
+        let da = if x.starts_with('@') { (n[0], n[1]) } else { (f.x + n[0], f.y + n[1]) };
+        let a = (f.x + n[2], f.y + n[3]);
+        for i in 0..=20 {
+            t.0.pointer(da.0 + (a.0 - da.0) * i / 20, da.1 + (a.1 - da.1) * i / 20);
+            gira(t, 60);
+            if i == 0 {
+                t.0.event(Event::Button { left: true, right: false, middle: false });
+                gira(t, 80);
+            }
+        }
+        gira(t, 200);
+        schermo(t);
+        t.0.event(Event::Button { left: false, right: false, middle: false });
+        gira(t, 100);
     } else if let Some(x) = p.strip_prefix("tira:") {
         // Un file dei Documenti, fuori dal banco, accanto alle immagini.
         let id = t.0.fs.lookup(t.0.fs.docs, x).unwrap_or_else(|| panic!("{x} non c'è"));
