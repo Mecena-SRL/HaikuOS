@@ -2,7 +2,7 @@
 //! della scrivania (`desk/src/apps/phone.rs`): chiamate, filtro con l'assistente, registrazione,
 //! Protezione. Disegno a comandi coi segni del telefono, ☰, verbi e promemoria dichiarati;
 //! cronologia, spam, bloccati e scelte nel file `telefono` della cartella dell'app (`Call::File`).
-//! L'ora da `Call::Time` a ogni giro. Il modem è quello finto finché il kernel non collega il vero;
+//! L'ora da `Call::Time` a ogni giro. Senza una linea le chiamate non partono (lo dice);
 //! gli SMS sono l'app Messaggi.
 #![no_std]
 #![no_main]
@@ -99,10 +99,9 @@ extern "C" fn vai() -> ! {
     call(&WANT, &mut out.reply);
     let mut t = Telefono::new();
     t.now = now(&mut out.reply).map_or(0, |n| n.0);
-    match core::str::from_utf8(&load(out)) {
-        Ok(s) if !s.is_empty() => t.load(s),
-        _ => t.esempio(),
-    }
+    // Il modem vero non c'è ancora: niente chiamate né cronologia finte.
+    t.ph.modem.online = false;
+    t.load(core::str::from_utf8(&load(out)).unwrap_or(""));
     let (mut v, mut redraw, mut letta) = (Vec::new(), true, u32::MAX);
     loop {
         if let Some((m, s)) = now(&mut out.reply) {

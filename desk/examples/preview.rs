@@ -5328,6 +5328,11 @@ fn main() {
         let ora = |d: &mut Desk, hour, min| d.set_time(Time { year: 2026, month: 12, day: 19, hour, min, sec: 0 });
         ora(&mut d, 13, 27);
         let id = d.open(AppKind::Phone, None);
+        d.settle(); // Il primo giro legge l'ora e la rubrica; poi i dati di prova delle tavole.
+        let a = phone_of(&mut d, id);
+        a.t.ph.modem.online = true;
+        a.t.esempio();
+        a.sync();
         shot(&mut d, &dir, "tel_chiamate");
         // La tastiera: 333 482 19 e l'ultima tessera accesa; sotto chi corrisponde.
         d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });

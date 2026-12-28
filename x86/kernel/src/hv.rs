@@ -117,8 +117,8 @@ fn prendi(n: usize, pagine: &mut Vec<Box<Pagina>>) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Prepara una macchina con `mb` di memoria per il Linux `kernel` + `initrd`; `gestore` è `apps/vm`.
-pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usize) -> Result<(), &'static str> {
+/// Prepara una macchina con `mb` di memoria che parte dall'immagine `iso`; `gestore` è `apps/vm`.
+pub fn avvia(gestore: &[u8], iso: &[u8], mb: usize) -> Result<(), &'static str> {
     const POCA: &str = "memoria insufficiente";
     let amd = svm::c_e();
     if !amd && !vmx::c_e() {
@@ -130,23 +130,16 @@ pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usiz
     // SAFETY: stato di partenza valido per `xrstor`.
     let fpu = Box::new(unsafe { core::mem::transmute::<[u8; 832], Fpu>(clean()) });
     let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
-    // File del gestore, di seguito: kernel, initrd, riga di comando.
-    let file = [kernel, initrd, riga];
-    let mut da = [0usize; 4];
-    for i in 0..3 {
-        da[i + 1] = da[i] + file[i].len().next_multiple_of(4096);
-    }
     // 16 MB restano agli altri.
-    if crate::mem::frames_free() < da[3] / 4096 + (mb << 8) + 4096 {
+    let quante = iso.len().div_ceil(4096);
+    if crate::mem::frames_free() < quante + (mb << 8) + 4096 {
         return Err(POCA);
     }
-    let copie = prendi(da[3] / 4096, &mut v._pagine).ok_or(POCA)?;
-    for (i, f) in file.iter().enumerate() {
-        for (k, pezzo) in f.chunks(4096).enumerate() {
-            let dst = v._pagine[da[i] / 4096 + k].0.as_mut_ptr().cast::<u8>();
-            // SAFETY: pagina intera, `pezzo` non la supera.
-            unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
-        }
+    let copie = prendi(quante, &mut v._pagine).ok_or(POCA)?;
+    for (k, pezzo) in iso.chunks(4096).enumerate() {
+        let dst = v._pagine[k].0.as_mut_ptr().cast::<u8>();
+        // SAFETY: pagina intera, `pezzo` non la supera.
+        unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
     }
     let ram = prendi(mb << 8, &mut v._pagine).ok_or(POCA)?;
     let (su_ram, su_file) = (paging::USER_BASE + (1 << 30), paging::USER_BASE + (2 << 30));
@@ -154,8 +147,7 @@ pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usiz
     v._tabelle.extend(paging::big_lent(QUALE, 2, &copie, false).ok_or(POCA)?);
     let (radice, annidate) = annida(&ram, if amd { svm::FOGLIA } else { vmx::FOGLIA });
     v._annidate = annidate;
-    let zona = |i: usize| (su_file + da[i] as u64, file[i].len() as u64);
-    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), kernel: zona(0), initrd: zona(1), riga: zona(2) };
+    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), disco: (su_file, iso.len() as u64) };
 
     v.cpu = if amd { Cpu::Amd(svm::Cpu::new(radice)) } else { Cpu::Intel(vmx::Cpu::new(radice).ok_or("VT-x non si accende")?) };
     // SAFETY: nessuna macchina in corso.
@@ -233,7 +225,7 @@ fn gira(v: &mut Vm, va: u64) -> bool {
     true
 }
 
-/// Dove non c'è `fw_cfg` (Bochs): i quattro file sul secondo disco ATA, dopo un settore con «HVDISCO1» e le
+/// Dove non c'è `fw_cfg` (Bochs): i tre file sul secondo disco ATA, dopo un settore con «HVDISCO1» e le
 /// lunghezze.
 #[cfg(feature = "vm-prova")]
 fn dal_disco() -> Vec<Vec<u8>> {
@@ -242,7 +234,7 @@ fn dal_disco() -> Vec<Vec<u8>> {
         return Vec::new();
     }
     let mut lba = 1;
-    (0..4)
+    (0..3)
         .map(|i| {
             let n = u32::from_le_bytes(core::array::from_fn(|k| testa[8 + 4 * i + k])) as usize;
             let mut f = alloc::vec![0; n.next_multiple_of(512)];
@@ -258,22 +250,21 @@ fn dal_disco() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Prova (`scripts/test-vm.sh`): gestore, kernel e initrd arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
+/// Prova (`scripts/test-vm.sh`): gestore e immagine ISO arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
 /// ha la shell le si scrive un comando.
 #[cfg(feature = "vm-prova")]
 pub fn prova() {
     let mut disco = dal_disco();
     let mut file = |i: usize, n| crate::fwcfg::file(n).into_iter().next().map(|f| f.1).or_else(|| disco.get_mut(i).map(core::mem::take).filter(|f| !f.is_empty()));
-    let (Some(g), Some(k), Some(r)) = (file(0, "vm-gestore"), file(1, "vm-kernel"), file(2, "vm-initrd")) else { return };
-    let riga = b"console=ttyS0 acpi=off noapic nolapic pci=off nokaslr reboot=k panic=-1 rdinit=/init";
-    if let Err(e) = avvia(&g, &k, &r, riga, 256) {
+    let (Some(g), Some(iso)) = (file(0, "vm-gestore"), file(1, "vm-iso")) else { return };
+    if let Err(e) = avvia(&g, &iso, 256) {
         console::puts("[vm] non parte: ");
         console::puts(e);
         console::puts("\n[vm] prova finita\n");
         return;
     }
-    drop((g, k, r));
-    let comando = file(3, "vm-comando").unwrap_or_default();
+    drop((g, iso));
+    let comando = file(2, "vm-comando").unwrap_or_default();
     let (mut scritti, inizio) = (0, timer::now_us());
     let mut dopo = 0;
     while timer::now_us() - inizio < 240_000_000 {

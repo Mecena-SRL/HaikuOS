@@ -595,11 +595,12 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
   `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
-  premuti da soli, mouse, joystick.
-- **Windows 3.1, primo pezzo** (`apps/dos/src/win16.rs`): un programma NE si carica e gira in modo protetto, con KERNEL,
-  USER e GDI nostre per una finestra con testo, rettangoli, tasti, orologio e `MessageBox` (prova: `tests/finestra.asm`,
-  vista anche in QEMU). Mancano risorse, menu, dialoghi, mouse, DLL e quasi tutte le funzioni: un programma vero si ferma
-  alla prima che non c'è e la dice.
+  premuti da soli, mouse del DOS, joystick.
+- **Windows 3.1** (`apps/dos/src/win16/`): programmi NE in modo protetto con KERNEL, USER e GDI nostre: memoria globale
+  e locale, risorse, finestre con menu, barre di scorrimento, dialoghi e comandi, immagini, disegno, timer e mouse.
+  Schermo 640×480 a 256 colori, ogni finestra col suo disegno. Provati tre programmi veri (esempi Win16 di Open Watcom:
+  `watzee`, `shootgal`, `life`, fuori dal repo), `watzee` anche in QEMU. Mancano DLL, caratteri veri, suono, stampa, file
+  di Windows e molte funzioni: un programma si ferma alla prima che non c'è e la dice.
 - **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata
