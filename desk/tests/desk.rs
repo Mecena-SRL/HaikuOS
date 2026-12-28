@@ -2094,6 +2094,7 @@ fn phone_and_tools_share_the_phone_logic() {
     use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
+    a.t.ph.modem.online = true; // Una linea di prova.
     a.t.chiama("+39123");
     assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
     let mut m = Messages::new();
@@ -3558,6 +3559,7 @@ fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
     let id = d.open(AppKind::Phone, None);
     d.settle();
     let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.ph.modem.online = true;
     a.t.chiama("3471125590");
     let fine = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
