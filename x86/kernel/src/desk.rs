@@ -900,8 +900,9 @@ struct Suo {
     file: fn() -> String,
 }
 
-/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati.
-static mut SUOI: [Suo; 2] = [
+/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati; la rubrica, chi si conosce.
+static mut SUOI: [Suo; 3] = [
+    Suo { nome: "Contacts.vcf", cosa: "contatti: rubrica", di: String::new(), load: haiku_desk::rubrica_dati::load, take: haiku_desk::rubrica_dati::take_change, file: haiku_desk::rubrica_dati::file },
     Suo { nome: "Vpn", cosa: "vpn: configurazione", di: String::new(), load: haiku_desk::vpn::load, take: haiku_desk::vpn::take_change, file: haiku_desk::vpn::file },
     Suo { nome: "Wifi", cosa: "wifi: rete", di: String::new(), load: haiku_desk::wifi::load, take: haiku_desk::wifi::take_change, file: haiku_desk::wifi::file },
 ];

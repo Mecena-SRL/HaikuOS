@@ -1,8 +1,7 @@
 //! Contatti come GNOME Contatti: lo stesso cuore dell'app isolata (`haiku_contatti`,
 //! `apps/contatticore`, rubrica di `haiku-phonecore`), che disegna a comandi (`iso::paint_cmds`)
 //! e dichiara ☰, verbi e riga in fondo (`iso::decl`). Un `.vcf` dato con Apri con si importa,
-//! «Esporta» scrive Contatti.vcf in Documenti; qui la rubrica vive con la finestra, nel kernel la
-//! salva l'app isolata. Cerca sta nel titolo (`SYS_CERCA`, record 10).
+//! «Esporta» scrive Contatti.vcf in Documenti; la rubrica è quella di sistema (`rubrica_dati`). Cerca sta nel titolo (`SYS_CERCA`, record 10).
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -28,6 +27,7 @@ pub struct Contacts {
 impl Contacts {
     pub fn new(file: Option<Id>) -> Contacts {
         let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), pronto: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
+        c.c.load(&crate::rubrica_dati::file());
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -41,7 +41,11 @@ impl Contacts {
 
     /// Un messaggio al cuore: vero se lo usa.
     fn send(&mut self, k: u32) -> bool {
-        let used = self.c.key(k).is_some();
+        let r = self.c.key(k);
+        if r == Some(true) {
+            crate::rubrica_dati::put(self.c.save());
+        }
+        let used = r.is_some();
         if used {
             self.sync();
         }
@@ -95,6 +99,7 @@ impl App for Contacts {
         for f in core::mem::take(&mut self.pending) {
             if let Some(Kind::Text(s)) = cx.fs.exists(f).then(|| &cx.fs.node(f).kind) {
                 self.c.import(s);
+                crate::rubrica_dati::put(self.c.save());
             }
         }
         if let Some(v) = self.c.export.take() {
