@@ -21,6 +21,7 @@ mod rtc;
 mod boot;
 mod docs;
 mod fs;
+mod e820;
 mod mem;
 mod microcode;
 #[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
