@@ -17,6 +17,8 @@ use crate::{paging, smp, unimem, user};
 mod abi;
 
 const MODELLO: &str = "qwen3.5-0.8b-q4.gguf";
+/// Più capace, se c'è ed entra in memoria (l'installer lo copia solo se scelto).
+pub const MEDIO: &str = "qwen3.5-2b-q4.gguf";
 /// Memoria di lavoro: 4096 token di contesto con un modello piccolo stanno larghi.
 const MEMORIA: usize = 384 << 20;
 const PAGE: usize = 4096;
@@ -46,10 +48,16 @@ static mut AIUTO: (u64, u64, u64) = (0, 0, 0);
 static mut GIRO: u64 = 0;
 static mut DOMANDA: Option<String> = None;
 
+/// Un modello di `byte` sta in memoria lasciandone abbastanza al resto?
+pub fn ci_sta(byte: u64) -> bool {
+    unimem::capacity() as u64 >= (byte + MEMORIA as u64 + (3 << 29)) / PAGE as u64
+}
+
 pub const HOOKS: Hooks = Hooks { chiedi, passo, ferma };
 
 fn avvia() -> Result<Servizio, &'static str> {
-    let file = grandi::apri(MODELLO).ok_or("manca il modello dell'IA")?;
+    let medio = grandi::apri(MEDIO).filter(|f| ci_sta(f.len()));
+    let file = medio.or_else(|| grandi::apri(MODELLO)).ok_or("manca il modello dell'IA")?;
     let elf = haiku_sistema::grande!("../../../apps/bin/ia-x86_64.elf");
     let p = Processo::carica(2, elf, (0, 0), &[], &[]).ok_or("il motore non si carica")?;
     let modello = file.len() as usize;

@@ -1,5 +1,5 @@
-//! Le GPU NVIDIA Maxwell, Pascal e Turing dietro il contratto `hal` (docs/gpu-nvidia.md): dalla GTX 950 alle
-//! GTX 16 e RTX 20.
+//! Le GPU NVIDIA Maxwell, Pascal, Turing e Ampere dietro il contratto `hal` (docs/gpu-nvidia.md): dalla GTX 950
+//! alle RTX 30.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM, che comincia
 //! mettendo tutto a posto e finisce scrivendo in RAM il numero dell'invio; la fila degli invii dice alla
@@ -7,8 +7,8 @@
 //! nella memoria della scheda, che la CPU scrive un MB per volta passando dai registri.
 //!
 //! Registri, comandi e ordine da nouveau (Linux e Mesa, licenza MIT; `chip`, `pages`, `falcon` e `rom`
-//! dicono da dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h`, `clc1c0.h`, `clc46f.h` e `clc5c0.h`,
-//! licenza MIT). Mai provato su una scheda vera: `tests/nvidia.rs` ne imita una.
+//! dicono da dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h`, `clc1c0.h`, `clc46f.h`, `clc5c0.h`,
+//! `clc56f.h` e `clc7c0.h`, licenza MIT). Mai provato su una scheda vera: `tests/nvidia.rs` ne imita una.
 
 mod chip;
 mod falcon;
@@ -26,10 +26,10 @@ use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::nv::{self, Arch};
 use haiku_gpu::Code;
 use haiku_nvgr::topo::Gen::*;
-use haiku_nvgr::topo::{Chip, Topo, GM200, GP102, GP104, GP107, TU102};
+use haiku_nvgr::topo::{Chip, Topo, GA102, GM200, GP102, GP104, GP107, TU102};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
-use chip::{Hw, Unit, TURN};
+use chip::{Hw, TURN};
 use falcon::{Desk, Files, ROOM};
 use pages::{Pages, BIG, BLOCK, CODE, DOOR, HELPER, OWN, REACH, SIGNED, SPARE, STACKS, WINDOW};
 
@@ -83,11 +83,12 @@ pub struct Card<'f> {
     pub firmware: &'f dyn Fn(&str) -> Option<&'static [u8]>,
 }
 
-/// Un programma: dove sta fra i programmi, da dove dice di cominciare un lancio, e come si lancia (`k`, senza
-/// più il codice).
+/// Un programma: dove sta fra i programmi, da dove dice di cominciare un lancio, il comando che lo fa partire,
+/// e come si lancia (`k`, senza più il codice).
 pub struct Prog {
     at: u64,
     start: u64,
+    go: u32,
     k: nv::Kernel,
 }
 
@@ -100,7 +101,7 @@ impl Pen<Prog> for Sheet<'_> {
         let (head, table) = w.split_at_mut(64);
         head.copy_from_slice(&k.launch(p.start, at + 256, threads.div_ceil(k.width)));
         k.args(table, args, threads, bufs.iter().map(|b| (b.va, b.len as u32)));
-        self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, 0x2bc, 1), 3])
+        self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, p.go, 1), 3])
     }
 
     fn barrier(&mut self) -> Result<(), Error> {
@@ -118,7 +119,7 @@ impl Pen<Prog> for Sheet<'_> {
 }
 
 /// I chip di questo driver, col nome nel catalogo, e le misure del loro motore di calcolo.
-const CHIPS: [(&str, Chip); 13] = [
+const CHIPS: [(&str, Chip); 18] = [
     ("GM200", GM200),
     ("GM204", GM200),
     ("GM206", GM200),
@@ -132,6 +133,11 @@ const CHIPS: [(&str, Chip); 13] = [
     ("TU106", TU102),
     ("TU116", TU102),
     ("TU117", TU102),
+    ("GA102", GA102),
+    ("GA103", GA102),
+    ("GA104", GA102),
+    ("GA106", GA102),
+    ("GA107", GA102),
 ];
 
 /// È una scheda di questo driver?
@@ -169,7 +175,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
         let chip = CHIPS.iter().find(|c| c.0 == card.name).ok_or(Error::Unsupported)?.1;
         let gen = chip.gen;
-        let mut hw = Hw { host, io, gen, size: 0, main: Unit::default(), aim: !0 };
+        let mut hw = Hw::new(host, io, gen);
         let shown = card.screen.map_or((0, 0), |f| (f.at, f.at + f.pitch as u64 * f.h as u64));
         let (from, end) = hw.look(shown)?;
         // Nella finestra della CPU, subito dopo lo schermo, sta l'inizio del blocco.
@@ -179,7 +185,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
             hw.io.note(format_args!("manca un pezzo che serve"));
             return Err(Error::Unsupported);
         };
-        hw.main = main;
+        hw.take(main);
         let files = Files::read(card.firmware, gen, card.name).map_err(|name| {
             hw.io.note(format_args!("firmware mancante o rovinato: {name}"));
             Error::Unsupported
@@ -187,6 +193,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
         // Da qui la scheda cambia.
         let mut room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
         let (bus, n) = (room.bus, room.len() as u64 / PAGE);
+        hw.tray = bus + 4 * GUARD as u64;
         let ram = &mut room.bytes()[4 * GUARD..][..ROOM];
         hw.open(bus + 4 * BLANK as u64, from + SPARE);
         hw.unlock(&files, nvdec, ram)?;
@@ -267,6 +274,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
             Maxwell => Arch::Maxwell,
             Pascal => Arch::Pascal,
             Turing => Arch::Turing,
+            Ampere => Arch::Ampere,
         };
         let mut k = nv::emit(code, arch).map_err(Error::Program)?;
         let text = take(&mut k.code);
@@ -275,9 +283,10 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
             self.hw.put(self.at + CODE + at + 4 * i, w);
         }
         self.hw.land();
-        // Le Turing vogliono l'indirizzo intero.
+        // Dalle Turing serve l'indirizzo intero; dalle Ampere il lancio è un altro comando, con le stesse parole.
         let start = if arch >= Arch::Turing { OWN + self.at + CODE + at } else { at };
-        Ok(Prog { at, start, k })
+        let go = if arch >= Arch::Ampere { 0x2c0 } else { 0x2bc };
+        Ok(Prog { at, start, go, k })
     }
 
     fn discard(&mut self, p: Prog) {
@@ -308,10 +317,11 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let (stacks, code, one) = (OWN + self.at + STACKS, OWN + self.at + CODE, stack_of_one());
         let mut s = Sheet::new(&mut self.room.words()[at..][..SLOT], seen);
         // Il motore, le pile dei rami, le finestre dove un programma vede la sua memoria (sotto i 4 GB, che
-        // sono vuoti), dove stanno i programmi; e chi calcola dimentica ciò che sapeva. Le Turing non hanno
-        // pile, sanno da ogni lancio dov'è il programma, e devono dimenticare anche i lanci già letti.
+        // sono vuoti), dove stanno i programmi; e chi calcola dimentica ciò che sapeva. Dalle Turing non ci sono
+        // pile, ogni lancio dice dov'è il programma, e si dimenticano anche i lanci già letti.
         if self.hw.gen >= Turing {
-            s.put(&[cmd(GRID, 0, 1), 0xc5c0, cmd(GRID, 0x2a0, 2), 0, 0xfe << 24, cmd(GRID, 0x7b0, 2), 0, 0xff << 24, cmd(GRID, 0x298, 1), 0])?;
+            let class = if self.hw.gen >= Ampere { 0xc7c0 } else { 0xc5c0 };
+            s.put(&[cmd(GRID, 0, 1), class, cmd(GRID, 0x2a0, 2), 0, 0xfe << 24, cmd(GRID, 0x7b0, 2), 0, 0xff << 24, cmd(GRID, 0x298, 1), 0])?;
         } else {
             let class = if self.hw.gen == Maxwell { 0xb1c0 } else { 0xc1c0 };
             s.put(&[cmd(GRID, 0, 1), class, cmd(GRID, 0x790, 2), high(stacks), stacks as u32])?;

@@ -247,7 +247,7 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
-            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
+            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac sito siti link web",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
@@ -289,7 +289,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
         AppKind::Dos
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && crate::officina::script(name) && crate::officina::pronta()
-        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
+        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name) || crate::officina::elf(k)) {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
@@ -335,7 +335,7 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
         v.push(AppKind::Dos);
     }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
-    if text && crate::officina::pacchetto(name) && v[0] != AppKind::Installer {
+    if (text && crate::officina::pacchetto(name) || matches!(k, Kind::Office(_)) && crate::officina::archivio(name) && crate::officina::pronta()) && v[0] != AppKind::Installer {
         v.push(AppKind::Installer);
     }
     let img = matches!(k, Kind::Image { .. });
