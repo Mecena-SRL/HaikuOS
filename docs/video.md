@@ -104,3 +104,15 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
 - VP9 a 10 bit (profilo 2) e 4:4:4.
 - Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
 - Filmati veri in Musica e Moviola: oggi le loro scene di prova sono disegnate, manca il tipo di file nella scrivania.
+
+## Scrivere DNxHR
+
+`prisma::video::dnx::DnxEncoder` scrive DNxHR (VC-3, norma [SMPTE ST 2019-1](https://pub.smpte.org/doc/st2019-1/)) nei
+profili a 8 bit 4:2:2: LB, SQ e HQ, a qualunque risoluzione, in MOV (`container::mp4::mov`, fourcc `AVdh`). Il colore
+4:2:0 di prisma è alzato a 4:2:2 ripetendo le righe. Non ci sono HQX (10/12 bit), 444, l'alfa, né la lettura.
+
+Prova (`cargo test --lib dnx`): ffmpeg apre il file senza errori. A 1080p con rumore, stessa dimensione e PSNR del
+suo codificatore `dnxhd`: LB 35,6 dB (ffmpeg 35,5), SQ 38,6 (38,4), HQ 41,7 (41,5). Con 4 processori: 24-53
+fotogrammi al secondo (HQ-LB). Non ancora provato dentro Avid, Resolve o Premiere veri.
+
+Prova a mano: `cargo run --release --example esporta -- entrata.mp4 uscita.mov hq`.

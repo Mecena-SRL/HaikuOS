@@ -43,6 +43,8 @@ pub enum Codec {
     /// Video non compresso: il formato dei pixel sta in `Track::tag` (es. "I420", "BGR\x18").
     Raw,
     Theora,
+    /// DNxHD/DNxHR (VC-3): per ora si scrive soltanto.
+    Dnx,
     Aac,
     Mp3,
     Mp2,
