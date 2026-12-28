@@ -3255,7 +3255,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -3326,6 +3326,15 @@ fn main() {
             }
             dclick(&mut d, id, haiku_desk::apps::dischi::NAMES);
             shot(&mut d, &dir, "dischi_nomi");
+            dclick(&mut d, id, haiku_desk::apps::dischi::D_NO);
+            warm(&mut d);
+            d.key(Key::Up, Mods::NONE);
+            warm(&mut d);
+            d.key(Key::End, Mods::NONE);
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_copie_volume");
+            dclick(&mut d, id, haiku_desk::apps::dischi::COPIES);
+            shot(&mut d, &dir, "dischi_copie");
         }
         if want("dischi_protezione") {
             // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.

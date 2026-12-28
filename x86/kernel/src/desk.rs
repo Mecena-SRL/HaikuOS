@@ -185,6 +185,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     // Dati leggibili anche tornando all'altra copia del sistema.
     crate::kfs::set_zstd(crate::update::zstd_ok());
+    crate::kfs::set_registro(crate::update::registro_ok());
     haiku_desk::wifi::set(&crate::ar9271::HOOKS);
     haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
@@ -196,6 +197,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     d.office_store = Some(crate::kfs::carta_write);
     d.fs.servizio = Some(crate::kfs::SERVIZIO);
+    d.copie_disco = Some(crate::kfs::carta_copies);
     d.seals_store = Some(|v| {
         let ok = crate::kfs::library_write("Seals", v);
         console::puts(if ok { "[versioni] salvate\n" } else { "[avviso] versioni non salvate\n" });
@@ -222,7 +224,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
