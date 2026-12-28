@@ -10,3 +10,6 @@ haiku-vol = { path = "../fs/vol" }
 
 [dev-dependencies]
 haiku-vol = { path = "../fs/vol", features = ["test"] }
+haiku-ntfs = { path = "../fs/ntfs" }
+haiku-ext = { path = "../fs/ext" }
+haiku-macfs = { path = "../fs/mac" }

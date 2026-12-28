@@ -3,7 +3,31 @@
 version = 4
 
 [[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
 name = "haiku-fatfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-ext",
+ "haiku-macfs",
+ "haiku-ntfs",
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-macfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-ntfs"
 version = "0.1.0"
 dependencies = [
  "haiku-vol",
