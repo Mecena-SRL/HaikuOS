@@ -56,9 +56,17 @@ tasti shot:$T/fine.ppm; kill $PID; wait $PID 2>/dev/null || true
 cat $T/live.log
 grep -q "installazione: fatto" $T/live.log || { echo "FALLITO: installazione"; exit 1; }
 
+# Dal solo disco: chiede la password scelta; una sbagliata non passa, quella giusta apre la casa cifrata.
 qemu $T/disco.log
 aspetta $T/disco.log "primo fotogramma|PANIC" || true
+tasti shot:$T/blocco.ppm n o ret
+grep -q "casa aperta" $T/disco.log && { echo "FALLITO: password sbagliata accettata"; exit 1; }
+tasti u v a s ret
+aspetta $T/disco.log "casa aperta|PANIC" || true
+tasti shot:$T/aperta.ppm
 kill $PID; wait $PID 2>/dev/null || true
 cat $T/disco.log
-grep -q "disco: file system montato" $T/disco.log && grep -q "primo fotogramma" $T/disco.log && ! grep -q "chiavetta live" $T/disco.log \
-  && echo "OK      installato e avviato dal disco" || { echo "FALLITO avvio dal disco"; exit 1; }
+for m in "disco: file system montato" "accesso richiesto" "casa aperta" "primo fotogramma"; do
+  grep -q "$m" $T/disco.log || { echo "FALLITO avvio dal disco: manca «$m»"; exit 1; }
+done
+! grep -q "chiavetta live" $T/disco.log && echo "OK      installato, avviato dal disco, accesso con password" || { echo "FALLITO avvio dal disco"; exit 1; }

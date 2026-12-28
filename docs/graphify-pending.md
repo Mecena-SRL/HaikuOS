@@ -789,3 +789,4 @@ Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
+- 28/12: accesso con password sul kernel i686 (`carta::casa` e `Fs::cambia_persona` comuni ai due kernel; `rng.rs` anche a 32 bit).

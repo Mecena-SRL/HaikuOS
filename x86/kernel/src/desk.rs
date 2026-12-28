@@ -446,18 +446,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts("\n");
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
-                    for id in (base..d.fs.len()).rev() {
-                        // Le app installate sono di tutti, non della persona.
-                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
-                            d.fs.remove(id);
-                        }
-                    }
-                    for (id, n) in &samples {
-                        if d.fs.exists(*id) {
-                            *d.fs.node_mut(*id) = n.clone();
-                        }
-                    }
-                    d.fs.seals.clear();
+                    d.fs.cambia_persona(base, &samples, |fs, id| haiku_desk::pacchetti::di(fs, id).is_some());
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);

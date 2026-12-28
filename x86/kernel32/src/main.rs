@@ -18,6 +18,15 @@ mod ata;
 mod atadisk;
 #[path = "../../kernel/src/carta.rs"]
 mod carta;
+#[path = "../../kernel/src/rng.rs"]
+mod rng;
+mod timer {
+    /// Contatore dei cicli, per `rng`.
+    pub fn cycles() -> u64 {
+        // SAFETY: ogni CPU con SSE2 ha RDTSC.
+        unsafe { core::arch::x86::_rdtsc() }
+    }
+}
 #[path = "../../kernel/src/io.rs"]
 #[allow(dead_code)]
 mod io;

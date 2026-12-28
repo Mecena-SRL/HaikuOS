@@ -774,6 +774,22 @@ impl Fs {
         }
     }
 
+    /// Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da `base` in su, tranne `di_tutti`) e
+    /// i documenti di esempio (`samples`) tornano com'erano: niente passa da una casa all'altra.
+    pub fn cambia_persona(&mut self, base: Id, samples: &[(Id, Node)], di_tutti: impl Fn(&Fs, Id) -> bool) {
+        for id in (base..self.len()).rev() {
+            if self.exists(id) && !di_tutti(self, id) {
+                self.remove(id);
+            }
+        }
+        for (id, n) in samples {
+            if self.exists(*id) {
+                *self.node_mut(*id) = n.clone();
+            }
+        }
+        self.seals.clear();
+    }
+
     /// Cartella `a/b` sotto `base`, creata dove manca.
     pub fn mkdirs(&mut self, base: Id, path: &str, now: u32) -> Id {
         let mut dir = base;

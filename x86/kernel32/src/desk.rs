@@ -2,7 +2,9 @@
 //! disegno in RAM e copia delle sole zone cambiate sullo schermo.
 use crate::mouse::{init_ps2, DATA, STATUS};
 use crate::{idt, inb, serial, Fb};
+use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::arch::asm;
 use haiku_desk::input::{Event, Key, Ps2};
 use haiku_desk::{Desk, Time};
@@ -30,6 +32,18 @@ pub fn ps2(dec: &mut Ps2, mut f: impl FnMut(Event)) {
     }
 }
 
+fn salt() -> [u8; 16] {
+    let mut s = [0u8; 16];
+    s.copy_from_slice(&crate::rng::bytes32()[..16]);
+    s
+}
+
+fn load_docs(d: &mut Desk) {
+    for (name, data) in crate::disco::files() {
+        d.fs.documento(name, data);
+    }
+}
+
 pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
     let mut dec = Ps2::new();
     dec.wheel = init_ps2();
@@ -39,12 +53,23 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
     }
     let mut d = Desk::new(fb.w as i32, fb.h as i32, if fb.w >= 2560 { 512 } else { 256 });
     d.set_time(now());
+    d.set_entropy(salt());
+    // Ciò che nasce dopo è di chi entra (vedi `Fs::cambia_persona`).
+    let base = d.fs.len();
+    let samples: Vec<_> = d.fs.children(d.fs.docs).into_iter().map(|id| (id, d.fs.node(id).clone())).collect();
+    let mut chi = String::new();
     if salva {
         d.office_store = Some(crate::disco::write);
-        for (name, data) in crate::disco::files() {
-            d.fs.documento(name, data);
+        d.home = Some(crate::disco::home);
+        // Con degli utenti si chiede la password, e i documenti arrivano dopo l'accesso.
+        if crate::disco::utenti().is_some_and(|t| d.load_accounts(&t)) {
+            d.lock();
+            serial("[ok] accesso richiesto\r\n");
+        } else {
+            load_docs(&mut d);
         }
     }
+    let mut bloccata = d.locked();
     let mut px = vec![0u32; fb.w * fb.h];
     serial("[ok] scrivania avviata\r\n");
     let (mut next, mut sec, mut shown) = (0u32, 60, false);
@@ -74,7 +99,22 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
             sec = time.sec;
             d.set_time(time);
         }
-        if d.tick(t * 10) || moved || !shown {
+        let dirty = d.tick(t * 10);
+        if bloccata != d.locked() {
+            bloccata = d.locked();
+            let nome = d.user_name();
+            if !bloccata && nome != chi {
+                serial("[ok] accesso\r\n");
+                d.fs.cambia_persona(base, &samples, |_, _| false);
+                load_docs(&mut d);
+                chi = nome;
+            }
+        }
+        if let Some(t) = d.take_accounts_change() {
+            d.set_entropy(salt());
+            crate::disco::salva_utenti(&t);
+        }
+        if dirty || moved || !shown {
             for r in d.frame(&mut px, fb.w) {
                 for y in r.y.max(0) as usize..(r.y + r.h).max(0).min(fb.h as i32) as usize {
                     let (a, b) = (r.x.max(0) as usize, (r.x + r.w).max(0).min(fb.w as i32) as usize);

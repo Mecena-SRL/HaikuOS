@@ -568,6 +568,8 @@ dependencies = [
 name = "haiku-kernel32"
 version = "0.1.0"
 dependencies = [
+ "blake2",
+ "haiku-accounts",
  "haiku-blk",
  "haiku-desk",
  "haiku-disks",

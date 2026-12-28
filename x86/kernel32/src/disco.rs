@@ -5,6 +5,8 @@ use core::cell::RefCell;
 use alloc::rc::Rc;
 use crate::{carta, serial};
 use alloc::boxed::Box;
+use alloc::format;
+use haiku_desk::app::{Home, HomeOp};
 use alloc::string::String;
 use alloc::vec::Vec;
 use kintsugi::{part, BlockDevice, DsId, Pool};
@@ -43,8 +45,7 @@ pub fn init(live: bool) -> bool {
             _ => {}
         }
     }
-    let (y, mo, d, h, mi, s) = crate::rtc::datetime();
-    let seed = [y as u8, mo as u8, d as u8, h as u8, mi as u8, s as u8];
+    let seed = crate::rng::bytes32();
     let (opened, fresh) = match empty {
         _ if !members.is_empty() => (Pool::mount(members, &seed), false),
         Some(d) => (Pool::format(alloc::vec![d], &seed), true),
@@ -77,15 +78,58 @@ pub fn init(live: bool) -> bool {
     }
 }
 
+/// La casa di chi è entrato; prima dell'accesso (o senza utenti) i documenti stanno in `/carta`.
+static mut CASA: Option<String> = None;
+
+fn radice() -> String {
+    // SAFETY: un solo filo.
+    unsafe { (*core::ptr::addr_of!(CASA)).as_ref() }.map_or_else(|| carta::CARTA.into(), |h| format!("{h}/Documents"))
+}
+
 pub fn files() -> Vec<(String, Vec<u8>)> {
-    pool().map_or_else(Vec::new, |(p, fs)| carta::files(p, *fs, carta::CARTA))
+    let root = radice();
+    pool().map_or_else(Vec::new, |(p, fs)| carta::files(p, *fs, &root))
 }
 
 /// `Ctx::office_store` della scrivania.
 pub fn write(name: &str, data: &[u8], replace: bool) -> bool {
-    let ok = pool().is_some_and(|(p, fs)| carta::write(p, *fs, carta::CARTA, name, data, replace));
+    let root = radice();
+    let ok = pool().is_some_and(|(p, fs)| carta::write(p, *fs, &root, name, data, replace));
     serial(if ok { "[ok] documento salvato " } else { "[avviso] documento non salvato " });
     serial(name);
     serial("\r\n");
     ok
+}
+
+/// Utenti del sistema (solo hash delle password), come il 64 bit.
+const UTENTI: &str = "/Library/Accounts";
+
+pub fn utenti() -> Option<String> {
+    let (p, fs) = pool()?;
+    String::from_utf8(p.read_file(*fs, UTENTI).ok()?).ok()
+}
+
+pub fn salva_utenti(t: &str) {
+    let ok = pool().is_some_and(|(p, fs)| p.mkdir_all(*fs, "/Library").and_then(|_| p.write_file(*fs, UTENTI, t.as_bytes())).and_then(|_| p.save()).is_ok());
+    serial(if ok { "[ok] utenti salvati\r\n" } else { "[avviso] utenti non salvati\r\n" });
+}
+
+/// `Desk::home`: la casa cifrata di chi entra (`/Users/<nome>`), come il 64 bit.
+pub fn home(name: &str, op: HomeOp) -> Home {
+    let Some((p, fs)) = pool() else { return Home::Opened };
+    let dir = format!("/Users/{name}");
+    match carta::casa(p, *fs, &dir, op) {
+        Ok(k) => {
+            serial("[ok] casa aperta\r\n");
+            // SAFETY: un solo filo. La casa di prima si richiude.
+            if let Some(old) = unsafe { (*core::ptr::addr_of_mut!(CASA)).replace(dir.clone()) }.filter(|o| *o != dir) {
+                let _ = p.lock(*fs, &old);
+            }
+            k.map_or(Home::Opened, Home::Recovery)
+        }
+        Err(_) => {
+            serial("[avviso] casa non aperta\r\n");
+            Home::Refused
+        }
+    }
 }
