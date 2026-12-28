@@ -441,6 +441,10 @@ reload:
 
 ; kernel i686: copia a 0x100000, GDT piatta, paging spento (lo accende il kernel con PAE e NX)
 boot32:
+    cmp dword [in_start], 0                        ; chiavetta live: al kernel basta saperlo
+    je .disk
+    mov dword [0x680], 'INST'
+.disk:
     mov esi, [k32_start]
     mov ecx, [k32_end]
     sub ecx, esi

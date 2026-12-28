@@ -351,6 +351,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-blk"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
@@ -370,6 +374,8 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-orologio",
  "haiku-testo",
 ]
@@ -532,9 +538,11 @@ dependencies = [
 name = "haiku-kernel32"
 version = "0.1.0"
 dependencies = [
+ "haiku-blk",
  "haiku-desk",
  "haiku-memcore",
  "haiku-mk",
+ "kintsugi",
 ]
 
 [[package]]
