@@ -36,8 +36,7 @@ const TAGS: [(u16, u128); 72] = [
 ];
 
 /// Valori nei campi degli insiemi.
-#[derive(Default)]
-struct Val(Vec<u8>);
+struct Val;
 
 impl Val {
     fn u8(x: u8) -> Vec<u8> {
