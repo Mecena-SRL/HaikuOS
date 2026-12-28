@@ -111,7 +111,7 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
-- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
+- **In un sistema** (`jit::Prog`): `new` compila e mette il codice nella `Casa` che il sistema dà, pagine che si eseguono e non si scrivono; `run` divide i fili tra i suoi core. Nel kernel la casa è `smp::Squadra`: `paging::code` (voce 509 della PML4, 2 MB in tutto, restituite con `uncode`) e i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 
 Misurato sull'host, un core solo:
 

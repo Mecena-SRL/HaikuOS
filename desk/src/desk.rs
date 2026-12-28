@@ -22,7 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
-use hdraw::{Dove, Lista};
+use hdraw::{Dove, Lista, Pittore};
 
 mod aiuto;
 mod apertura;
@@ -284,6 +284,8 @@ pub const APRI_CON: u16 = 928;
 const TASTI_PLAYER: [Tasto; 7] = [Tasto::Brano, Tasto::Prec, Tasto::Suona, Tasto::Succ, Tasto::Tempo, Tasto::Casuale, Tasto::Ripeti];
 /// La luce più bassa dello schermo: sotto non si leggerebbe più niente.
 const LUCE_MIN: i32 = 150;
+/// Volume, volume di prima del muto, luminosità e Silenzio di una sessione nuova.
+const LIVELLI: (i32, i32, i32, i32) = (650, 0, 1000, 0);
 
 /// La copertina di chi suona (o la tessera di Musica), per il player di sistema.
 pub(crate) fn copertina(p: &mut Painter, ic: &mut Icons, fs: &Fs, thumbs: &mut Thumbs, t: Option<Id>, r: Rect) {
@@ -766,6 +768,7 @@ macro_rules! ctx {
             predefinite: &$s.predefinite,
             luci: &$s.luci,
             silence: $s.focus_mode,
+            brightness: &mut $s.brightness,
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
@@ -1082,9 +1085,14 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    /// Chi può dipingere al posto del processore (il kernel: una scheda video).
+    /// La scheda video che dipinge al posto del processore, se ce n'è una più svelta.
     pub fn set_pittore(&mut self, p: Option<Pittore>) {
         self.pittore = p;
+    }
+
+    /// Quanti fotogrammi ha dipinto la scheda.
+    pub fn dalla_scheda(&self) -> u32 {
+        self.pittore.as_ref().map_or(0, Pittore::fatti)
     }
 
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
@@ -1448,7 +1456,7 @@ impl Desk {
         self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
-        if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
+        if self.cfg.launch != Launch::Dot && !self.running_before(k, id) {
             self.bounce.push((k, self.now));
         }
         self.scene_ok = false;
@@ -2220,7 +2228,9 @@ impl Desk {
         let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
         let posti: String = self.posti.iter().map(|(a, v)| format!("posti {} {} {} {}\n", indice::segno(*a), v[0], v[1], v[2])).collect();
         let luci = if self.luci == AL_BUIO { String::new() } else { format!("luce{}\n", self.luci.iter().map(|&(a, s)| format!(" {}{}", if s { '-' } else { '+' }, indice::segno(a))).collect::<String>()) };
-        t + &luci + &barra + &posti + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
+        let ora = (self.media.volume, self.media.muto, self.brightness, self.focus_mode as i32);
+        let livelli = if ora == LIVELLI { String::new() } else { format!("livelli {} {} {} {}\n", ora.0, ora.1, ora.2, ora.3) };
+        t + &livelli + &luci + &barra + &posti + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -2228,6 +2238,12 @@ impl Desk {
     pub fn load_tables(&mut self, text: &str) {
         let was = core::mem::replace(&mut self.cfg, self.cfg_def);
         self.cfg.read(text);
+        let v: Vec<i32> = text.lines().find_map(|l| l.strip_prefix("livelli ")).map_or_else(Vec::new, |r| r.split(' ').filter_map(|n| n.parse().ok()).collect());
+        let (volume, muto, luce, zitto) = match v[..] {
+            [a, b, c, d] => (a.clamp(0, 1000), b.clamp(0, 1000), c.clamp(LUCE_MIN, 1000), d),
+            _ => LIVELLI,
+        };
+        (self.media.volume, self.media.muto, self.brightness, self.focus_mode) = (volume, muto, luce, zitto != 0);
         if self.cfg != was {
             self.restyle(); // tema nuovo e sfondo da rifare: solo se le scelte cambiano
         }
@@ -7402,7 +7418,7 @@ impl Desk {
             }
             zone
         } else {
-            self.pittore.and_then(|p| p(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
+            self.pittore.as_mut().and_then(|p| p.dipingi(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
         };
         self.lista = lista;
         zone
@@ -8199,7 +8215,7 @@ impl Desk {
             let mut r = *r;
             // Rimbalzo all'avvio (q035).
             if let DockItem::App(k) = it {
-                if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k) {
+                if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k && self.cfg.launch == Launch::Bounce) {
                     let t = self.now.wrapping_sub(*t0) as i32;
                     let ph = (t % 500) * 1024 / 500;
                     let hgt = sin1024(ph / 2).abs() * base / 2 / 1024 * (1500 - t).max(0) / 1500;
@@ -8352,12 +8368,16 @@ impl Desk {
                         let n = self.wins.iter().filter(|w| w.app.kind() == *k).count() as i32;
                         let lw = if is_active { r.w * 6 / 10 } else { r.w * 3 / 10 };
                         let c = if is_active { th.accent } else { th.text3 };
-                        p.rrect(Rect::new(r.cx() - lw / 2, bar.b() - 4, lw, 2), 1, c);
+                        if self.cfg.task_line {
+                            p.rrect(Rect::new(r.cx() - lw / 2, bar.b() - 4, lw, 2), 1, c);
+                        } else {
+                            p.circle(r.cx(), bar.b() - 3, 2, c);
+                        }
                         if n > 1 {
                             p.circle(r.r() - 3, r.y + 4, 3, th.accent);
                         }
                     }
-                    if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k) {
+                    if let Some((_, t0)) = self.bounce.iter().find(|b| b.0 == *k && self.cfg.launch == Launch::Progress) {
                         let t = (self.now.wrapping_sub(*t0) as i32).min(1500);
                         p.rrect(Rect::new(r.x + 2, bar.b() - 4, (r.w - 4) * t / 1500, 2), 1, th.accent);
                     }
@@ -9193,9 +9213,6 @@ fn crop(px: &[u32], passo: usize, d: Rect, maxw: i32) -> Bitmap {
 
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
 pub type WallGen = fn(i32, i32, i32, &mut [u32]);
-
-/// Chi dipinge un elenco in una RAM a righe di tanti pixel (`Lista::dipingi`); `None` = questa volta tocca al processore.
-pub type Pittore = fn(&mut Lista, &mut [u32], usize) -> Option<Vec<Rect>>;
 
 /// Segni della fila in cima al menu di un oggetto, per posto (`verbs::dir` 1-6).
 const ROW: [Sym; 6] = [Sym::Cut, Sym::Copy, Sym::Paste, Sym::Rename, Sym::Share, Sym::Trash];
