@@ -111,21 +111,38 @@ pub enum Align {
     Baseline,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListStyle {
     None,
     Disc,
     Circle,
     Square,
     Decimal,
+    /// `01`, `02`…
+    Zero,
     LowerAlpha,
     UpperAlpha,
     LowerRoman,
     UpperRoman,
     /// Triangolo di `<summary>`: chiuso (false) o aperto.
     Disclosure(bool),
+    LowerGreek,
     /// Segno dato come testo (`"– "`).
-    Mark(char),
+    Mark(Rc<str>),
+}
+
+impl ListStyle {
+    pub const NAMES: [(&'static str, ListStyle); 15] = [
+        ("none", ListStyle::None), ("disc", ListStyle::Disc), ("circle", ListStyle::Circle), ("square", ListStyle::Square), ("decimal", ListStyle::Decimal),
+        ("decimal-leading-zero", ListStyle::Zero), ("lower-alpha", ListStyle::LowerAlpha), ("lower-latin", ListStyle::LowerAlpha), ("upper-alpha", ListStyle::UpperAlpha),
+        ("upper-latin", ListStyle::UpperAlpha), ("lower-roman", ListStyle::LowerRoman), ("upper-roman", ListStyle::UpperRoman), ("lower-greek", ListStyle::LowerGreek),
+        ("disclosure-closed", ListStyle::Disclosure(false)), ("disclosure-open", ListStyle::Disclosure(true)),
+    ];
+
+    /// Il tipo che si chiama così; gli altri contatori con un nome contano in cifre.
+    pub fn named(k: &str) -> ListStyle {
+        Self::NAMES.into_iter().find(|n| n.0 == k).map_or(ListStyle::Decimal, |n| n.1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,6 +613,11 @@ pub struct ComputedStyle {
     pub order: i32,
     pub list_style: ListStyle,
     pub list_inside: bool,
+    pub list_image: Option<Rc<BgImage>>,
+    /// I margini sopra e sotto sono quelli di serie, che le celle e le pagine vecchie ignorano (`qem`).
+    pub soft: [bool; 2],
+    /// `content-visibility: hidden`.
+    pub skips: bool,
     pub opacity: f32,
     pub shadows: Vec<Shadow>,
     pub anim: Own<Plan>,
@@ -747,6 +769,9 @@ impl ComputedStyle {
             grid_item: Default::default(),
             order: 0,
             list_style: ListStyle::Disc,
+            list_image: None,
+            soft: [false; 2],
+            skips: false,
             list_inside: false,
             opacity: 1.0,
             shadows: Vec::new(),
@@ -845,17 +870,16 @@ impl ComputedStyle {
 }
 
 /// Testo del contatore di un elenco (`3`, `c`, `iii`).
-pub fn counter_text(style: ListStyle, n: i32) -> String {
+pub fn counter_text(style: &ListStyle, n: i32) -> String {
     use alloc::string::ToString;
-    let alpha = |base: u8| {
-        let (mut n, mut out) = (n, Vec::new());
+    let alpha = |set: &str| {
+        let (mut n, mut out, len) = (n as usize, Vec::new(), set.chars().count());
         while n > 0 {
             n -= 1;
-            out.push(base + (n % 26) as u8);
-            n /= 26;
+            out.extend(set.chars().nth(n % len));
+            n /= len;
         }
-        out.reverse();
-        String::from_utf8(out).unwrap_or_default()
+        out.into_iter().rev().collect()
     };
     let roman = || {
         const T: [(i32, &str); 13] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
@@ -869,8 +893,14 @@ pub fn counter_text(style: ListStyle, n: i32) -> String {
         out
     };
     match style {
-        ListStyle::LowerAlpha if n > 0 => alpha(b'a'),
-        ListStyle::UpperAlpha if n > 0 => alpha(b'A'),
+        ListStyle::None => String::new(),
+        ListStyle::Disc => "•".into(),
+        ListStyle::Circle => "◦".into(),
+        ListStyle::Square => "▪".into(),
+        ListStyle::LowerAlpha if n > 0 => alpha("abcdefghijklmnopqrstuvwxyz"),
+        ListStyle::UpperAlpha if n > 0 => alpha("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        ListStyle::LowerGreek if n > 0 => alpha("αβγδεζηθικλμνξοπρστυφχψω"),
+        ListStyle::Zero => alloc::format!("{n:02}"),
         ListStyle::LowerRoman if (1..4000).contains(&n) => roman(),
         ListStyle::UpperRoman if (1..4000).contains(&n) => roman().to_uppercase(),
         _ => n.to_string(),

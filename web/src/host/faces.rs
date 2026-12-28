@@ -168,6 +168,7 @@ pub static FACES: &[Face] = &[
     g("MathMLElement", "Element", "math mi mn mo mrow mfrac msup msub msubsup msqrt mroot mtext munder mover munderover mtable mtr mtd mspace mstyle", "", node::HTML),
     g("NodeList", "", "", "", lists::NODES),
     g("HTMLCollection", "", "", "", lists::ELEMENTS),
+    g("HTMLAllCollection", "", "", "", lists::ALL_NODES),
     g("HTMLOptionsCollection", "HTMLCollection", "", "", form::OPTIONS),
     g("HTMLFormControlsCollection", "HTMLCollection", "", "", &[]),
     g("RadioNodeList", "NodeList", "", "", form::RADIOS),

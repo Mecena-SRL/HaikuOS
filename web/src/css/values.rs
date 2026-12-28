@@ -115,7 +115,7 @@ pub struct UnitCtx {
 pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
     let r = match unit {
         "px" => v,
-        "em" => v * ctx.font_size,
+        "em" | "qem" => v * ctx.font_size,
         "rem" => v * ctx.root_font_size,
         // ex e ch: approssimati come mezza em (font senza metriche dedicate).
         "ex" | "ch" => v * ctx.font_size * 0.5,

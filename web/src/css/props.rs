@@ -220,6 +220,7 @@ props! {
     CaptionSide "caption-side" true {caption_bottom}
     ListStyleType "list-style-type" true {list_style}
     ListStylePosition "list-style-position" true {list_inside}
+    ListStyleImage "list-style-image" true {list_image}
     Top "top" false {top}
     Right "right" false {right}
     Bottom "bottom" false {bottom}
@@ -288,6 +289,7 @@ props! {
     WillChange "will-change" false {isolate}
     MixBlend "mix-blend-mode" false {isolate, blend}
     Contain "contain" false {isolate, flow_root}
+    ContentVisibility "content-visibility" false {skips}
     ContainerType "container-type" false {container}
     ContainerName "container-name" false {container_name}
     Clip "clip" false {clip_all}
@@ -343,20 +345,46 @@ impl Probe {
     }
 }
 
-/// Dichiarazioni del foglio → longhand validi.
-pub fn compile(decls: Vec<Declaration>) -> Vec<Decl> {
+/// Le pagine senza `<!doctype>` accettano misure senza unità e colori senza cancelletto (Quirks Mode §3.1 e §3.2).
+fn odd(name: &str, v: &mut [Cv]) {
+    let one = |s: &str| ["margin", "padding", "border"].iter().any(|b| name.strip_prefix(b).is_some_and(|r| ["", "-top", "-right", "-bottom", "-left"].iter().any(|k| r.strip_prefix(k) == Some(s))));
+    let size = matches!(name, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "font-size" | "top" | "right" | "bottom" | "left" | "letter-spacing" | "word-spacing" | "text-indent" | "vertical-align" | "border-spacing")
+        || !name.starts_with("border") && one("") || one("-width");
+    let color = matches!(name, "color" | "background-color") || one("-color");
+    for c in v {
+        let hex = match c {
+            Cv::Tok(Tok::Number(n, _)) if size => {
+                *c = Cv::Tok(Tok::Dimension(*n, "px".into()));
+                continue;
+            }
+            Cv::Tok(Tok::Ident(i)) if color => i.clone(),
+            Cv::Tok(Tok::Number(n, true)) if color => alloc::format!("{:06}", *n as u32),
+            Cv::Tok(Tok::Dimension(n, u)) if color => alloc::format!("{:0>6}", alloc::format!("{}{u}", *n as u32)),
+            _ => continue,
+        };
+        if matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            *c = Cv::Tok(Tok::Hash(hex, false));
+        }
+    }
+}
+
+/// Dichiarazioni del foglio → longhand validi. `old`: di una pagina senza `<!doctype>`.
+pub fn compile(decls: Vec<Declaration>, old: bool) -> Vec<Decl> {
     let mut out = Vec::with_capacity(decls.len());
     if decls.is_empty() {
         return out;
     }
     let mut probe = Probe::default();
-    for d in decls {
+    for mut d in decls {
         let (imp, var) = (d.important, has_var(&d.value));
         if d.name.starts_with("--") {
             out.push(Decl { id: P::Custom, imp, var, name: d.name, value: Rc::new(d.value) });
             continue;
         }
         let name = canonical(&d.name);
+        if old {
+            odd(&name, &mut d.value);
+        }
         let long = |id: P, value: Vec<Cv>| Decl { id, imp, var, name: String::new(), value: Rc::new(value) };
         match P::by_name(&name) {
             Some(id) if var || probe.takes(id, &d.value) => out.push(long(id, d.value)),
@@ -488,7 +516,7 @@ pub fn longhands(n: &str) -> &'static [P] {
         "grid-template" => &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas],
         "grid" => &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas, GridAutoRows, GridAutoColumns, GridAutoFlow],
         "text-decoration" => &[TextDecorationLine, TextDecorationColor],
-        "list-style" => &[ListStyleType, ListStylePosition],
+        "list-style" => &[ListStyleType, ListStylePosition, ListStyleImage],
         "columns" => &[ColumnWidth, ColumnCount],
         "mask" => &[MaskImage, MaskPosition, MaskSize, MaskRepeat, MaskClip, MaskComposite],
         "container" => &[ContainerName, ContainerType],
@@ -771,10 +799,12 @@ pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
             alloc::vec![if line.is_empty() { id("none") } else { line }, color]
         }
         "list-style" => {
-            let mut t = [id("disc"), id("outside")];
+            let mut t = [id("disc"), id("outside"), id("none")];
             for p in &w {
                 if is_word(p, &["inside", "outside"]) {
                     t[1] = p.to_vec();
+                } else if matches!(p, [Cv::Tok(Tok::Url(_)) | Cv::Func(..)]) {
+                    t[2] = p.to_vec();
                 } else if matches!(p, [Cv::Tok(Tok::Ident(_) | Tok::Str(_))]) {
                     t[0] = p.to_vec();
                 }
@@ -870,6 +900,14 @@ fn url_of(c: &Cv) -> Option<String> {
         Cv::Func(f, a) if f == "url" || f.ends_with("image-set") => a.iter().find_map(url_of),
         _ => None,
     }
+}
+
+/// Una sfumatura o l'indirizzo di un'immagine.
+fn picture(c: &Cv, ctx: &UnitCtx, cur: Color) -> Option<BgImage> {
+    Some(match c {
+        Cv::Func(f, a) if f.ends_with("gradient") => BgImage::Grad(parse_gradient(f, a, ctx, cur).filter(|_| !f.starts_with("-moz") && !f.starts_with("-o-") && !f.starts_with("-ms-"))?),
+        c => BgImage::Url(url_of(c)?),
+    })
 }
 
 fn layers<T>(v: &[Cv], f: impl Fn(&[Cv]) -> Option<T>) -> Option<Vec<T>> {
@@ -1135,13 +1173,10 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         BackgroundImage | MaskImage => {
             let cur = s.color;
             let mut image = layers(v, |l| {
-                Some(match single(l)? {
-                    Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => BgImage::None,
-                    Cv::Func(f, a) if f.ends_with("gradient") => {
-                        BgImage::Grad(parse_gradient(f, a, ctx, cur).filter(|_| !f.starts_with("-moz") && !f.starts_with("-o-") && !f.starts_with("-ms-"))?)
-                    }
-                    c => BgImage::Url(url_of(c)?),
-                })
+                match single(l)? {
+                    Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => Some(BgImage::None),
+                    c => picture(c, ctx, cur),
+                }
             })?;
             if image.iter().all(|i| *i == BgImage::None) {
                 image.clear();
@@ -1301,7 +1336,13 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         },
         TextOverflow => s.ellipsis = match words(v).last().map(|w| keyword(w, &mut [0; 40]) == "clip") { Some(clip) => !clip, None => return None },
         LineClamp => s.line_clamp = if matches!(k, "none" | "auto") { 0 } else { nr().filter(|n| *n >= 1.0)? as u32 },
-        MarginTop | MarginRight | MarginBottom | MarginLeft => s.margin[side(MarginTop)] = if k == "auto" { Size::Auto } else { Size::Lp(lp()?) },
+        MarginTop | MarginRight | MarginBottom | MarginLeft => {
+            let i = side(MarginTop);
+            s.margin[i] = if k == "auto" { Size::Auto } else { Size::Lp(lp()?) };
+            if i % 2 == 0 {
+                s.soft[i / 2] = matches!(v, [Cv::Tok(Tok::Dimension(_, u))] if u == "qem");
+            }
+        }
         PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => {
             s.padding[side(PaddingTop)] = lp().filter(|l| l.px >= 0.0 && l.pct >= 0.0 || matches!(single(v), Some(Cv::Func(..))))?;
         }
@@ -1429,26 +1470,14 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         TableLayout => s.table_fixed = match k { "fixed" => true, "auto" => false, _ => return None },
         CaptionSide => s.caption_bottom = match k { "bottom" | "block-end" => true, "top" | "block-start" => false, _ => return None },
         ListStyleType => {
-            s.list_style = match k {
-                "none" => ListStyle::None,
-                "disc" => ListStyle::Disc,
-                "circle" => ListStyle::Circle,
-                "square" => ListStyle::Square,
-                "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha,
-                "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha,
-                "lower-roman" => ListStyle::LowerRoman,
-                "upper-roman" => ListStyle::UpperRoman,
-                "disclosure-closed" => ListStyle::Disclosure(false),
-                "disclosure-open" => ListStyle::Disclosure(true),
-                "" => match single(v)? {
-                    Cv::Tok(Tok::Str(t)) => t.chars().find(|c| !c.is_whitespace()).map_or(ListStyle::None, ListStyle::Mark),
-                    _ => return None,
-                },
-                // `decimal`, contatori con nome e altre numerazioni.
-                _ => ListStyle::Decimal,
+            s.list_style = match single(v)? {
+                Cv::Tok(Tok::Str(t)) => ListStyle::Mark(t.as_str().into()),
+                _ if k.is_empty() => return None,
+                _ => ListStyle::named(k),
             }
         }
         ListStylePosition => s.list_inside = match k { "inside" => true, "outside" => false, _ => return None },
+        ListStyleImage => s.list_image = if k == "none" { None } else { Some(Rc::new(picture(single(v)?, ctx, s.color)?)) },
         Top | Right | Bottom | Left => {
             let z = if k == "auto" { Size::Auto } else { Size::Lp(lp()?) };
             match prop { Top => s.top = z, Right => s.right = z, Bottom => s.bottom = z, _ => s.left = z }
@@ -1650,6 +1679,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             s.isolate |= strong || has("paint") || has("layout");
             s.flow_root |= strong || has("paint") || has("layout");
         }
+        ContentVisibility => s.skips = match k { "visible" | "auto" => false, "hidden" => true, _ => return None },
         ContainerType => {
             s.container = match k { "normal" => 0, "inline-size" => 1, "size" => 2, _ => return None };
             s.flow_root |= s.container > 0;

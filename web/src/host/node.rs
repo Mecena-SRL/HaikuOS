@@ -1733,6 +1733,7 @@ pub static DOCUMENT: &[Def] = &[
             it.set_text(k, s.as_str())
         }
     }),
+    Def("get all", 0, lists::all),
     Def("get images", 0, |it, t, _| listed(it, t, "images", named("img"))),
     Def("get forms", 0, |it, t, _| listed(it, t, "forms", named("form"))),
     Def("get scripts", 0, |it, t, _| listed(it, t, "scripts", named("script"))),

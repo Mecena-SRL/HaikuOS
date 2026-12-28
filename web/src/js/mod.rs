@@ -158,7 +158,7 @@ macro_rules! objects {
     };
 }
 objects!(
-    object, function, array, string, number, boolean, symbol, bigint, error, type_error, range_error, syntax_error, reference_error, eval_error, uri_error, aggregate_error, iterator,
+    all_nodes, object, function, array, string, number, boolean, symbol, bigint, error, type_error, range_error, syntax_error, reference_error, eval_error, uri_error, aggregate_error, iterator,
     async_iterator, array_iterator, string_iterator, map_iterator, set_iterator, regexp_iterator, generator, async_generator, generator_function, async_function, async_generator_function,
     promise, regexp, date, map, set, weakmap, weakset, weakref, finreg, buffer, typed_array, dataview, array_values, thrower, eval, has_instance, promise_ctor, promise_then,
     regexp_exec, regexp_ctor, array_ctor, buffer_ctor, typed_ctor
@@ -342,7 +342,8 @@ pub fn truthy(v: &Value) -> bool {
         Value::Num(n) => *n != 0.0 && !n.is_nan(),
         Value::Str(s) => s.units() > 0,
         Value::Big(b) => !b.is_zero(),
-        Value::Obj(_) | Value::Sym(_) | Value::Acc(..) => true,
+        Value::Obj(o) => *o != ALL,
+        Value::Sym(_) | Value::Acc(..) => true,
     }
 }
 
@@ -364,7 +365,7 @@ pub fn strict_eq(a: &Value, b: &Value) -> bool {
 /// `==` quando basta guardare: `None` se bisogna convertire.
 fn same_kind_eq(a: &Value, b: &Value) -> Option<bool> {
     Some(match (a, b) {
-        (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
+        (Value::Undef | Value::Null, Value::Undef | Value::Null | Value::Obj(ALL)) | (Value::Obj(ALL), Value::Undef | Value::Null) => true,
         (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
         (Value::Int(_) | Value::Num(_), Value::Int(_) | Value::Num(_)) | (Value::Str(_), Value::Str(_)) | (Value::Obj(_), Value::Obj(_)) | (Value::Bool(_), Value::Bool(_)) | (Value::Sym(_), Value::Sym(_)) | (Value::Big(_), Value::Big(_)) => strict_eq(a, b),
         _ => return None,
@@ -517,6 +518,7 @@ impl Interp {
     pub fn new() -> Self {
         let mut heap = Heap::new();
         let p = Protos::new(&mut heap);
+        heap[ALL].flags |= CALL;
         let global = heap.alloc(Obj::new(Some(p.object), Kind::Plain, 0));
         let mut atoms = Atoms::new();
         lex::mark_words(&mut atoms);
@@ -1620,7 +1622,7 @@ impl Interp {
     }
     pub fn type_of(&self, v: &Value) -> &'static str {
         match v {
-            Value::Undef | Value::Hole => "undefined",
+            Value::Undef | Value::Hole | Value::Obj(ALL) => "undefined",
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Int(_) | Value::Num(_) => "number",

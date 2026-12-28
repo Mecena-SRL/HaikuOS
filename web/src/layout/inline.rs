@@ -1,11 +1,11 @@
 //! Contesto in linea: il testo diventa pezzi misurati una volta sola (`Run`), le righe si riempiono
 //! dai pezzi, ogni riga allinea i suoi contenuti sulla linea di base (CSS 2.1 §10.8, CSS Text 3).
 
-use super::flow::{bullet, collapses, inline_level, is_abs, mar, Cx, Deco, Frag, Kind, Layout, Out, Oof, Space, TextFrag};
+use super::flow::{collapses, inline_level, is_abs, mar, Cx, Deco, Frag, Kind, Layout, Out, Oof, Sign, Space, TextFrag};
 use super::Rect;
 use crate::math::{ceil, floor};
 use crate::font::{invisible, joiner, Glyph};
-use crate::css::cascade::{ComputedStyle, Display, LineHeight, ListStyle, Position, TextAlign, TextTransform, VAlign, WhiteSpace};
+use crate::css::cascade::{ComputedStyle, Display, LineHeight, Position, TextAlign, TextTransform, VAlign, WhiteSpace};
 use crate::dom::{NodeData, NodeId, QuirksMode};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -59,6 +59,7 @@ pub(super) struct Run<'a> {
     buf: String,
     toks: Vec<Tok>,
     inks: Vec<Ink<'a>>,
+    sign: Option<Sign>,
     /// L'ultimo pezzo è uno spazio che collassa (o l'inizio).
     space: bool,
     /// Ultimo segno del testo in corso: con il prossimo può stare più vicino o più lontano.
@@ -231,6 +232,14 @@ impl<'a> Layout<'a> {
         (round(self.faces[f].line.0 * s.font_size), round(self.faces[f].line.1 * s.font_size))
     }
 
+    /// Quanto una riga sta sopra e sotto la linea di base, interlinea compresa. Lo spazio sopra è intero: la linea di
+    /// base non cade a metà di un pixel.
+    pub fn above(&mut self, s: &ComputedStyle) -> (f32, f32) {
+        let ((a, d), lh) = (self.metrics(s), self.line_h(s));
+        let above = a + floor((lh - a - d) / 2.0);
+        (above, lh - above)
+    }
+
     /// Altezza di una riga: quella chiesta o, con `normal`, quella del carattere.
     pub fn line_h(&mut self, s: &ComputedStyle) -> f32 {
         if s.line_height != LineHeight::Normal {
@@ -297,12 +306,10 @@ impl<'a> Layout<'a> {
     fn ink(&mut self, node: NodeId, s: &'a ComputedStyle, up: Deco) -> Ink<'a> {
         let face = self.face(s);
         let (asc, desc) = self.metrics(s);
-        // Lo spazio sopra è intero: la linea di base non cade a metà di un pixel.
-        let lh = self.line_h(s);
-        let above = asc + crate::math::floor((lh - asc - desc) / 2.0);
+        let (above, below) = self.above(s);
         let own = s.underline || s.line_through;
         let deco = Deco { under: up.under || s.underline, strike: up.strike || s.line_through, color: if own { Some(s.deco_color.unwrap_or(s.color)) } else { up.color } };
-        Ink { node, s, face, asc, desc, above, below: lh - above, deco }
+        Ink { node, s, face, asc, desc, above, below, deco }
     }
 
     /// Decorazioni che arrivano a `n` dagli antenati nello stesso flusso.
@@ -331,15 +338,10 @@ impl<'a> Layout<'a> {
         }
         let up = self.deco(n);
         let ink = self.ink(n, s, up);
-        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None, full: false };
-        if s.display == Display::ListItem && s.list_inside && s.list_style != ListStyle::None && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
-            match self.mark(n, s) {
-                Ok(_) => r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.85, ink: 0, brk: false }),
-                Err(t) => {
-                    self.words(&mut r, &t, 0);
-                    r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.3, ink: 0, brk: false });
-                }
-            }
+        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], sign: None, space: true, last: None, full: false };
+        if s.display == Display::ListItem && s.list_inside && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
+            r.sign = self.sign(n, s);
+            r.toks.extend(r.sign.as_ref().map(|m| Tok { k: Tk::Mark, w: m.step, ink: 0, brk: false }));
         }
         for &k in nodes {
             self.collect(&mut r, k, 0);
@@ -851,6 +853,10 @@ impl<'a> Layout<'a> {
                         }
                     }
                 }
+                Tk::Mark => {
+                    let m = r.sign.as_ref().map_or((0.0, 0.0), |m| m.line);
+                    (up, down) = (up.max(m.0), down.max(m.1));
+                }
                 Tk::Word(..) | Tk::Br(..) if quirk && (bare || matches!(t.k, Tk::Word(..))) => {
                     let ink = r.inks[t.ink as usize];
                     (up, down) = (up.max(ink.above + sh), down.max(ink.below - sh));
@@ -933,9 +939,8 @@ impl<'a> Layout<'a> {
                     cx += p.w;
                 }
                 Tk::Mark => {
-                    if let Ok(kind) = self.mark(r.inks[0].node, s) {
-                        let b = s.font_size * if matches!(kind, super::BulletKind::Right | super::BulletKind::Down) { 0.5 } else { 0.35 };
-                        put(&mut lv, out, cx, bl - 0.3 * s.font_size - b / 2.0, Rc::new(bullet(r.inks[0].node, kind, b, s.color)));
+                    if let Some(m) = &r.sign {
+                        put(&mut lv, out, cx, bl - m.up, m.f.clone());
                     }
                     cx += p.w;
                 }

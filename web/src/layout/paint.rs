@@ -404,6 +404,13 @@ impl<'a> Painter<'_, 'a> {
                 }
                 return;
             }
+            Kind::Picture(i) => {
+                let (r, b) = (Rect::new(x, y, f.w, f.h), Layers { image: alloc::vec![(**i).clone()], ..Layers::default() });
+                if let Some(paint) = self.layer(&b, 0, r).filter(|_| !self.l.style(n).visibility_hidden) {
+                    cx.fg.push(Item::Fill { rect: r, radius: SHARP, paint });
+                }
+                return;
+            }
             Kind::Anon => return f.kids.iter().for_each(|k| self.frag(&k.f, x + k.x, y + k.y, env, cx)),
             _ => {}
         }
@@ -1075,7 +1082,7 @@ impl<'a> Painter<'_, 'a> {
         group(out, at, &clip, &Item::Clip { rect: None });
         if !s.no_appearance {
             let k = (s.font_size * 0.6).min(10.0);
-            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Down, color: s.color });
+            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Arrow, color: s.color });
         }
     }
 

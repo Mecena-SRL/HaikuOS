@@ -40,7 +40,8 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup,
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
 head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
-[hidden], input[type=hidden], dialog:not([open]) { display: none; }
+[hidden]:not([hidden=until-found i]), input[type=hidden], dialog:not([open]) { display: none; }
+[hidden=until-found i] { content-visibility: hidden; }
 details:not([open]) > :not(summary) { display: none !important; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
@@ -57,16 +58,18 @@ tr, td, th { vertical-align: inherit; }
 th { font-weight: bold; text-align: center; }
 html { color: black; }
 body { margin: 8px; }
-p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-top: 1em; margin-bottom: 1em; }
+p, blockquote, listing, plaintext, pre, xmp, dl, ul, ol, menu, dir { margin-top: 1qem; margin-bottom: 1em; }
+p { margin-bottom: 1qem; }
+figure { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin-left: 40px; margin-right: 40px; }
 dd { margin-left: 40px; }
-h1 { font-size: 2em; margin-top: .67em; margin-bottom: .67em; font-weight: bold; }
-h2 { font-size: 1.5em; margin-top: .83em; margin-bottom: .83em; font-weight: bold; }
-h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold; }
-h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-weight: bold; }
-h5 { font-size: .83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: bold; }
-h6 { font-size: .67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold; }
-ul, ol, menu, dir { margin-top: 1em; margin-bottom: 1em; padding-left: 40px; }
+h1 { font-size: 2em; margin-top: .67qem; margin-bottom: .67em; font-weight: bold; }
+h2 { font-size: 1.5em; margin-top: .83qem; margin-bottom: .83em; font-weight: bold; }
+h3 { font-size: 1.17em; margin-top: 1qem; margin-bottom: 1em; font-weight: bold; }
+h4 { margin-top: 1.33qem; margin-bottom: 1.33em; font-weight: bold; }
+h5 { font-size: .83em; margin-top: 1.67qem; margin-bottom: 1.67em; font-weight: bold; }
+h6 { font-size: .67em; margin-top: 2.33qem; margin-bottom: 2.33em; font-weight: bold; }
+ul, ol, menu, dir { padding-left: 40px; }
 ul ul, ol ul, ul ol, ol ol { margin-top: 0; margin-bottom: 0; }
 ul, menu, dir { list-style-type: disc; }
 ol { list-style-type: decimal; }
@@ -133,6 +136,8 @@ pub struct Styles {
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
     pub plain: ComputedStyle,
+    /// Il testo dei `::marker` che ne danno uno.
+    pub marks: BTreeMap<NodeId, String>,
     /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
     pub made: Vec<(NodeId, NodeId, bool)>,
     /// Non c'era posto per tutti: gli ultimi elementi non hanno uno stile.
@@ -141,7 +146,7 @@ pub struct Styles {
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new(), short: false }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), marks: BTreeMap::new(), made: Vec::new(), short: false }
     }
 }
 
@@ -172,7 +177,9 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Default::default()))).collect()
+    let old = doc.quirks == crate::dom::QuirksMode::Quirks;
+    let media = |n: NodeId| doc.element(n).and_then(|e| e.attr("media")).unwrap_or("");
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, media(n), old, Default::default()))).collect()
 }
 
 /// I selettori in vigore, in ordine di chiave.
@@ -245,7 +252,9 @@ pub struct StyleEngine {
     normal: Index,
     pseudo: Index,
     /// Pseudo-elementi per cui esiste almeno una regola.
-    kinds: [bool; 5],
+    kinds: [bool; PSEUDO.len()],
+    /// La pagina non ha `<!doctype>`.
+    old: bool,
     init: Rc<ComputedStyle>,
     /// Proprietà registrate che non si ereditano, con il valore iniziale.
     fixed: Vec<(String, Option<Rc<Vec<Cv>>>)>,
@@ -280,7 +289,7 @@ impl StyleEngine {
         init.custom = Rc::new(custom);
         init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
-            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
+            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; PSEUDO.len()], old: false,
             init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, toil: Cell::new(0), containers: BTreeMap::new(), rooms: BTreeMap::new(),
             limit: Limit::default(),
         };
@@ -445,7 +454,7 @@ impl StyleEngine {
         if let Some(s) = slot.iter().find(|s| Rc::ptr_eq(&s.parent, parent) && s.order == order && s.extra == extra) {
             return (s.clone(), false);
         }
-        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.limit.free));
+        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.limit.free, self.old));
         let mut new = Shared { parent: parent.clone(), order, extra, own, root_font, is_root, style: self.init.clone() };
         new.style = Rc::new(self.again(&new, parent, &[], None));
         let new = Rc::new(new);
@@ -674,7 +683,7 @@ impl StyleEngine {
             self.forget();
         }
         let mut cache = core::mem::take(&mut self.cache);
-        let quirks = doc.quirks == crate::dom::QuirksMode::Quirks;
+        self.old = doc.quirks == crate::dom::QuirksMode::Quirks;
         let mut root_font = 16.0;
         let mut uses = Vec::new();
         // Lo stile di ognuno senza movimento, da cui ereditano gli altri senza movimento; chi sente quello di chi lo
@@ -703,7 +712,7 @@ impl StyleEngine {
                 _ => continue,
             };
             let parent = base[up].as_ref().map_or(&self.init, |b| &b.style).clone();
-            let quirk = if quirks && e.name == "table" { QUIRKS_TABLE } else { "" };
+            let quirk = if self.old { old(e) } else { "" };
             let (mut own, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
             self.cached += new as usize;
             if own.style.container > 0 {
@@ -857,7 +866,7 @@ impl StyleEngine {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
         let mut old = moves.as_deref_mut().map_or(BTreeMap::new(), |m| core::mem::take(&mut m.side));
-        if st.short || !counting && self.kinds == [false; 5] {
+        if st.short || !counting && self.kinds == [false; PSEUDO.len()] {
             if let Some(m) = moves {
                 m.settle(true);
             }
@@ -949,7 +958,7 @@ impl StyleEngine {
                 if open.last().is_some_and(|o| Some(o.0) == left) {
                     let (o, s) = open.pop().unwrap();
                     counters.enter(&path, o, &s);
-                    pseudo_node(doc, st, o, "after", s, &counters, lim);
+                    pseudo_node(doc, st, o, "after", s, &mut counters, lim);
                 }
             }
             let Some(n) = n else { break };
@@ -957,10 +966,14 @@ impl StyleEngine {
                 counters.enter(&path, n, &s);
             }
             path.push(n);
+            if let Some(c) = st.extra.get(&(n, 2)).and_then(|s| s.content.clone()) {
+                let t = counters.text(&c, doc, st, n, lim);
+                st.marks.insert(n, t);
+            }
             while let Some((_, kind, s)) = next.next_if(|f| f.0 == n) {
                 if kind == 0 {
                     counters.enter(&path, n, &s);
-                    pseudo_node(doc, st, n, "before", s, &counters, lim);
+                    pseudo_node(doc, st, n, "before", s, &mut counters, lim);
                 } else {
                     open.push((n, s));
                 }
@@ -992,6 +1005,26 @@ const COUNTERS: usize = 1000;
 #[derive(Default)]
 struct Counters {
     m: BTreeMap<String, Vec<(usize, NodeId, i32)>>,
+    /// I numeri delle voci degli elenchi.
+    items: BTreeMap<NodeId, i32>,
+}
+
+/// Numero della voce `n` di un elenco: `start`, `value`, `reversed` e le voci precedenti. Quelli già contati sono in `seen`.
+pub fn number(doc: &Document, st: &Styles, n: NodeId, seen: &mut BTreeMap<NodeId, i32>) -> i32 {
+    if let Some(v) = seen.get(&n) {
+        return *v;
+    }
+    let Some(p) = doc.parent(n) else { return 1 };
+    let attr = |n: NodeId, k: &str| doc.element(n).and_then(|e| e.attr(k)).and_then(|v| v.trim().parse::<i32>().ok());
+    let items: Vec<NodeId> = doc.children(p).iter().copied().filter(|&k| st.get(k).is_some_and(|s| s.display == Display::ListItem)).collect();
+    let back = doc.element(p).is_some_and(|e| e.name == "ol" && e.attr("reversed").is_some());
+    let mut v = attr(p, "start").unwrap_or(if back { items.len() as i32 } else { 1 });
+    for k in items {
+        v = attr(k, "value").unwrap_or(v);
+        seen.insert(k, v);
+        v = v.saturating_add(if back { -1 } else { 1 });
+    }
+    seen.get(&n).copied().unwrap_or(1)
 }
 
 impl Counters {
@@ -1030,17 +1063,24 @@ impl Counters {
         }
     }
 
-    /// Testo di `content`: stringhe, `attr(x)`, contatori, virgolette.
-    fn text(&self, v: &[Cv], e: &Element, lim: Limit) -> String {
-        let mut out = String::new();
+    /// I valori di un contatore, dal più esterno. `list-item` lo conta l'elenco.
+    fn all(&mut self, name: &str, doc: &Document, st: &Styles, n: NodeId) -> Vec<i32> {
+        match self.m.get(name) {
+            Some(l) => l.iter().map(|l| l.2).collect(),
+            None if name == "list-item" => {
+                let up: Vec<NodeId> = core::iter::successors(Some(n), |&k| doc.parent(k)).filter(|&k| st.get(k).is_some_and(|s| s.display == Display::ListItem)).collect();
+                up.into_iter().rev().map(|k| number(doc, st, k, &mut self.items)).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Testo di `content` per l'elemento `n`: stringhe, `attr(x)`, contatori, virgolette.
+    fn text(&mut self, v: &[Cv], doc: &Document, st: &Styles, n: NodeId, lim: Limit) -> String {
+        let (mut out, Some(e)) = (String::new(), doc.element(n)) else { return String::new() };
         // i testi del foglio si ripetono in ogni elemento
         let add = |out: &mut String, t: &str| if lim.room((out.len() + t.len()) * 3) { out.push_str(t) };
         let words = |a: &[Cv]| -> Vec<String> { a.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(s) | Tok::Str(s)) => Some(s.clone()), _ => None }).collect() };
-        let num = |n: i32, style: Option<&String>| match style.map(String::as_str) {
-            Some("decimal-leading-zero") => alloc::format!("{n:02}"),
-            Some(k) => counter_text(match k { "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha, "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha, "lower-roman" => ListStyle::LowerRoman, "upper-roman" => ListStyle::UpperRoman, _ => ListStyle::Decimal }, n),
-            None => n.to_string(),
-        };
         for c in v {
             match c {
                 Cv::Tok(Tok::Str(t)) => add(&mut out, t),
@@ -1049,18 +1089,18 @@ impl Counters {
                 Cv::Tok(Tok::Ident(i)) if i == "open-quote" => out.push('“'),
                 Cv::Tok(Tok::Ident(i)) if i == "close-quote" => out.push('”'),
                 Cv::Func(f, a) if f == "attr" => add(&mut out, words(a).first().and_then(|n| e.attr(n)).unwrap_or("")),
-                Cv::Func(f, a) if f == "counter" => {
-                    let w = words(a);
-                    let n = w.first().and_then(|n| self.m.get(n)?.last()).map_or(0, |l| l.2);
-                    out.push_str(&num(n, w.get(1)));
-                }
-                Cv::Func(f, a) if f == "counters" => {
-                    let w = words(a);
-                    for (i, l) in w.first().and_then(|n| self.m.get(n)).into_iter().flatten().enumerate() {
+                Cv::Func(f, a) if f == "counter" || f == "counters" => {
+                    let (w, one) = (words(a), f == "counter");
+                    let mut all = self.all(w.first().map_or("", String::as_str), doc, st, n);
+                    if one || all.is_empty() {
+                        all = alloc::vec![all.last().copied().unwrap_or(0)];
+                    }
+                    let style = w.get(if one { 1 } else { 2 }).map_or(ListStyle::Decimal, |k| ListStyle::named(k));
+                    for (i, v) in all.into_iter().enumerate() {
                         if i > 0 {
                             out.push_str(w.get(1).map_or(".", String::as_str));
                         }
-                        out.push_str(&num(l.2, w.get(2)));
+                        out.push_str(&counter_text(&style, v));
                     }
                 }
                 _ => {}
@@ -1071,12 +1111,11 @@ impl Counters {
 }
 
 /// Aggiunge al documento la casella di uno pseudo-elemento.
-fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &Counters, lim: Limit) {
+fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &mut Counters, lim: Limit) {
     let attr = |name: &str, value: &str| crate::html::tokenizer::Attribute { name: name.into(), value: value.into() };
     let el = |name: &str, attrs| NodeData::Element(Element { name: name.into(), ns: crate::dom::Namespace::Html, attrs, template_contents: None });
     let content = style.content.clone().unwrap_or_default();
-    let Some(e) = doc.element(n) else { return };
-    let text = counters.text(&content, e, lim);
+    let text = counters.text(&content, doc, st, n, lim);
     st.short |= !lim.room(st.styles.len() * 16);
     if st.short {
         return;
@@ -1143,8 +1182,19 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
     };
 }
 
-/// Le tabelle delle pagine senza `<!doctype>` non ereditano il carattere.
-const QUIRKS_TABLE: &str = "font-size:medium;font-weight:normal;font-style:normal;line-height:normal;white-space:normal;text-align:start;";
+/// Come partono gli elementi nelle pagine senza `<!doctype>`: le tabelle, per esempio, non ereditano il carattere.
+fn old(e: &Element) -> &'static str {
+    let is = |a: &str, v: &str| e.attr(a).is_some_and(|x| x.eq_ignore_ascii_case(v));
+    match e.name.as_str() {
+        "table" => "font-size:medium;font-weight:normal;font-style:normal;line-height:normal;white-space:normal;text-align:start;",
+        "form" => "margin-bottom:1em;",
+        "img" if is("align", "left") => "margin-right:3px;",
+        "img" if is("align", "right") => "margin-left:3px;",
+        "textarea" => "box-sizing:border-box;",
+        "input" if !is("type", "image") => "box-sizing:border-box;",
+        _ => "",
+    }
+}
 
 /// Numero intero all'inizio di un attributo.
 fn whole(v: &str) -> Option<u32> {

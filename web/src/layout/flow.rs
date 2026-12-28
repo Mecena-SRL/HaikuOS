@@ -3,7 +3,7 @@
 
 use super::flex::Unit;
 use super::{BulletKind, Face, Input, Rect};
-use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, TextAlign, VAlign, WhiteSpace};
+use crate::css::cascade::{counter_text, number, Align, BgImage, ComputedStyle, Display, Justify, ListStyle, Position, Size, TextAlign, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::image::Pic;
@@ -71,6 +71,8 @@ pub(super) enum Kind {
     Inline(bool, bool),
     Text(Box<TextFrag>),
     Bullet(BulletKind, Color),
+    /// `list-style-image`.
+    Picture(Rc<BgImage>),
     /// Contenitore anonimo: niente sfondo né bordi.
     Anon,
 }
@@ -167,21 +169,39 @@ pub(super) struct Nat {
     pub ratio: Option<f32>,
 }
 
-/// Margine che collassa: il più grande dei positivi e il più piccolo dei negativi (CSS 2.1 §8.3.1).
+/// Segno di una voce d'elenco.
+pub(super) struct Sign {
+    pub f: Rc<Frag>,
+    /// Quanto sta a sinistra del testo, se è fuori; quanto lo sposta, se è dentro.
+    pub out: f32,
+    pub step: f32,
+    /// Quanto sale dalla linea di base.
+    pub up: f32,
+    /// Sopra e sotto la linea di base, la riga che gli serve.
+    pub line: (f32, f32),
+}
+
+/// Margine che collassa: il più grande dei positivi e il più piccolo dei negativi (CSS 2.1 §8.3.1), poi il più grande
+/// di quelli di serie, che nelle pagine senza doctype non contano ai bordi di `<body>` e delle celle.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Mar(f32, f32);
+struct Mar(f32, f32, f32);
 
 impl Mar {
-    fn of(v: f32) -> Mar {
-        Mar(v.max(0.0), v.min(0.0))
+    fn of(v: f32, soft: bool) -> Mar {
+        let p = v.max(0.0);
+        if soft { Mar(0.0, v.min(0.0), p) } else { Mar(p, v.min(0.0), 0.0) }
     }
 
     fn join(self, o: Mar) -> Mar {
-        Mar(self.0.max(o.0), self.1.min(o.1))
+        Mar(self.0.max(o.0), self.1.min(o.1), self.2.max(o.2))
+    }
+
+    fn firm(self, on: bool) -> Mar {
+        Mar(self.0, self.1, if on { 0.0 } else { self.2 })
     }
 
     fn sum(self) -> f32 {
-        self.0 + self.1
+        self.0.max(self.2) + self.1
     }
 }
 
@@ -535,11 +555,15 @@ impl<'a> Layout<'a> {
         let avail = (c.cbw - mar(s.margin[1], c.cbw) - mar(s.margin[3], c.cbw) - ex).max(0.0);
         let (min_w, max_w) = if c.w == FREE { self.width_limits(n, s, c.cbw, ex) } else { (0.0, f32::MAX) };
         let (mut min_h, max_h) = if c.h == FREE { self.height_limits(s, c.cbh, ey) } else { (0.0, f32::MAX) };
-        if self.i.doc.quirks == QuirksMode::Quirks && c.cbh != FREE && matches!(s.height, Size::Auto) && self.name(n) == "body" {
+        let quirks = self.i.doc.quirks == QuirksMode::Quirks;
+        if quirks && c.cbh != FREE && matches!(s.height, Size::Auto) && self.name(n) == "body" {
             // Nelle pagine senza doctype `<body>` riempie la finestra.
             min_h = min_h.max(c.cbh - ey - mar(s.margin[0], 0.0) - mar(s.margin[2], 0.0));
         }
-        let mut h = if c.h != FREE { (c.h - ey).max(0.0) } else { len(s.height, c.cbh).map_or(FREE, |v| inner(v, ey)) };
+        let mut h = if c.h != FREE { (c.h - ey).max(0.0) } else {
+            // nelle pagine senza doctype l'altezza di una cella comprende i bordi
+            len(s.height, c.cbh).map_or(FREE, |v| if quirks && s.display == Display::TableCell { (v - ey).max(0.0) } else { inner(v, ey) })
+        };
         let nat = self.natural(n, s);
         // Altezza data dalle proporzioni: il contenuto può allungarla.
         let mut soft = false;
@@ -625,7 +649,7 @@ impl<'a> Layout<'a> {
             }
         }
         // Nelle pagine senza doctype le percentuali attraversano i blocchi con altezza `auto`.
-        let quirk = self.i.doc.quirks == QuirksMode::Quirks && h == FREE && matches!(s.display, Display::Block | Display::TableCell) && c.cbh != FREE;
+        let quirk = quirks && h == FREE && matches!(s.display, Display::Block | Display::TableCell) && c.cbh != FREE;
         // Il titolo di un `<fieldset>` sta in mezzo al bordo di sopra, e il contenuto comincia sotto.
         let title = self.legend(n).map(|k| {
             let ks = self.style(k);
@@ -665,6 +689,8 @@ impl<'a> Layout<'a> {
                 out.base = y.map(|y| (y, y));
             }
         } else {
+            // Il segno sta accanto al testo anche quando un float lo sposta.
+            let left = self.line_space(sp.x, w, sp.y, 1.0).0;
             match s.display {
                 Display::Flex | Display::InlineFlex if s.is_grid => self.grid(n, s, &sp, &mut out),
                 Display::Flex | Display::InlineFlex => self.flex(n, s, &sp, &mut out),
@@ -678,8 +704,8 @@ impl<'a> Layout<'a> {
                     self.flow(n, s, &kids, &sp, own, &mut out);
                 }
             }
-            if s.display == Display::ListItem && s.list_style != ListStyle::None && !s.list_inside {
-                self.marker(n, s, &sp, &mut out);
+            if s.display == Display::ListItem && !s.list_inside {
+                self.marker(n, s, &Space { x: left, ..sp }, &mut out);
             }
         }
         out.h += down;
@@ -759,6 +785,11 @@ impl<'a> Layout<'a> {
             && !self.i.limit.deep() && self.kids(n).iter().all(|&k| self.blank(k, s))
     }
 
+    /// Ai bordi di questo riquadro i margini di serie non contano.
+    fn quirky(&self, n: NodeId, s: &ComputedStyle) -> bool {
+        self.i.doc.quirks == QuirksMode::Quirks && (s.display == Display::TableCell || self.name(n) == "body")
+    }
+
     fn margins(&mut self, n: NodeId, cbw: f32) -> Mg {
         if let Some((w, m)) = self.margins[n] {
             if w == cbw {
@@ -766,7 +797,8 @@ impl<'a> Layout<'a> {
             }
         }
         let s = self.style(n);
-        let mut g = Mg { top: Mar::of(mar(s.margin[0], cbw)), bottom: Mar::of(mar(s.margin[2], cbw)), through: false };
+        let quirky = self.quirky(n, s);
+        let mut g = Mg { top: Mar::of(mar(s.margin[0], cbw), s.soft[0]), bottom: Mar::of(mar(s.margin[2], cbw), s.soft[1]), through: false };
         if !self.new_context(n, s) && self.natural(n, s).is_none() && !self.i.limit.deep() {
             let shut = self.shut(n);
             let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && !(i == 2 && shut);
@@ -788,7 +820,7 @@ impl<'a> Layout<'a> {
                         break;
                     }
                     let m = self.margins(k, cbw);
-                    g.top = g.top.join(m.top);
+                    g.top = g.top.join(m.top.firm(quirky));
                     if !m.through {
                         empty = false;
                         break;
@@ -821,7 +853,7 @@ impl<'a> Layout<'a> {
 
     /// Flusso normale: blocchi impilati e sequenze in linea. `own`: contesto di formattazione proprio.
     pub fn flow(&mut self, n: NodeId, s: &'a ComputedStyle, kids: &[NodeId], sp: &Space, own: bool, out: &mut Out) {
-        let (x, w, org) = (sp.x, sp.w, self.org);
+        let (x, w, org, quirky) = (sp.x, sp.w, self.org, self.quirky(n, s));
         let mut y = sp.y;
         let mut pend = Mar::default();
         // Finché dura, i margini dei primi figli sono già in quello del genitore.
@@ -891,7 +923,10 @@ impl<'a> Layout<'a> {
                 (pend, fresh, first) = (Mar::default(), false, false);
                 continue;
             }
-            let g = self.margins(k, w);
+            let mut g = self.margins(k, w);
+            if first {
+                (g.top, g.bottom) = (g.top.firm(quirky), g.bottom.firm(quirky && g.through));
+            }
             let joined = if fresh { Mar::default() } else { pend.join(g.top) };
             let mut top = y + joined.sum();
             let mut cleared = false;
@@ -975,7 +1010,7 @@ impl<'a> Layout<'a> {
         }
         let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto && !self.shut(n);
         if !open && !fresh {
-            y += pend.sum();
+            y += pend.firm(quirky).sum();
         }
         if own {
             y = self.floats.end.iter().map(|e| e - org.1).fold(y, f32::max);
@@ -1346,59 +1381,77 @@ impl<'a> Layout<'a> {
 
     // --- Elenchi ---------------------------------------------------------------------------------
 
-    /// Numero della voce `n`: `start`, `value`, `reversed` e le voci precedenti.
-    fn number(&mut self, n: NodeId) -> i32 {
-        if let Some(v) = self.numbers.get(&n) {
-            return *v;
-        }
-        let doc = self.i.doc;
-        let Some(p) = doc.parent(n) else { return 1 };
-        let attr = |n: NodeId, k: &str| doc.element(n).and_then(|e| e.attr(k)).and_then(|v| v.trim().parse::<i32>().ok());
-        let items: Vec<NodeId> = doc.children(p).iter().copied().filter(|&k| doc.element(k).is_some() && self.style(k).display == Display::ListItem).collect();
-        let back = doc.element(p).is_some_and(|e| e.name == "ol" && e.attr("reversed").is_some());
-        let mut v = attr(p, "start").unwrap_or(if back { items.len() as i32 } else { 1 });
-        for k in items {
-            v = attr(k, "value").unwrap_or(v);
-            self.numbers.insert(k, v);
-            v += if back { -1 } else { 1 };
-        }
-        self.numbers.get(&n).copied().unwrap_or(1)
-    }
-
-    /// Segno della voce: disegno o testo.
-    pub fn mark(&mut self, n: NodeId, s: &ComputedStyle) -> Result<BulletKind, String> {
-        match s.list_style {
-            ListStyle::Disc => Ok(BulletKind::Disc),
-            ListStyle::Circle => Ok(BulletKind::Circle),
-            ListStyle::Square => Ok(BulletKind::Square),
-            ListStyle::Disclosure(open) => Ok(if open { BulletKind::Down } else { BulletKind::Right }),
-            ListStyle::Mark(c) => Err(String::from(c)),
-            _ => {
-                let k = self.number(n);
-                Err(alloc::format!("{}.", crate::css::cascade::counter_text(s.list_style, k)))
-            }
-        }
-    }
-
-    fn marker(&mut self, n: NodeId, s: &'a ComputedStyle, sp: &Space, out: &mut Out) {
+    /// Il segno della voce `n`, con le misure di Chromium.
+    pub fn sign(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Sign> {
         let ms: &'a ComputedStyle = self.i.styles.extra.get(&(n, 2)).map_or(s, |m| m);
-        if ms.content.as_ref().is_some_and(|c| c.is_empty()) {
-            return;
-        }
-        let size = ms.font_size;
-        let (a, d) = self.metrics(s);
-        let base = out.base.map_or(sp.y + (self.line_h(s) - a - d) / 2.0 + a, |b| b.0);
-        let f = match self.mark(n, s) {
-            Ok(kind) => {
-                let b = size * 0.35;
-                (sp.x - size * 0.9, base - 0.3 * size - b / 2.0, bullet(n, kind, b, ms.color))
-            }
-            Err(t) => {
-                let f = self.text_frag(n, ms, t);
-                (sp.x - f.w - size * 0.4, base - f.base.map_or(0.0, |b| b.0), f)
+        let (em, a) = (ms.font_size, self.metrics(ms).0);
+        let line = self.above(ms);
+        // Il pallino è un mezzo di due terzi della parte alta del carattere, tutto in pixel interi.
+        let two = (a as i32) * 2 / 3;
+        let dot = ((two + 1) / 2) as f32;
+        let mark = |kind: BulletKind| {
+            let f = |b: f32| Rc::new(Frag { kind: Kind::Bullet(kind, ms.color), ..plain(n, b, b) });
+            match kind {
+                BulletKind::Right | BulletKind::Down => Sign { f: f(em * 0.66), out: em * 0.66 + 8.0, step: em * 1.06, up: em * 0.66, line },
+                _ => Sign { f: f(dot), out: two as f32 + 7.0, step: dot + 1.0 + em, up: a - (3 * (a as i32 - two) / 2) as f32, line },
             }
         };
-        out.put(f.0, f.1, Rc::new(f.2));
+        let text = |l: &mut Self, t: String| {
+            let f = l.text_frag(n, ms, t);
+            Sign { out: f.w, step: f.w, up: a, line, f: Rc::new(f) }
+        };
+        if let Some(t) = self.i.styles.marks.get(&n) {
+            return (!t.is_empty()).then(|| text(self, t.clone()));
+        }
+        let mut wait = None;
+        if let Some(i) = &s.list_image {
+            let size = match &**i {
+                BgImage::Url(u) => self.i.images.find(&self.resolve(u)).map(|p| p.natural(a / 2.0, a / 2.0)),
+                _ => Some((a / 2.0, a / 2.0)),
+            };
+            let (w, h) = size.unwrap_or_default();
+            let f = Rc::new(Frag { kind: Kind::Picture(i.clone()), ..plain(n, w, h) });
+            if size.is_some() {
+                return Some(Sign { f, out: w + 7.0, step: w + 7.0, up: h, line: (line.0.max(h), line.1) });
+            }
+            // Finché non c'è vale il segno di sempre, e questo dice che cosa scaricare.
+            wait = Some(f);
+        }
+        let m = match &s.list_style {
+            ListStyle::None => None,
+            ListStyle::Disc => Some(mark(BulletKind::Disc)),
+            ListStyle::Circle => Some(mark(BulletKind::Circle)),
+            ListStyle::Square => Some(mark(BulletKind::Square)),
+            ListStyle::Disclosure(open) => Some(mark(if *open { BulletKind::Down } else { BulletKind::Right })),
+            ListStyle::Mark(t) => Some(text(self, String::from(&**t))),
+            l => {
+                let v = number(self.i.doc, self.i.styles, n, &mut self.numbers);
+                Some(text(self, counter_text(l, v) + ". "))
+            }
+        };
+        let Some(w) = wait else { return m };
+        let mut m = m.unwrap_or(Sign { f: w.clone(), out: 0.0, step: 0.0, up: 0.0, line: (0.0, 0.0) });
+        let kids = [&w, &m.f].map(|f| Kid { x: 0.0, y: 0.0, f: f.clone() });
+        m.f = Rc::new(Frag { kids: kids.into(), ..plain(n, m.f.w, m.f.h) });
+        Some(m)
+    }
+
+    /// Mette il segno accanto alla prima riga; se gli serve più posto sopra, il contenuto scende.
+    fn marker(&mut self, n: NodeId, s: &'a ComputedStyle, sp: &Space, out: &mut Out) {
+        let Some(m) = self.sign(n, s) else { return };
+        let base = match out.base {
+            Some(b) => {
+                let down = (m.line.0 - b.0 + sp.y).max(0.0);
+                out.shift(down);
+                out.h += down;
+                b.0 + down
+            }
+            None => {
+                out.h = out.h.max(m.line.0 + m.line.1);
+                sp.y + m.line.0
+            }
+        };
+        out.put(sp.x - m.out, base - m.up, m.f);
     }
 
     // --- Elementi sostituiti e controlli ------------------------------------------------------------
@@ -1540,7 +1593,7 @@ const ARROW: f32 = 20.0;
 pub(super) const PICK: &str = "Scegli file";
 pub(super) const NO_FILE: &str = "Nessun file scelto";
 
-/// Segno di un elenco disegnato, largo `b`.
-pub(super) fn bullet(n: NodeId, kind: BulletKind, b: f32, color: Color) -> Frag {
-    Frag { node: n, kind: Kind::Bullet(kind, color), w: b, h: b, pad: [0.0; 4], kids: Vec::new(), base: None, over: (b, b), clip: false, oof: Vec::new(), hdep: false }
+/// Un riquadro senza niente dentro.
+fn plain(node: NodeId, w: f32, h: f32) -> Frag {
+    Frag { node, kind: Kind::Anon, w, h, pad: [0.0; 4], kids: Vec::new(), base: None, over: (w, h), clip: false, oof: Vec::new(), hdep: false }
 }

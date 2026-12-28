@@ -119,7 +119,7 @@ impl Host {
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
         let Host { doc, show, viewport, limit, .. } = self;
-        let (free, tank) = (limit.free, &*doc);
+        let (free, tank, old_page) = (limit.free, &*doc, doc.quirks == crate::dom::QuirksMode::Quirks);
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
         let mut add = |node: NodeId, text: &str, whole: Option<&Rc<str>>, media: &str| {
@@ -129,7 +129,7 @@ impl Host {
                 None => {
                     tank.toil(text.len() / 4);
                     let text = whole.map_or_else(|| text.into(), Rc::clone);
-                    let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, free));
+                    let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, old_page, free));
                     Known { node, text, media: media.into(), sheet }
                 }
             });

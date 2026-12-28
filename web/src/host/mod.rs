@@ -454,7 +454,7 @@ impl Interp {
         }
         // gli elenchi si percorrono come gli array
         let list = matches!(name, "NodeList" | "DOMTokenList");
-        if list || matches!(name, "HTMLCollection" | "NamedNodeMap" | "CSSStyleDeclaration") {
+        if list || matches!(name, "HTMLCollection" | "HTMLAllCollection" | "NamedNodeMap" | "CSSStyleDeclaration") {
             for k in ["@@iterator", "forEach", "entries", "keys", "values"].into_iter().take(if list { 5 } else { 1 }) {
                 let a = self.atom(k);
                 if let Some(v) = self.heap[self.p.array].props.get(&a).map(|p| p.v.clone()) {

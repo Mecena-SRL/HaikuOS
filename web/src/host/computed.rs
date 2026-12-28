@@ -415,19 +415,11 @@ impl Host {
             BorderSpacing => format!("{} {}", px(s.table_spacing.0), px(s.table_spacing.1)),
             TableLayout => yes(s.table_fixed, "fixed", "auto"),
             CaptionSide => yes(s.caption_bottom, "bottom", "top"),
-            ListStyleType => match s.list_style {
-                ListStyle::None => "none".into(),
-                ListStyle::Disc => "disc".into(),
-                ListStyle::Circle => "circle".into(),
-                ListStyle::Square => "square".into(),
-                ListStyle::Decimal => "decimal".into(),
-                ListStyle::LowerAlpha => "lower-alpha".into(),
-                ListStyle::UpperAlpha => "upper-alpha".into(),
-                ListStyle::LowerRoman => "lower-roman".into(),
-                ListStyle::UpperRoman => "upper-roman".into(),
-                ListStyle::Disclosure(open) => yes(open, "disclosure-open", "disclosure-closed"),
-                ListStyle::Mark(c) => format!("\"{c}\""),
+            ListStyleType => match &s.list_style {
+                ListStyle::Mark(t) => format!("\"{t}\""),
+                l => ListStyle::NAMES.into_iter().find(|n| n.1 == *l).map_or("decimal", |n| n.0).into(),
             },
+            ListStyleImage => s.list_image.as_ref().map_or("none".into(), |i| image(i, self.base().as_deref())),
             ListStylePosition => yes(s.list_inside, "inside", "outside"),
             Top | Right | Bottom | Left => {
                 let (i, v) = (i4([Top, Right, Bottom, Left]), [s.top, s.right, s.bottom, s.left]);
