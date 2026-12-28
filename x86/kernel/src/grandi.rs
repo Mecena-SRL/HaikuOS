@@ -95,8 +95,6 @@ pub fn apri(nome: &str) -> Option<File> {
     (grezzo(s, at, &mut sha) && voce.impronte_ok(&sha)).then_some(File { voce, sha, da })
 }
 
-// `len` la usa chi apre il file (l'IA); la prova no sempre.
-#[allow(dead_code)]
 impl File {
     pub fn len(&self) -> u64 {
         self.voce.len
@@ -122,6 +120,14 @@ impl File {
         };
         (ok && self.voce.pezzo_ok(&self.sha, n, out)).then_some(len)
     }
+}
+
+/// Il file intero in memoria, per quelli piccoli.
+pub fn tutto(nome: &str) -> Option<Vec<u8>> {
+    let f = apri(nome)?;
+    let mut v = vec![0; f.len() as usize];
+    v.chunks_mut(PEZZO).enumerate().try_for_each(|(n, c)| f.leggi(n, c).map(drop))?;
+    Some(v)
 }
 
 /// Dopo l'installazione: i file grandi della chiavetta vanno sul volume del disco `dev`. Uno che non

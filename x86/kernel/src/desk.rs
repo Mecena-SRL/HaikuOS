@@ -321,6 +321,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::ar9271::test();
             crate::btusb::test();
         }
+        #[cfg(feature = "audio-test")]
+        crate::uvc::test();
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
@@ -661,7 +663,7 @@ fn load_docs(d: &mut Desk) {
 }
 
 /// Il modello dei volti (SFace, `ia/scarica.sh`): senza, le persone non si accendono.
-const MODELLO_VOLTI: &str = "/Library/IA/volti.onnx";
+const MODELLO_VOLTI: &str = "volti-sface.onnx";
 
 /// Persone di Foto accese da chi è entrato: `~/Library/Faces` è vuoto se spente, altrimenti un byte e le impronte.
 fn persone_salvate(d: &mut Desk) {
@@ -708,7 +710,7 @@ fn load_photos(d: &mut Desk) {
     }
     // Le persone sono di chi entra: si riparte da capo, col suo file (vuoto = spente; dentro, le impronte salvate).
     d.fs.persone = Default::default();
-    d.fs.persone.modello = Some(|| crate::kfs::read(MODELLO_VOLTI));
+    d.fs.persone.modello = Some(|| crate::grandi::tutto(MODELLO_VOLTI));
     let (dir, mut n) = (d.fs.pictures, 0);
     for (chiave, name, h, size) in foto {
         match voci.get(chiave.as_bytes()) {
