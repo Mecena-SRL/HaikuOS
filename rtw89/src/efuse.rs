@@ -1,6 +1,6 @@
 //! Memoria di fabbrica della scheda (eFuse): indirizzo MAC, paese, modello di radio e tarature.
 use crate::cal::Tssi;
-use crate::io::Io;
+use crate::io::{Io, Model};
 use haiku_nicdrv::{mac_ok, Hw};
 
 /// Byte fisici con i dati a blocchi; i primi e gli ultimi quattro sono riservati.
@@ -24,6 +24,8 @@ pub struct Efuse {
     pub comp: Option<[[i8; 5]; 2]>,
     pub thermal_trim: Option<[u8; 2]>,
     pub bias_trim: Option<[u8; 2]>,
+    /// Taratura del convertitore di ricezione (RTL8851BE).
+    pub adc: u8,
     /// La scheda ha caricato la memoria da sola, e la taratura dell'alimentazione è scritta.
     pub loaded: bool,
     pub power_k: bool,
@@ -50,14 +52,14 @@ impl Efuse {
             return None;
         }
         let map = expand(&phy)?;
-        let mut e = Self::parse(&map, &cap)?;
+        let mut e = Self::parse(&map, &cap, io.model)?;
         // La metà bassa del primo byte dice il tipo di chiave; altri valori non bloccano la scheda.
         e.locked = key != [0xff; 2] && matches!(key[0] & 0xf, 6 | 9 | 0xa | 0xc | 0xf);
         e.loaded = loaded;
         Some(e)
     }
 
-    fn parse(m: &[u8; LOGICAL], cap: &[u8; CAP_LEN]) -> Option<Self> {
+    fn parse(m: &[u8; LOGICAL], cap: &[u8; CAP_LEN], model: Model) -> Option<Self> {
         let c = |a: usize| cap[a - CAP];
         let mut e = Efuse {
             mac: m[0x400..0x406].try_into().ok()?,
@@ -65,6 +67,7 @@ impl Efuse {
             rfe: m[0x2ca],
             xtal: m[0x2b9] & 0x7f,
             power_k: c(0x5e9) == 0xaa,
+            adc: c(0x5af) & 0x1f,
             ..Default::default()
         };
         if !mac_ok(&e.mac) {
@@ -76,7 +79,9 @@ impl Efuse {
                 *t = c(first - j);
             }
         }
-        if trim == [[0xff; 8]; 2] {
+        // La scheda a un percorso solo non ha i dati dell'altro: lì c'è altro.
+        let paths = model.paths();
+        if trim[..paths].iter().flatten().all(|&t| t == 0xff) {
             trim = [[0; 8]; 2];
         }
         for (path, t) in e.tssi.iter_mut().enumerate() {
@@ -93,10 +98,10 @@ impl Efuse {
         }
         let comp = [[0x5bb, 0x5ba, 0, 0x5b9, 0x5b8], [0x590, 0x58f, 0, 0x58e, 0x58d]]
             .map(|p| p.map(|a: usize| if a == 0 { 0 } else { c(a) }));
-        if comp.iter().flatten().any(|&b| b != 0xff && b != 0) {
+        if comp[..paths].iter().any(|p| [0, 1, 3, 4].iter().any(|&i| p[i] != 0xff)) {
             e.comp = Some(comp.map(|p| p.map(low)));
         }
-        let pair = |a: usize, b: usize| Some([c(a), c(b)]).filter(|p| *p != [0xff; 2]);
+        let pair = |a: usize, b: usize| Some([c(a), c(b)]).filter(|p| p[..paths].iter().any(|&v| v != 0xff));
         (e.thermal_trim, e.bias_trim) = (pair(0x5df, 0x5dc), pair(0x5de, 0x5db));
         Some(e)
     }
@@ -127,6 +132,15 @@ fn expand(phy: &[u8; PHYSICAL]) -> Option<[u8; LOGICAL]> {
 }
 
 impl<H: Hw> Io<H> {
+    /// Versione del silicio dalla memoria di fabbrica, se c'è.
+    pub fn otp_cut(&mut self) -> Option<u8> {
+        let mut b = [0xff];
+        self.otp_power(true);
+        let ok = self.otp(0x5ea, &mut b);
+        self.otp_power(false);
+        Some(b[0] >> 4).filter(|&v| ok && v != 0xf)
+    }
+
     fn otp_power(&mut self, on: bool) {
         let step = |io: &mut Self, clr: u16, set: u16| {
             let v = io.r16(0);

@@ -1,4 +1,4 @@
-//! Il file del firmware di Realtek (`rtw8852b_fw-2.bin`): un indice con un'immagine per ogni
+//! Il file del firmware di Realtek (`rtw8852b_fw-2.bin` e sorelle): un indice con un'immagine per ogni
 //! versione della scheda, poi gli "elementi", cioè le tabelle di taratura della banda base, della
 //! radio e delle potenze. Il file non si modifica: si legge, e l'immagine si spedisce alla scheda.
 use crate::pwr::Power;
@@ -120,6 +120,7 @@ pub struct File<'f> {
     elements: usize,
     pub bb: Table<'f>,
     pub gain: Table<'f>,
+    /// La seconda manca nel file della scheda a un percorso solo.
     pub radio: [Table<'f>; 2],
     pub nctl: Table<'f>,
     pub track: Track<'f>,
@@ -146,12 +147,13 @@ impl<'f> File<'f> {
             4 => a = Table(body),
             5 => b = Table(body),
             8 => nctl = Table(body),
-            // Solo le dodici righe a 5 GHz e le otto a 2.4 GHz che questa scheda usa.
+            // Dodici righe a 5 GHz e otto a 2.4 GHz; sulla RTL8851BE prima ce ne sono sedici a 6 GHz.
             18 if info[..4] == [0xf0, 0xff, 0, 0] => track = Track(body),
+            18 if info[..4] == [0xff, 0xff, 0, 0] => track = Track(body.get(16 * 30..).unwrap_or(&[])),
             _ => {}
         });
         (f.bb, f.gain, f.radio, f.nctl, f.track) = (bb, gain, [a, b], nctl, track);
-        let full = [bb, gain, a, b, nctl].iter().all(|t| !t.0.is_empty()) && track.0.len() == 600;
+        let full = [bb, gain, a, nctl].iter().all(|t| !t.0.is_empty()) && track.0.len() == 600;
         full.then_some(f)
     }
 
@@ -183,7 +185,7 @@ impl<'f> File<'f> {
     }
 
     /// Potenze per il modello di radio `rfe` e il paese `country`.
-    pub fn power(&self, rfe: u8, country: [u8; 2]) -> Power {
-        Power::read(|f| self.each(|a, b, c| f(a, b, c)), rfe, country)
+    pub fn power(&self, rfe: u8, country: [u8; 2], paths: usize) -> Power {
+        Power::read(|f| self.each(|a, b, c| f(a, b, c)), rfe, country, paths)
     }
 }

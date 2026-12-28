@@ -13,6 +13,7 @@ pub const OWN: [u8; 6] = [0x02, 0xe0, 0x4c, 0x88, 0x52, 0xbe];
 pub const BASE: u64 = 0x0140_0000;
 pub const FIRMWARE: &[u8] = include_bytes!("../../../firmware/rtw89/rtw8852b_fw-2.bin");
 pub const FIRMWARE_BT: &[u8] = include_bytes!("../../../firmware/rtw89/rtw8852bt_fw.bin");
+pub const FIRMWARE_S: &[u8] = include_bytes!("../../../firmware/rtw89/rtw8851b_fw-1.bin");
 
 /// Un access point, aperto se la password è vuota.
 pub struct Ap {
@@ -617,7 +618,9 @@ impl Fake {
                 }
             }
             0x1_0378 => {
-                let r = self.rf[(v >> 8 & 1) as usize][v as usize & 0xff];
+                // La corrente dell'oscillatore è sempre pronta.
+                let ready = if v & 0x1ff == 0xd0 { 1 << 16 } else { 0 };
+                let r = self.rf[(v >> 8 & 1) as usize][v as usize & 0xff] | ready;
                 self.set(0x1_174c, 1 << 26 | r);
             }
             _ => {}
@@ -661,7 +664,12 @@ impl Hw for Fake {
     fn read(&mut self, w: W, off: u32) -> u32 {
         // Pagine libere: la RTL8852BT ha più memoria.
         let pages = if off & !3 == 0x8a9c && self.model == Model::Bt { 0x3be } else { 0 };
-        let v = self.get(off & !3) | pages | STUCK.iter().find(|s| s.0 == off & !3).map_or(0, |s| s.1);
+        let stuck = match (self.model, off & !3) {
+            // Le pagine di memoria sono divise in altro modo.
+            (Model::S, 0x8a9c) => 0x1c0,
+            (_, a) => STUCK.iter().find(|s| s.0 == a).map_or(0, |s| s.1),
+        };
+        let v = self.get(off & !3) | pages | stuck;
         let v = v >> (8 * (off & 3));
         match w {
             W::B8 => v & 0xff,

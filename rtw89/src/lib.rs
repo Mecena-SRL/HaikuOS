@@ -1,11 +1,11 @@
-//! Wi-Fi Realtek RTL8852BE e RTL8852BTE (famiglia rtw89), sans-io. Il driver accende la scheda, le
+//! Wi-Fi Realtek RTL8851BE, RTL8852BE e RTL8852BTE (famiglia rtw89), sans-io. Il driver accende la scheda, le
 //! dà il firmware chiuso di Realtek (non modificato, vedi `Model::firmware`), tara la radio e gli parla a
 //! comandi: scansione, collegamento a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati
 //! Ethernet cifrati qui, in software (`haiku_wifi::ccmp`).
 //!
 //! Registri, tabelle e sequenze vengono dal driver rtw89 di Linux, preso con la sua licenza
 //! BSD-3-Clause (`LICENSE-BSD`), riscritto e confrontato scrittura per scrittura con l'originale su
-//! una scheda finta. Velocità 802.11a/b/g/n/ac/ax con due flussi e canali fino a 80 MHz (`haiku_wifi::ht`).
+//! una scheda finta. Velocità 802.11a/b/g/n/ac/ax con due flussi (uno la RTL8851BE) e canali fino a 80 MHz (`haiku_wifi::ht`).
 //! Limiti voluti: niente risparmio energetico, niente convivenza col Bluetooth, niente predistorsione.
 //! Mai provato su una scheda vera.
 #![no_std]
@@ -13,6 +13,7 @@
 pub mod bb;
 pub mod cal;
 mod cal_bt;
+mod cal_s;
 pub mod card;
 pub mod efuse;
 pub mod file;
@@ -23,6 +24,7 @@ pub mod pwr;
 pub mod regs;
 mod rfk_tbl;
 mod tbl_bt;
+mod tbl_s;
 
 use bb::{Chan, Gains};
 use card::{Card, Ch, Kind, Pkt, Way, H2C_MAX, STORE, STORE_LEN};
@@ -46,21 +48,16 @@ impl Model {
         match (vendor, device) {
             (0x10ec, 0xb852 | 0xb85b) => Some(Model::B),
             (0x10ec, 0xb520) => Some(Model::Bt),
+            (0x10ec, 0xb851) => Some(Model::S),
             _ => None,
         }
     }
     pub fn name(self) -> &'static str {
-        match self {
-            Model::B => "RTL8852BE",
-            Model::Bt => "RTL8852BTE",
-        }
+        self.pick("RTL8852BE", "RTL8852BTE", "RTL8851BE")
     }
     /// Il file del firmware che le serve.
     pub fn firmware(self) -> &'static str {
-        match self {
-            Model::B => "rtw8852b_fw-2.bin",
-            Model::Bt => "rtw8852bt_fw.bin",
-        }
+        self.pick("rtw8852b_fw-2.bin", "rtw8852bt_fw.bin", "rtw8851b_fw-1.bin")
     }
 }
 
@@ -156,9 +153,9 @@ const CAPS: Caps = Caps { streams: 2, width: 80, vht: true, ldpc: true, stbc: tr
 
 /// `CAPS` più 802.11ax come lo dichiara Linux, meno quello che qui non si fa: campo di controllo nelle
 /// trame, pacchetti riuniti, risposte per puntare le antenne.
-fn caps(channel: u8) -> Caps {
+fn caps(model: Model, channel: u8) -> Caps {
     let wide = if channel > 14 { 4 } else { 2 };
-    Caps { he: Some([0, 8, 2, 0x10, 0, 0x80, wide, 0x70, 0x1c, 0x1f, 0, 0, 0x20, 6, 0x91, 0xbd, 0]), ..CAPS }
+    Caps { he: Some([0, 8, 2, 0x10, 0, 0x80, wide, 0x70, 0x1c, 0x1f, 0, 0, 0x20, 6, 0x91, 0xbd, 0]), streams: model.paths() as u8, ..CAPS }
 }
 /// Quante volte si chiede all'AP di ricevere gruppi, e quanto si aspetta la risposta.
 const ASKS: u8 = 3;
@@ -249,9 +246,9 @@ impl<'f, H: Hw> Rtw<'f, H> {
     pub fn start(hw: H, model: Model, firmware: &'f [u8]) -> Result<Self, Error> {
         let file = File::parse(firmware).ok_or(Error::Firmware)?;
         let mut card = Card::new(hw, model)?;
-        let cv = card.io.version();
         // La memoria di fabbrica si legge a scheda accesa, e serve per riaccenderla bene.
         card.io.power_on(None).map_err(Error::Step)?;
+        let cv = card.io.version();
         let efuse = Efuse::read(&mut card.io);
         let off = card.io.power_off().map_err(Error::Step);
         let efuse = efuse.ok_or(Error::Efuse)?;
@@ -259,11 +256,11 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if efuse.locked {
             return Err(Error::Locked);
         }
-        if file.image(cv).is_none() || !bb::known(&file, efuse.rfe, cv) {
+        if file.image(cv).is_none() || !bb::known(&file, efuse.rfe, cv, model.paths()) {
             return Err(Error::Unsupported(cv, efuse.rfe));
         }
         card.io.rfe = efuse.rfe;
-        let power = file.power(efuse.rfe, efuse.country);
+        let power = file.power(efuse.rfe, efuse.country, model.paths());
         let mut w = Rtw {
             card,
             file,
@@ -328,14 +325,15 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.io.power_on(Some(&self.efuse)).map_err(e)?;
         // I due versi del traffico col computer.
         c.io.set32(0x8380, 3);
-        c.io.run_or(&mac_tbl::LOAD, &tbl_bt::LOAD).map_err(e)?;
+        let model = c.io.model;
+        c.io.run_or(&mac_tbl::LOAD, model.pick(&[], &tbl_bt::LOAD, &tbl_s::LOAD)).map_err(e)?;
         c.pci_up()?;
         c.download(&img)?;
 
         // Controllore, banda base e radio.
-        let bt = c.io.model == Model::Bt;
+        let bt = model == Model::Bt;
         c.io.bb_on().map_err(e)?;
-        c.io.run_or(&mac_tbl::TRX, &tbl_bt::TRX).map_err(e)?;
+        c.io.run_or(&mac_tbl::TRX, model.pick(&[], &tbl_bt::TRX, &tbl_s::TRX)).map_err(e)?;
         c.h2c(id::OFFLOAD, false, true, &[9, 0, 0, 0, 0x5e, 0, 0, 0])?;
         c.io.clr32(0x2f0, 0x2_0000);
         c.io.clr8(2, 3);
@@ -355,8 +353,8 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.io.mask32(0xd28c, 0x1f, 0);
         c.io.mask32(0xd290, 0x1f, 0x1d);
         self.gains = Gains::read(&self.file.gain, rfe, cv).ok_or(bad)?;
-        c.io.run(if bt { &tbl_bt::BB_RESET } else { &mac_tbl::BB_RESET }).map_err(e)?;
-        for (path, cmd) in [id::RADIO_A, id::RADIO_B].into_iter().enumerate() {
+        c.io.run(model.pick(&mac_tbl::BB_RESET, &tbl_bt::BB_RESET, &tbl_s::BB_RESET)).map_err(e)?;
+        for (path, cmd) in [id::RADIO_A, id::RADIO_B].into_iter().enumerate().take(model.paths()) {
             // Il firmware tiene una copia dei registri della seconda pagina: li riscrive quando
             // cambia canale da solo, in una scansione.
             let mut page = [0u8; H2C_MAX];
@@ -374,30 +372,44 @@ impl<'f, H: Hw> Rtw<'f, H> {
         }
 
         // L'arbitro col Bluetooth dà tutto alla Wi-Fi.
-        c.io.run_or(&mac_tbl::COEX, &tbl_bt::COEX).map_err(e)?;
+        c.io.run_or(&mac_tbl::COEX, model.pick(&[], &tbl_bt::COEX, &tbl_bt::COEX)).map_err(e)?;
         let v = c.io.lte_read(0x3c);
         c.io.lte_write(0x3c, v & 0x100);
         c.io.run(&mac_tbl::COEX_WL).map_err(e)?;
         c.io.wifi_only();
-        // L'ultimo gruppo, la ricezione del Bluetooth, c'è solo sulla RTL8852BT.
-        let masks = [(0, 0, 0x5ff), (1, 0, 0x5ff), (0, 2, 0x5ff), (1, 2, 0x55f), (0, 3, 0x5df), (1, 3, 0x5df)];
-        for (path, group, v) in masks.into_iter().take(if bt { 6 } else { 4 }) {
-            for (a, v) in [(0xef, 0x2_0000), (0x33, group), (0x3f, v), (0xef, 0)] {
-                c.io.rfw(path, a, io::RF, v);
+        if model == Model::S {
+            c.io.masks_s();
+        } else {
+            // L'ultimo gruppo, la ricezione del Bluetooth, c'è solo sulla RTL8852BT.
+            let masks = [(0, 0, 0x5ff), (1, 0, 0x5ff), (0, 2, 0x5ff), (1, 2, 0x55f), (0, 3, 0x5df), (1, 3, 0x5df)];
+            for (path, group, v) in masks.into_iter().take(if bt { 6 } else { 4 }) {
+                for (a, v) in [(0xef, 0x2_0000), (0x33, group), (0x3f, v), (0xef, 0)] {
+                    c.io.rfw(path, a, io::RF, v);
+                }
             }
+            c.io.rfw(0, 2, io::RF, 0);
+            c.io.rfw(1, 2, io::RF, 0);
         }
         c.io.set8(0xda30, 8);
         c.io.set32(0xda10, 0x100);
-        c.io.rfw(0, 2, io::RF, 0);
-        c.io.rfw(1, 2, io::RF, 0);
         c.io.w32(0xda2c, 0xf0ff_ffff);
 
         // Banda base: guadagni, misure, frequenza del quarzo.
-        c.io.run(&mac_tbl::NO_PREAGC).map_err(e)?;
+        if model == Model::S {
+            c.io.shared_antenna(true);
+        } else {
+            c.io.run(&mac_tbl::NO_PREAGC).map_err(e)?;
+        }
         c.io.bb_ready(&mut self.gains);
+        if model == Model::S {
+            c.io.switch_s();
+        }
         c.io.run(&mac_tbl::MONITOR).map_err(e)?;
         let cap = self.efuse.xtal;
-        if !c.io.xtal(5, 0xff, cap) || !c.io.xtal(4, 0xff, cap) {
+        if model == Model::S {
+            c.io.mask32(0x28c, 0x7f00, cap as u32);
+            c.io.mask32(0x28c, 0x7f, cap as u32);
+        } else if !c.io.xtal(5, 0xff, cap) || !c.io.xtal(4, 0xff, cap) {
             return Err(Error::Step(0x270));
         }
         c.io.run(&mac_tbl::CFO).map_err(e)?;
@@ -413,6 +425,10 @@ impl<'f, H: Hw> Rtw<'f, H> {
             return Err(Error::Step(0x1_8080));
         }
         c.io.table(&self.file.nctl, rfe, cv).then_some(()).ok_or(bad)?;
+        if model == Model::S {
+            c.io.put(&tbl_s::NCTL_POST);
+            c.io.aack();
+        }
         c.io.dpk_off();
         c.io.rck();
         c.io.dac();
@@ -453,7 +469,9 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.io.channel_guard(true, ch);
         // Il Bluetooth non è in uso: la seconda antenna non gli lascia margine.
         c.io.shared_antenna(ch <= 14);
-        c.io.put(&mac_tbl::NO_PREAGC);
+        if c.io.model != Model::S {
+            c.io.put(&mac_tbl::NO_PREAGC);
+        }
         c.resume_tx(was);
         self.channel = at;
         if c.dead { Err(Error::Dead) } else { Ok(()) }
@@ -520,7 +538,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         b[0] = 0x80;
         // Prima i valori, dalla parola 9 in poi le maschere dei campi scritti.
         let set: &[(usize, u8)] = match linked {
-            None => &[(26, 0x43), (38, 0x20), (53, 0xe), (58, 0xff), (59, 0xff), (62, 0xc), (63, 0xf)],
+            None => &[(38, 0x20), (53, 0xe), (58, 0xff), (59, 0xff), (62, 0xc), (63, 0xf)],
             Some(_) => &[
                 (7, 6),
                 (30, 2),
@@ -537,6 +555,10 @@ impl<'f, H: Hw> Rtw<'f, H> {
         };
         for &(i, v) in set {
             b[i] = v;
+        }
+        if linked.is_none() {
+            // Da quali percorsi si trasmette: tutti e due, il secondo coi segnali suoi; o il solo primo.
+            b[26] = self.card.io.model.pick(0x43, 0x43, 1);
         }
         if linked == Some(true) {
             // La velocità minima a 5 GHz è 6 Mbit/s: il CCK non esiste.
@@ -949,11 +971,12 @@ impl<'f, H: Hw> Rtw<'f, H> {
 
     fn join(&mut self, bss: Bss, password: &[u8], rnd: [u8; 96]) -> Result<(), Error> {
         let (mut link, first) = Link::start(bss, self.efuse.mac, password, rnd, &mut self.out).map_err(Error::Join)?;
+        let model = self.model();
         let mut at = Chan::narrow(bss.channel);
         let mut plan = Plan::default();
         // Il più largo che l'AP, la scheda e i limiti di potenza del paese permettono.
         for width in [80, 40, 20] {
-            plan = bss.air.plan(&caps(bss.channel), bss.channel, width);
+            plan = bss.air.plan(&caps(model, bss.channel), bss.channel, width);
             if plan.mode != Mode::Legacy {
                 at = Chan { ch: bss.channel, center: plan.center, width: plan.width };
             }
@@ -961,7 +984,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
                 break;
             }
         }
-        link.fast(plan, caps(bss.channel));
+        link.fast(plan, caps(model, bss.channel));
         let heard = self.card.io.hw.now_us();
         self.join = Some(Join {
             link,

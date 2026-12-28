@@ -113,7 +113,7 @@ pub const ENTRIES: &[Entry] = &[
     with_fw(e("wifi-rtw89", Kind::Network, X86, &[PciVendorClass(0x10EC, 0x02, 0x80)],
         &[lx("drivers/net/wireless/realtek/rtw89/pci.c", L::DualPermissive)],
         Written, "x86/kernel/src/rtw89.rs",
-        "crate rtw89/: RTL8852BE (b852, b85b) e RTL8852BTE (b520), 802.11a/b/g/n/ac/ax fino a 80 MHz e due flussi, WPA2/WPA3; 8851B, 8852A/C, 8922 non gestite. Firmware chiuso (linux-firmware) nella sandbox. Scritture uguali a quelle di Linux su una scheda finta, mai provato su scheda")),
+        "crate rtw89/: RTL8851BE (b851, un flusso), RTL8852BE (b852, b85b) e RTL8852BTE (b520), 802.11a/b/g/n/ac/ax fino a 80 MHz e due flussi, WPA2/WPA3; 8852A/C, 8922 non gestite. Firmware chiuso (linux-firmware) nella sandbox. Scritture uguali a quelle di Linux su una scheda finta, mai provato su scheda")),
     with_fw(e("wifi-mt76", Kind::Network, X86, &[PciVendorClass(0x14C3, 0x02, 0x80), Pci(0x0B48, 0x7922)],
         &[lx("drivers/net/wireless/mediatek/mt76/mt7921/pci.c", L::Bsd)],
         Written, "x86/kernel/src/mt7921.rs",

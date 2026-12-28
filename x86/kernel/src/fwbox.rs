@@ -22,7 +22,7 @@ pub const RT: &str = "wifi-rtw89";
 pub const MT: &str = "wifi-mt7921";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 43] = [
+const LIST: [(&str, &str, usize, &str); 44] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -46,6 +46,7 @@ const LIST: [(&str, &str, usize, &str); 43] = [
     (MT, "WIFI_RAM_CODE_MT7902_1.bin", 716944, "efd07ba630b13eda7e17a7ac263c4e1969780af986194d2ea0d2c0904725563b"),
     (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
     (RT, "rtw8852bt_fw.bin", 928458, "793225330e2d5789df5081a443ccaba573b5c98e80cad15ad29213c77ec11309"),
+    (RT, "rtw8851b_fw-1.bin", 1408706, "44917049c11e346503f828cb14341b954450cdbfaca1709d4f02180383742405"),
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
     (IW, "iwlwifi-ty-a0-gf-a0-77.ucode", 1594276, "d34502535929b09e568f251bbea5fbb032defa79794970db12f42a69df9cab5e"),

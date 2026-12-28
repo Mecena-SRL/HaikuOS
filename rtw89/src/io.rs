@@ -46,6 +46,23 @@ pub enum Model {
     B,
     /// RTL8852BTE, la versione economica.
     Bt,
+    /// RTL8851BE: un percorso radio solo.
+    S,
+}
+
+impl Model {
+    /// Il valore che tocca a questa scheda, nell'ordine di `Model`.
+    pub fn pick<T>(self, b: T, bt: T, s: T) -> T {
+        match self {
+            Model::B => b,
+            Model::Bt => bt,
+            Model::S => s,
+        }
+    }
+    /// Percorsi radio: antenne, e flussi di dati insieme.
+    pub fn paths(self) -> usize {
+        self.pick(2, 2, 1)
+    }
 }
 
 pub struct Io<H: Hw> {
@@ -53,6 +70,8 @@ pub struct Io<H: Hw> {
     pub model: Model,
     /// Modello di radio montato, dalla memoria di fabbrica.
     pub rfe: u8,
+    /// Versione del silicio scritta nella memoria di fabbrica: vale più di quella del registro.
+    pub cut: Option<u8>,
 }
 
 impl Op {
@@ -73,6 +92,9 @@ impl Op {
 }
 
 impl<H: Hw> Io<H> {
+    pub fn paths(&self) -> usize {
+        self.model.paths()
+    }
     pub fn r8(&mut self, a: u32) -> u8 {
         self.hw.r8(a)
     }
@@ -220,20 +242,17 @@ impl<H: Hw> Io<H> {
 
     /// Filtro delle trame in arrivo. La lunghezza massima, in unità da 512 byte, è della scheda.
     pub fn filter(&mut self, v: u32) {
-        self.w32(0xce20, v | if self.model == Model::B { 0x16_0000 } else { 0x17_0000 });
+        self.w32(0xce20, v | self.model.pick(0x16_0000, 0x17_0000, 0x16_0000));
     }
 
-    /// Come `run`, ma sulla RTL8852BT i passi di `bt` valgono al posto di quelli con lo stesso registro.
-    pub fn run_or(&mut self, ops: &[Op], bt: &[Op]) -> Result<(), u32> {
-        if self.model == Model::B {
-            return self.run(ops);
-        }
-        ops.iter().try_for_each(|&o| self.run(&[bt.iter().copied().find(|b| b.same_place(o)).unwrap_or(o)]))
+    /// Come `run`, ma i passi di `mine` valgono al posto di quelli con lo stesso registro.
+    pub fn run_or(&mut self, ops: &[Op], mine: &[Op]) -> Result<(), u32> {
+        ops.iter().try_for_each(|&o| self.run(&[mine.iter().copied().find(|b| b.same_place(o)).unwrap_or(o)]))
     }
 
     /// Come `run_or` per le sequenze di sole scritture.
-    pub fn put_or(&mut self, ops: &[Op], bt: &[Op]) {
-        let _ = self.run_or(ops, bt);
+    pub fn put_or(&mut self, ops: &[Op], mine: &[Op]) {
+        let _ = self.run_or(ops, mine);
     }
 
     /// Come `run` per le sequenze di sole scritture, che non possono fallire.

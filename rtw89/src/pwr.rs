@@ -24,6 +24,8 @@ pub struct Power {
     offsets: [[i8; 5]; 2],
     /// Limiti del paese e, dove mancano, del mondo.
     limits: [[[Limit; 2]; CHANNELS]; 2],
+    /// Antenne con cui la scheda può trasmettere.
+    paths: usize,
 }
 
 /// Posto del canale nelle tabelle.
@@ -38,8 +40,8 @@ fn index(ch: u8) -> usize {
 const LAST: usize = CHANNELS - 1;
 
 impl Power {
-    pub(crate) fn read<'f>(each: impl Fn(&mut dyn FnMut(u32, &'f [u8], &'f [u8])), rfe: u8, country: [u8; 2]) -> Self {
-        let mut p = Power { rates: [[0; 44]; 2], offsets: [[0; 5]; 2], limits: [[[Limit::default(); 2]; CHANNELS]; 2] };
+    pub(crate) fn read<'f>(each: impl Fn(&mut dyn FnMut(u32, &'f [u8], &'f [u8])), rfe: u8, country: [u8; 2], paths: usize) -> Self {
+        let mut p = Power { rates: [[0; 44]; 2], offsets: [[0; 5]; 2], limits: [[[Limit::default(); 2]; CHANNELS]; 2], paths };
         // Regole del paese a 2.4 e a 5 GHz.
         let mut rules = [WORLD; 2];
         each(&mut |id, info, body| {
@@ -119,7 +121,7 @@ impl Power {
 
     /// Il file dà un limite per il canale largo `at`? Senza, lì non si trasmette così largo.
     pub fn allows(&self, at: Chan) -> bool {
-        (0..2).all(|nt| self.limit(at.center, nt, |l| l.kinds[3 + at.bw() as usize][0]) != 0)
+        (0..self.paths).all(|nt| self.limit(at.center, nt, |l| l.kinds[3 + at.bw() as usize][0]) != 0)
     }
 
     /// Potenze del canale nei registri del controllore.
@@ -129,10 +131,14 @@ impl Power {
         let mut rates = self.rates[band];
         // Le velocità CCK esistono solo a 2.4 GHz.
         rates[..4].copy_from_slice(&self.rates[0][..4]);
+        if self.paths < 2 {
+            // Velocità a due flussi: non ci sono.
+            rates[28..].fill(0);
+        }
         words(io, 0xd2c0, &rates.map(|v| v >> 1));
         let o = self.offsets[band].iter().rev().fold(0, |a, v| a << 4 | (v >> 1) as u32 & 0xf);
         io.mask32(0xd204, 0xf_ffff, o);
-        for nt in 0..2 {
+        for nt in 0..self.paths {
             let mut page = [0i8; 0x28];
             for bf in 0..2 {
                 let mut put = |i: usize, ch: u8, kind: usize| page[2 * i + bf] = self.limit(ch, nt, |l| l.kinds[kind][bf]);
@@ -162,7 +168,7 @@ impl Power {
             }
             words(io, 0xd2ec + 0x28 * nt as u32, &page);
         }
-        for nt in 0..2 {
+        for nt in 0..self.paths {
             let mut page = [0i8; 0x18];
             for k in 0..3 {
                 for i in 0..1u8 << bw {

@@ -61,6 +61,19 @@ static POWER_ON_BT: [Op; 8] = [
     M32(0x200, 0xe000, 7),
     Until(4, 0x2_0000, 0x2_0000, STEP),
 ];
+/// La RTL8851BE: come le sorelle senza regolazioni dell'alimentatore, più un passo del quarzo.
+static POWER_ON_S: [Op; 6] =
+    [C32(4, 0x1800), S32(4, 0x4_0000), S32(0x90, 2), C32(4, 0x8000), C32(4, 0x400), Until(4, 0x2_0000, 0x2_0000, STEP)];
+static POWER_ON_S_2: [Op; 8] = [
+    X(0x15, 0x10, 0),
+    S32(0xcc, 4),
+    S32(0, 0x100),
+    C32(0, 0x8000),
+    Us(1000),
+    C32(0, 0x4000),
+    C32(0xcc, 4),
+    S32(0x2e4, 0x8_0400),
+];
 static POWER_ON_3: [Op; 3] = [S32(0x8400, 0x7fff_8000), S32(0xc000, 0x7000_803f), M32(0x2d8, 0xf0, 1)];
 
 static POWER_OFF: [Op; 22] = [
@@ -88,12 +101,38 @@ static POWER_OFF: [Op; 22] = [
     S32(4, 0x400),
 ];
 
+static POWER_OFF_S: [Op; 14] = [
+    X(0x90, 0x10, 0x10),
+    X(0x90, 8, 0),
+    X(0x90, 4, 0),
+    X(0x80, 1, 0),
+    X(0x90, 0x80, 0x80),
+    X(0x90, 2, 0),
+    X(0x90, 1, 0),
+    S32(0x274, 1),
+    S32(4, 0x1_0000),
+    C32(0x2f0, 0x2_0000),
+    C8(2, 3),
+    S32(4, 0x200),
+    Until(4, 0x200, 0, STEP),
+    W32(0x90, 0x1_a0b2),
+];
+/// Alimentatore della RTL8851BE: dalla seconda versione regola da solo i suoi impulsi.
+static PULSES: [Op; 2] = [S32(0x204, 8), S32(0x224, 8)];
+static PULSES_OFF_FIRST: [Op; 4] = [S32(4, 0x2000_0000), S32(4, 0x8000_0000), S32(0x90, 0x200), S32(0x90, 0x2_0000)];
+
 impl<H: Hw> Io<H> {
     /// Accende il controllore. La memoria di fabbrica, se già letta, corregge l'alimentatore.
     pub fn power_on(&mut self, e: Option<&Efuse>) -> Result<(), u32> {
         // Rimasta accesa da un avvio precedente: prima si spegne.
         if self.r32(0x3f0) >> 8 & 3 == 1 {
             self.power_off()?;
+        }
+        if self.model == Model::S {
+            self.power_on_s()?;
+            self.run(&POWER_ON_3)?;
+            self.w8(0xaf, 0x81);
+            return Ok(());
         }
         let bt = self.model == Model::Bt;
         self.run(if bt { &POWER_ON_BT } else { &POWER_ON_1 })?;
@@ -115,9 +154,31 @@ impl<H: Hw> Io<H> {
         Ok(())
     }
 
+    fn power_on_s(&mut self) -> Result<(), u32> {
+        self.run(&POWER_ON_S)?;
+        // In comune con le altre: controllore, orologio, quarzo.
+        self.run(&POWER_ON_2[..9])?;
+        self.run(&POWER_ON_2[13..21])?;
+        self.run(&POWER_ON_S_2)?;
+        if self.version() == 0 {
+            self.cut = self.otp_cut();
+        }
+        self.clr32(0x274, 1);
+        if self.version() != 0 {
+            self.run(&PULSES)?;
+        }
+        Ok(())
+    }
+
     /// Banda base e radio alimentate; sulla RTL8852BT, prima degli oscillatori, la loro tensione.
     pub fn bb_on(&mut self) -> Result<(), u32> {
         let (power, clocks) = BB_ON.split_at(5);
+        if self.model == Model::S {
+            // Non ha l'alimentatore del secondo passo.
+            self.run(&[power[0]])?;
+            self.run(&power[2..])?;
+            return self.run(clocks);
+        }
         self.run(power)?;
         if self.model == Model::Bt {
             self.run(&LDO)?;
@@ -126,6 +187,14 @@ impl<H: Hw> Io<H> {
     }
 
     pub fn power_off(&mut self) -> Result<(), u32> {
+        if self.model == Model::S {
+            self.run(&POWER_OFF_S)?;
+            let first = self.version() == 0;
+            self.run(if first { &PULSES_OFF_FIRST } else { &PULSES })?;
+            self.set32(4, 0x400);
+            self.w8(0xaf, 0x80);
+            return Ok(());
+        }
         // La prima riga regola l'alimentatore della RTL8852B, che l'altra non ha.
         self.run(&POWER_OFF[(self.model == Model::Bt) as usize..])?;
         self.w8(0xaf, 0x80);
@@ -134,7 +203,7 @@ impl<H: Hw> Io<H> {
 
     /// Versione del silicio (1: B, 2: C).
     pub fn version(&mut self) -> u8 {
-        (self.r32(0xf0) >> 12 & 0xf) as u8
+        self.cut.unwrap_or((self.r32(0xf0) >> 12 & 0xf) as u8)
     }
 
     /// Scrive un registro della parte fisica PCI Express, per le due velocità del bus.

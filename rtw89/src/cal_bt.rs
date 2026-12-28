@@ -79,10 +79,10 @@ impl<H: Hw> Io<H> {
         }
     }
 
-    /// Convertitori: falso se uno non finisce.
-    pub fn dac_bt(&mut self) -> bool {
+    /// Resistenze e condensatori del convertitore.
+    pub(crate) fn drck_new(&mut self) -> bool {
         self.pw(0xc0c4, 0x40, 1);
-        let mut ok = self.ppoll(0xc0c8, 8, 1, 10_000);
+        let ok = self.ppoll(0xc0c8, 8, 1, 10_000);
         self.pw(0xc0c4, 0x40, 0);
         self.pw(0xc094, 0x200, 1);
         self.us(1);
@@ -90,6 +90,12 @@ impl<H: Hw> Io<H> {
         let v = self.p(0xc0c8, 0x7c00);
         self.pw(0xc0c4, 0x200, 0);
         self.pw(0xc0c4, 0x1f, v);
+        ok
+    }
+
+    /// Convertitori: falso se uno non finisce.
+    pub fn dac_bt(&mut self) -> bool {
+        let mut ok = self.drck_new();
         // Via i valori imposti in precedenza.
         for a in [0xc0f8, 0xc1f8] {
             self.pw(a, 0x3000_0000, 0);
@@ -171,17 +177,30 @@ impl<H: Hw> Io<H> {
         self.pw(half[0], 0x2_0000, 1);
         self.pw(half[0] + 4, 1, 1);
         self.us(1);
-        let end = self.hw.now_us() + 20_000;
-        let mut ok = true;
-        while [(0xc040, 1 << 31), (0xc064, 1 << 31), (0xc05c, 4), (0xc080, 4)].iter().any(|&(a, m)| self.p(a + o, m) == 0) {
-            if self.hw.now_us() > end {
-                ok = false;
-                break;
-            }
-        }
+        let ok = self.dack_wait(o, 20_000);
         self.pw(half[0] + 4, 1, 0);
         self.tx_clock_bt(path, None);
+        self.dack_fix(path, 0);
+        ok
+    }
 
+    /// Aspetta che le due metà del convertitore abbiano finito.
+    pub(crate) fn dack_wait(&mut self, o: u32, us: u64) -> bool {
+        let end = self.hw.now_us() + us;
+        while [(0xc040, 1 << 31), (0xc064, 1 << 31), (0xc05c, 4), (0xc080, 4)].iter().any(|&(a, m)| self.p(a + o, m) == 0) {
+            if self.hw.now_us() > end {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Legge i risultati e li impone nei registri di comando; `extra` si somma alla componente continua.
+    pub(crate) fn dack_fix(&mut self, path: usize, extra: u32) {
+        let (o, up) = ((path as u32) << 8, 0x12b8 + ((path as u32) << 13));
+        let half = [0xc000 + o, 0xc020 + o];
+        // La seconda metà dei registri c'è solo con due percorsi.
+        let manual = &[0xc004, 0xc024, 0xc104, 0xc124][..2 * self.paths()];
         self.pw(up, 1 << 30, 1);
         let mut msb = [[0u8; 16]; 2];
         for i in 0..16 {
@@ -190,9 +209,9 @@ impl<H: Hw> Io<H> {
                 msb[k][i] = self.p([0xc05c, 0xc080][k] + o, 0xff00_0000) as u8;
             }
         }
-        let rest = [(0xc048, 0xc060), (0xc06c, 0xc084)].map(|(bias, dc)| self.p(bias + o, 0xffc) << 22 | self.p(dc + o, 0xff00_0000) << 14);
+        let rest = [(0xc048, 0xc060), (0xc06c, 0xc084)].map(|(bias, dc)| self.p(bias + o, 0xffc) << 22 | self.p(dc + o, 0xff00_0000) + extra << 14);
         for k in 0..2 {
-            for a in [0xc004, 0xc024, 0xc104, 0xc124] {
+            for &a in manual {
                 self.pw(a, 0x2_0000, 1);
             }
             let to = 0xc200 + 0x28 * path as u32 + 0x14 * k as u32;
@@ -203,7 +222,6 @@ impl<H: Hw> Io<H> {
             self.pw(to + 0x10, 1, 1);
         }
         self.pw(up, 1 << 30, 0);
-        ok
     }
 
     /// Calibrazione I/Q. Ritorna i percorsi (bit) in cui una prova è fallita.

@@ -42,7 +42,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
 | ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225/I226 e RTL8125/8126 scritti in `nicdrv/`, da provare su scheda |
-| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211 (iwlwifi), Realtek RTL8852BE/BTE (rtw89) e MediaTek MT7921/MT7922/MT7920/MT7902 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
+| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211 (iwlwifi), Realtek RTL8851BE e RTL8852BE/BTE (rtw89) e MediaTek MT7921/MT7922/MT7920/MT7902 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
@@ -73,7 +73,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
-3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211, rtw89 per RTL8852BE e RTL8852BTE, mt76 per MT7921/MT7922/MT7920/MT7902, sezioni sotto; segue brcmfmac).
+3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211, rtw89 per RTL8851BE, RTL8852BE e RTL8852BTE, mt76 per MT7921/MT7922/MT7920/MT7902, sezioni sotto; segue brcmfmac).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
 6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
@@ -155,21 +155,23 @@ Le tabelle di potenza ridotta che alcune macchine tengono in UEFI non si leggono
 
 **Provato**: 17 test host contro una scheda finta delle due generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
 
-## Wi-Fi Realtek RTL8852BE e RTL8852BTE (rtw89)
+## Wi-Fi Realtek RTL8851BE, RTL8852BE e RTL8852BTE (rtw89)
 
-Codice: `rtw89/` (sans-io) e `x86/kernel/src/rtw89.rs`; la parte comune alle schede Wi-Fi PCI è `x86/kernel/src/wifi.rs`. Fonti: `drivers/net/wireless/realtek/rtw89/` di Linux 7.4 (GPL-2.0 o BSD-3-Clause, a scelta: qui BSD, avviso in `rtw89/LICENSE-BSD`), da cui vengono registri, tabelle e ordine delle operazioni. Firmware in `firmware/rtw89/`, con origine, impronta e licenza in `SOURCE.md`. ID PCI: 10ec:b852 e 10ec:b85b (RTL8852BE), 10ec:b520 (RTL8852BTE), registri nella seconda finestra (BAR 2).
+Codice: `rtw89/` (sans-io) e `x86/kernel/src/rtw89.rs`; la parte comune alle schede Wi-Fi PCI è `x86/kernel/src/wifi.rs`. Fonti: `drivers/net/wireless/realtek/rtw89/` di Linux 7.4 (GPL-2.0 o BSD-3-Clause, a scelta: qui BSD, avviso in `rtw89/LICENSE-BSD`), da cui vengono registri, tabelle e ordine delle operazioni. Firmware in `firmware/rtw89/`, con origine, impronta e licenza in `SOURCE.md`. ID PCI: 10ec:b852 e 10ec:b85b (RTL8852BE), 10ec:b520 (RTL8852BTE), 10ec:b851 (RTL8851BE), registri nella seconda finestra (BAR 2).
 
 **Come funziona.** Al contrario di Intel, qui il firmware fa poco e il driver molto: accende i circuiti, legge la memoria di fabbrica (MAC, paese, tarature), carica il firmware a pezzi, scrive le tabelle di banda base e radio, tara convertitori, ricevitore, I/Q e potenza a ogni canale, e chiede al firmware di fare la scansione e scegliere la velocità. La cifratura CCMP è in software (`wifi/src/ccmp.rs`, ora anche per le trame di gestione protette di WPA3).
 
 **RTL8852BTE.** Versione economica della stessa scheda, con un firmware suo. `Model` (`io.rs`) le distingue: dove cambiano solo dei valori, `tbl_bt.rs` ha i passi che prendono il posto di quelli della sorella; convertitori e prova I/Q sono altri (`cal_bt.rs`); la banda base salta il disturbo a 5760 MHz.
 
+**RTL8851BE.** La più piccola della famiglia: un'antenna alla volta e un flusso solo (601 Mbit/s nominali a 80 MHz). `Model::paths` dice al codice comune di saltare il secondo percorso; canale nella banda base, corrente dell'oscillatore, convertitori, prova I/Q e misura della potenza sono suoi (`cal_s.rs`, tabelle in `tbl_s.rs`). Salta i disturbi a 5280 e a 5760 MHz. Sulle schede con due antenne fra cui scegliere si usa sempre la principale: la prova periodica dell'altra non c'è.
+
 **Velocità.** 802.11n, ac e ax fino a 80 MHz e due flussi, come per Intel (1201 Mbit/s nominali): il canale si stringe se il file del firmware non dà un limite di potenza per quello largo nel paese. In ricezione la scheda conferma da sola le trame dei gruppi (due finestre) e il riordino lo fa `wifi/src/ht.rs`. In uscita la finestra la chiede il driver alla prima trama: tre tentativi, poi trame singole. La cifratura è in software, quindi la velocità vera dipende anche dal processore.
 
 **802.11ax**: comandi e registri ricavati facendo collegare il driver di Linux alla scheda finta con un AP Wi-Fi 6, e confrontati uno per uno (prova `wifi_6_come_linux`).
 
-**Limiti.** Niente risparmio energetico, 160 MHz o 6 GHz; priorità una sola in uscita. Bluetooth della stessa scheda: l'arbitro dà tutto alla Wi-Fi. Predistorsione digitale spenta e potenza allineata coi valori di partenza invece che con trame di prova. Dove le regole del paese chiedono di ascoltare prima (canali 12-13 e tutti i 5 GHz) la scansione non trasmette, quindi non trova le reti nascoste. La scansione dura 3-4 secondi e intanto una rete in uso non passa dati. Le schede che accettano solo firmware firmato si riconoscono e restano ferme. RTL8851B, 8852A, 8852C e 8922 non sono gestite.
+**Limiti.** Niente risparmio energetico, 160 MHz o 6 GHz; priorità una sola in uscita. Bluetooth della stessa scheda: l'arbitro dà tutto alla Wi-Fi. Predistorsione digitale spenta e potenza allineata coi valori di partenza invece che con trame di prova. Dove le regole del paese chiedono di ascoltare prima (canali 12-13 e tutti i 5 GHz) la scansione non trasmette, quindi non trova le reti nascoste. La scansione dura 3-4 secondi e intanto una rete in uso non passa dati. Le schede che accettano solo firmware firmato si riconoscono e restano ferme. RTL8852A, 8852C e 8922 non sono gestite.
 
-**Provato**: il driver di Linux 7.4, compilato in User Mode Linux, ha girato contro una scheda finta che ne registra ogni scrittura; il nostro, contro la stessa scheda, lascia gli stessi 1.700 valori in registri e radio (due versioni del chip; canali 6 e 11; a 5 GHz canali 36, 124, 136 e 157 a 20, 40 e 80 MHz, in 802.11a, n e ac), tolte le parti omesse di proposito, e manda gli stessi comandi. Per la RTL8852BTE i valori sono 2.250, uguali in cinque casi (canali 6, 11 e 13; 36, 124 e 157 a 20, 40 e 80 MHz). Il test `stato_come_linux` lo ricontrolla; con gli altri sono 16 test host (WPA2, WPA3, gruppi e riordino, guasti, trame false). Tarature e ricezione dipendono da misure che una scheda finta non può dare: **mai su una scheda vera**, quindi avvio e radio sono **da verificare**.
+**Provato**: il driver di Linux 7.4, compilato in User Mode Linux, ha girato contro una scheda finta che ne registra ogni scrittura; il nostro, contro la stessa scheda, lascia gli stessi 1.700 valori in registri e radio (due versioni del chip; canali 6 e 11; a 5 GHz canali 36, 124, 136 e 157 a 20, 40 e 80 MHz, in 802.11a, n e ac), tolte le parti omesse di proposito, e manda gli stessi comandi. Per la RTL8852BTE i valori sono 2.250, uguali in cinque casi (canali 6, 11 e 13; 36, 124 e 157 a 20, 40 e 80 MHz). Per la RTL8851BE sono 1.750, uguali in sei casi (due versioni del chip; canali 1, 6, 11 e 13; 36, 60, 124 e 157 a 20, 40 e 80 MHz). Il test `stato_come_linux` lo ricontrolla; con gli altri sono 17 test host (WPA2, WPA3, gruppi e riordino, guasti, trame false). Tarature e ricezione dipendono da misure che una scheda finta non può dare: **mai su una scheda vera**, quindi avvio e radio sono **da verificare**.
 
 ## Wi-Fi MediaTek MT7921, MT7922, MT7920 e MT7902 (mt76, 28/12/2026)
 

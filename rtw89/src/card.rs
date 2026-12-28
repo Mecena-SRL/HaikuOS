@@ -140,7 +140,7 @@ impl<H: Hw> Card<H> {
             return Err(Error::Memory);
         }
         Ok(Card {
-            io: Io { hw, model, rfe: 0 },
+            io: Io { hw, model, rfe: 0, cut: None },
             base: base as u32,
             write: [0; 3],
             held: [0; 3],

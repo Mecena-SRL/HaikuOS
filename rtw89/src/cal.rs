@@ -5,14 +5,14 @@
 //! Sequenze e costanti da rtw89 di Linux (`rtw8852b_rfk.c`), Copyright(c) 2019-2020 Realtek
 //! Corporation, sotto licenza BSD-3-Clause (`rtw89/LICENSE-BSD`), riscritte. La scheda ha due
 //! percorsi radio uguali: i registri di B stanno 0x2000 (o 0x100) sopra quelli di A.
-//! La RTL8852BT ha convertitori e prova I/Q propri (`cal_bt.rs`).
+//! La RTL8852BT ha convertitori e prova I/Q propri (`cal_bt.rs`), la RTL8851B quasi tutto (`cal_s.rs`).
 use crate::bb::{band, Chan};
 use crate::io::{Io, Model, ALL, RF};
 use crate::rfk_tbl::*;
 use crate::tbl_bt;
 use haiku_nicdrv::Hw;
 
-/// Percorsi radio.
+/// Percorsi radio delle due RTL8852.
 pub const PATHS: usize = 2;
 /// Registri salvati intorno alla calibrazione I/Q.
 const KEEP_BB: [u32; 3] = [0x2344, 0x5800, 0x7800];
@@ -76,7 +76,7 @@ impl<H: Hw> Io<H> {
     }
 
     pub fn rck(&mut self) {
-        for path in 0..PATHS {
+        for path in 0..self.paths() {
             let keep = self.rf(path, 5, RF);
             self.by_bb(path, false);
             self.rfw(path, 0, 0xf0000, 3);
@@ -89,7 +89,7 @@ impl<H: Hw> Io<H> {
     }
 
     /// Aspetta un campo della radio, per al massimo `us`.
-    fn rf_wait(&mut self, path: usize, a: u32, m: u32, us: u64, ok: impl Fn(u32) -> bool) -> bool {
+    pub(crate) fn rf_wait(&mut self, path: usize, a: u32, m: u32, us: u64, ok: impl Fn(u32) -> bool) -> bool {
         let end = self.hw.now_us() + us;
         loop {
             if ok(self.rf(path, a, m)) {
@@ -104,13 +104,16 @@ impl<H: Hw> Io<H> {
 
     /// Aspetta che nessun percorso stia trasmettendo.
     pub fn wait_rx_mode(&mut self) {
-        for path in 0..PATHS {
+        for path in 0..self.paths() {
             self.rf_wait(path, 0, 0xf0000, 5000, |v| v != 2);
         }
     }
 
     /// `tssi`: la misura della potenza è attiva e va sospesa.
     pub fn rx_dck(&mut self, tssi: bool) {
+        if self.model == Model::S {
+            return self.rx_dck_s(tssi);
+        }
         for path in 0..PATHS {
             let hold = 0x5818 + ((path as u32) << 13);
             let (keep, tune) = (self.rf(path, 5, RF), self.rf(path, 0x92, 2));
@@ -134,8 +137,10 @@ impl<H: Hw> Io<H> {
 
     /// Convertitori: falso se uno non finisce (i valori restano quelli di riposo, si lavora lo stesso).
     pub fn dac(&mut self) -> bool {
-        if self.model == Model::Bt {
-            return self.dac_bt();
+        match self.model {
+            Model::B => {}
+            Model::Bt => return self.dac_bt(),
+            Model::S => return self.dac_s(),
         }
         let keep = [self.rf(0, 0, RF), self.rf(1, 0, RF)];
         self.w32(0x8040, 0xf);
@@ -272,6 +277,9 @@ impl<H: Hw> Io<H> {
 
     /// Predistorsione: misura quanto arretrare e la scavalca.
     pub fn dpk_off(&mut self) {
+        if self.model == Model::S {
+            return self.mask32(0xd230, 0x3_ffff, 0x2_1861);
+        }
         if self.p(0x44a0, 0x1f000) + self.p(0x44a0, 0x7f) >= 44 {
             for path in 0..PATHS as u32 {
                 self.pw(0x81bc + (path << 8), 0x7fffff, 0x7f7f7f);
@@ -280,6 +288,9 @@ impl<H: Hw> Io<H> {
     }
 
     pub fn dpk_bypass(&mut self) {
+        if self.model == Model::S {
+            return self.pw(0x81bc, 0xf000_0000, 0);
+        }
         // La taratura I/Q lascia gli orologi dei convertitori a modo suo: qui tornano a posto.
         self.pw(0x30c, 0xff00_0000, 0x13);
         self.pw(0x32c, 0xffff_0000, 0x41);
@@ -296,8 +307,10 @@ impl<H: Hw> Io<H> {
     /// Calibrazione I/Q di trasmissione e ricezione. Ritorna i percorsi (bit)
     /// in cui una prova è fallita: lì resta il filtro neutro.
     pub fn iqk(&mut self, at: Chan, times: u8) -> u8 {
-        if self.model == Model::Bt {
-            return self.iqk_bt(at);
+        match self.model {
+            Model::B => {}
+            Model::Bt => return self.iqk_bt(at),
+            Model::S => return self.iqk_s(at) as u8,
         }
         self.pw(0x9fe0, ALL, 0);
         let mut bad = 0;
@@ -533,7 +546,9 @@ impl<H: Hw> Io<H> {
             let v = v & !(0x30000 | 0xf000 | 0x300 | 0xff) | ch as u32 | 0x1000;
             v | if ch > 14 { 0x10100 } else { 0 }
         };
-        for (path, a) in [(0, 0x18), (1, 0x18), (0, 0x10018), (1, 0x10018)] {
+        let two = self.paths() > 1;
+        let regs = || [(0, 0x18), (1, 0x18), (0, 0x10018), (1, 0x10018)].into_iter().filter(move |r| two || r.0 == 0);
+        for (path, a) in regs() {
             let v = word(self.rf(path, a, RF));
             if (path, a) == (0, 0x18) {
                 if self.synth(v) {
@@ -545,11 +560,11 @@ impl<H: Hw> Io<H> {
             self.rfw(path, 0xcf, 1, 0);
             self.rfw(path, 0xcf, 1, 1);
         }
-        for (path, a) in [(0, 0x18), (1, 0x18), (0, 0x10018), (1, 0x10018)] {
+        for (path, a) in regs() {
             let v = self.rf(path, a, RF) & !0xfc00 | (3 - at.bw()) << 10 | 0x1000;
             self.rfw(path, a, RF, v);
         }
-        for path in 0..PATHS {
+        for path in 0..self.paths() {
             self.rfw(path, 0xee, 4, 1);
             self.rfw(path, 0x33, 0x1f, 0x12);
             self.rfw(path, 0x3f, 0x3f, 0x1b - 8 * at.bw());
@@ -612,6 +627,9 @@ impl<H: Hw> Io<H> {
     /// Misura della potenza trasmessa, con l'allineamento di fabbrica della banda. Alla RTL8852BT,
     /// se non è `full`, si danno solo i valori che cambiano col canale.
     pub fn tssi(&mut self, at: Chan, t: &[Tssi; PATHS], delta: &[Delta; PATHS], full: bool) {
+        if self.model == Model::S {
+            return self.tssi_s(at, &t[0], &delta[0], full);
+        }
         let (ch, five, bt) = (at.center, at.five(), self.model == Model::Bt);
         let full = full || !bt;
         for o in [0x5800, 0x7800] {
@@ -621,7 +639,7 @@ impl<H: Hw> Io<H> {
         }
         for path in 0..PATHS {
             self.rfw(path, 0x7f, if five { 0x100 } else { 2 }, 1);
-            self.put_or(&TSSI_SYS, &tbl_bt::TSSI_SYS);
+            self.put_or(&TSSI_SYS, if bt { &tbl_bt::TSSI_SYS } else { &[] });
             if bt {
                 self.pw(0x704, 0x300, (at.width == 80) as u32);
             }
@@ -633,7 +651,7 @@ impl<H: Hw> Io<H> {
                 (false, true) => &TSSI_SYS_B_5G,
             });
             if full {
-                self.put_or(if a { &TSSI_INIT_TXPWR_A } else { &TSSI_INIT_TXPWR_B }, &tbl_bt::TSSI_INIT_TXPWR[path]);
+                self.put_or(if a { &TSSI_INIT_TXPWR_A } else { &TSSI_INIT_TXPWR_B }, if bt { &tbl_bt::TSSI_INIT_TXPWR[path] } else { &[] });
                 self.put(if a { &TSSI_INIT_TXPWR_HE_TB_A } else { &TSSI_INIT_TXPWR_HE_TB_B });
                 self.put(if a { &TSSI_DCK_A } else { &TSSI_DCK_B });
             }
@@ -646,7 +664,7 @@ impl<H: Hw> Io<H> {
                     (false, false) => &TSSI_SLOPE_B_2G,
                     (false, true) => &TSSI_SLOPE_B_5G,
                 };
-                self.put_or(slope, if five { &tbl_bt::TSSI_SLOPE_5G[path] } else { &[] });
+                self.put_or(slope, if bt && five { &tbl_bt::TSSI_SLOPE_5G[path] } else { &[] });
             }
             let align: &[_] = match (a, ch) {
                 (true, 0..=14) => &TSSI_ALIGN_A_2G_ALL,
@@ -658,7 +676,7 @@ impl<H: Hw> Io<H> {
                 (false, 65..=144) => &TSSI_ALIGN_B_5G2_ALL,
                 (false, _) => &TSSI_ALIGN_B_5G3_ALL,
             };
-            self.put_or(align, tbl_bt::TSSI_ALIGN[path][band(ch)]);
+            self.put_or(align, if bt { tbl_bt::TSSI_ALIGN[path][band(ch)] } else { &[] });
             if full {
                 self.put(if a { &TSSI_SLOPE_A } else { &TSSI_SLOPE_B });
             }
@@ -676,22 +694,27 @@ impl<H: Hw> Io<H> {
             self.pw(o + 0x18, 1 << 28, 0);
             self.pw(o + 0x18, 1 << 28, 1);
         }
-        let (cck, ofdm, trim) = groups(ch);
         for (path, t) in t.iter().enumerate() {
-            let o = 0x5800 + ((path as u32) << 13);
-            let trim = t.trim[trim] as i32;
-            // Un centro a cavallo di due gruppi ne prende la media.
-            let ofdm = if ch > 14 && (ch - if ch > 144 { 149 } else { 36 }) % 8 > 4 { (t.ofdm[ofdm] as i32 + t.ofdm[ofdm + 1] as i32) / 2 } else { t.ofdm[ofdm] as i32 };
-            for (regs, v) in [(&[0x58, 0x60][..], t.cck[cck] as i32), (&[0x38, 0x40, 0x48, 0x50, 0x28, 0x30], ofdm)] {
-                for r in regs {
-                    self.pw(o + r, 0x3ff000, (v + trim) as u32);
-                }
+            self.tssi_factory(path, ch, t);
+        }
+    }
+
+    /// Correzioni di fabbrica della potenza per il canale.
+    pub(crate) fn tssi_factory(&mut self, path: usize, ch: u8, t: &Tssi) {
+        let (cck, ofdm, trim) = groups(ch);
+        let o = 0x5800 + ((path as u32) << 13);
+        let trim = t.trim[trim] as i32;
+        // Un centro a cavallo di due gruppi ne prende la media.
+        let ofdm = if ch > 14 && (ch - if ch > 144 { 149 } else { 36 }) % 8 > 4 { (t.ofdm[ofdm] as i32 + t.ofdm[ofdm + 1] as i32) / 2 } else { t.ofdm[ofdm] as i32 };
+        for (regs, v) in [(&[0x58, 0x60][..], t.cck[cck] as i32), (&[0x38, 0x40, 0x48, 0x50, 0x28, 0x30], ofdm)] {
+            for r in regs {
+                self.pw(o + r, 0x3ff000, (v + trim) as u32);
             }
         }
     }
 
     /// Tabella dello scostamento della potenza secondo il calore (64 passi, metà per verso).
-    fn thermal(&mut self, path: usize, thermal: u8, d: &Delta) {
+    pub(crate) fn thermal(&mut self, path: usize, thermal: u8, d: &Delta) {
         let o = (path as u32) << 13;
         self.pw(0x5810 + o, 1 << 16, 0);
         self.pw(0x5810 + o, 1 << 24, 1);

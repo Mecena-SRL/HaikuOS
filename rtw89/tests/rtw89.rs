@@ -1,6 +1,6 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{seal, Fake, FIRMWARE, FIRMWARE_BT, OWN};
+use common::{pack, seal, Fake, FIRMWARE, FIRMWARE_BT, FIRMWARE_S, OWN};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, Nic};
 use haiku_rtw89::file::File;
@@ -15,7 +15,7 @@ fn start(f: Fake) -> Result<Card, Error> {
     Rtw::start(Cage::new(f, regs::POLICY), m, firmware(m))
 }
 fn firmware(m: Model) -> &'static [u8] {
-    if m == Model::B { FIRMWARE } else { FIRMWARE_BT }
+    m.pick(FIRMWARE, FIRMWARE_BT, FIRMWARE_S)
 }
 fn fake(w: &mut Card) -> &mut Fake {
     w.cage().inner()
@@ -60,7 +60,7 @@ const IP: [u8; 8] = [0xaa, 0xaa, 3, 0, 0, 0, 8, 0];
 
 #[test]
 fn avvio_e_scansione() {
-    for model in [Model::B, Model::Bt] {
+    for model in [Model::B, Model::Bt, Model::S] {
         avvio_e_scansione_di(model);
     }
 }
@@ -107,8 +107,12 @@ fn stato_come_linux() {
     // Tracce in più della predistorsione, che la RTL8852BT di Linux esegue.
     const SKIP_BT: [u32; 3] = [0x1_8024, 0x1_802c, 0x1_8074];
     const SKIP_RF_BT: [usize; 3] = [0, 0x1e, 0x98];
-    let digest = |model: Model, log: &[(u8, u32, u32)]| {
-        let bt = model == Model::Bt;
+    // Così anche la RTL8851BE; a 5 GHz restano poi le soglie delle velocità CCK dell'ultimo canale basso.
+    const SKIP_S: [u32; 10] =
+        [0x1_030c, 0x1_12a0, 0x1_56cc, 0x1_8068, 0x1_80f4, 0x1_81bc, 0x1_81d4, 0x1_e000, 0x1_23b0, 0x1_23b4];
+    let digest = |model: Model, five: bool, log: &[(u8, u32, u32)]| {
+        let skip = model.pick(&[][..], &SKIP_BT, &SKIP_S[..if five { 10 } else { 8 }]);
+        let skip_rf = model.pick(&[][..], &SKIP_RF_BT, &[0]);
         let (mut m, mut rf) = (vec![0u8; 0x5_0000], [[0u32; 256]; 2]);
         for &(n, a, v) in log {
             m[a as usize..][..n as usize].copy_from_slice(&v.to_le_bytes()[..n as usize]);
@@ -120,11 +124,11 @@ fn stato_come_linux() {
         }
         let mut all: Vec<(u32, u32)> = (0..0x2_0000u32)
             .step_by(4)
-            .filter(|a| !SKIP.contains(a) && !(bt && SKIP_BT.contains(a)) && !(0x1000..0x1200).contains(a) && ![0x1_e004, 0x1_f004].contains(a))
+            .filter(|a| !SKIP.contains(a) && !skip.contains(a) && !(0x1000..0x1200).contains(a) && ![0x1_e004, 0x1_f004].contains(a))
             .map(|a| (a, u32::from_le_bytes(m[a as usize..a as usize + 4].try_into().unwrap())))
             .collect();
         for (p, r) in rf.iter().enumerate() {
-            all.extend((0..256).filter(|x| !SKIP_RF.contains(x) && !(bt && SKIP_RF_BT.contains(x))).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
+            all.extend((0..256).filter(|x| !SKIP_RF.contains(x) && !skip_rf.contains(x)).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
         }
         all.retain(|x| x.1 != 0);
         let bytes = all.iter().flat_map(|x| [x.0.to_le_bytes(), x.1.to_le_bytes()]).flatten();
@@ -149,7 +153,16 @@ fn stato_come_linux() {
         (0, (6, 36), Some((80, 42, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0xfb24_3ed8_e9b0_0d6c)]),
         (0, (6, 157), Some((80, 155, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0x2d0d_dcee_2899_a86f)]),
     ];
-    for (model, (cv, ch, wide, want)) in b.map(|c| (Model::B, c)).into_iter().chain(bt.map(|c| (Model::Bt, c))) {
+    let s = [
+        (0, (6, 36), Some((20, 36, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1744, 0x600c_c80f_6f38_033c)]),
+        (1, (13, 36), Some((40, 38, true)), [(1756, 0x9a3a_edae_832c_02d2), (1750, 0x8a65_2fb9_0e0c_fceb)]),
+        (1, (1, 124), Some((40, 126, true)), [(1756, 0xef5e_2c06_7ac5_7b20), (1752, 0xec95_549a_bcd1_8238)]),
+        (0, (6, 36), Some((80, 42, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1752, 0xf152_7064_8114_693e)]),
+        (1, (11, 60), Some((80, 58, true)), [(1756, 0xdcba_5ab5_1001_502d), (1754, 0x6a4b_5637_c6df_5724)]),
+        (0, (6, 157), Some((80, 155, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1762, 0x4d5c_9982_9e7d_0814)]),
+    ];
+    let all = b.map(|c| (Model::B, c)).into_iter().chain(bt.map(|c| (Model::Bt, c))).chain(s.map(|c| (Model::S, c)));
+    for (model, (cv, ch, wide, want)) in all {
         let mut f = Fake::new();
         f.model = model;
         f.set(0xf0, cv << 12);
@@ -162,16 +175,55 @@ fn stato_come_linux() {
         w.scan().unwrap();
         for (ssid, want) in [&b"prova24"[..], b"prova50"].into_iter().zip(want) {
             w.connect(ssid, b"", [5; 96]).unwrap();
-            assert_eq!(digest(model, &fake(&mut w).log), want, "{model:?} versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
+            assert_eq!(digest(model, ssid == b"prova50", &fake(&mut w).log), want, "{model:?} versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
             w.leave();
         }
         clean(&mut w);
     }
 }
 
+/// La RTL8851BE: un flusso solo, versione del silicio dalla memoria di fabbrica, antenne.
+#[test]
+fn un_percorso_solo() {
+    let quick = |f: &mut Fake| {
+        f.model = Model::S;
+        f.aps[1].fast = fast(36, 80, 42, true);
+    };
+    let mut f = Fake::new();
+    quick(&mut f);
+    f.set(0xf0, 0);
+    f.efuse[0x5ea] = 0x1f;
+    let mut w = joined(f, 1);
+    let p = w.plan();
+    assert_eq!((p.mode, p.width, p.streams(), p.top()), (Mode::Vht, 80, 1, 433));
+    // Si trasmette dal primo percorso, l'unico; la seconda radio non si tocca mai.
+    let f = fake(&mut w);
+    assert_eq!(f.cmds.iter().find(|c| (c.0, c.1, c.2) == (1, 5, 2)).unwrap().5[26], 1);
+    assert_eq!(f.rf[1], [0; 256]);
+    assert!(f.log.iter().any(|x| x.1 == 0x204), "regolazioni della seconda versione");
+    // Chi trasmette se il Bluetooth trasmette: solo quando l'antenna è una.
+    let masks = |f: &Fake| f.log.iter().any(|x| x.1 == 0x1_0370 && x.2 & 0xf_ffff == 0x55f);
+    assert!(masks(f));
+    clean(&mut w);
+    // Due antenne: la principale, scelta dai piedini 16 e 17.
+    let mut f = Fake::new();
+    quick(&mut f);
+    let mut log = vec![0xff; 2048];
+    log[0x400..0x406].copy_from_slice(&OWN);
+    log[0x2b8..0x2ba].copy_from_slice(&[0x7f, 0x3c]);
+    log[0x2ca..0x2cd].copy_from_slice(&[2, b'I', b'T']);
+    f.efuse = pack(&log);
+    let mut w = joined(f, 1);
+    let f = fake(&mut w);
+    assert_eq!((f.get(0x1_5888) & 0xff, f.get(0x1_5890) >> 16 & 3, f.get(0x2d8) & 0xff), (0x88, 1, 0x88));
+    assert_eq!((f.get(0x1_5870) & 0xffff, f.get(0x1_586c) & 0xfff0), (0x100, 0x100));
+    assert!(!masks(f));
+    clean(&mut w);
+}
+
 #[test]
 fn file_rovinato() {
-    for file in [FIRMWARE, FIRMWARE_BT] {
+    for file in [FIRMWARE, FIRMWARE_BT, FIRMWARE_S] {
         rovina(file);
     }
 }
@@ -202,7 +254,7 @@ fn rovina(file: &'static [u8]) {
                     let _ = i.parts().count();
                 }
             }
-            f.power(1, *b"IT");
+            f.power(1, *b"IT", 2);
             f.track.delta(0, 40);
             f.bb.walk(1, 1, |_, _| {});
         }
@@ -211,7 +263,7 @@ fn rovina(file: &'static [u8]) {
 
 #[test]
 fn wpa2_fino_ai_dati() {
-    for (i, model) in [(0, Model::B), (1, Model::B), (0, Model::Bt), (1, Model::Bt)] {
+    for (i, model) in [Model::B, Model::Bt, Model::S].into_iter().flat_map(|m| [(0, m), (1, m)]) {
         let mut f = protected(i, false);
         f.model = model;
         f.aps[i].repeat_m3 = 2; // il primo messaggio 4 si perde

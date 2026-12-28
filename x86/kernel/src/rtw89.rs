@@ -1,4 +1,4 @@
-//! Wi-Fi Realtek RTL8852BE e RTL8852BTE su PCI: come si avvia il driver sans-io `haiku_rtw89` (`rtw89/`). Il
+//! Wi-Fi Realtek RTL8851BE, RTL8852BE e RTL8852BTE su PCI: come si avvia il driver sans-io `haiku_rtw89` (`rtw89/`). Il
 //! resto, comune alle altre schede, sta in `wifi.rs`. Mai provato su una scheda vera.
 use alloc::boxed::Box;
 use alloc::format;
