@@ -530,9 +530,11 @@ traduciamo noi. È la sola eccezione a «niente emulazione della CPU» (Ivan, 22
 | Programma solo Apple Silicon, o la sua metà | Banco di prova | Nel kernel (QEMU) |
 |---|---|---|
 | ripgrep, jq, yq (Go), LuaJIT, aria2, Node 24.24 | funziona, stessi risultati della versione Linux | non provati |
-| **VLC 3.0.24** (il suo `.dmg` solo per Apple Silicon): si installa, apre un film con la finestra File, lo mostra coi sottotitoli | funziona | KERNEL |
+| **VLC 3.0.24** (il suo `.dmg` solo per Apple Silicon): si installa, apre un film con la finestra File, lo mostra coi sottotitoli | funziona | funziona, con quattro core: installato, film visto fino in fondo tre volte. Nei primi secondi l'immagine ha dei blocchi sporchi: VLC salta fotogrammi quando non sta al passo (l'emulatore è lento); con un core solo resta quasi ferma |
 | GrandPerspective, XLD, qBittorrent, DB Browser (la metà Apple Silicon) | si aprono | non provati |
 | i nostri programmi di prova (C, C++, Objective-C, Foundation, finestre) | funziona, come per Intel | non provati |
+
+Le app dei Mac più vecchi (Intel a 32 bit, PowerPC, Final Cut): solo studiate, in [mac-vecchi.md](mac-vecchi.md).
 
 ### Programmi provati per Intel
 
