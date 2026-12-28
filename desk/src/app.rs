@@ -1157,6 +1157,11 @@ pub trait App {
     }
     /// File lasciati su questo foglio, nella cartella `dir` detta da `posa`: si spostano, o si copiano.
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
+    /// Vero se i file lasciati in (x, y) se li prende l'app: li riceve con `molla`. Se no si aprono con lei.
+    fn prende(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    fn molla(&mut self, _cx: &mut Ctx, _ids: &[Id], _x: i32, _y: i32) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false

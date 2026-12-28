@@ -673,6 +673,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
 - 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
 - 28/12: `apps/avventura` (nuova): `games/rpg` come app in finestra con `apps/gioco.rs` (salvataggio della posizione e della squadra), in «Giochi».
+- 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
+
+- `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
