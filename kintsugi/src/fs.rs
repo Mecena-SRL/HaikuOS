@@ -277,6 +277,17 @@ pub struct DsInfo {
     linear: Option<u64>,
 }
 
+/// Un file cancellato che uno snapshot ha ancora ([`Pool::deleted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deleted {
+    pub path: String,
+    /// Lo snapshot più recente che lo ha.
+    pub snap: DsId,
+    pub ftype: FileType,
+    pub mtime: i64,
+    pub size: u64,
+}
+
 /// Un file com'era in uno snapshot ([`Pool::versions`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -3695,6 +3706,209 @@ impl Pool {
             }
         }
         Ok(out)
+    }
+
+    /// I file (e le cartelle) cancellati che gli snapshot di `ds` hanno ancora, dal più recente: al massimo
+    /// `max`, quelli sotto `dir` con `text` nel nome, maiuscole o no. Con `text` vuoto di una cartella
+    /// cancellata si dà solo lei, non ciò che conteneva. Si leggono solo le parti cambiate fra uno snapshot e
+    /// l'altro. Ciò che sta in una cassaforte chiusa non c'è.
+    pub fn deleted(&mut self, ds: DsId, dir: &str, text: &str, max: usize) -> Result<Vec<Deleted>, Error> {
+        self.sync()?;
+        let live = self.info(ds)?.root.ok_or(Error::Corrupt)?;
+        let mut under = String::from("/");
+        under.push_str(&split_path(dir).join("/"));
+        let text = fold(text);
+        let mut snaps: Vec<(u64, DsId, BlockPtr)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).filter_map(|i| Some((i.created_txg, i.id, i.root?))).collect();
+        snaps.sort_unstable_by_key(|s| core::cmp::Reverse(s.0));
+        let (mut out, mut seen, mut next) = (Vec::new(), BTreeSet::new(), live);
+        for (_, snap, root) in snaps {
+            if out.len() >= max {
+                break;
+            }
+            // Una copia che non si legge non nasconde le altre: la prossima si confronta con quella di prima.
+            let r = self.in_snapshot(ds, snap, |p| p.gone_between(ds, snap, &root, &next, &under, &text, &mut seen));
+            if let Ok(mut l) = r {
+                l.sort_by(|a, b| a.path.cmp(&b.path));
+                out.extend(l);
+                next = root;
+            }
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+
+    /// `deleted` per uno snapshot: i nomi che ha e che in `next`, quello dopo, non ci sono più.
+    #[allow(clippy::too_many_arguments)]
+    fn gone_between(&mut self, ds: DsId, snap: DsId, root: &BlockPtr, next: &BlockPtr, under: &str, text: &str, seen: &mut BTreeSet<String>) -> Result<Vec<Deleted>, Error> {
+        let keys = self.head(snap)?.keys.clone();
+        // Cambiato troppo per tenerlo in memoria: si dà ciò che si trova negli altri.
+        let Some([mine, theirs]) = btree::differ(&mut self.io, root, next, OWN_MAX)? else { return Ok(Vec::new()) };
+        let mut after: BTreeSet<(Ino, Ino)> = BTreeSet::new();
+        for l in theirs {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_DIRENT {
+                    after.extend(dirents_dec(&v)?.into_iter().map(|e| (k.obj, e.1)));
+                }
+            }
+        }
+        let mut gone: Vec<(Ino, String, Ino, FileType)> = Vec::new();
+        for l in mine {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_DIRENT {
+                    gone.extend(dirents_dec(&v)?.into_iter().filter(|e| !after.contains(&(k.obj, e.1))).map(|(n, i, t)| (k.obj, n, i, t)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut paths: BTreeMap<Ino, Option<String>> = BTreeMap::new();
+        for (dir, disk, ino, ftype) in gone {
+            let st = self.stat(snap, ino)?;
+            // C'è ancora: ha solo cambiato nome o posto.
+            if self.stat(ds, ino).is_ok_and(|n| n.gen == st.gen) {
+                continue;
+            }
+            let name = {
+                let Pool { io, heads, .. } = self;
+                let h = heads.get_mut(&snap).unwrap();
+                let Ok(name) = Self::fkeys(io, h, dir).and_then(|k| open_name(k.as_ref(), disk)) else { continue };
+                name
+            };
+            if !fold(&name).contains(text) {
+                continue;
+            }
+            let Some(at) = self.dir_path(snap, dir, &mut paths)? else { continue };
+            // Dentro una cartella che non c'è più: si dà lei, a meno che si cerchi un nome.
+            if text.is_empty() && self.lookup(ds, &at).is_err() {
+                continue;
+            }
+            let inside = under == "/" || at == *under || at.strip_prefix(under).is_some_and(|r| r.starts_with('/'));
+            let path = alloc::format!("{}/{}", at.trim_end_matches('/'), name);
+            // Un altro file ha preso il suo nome (chi salva scrive un file nuovo): è una versione, non un cancellato.
+            if inside && self.lookup(ds, &path).is_err() && seen.insert(path.clone()) {
+                out.push(Deleted { path, snap, ftype, mtime: st.mtime, size: st.size });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Percorso di una cartella, risalendo; `None` se passa da una cassaforte chiusa. `known`: quelli già visti.
+    fn dir_path(&mut self, ds: DsId, dir: Ino, known: &mut BTreeMap<Ino, Option<String>>) -> Result<Option<String>, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        known.insert(ROOT_INO, Some("/".into()));
+        let (mut up, mut cur) = (Vec::new(), dir);
+        while !known.contains_key(&cur) {
+            // Un anello c'è solo su un disco falso.
+            if up.len() > 4096 {
+                return Err(Error::Corrupt);
+            }
+            up.push(cur);
+            cur = Self::stat_in(io, h, cur)?.parent;
+        }
+        let mut path = known[&cur].clone();
+        for i in up.into_iter().rev() {
+            let mut name = None;
+            if path.is_some() {
+                if let Ok(k) = Self::fkeys(io, h, cur) {
+                    for (_, v) in h.t()?.range(io, Key::new(cur, K_DIRENT, 0), Key::new(cur, K_DIRENT + 1, 0))? {
+                        if let Some(e) = dirents_dec(&v)?.into_iter().find(|e| e.1 == i) {
+                            name = open_name(k.as_ref(), e.0).ok();
+                            break;
+                        }
+                    }
+                }
+            }
+            path = path.zip(name).map(|(p, n)| alloc::format!("{}/{}", p.trim_end_matches('/'), n));
+            known.insert(i, path.clone());
+            cur = i;
+        }
+        Ok(path)
+    }
+
+    /// Rimette in `ds` un file o una cartella cancellati, com'erano nello snapshot `snap`, con le cartelle che
+    /// li contenevano. Se il nome è stato ripreso non tocca niente (`Exists`); una cassaforte cancellata non si
+    /// rimette (`Invalid`). Dà quanti file ha rimesso.
+    pub fn bring_back(&mut self, ds: DsId, snap: DsId, path: &str) -> Result<u32, Error> {
+        match self.lookup(ds, path) {
+            Err(Error::NotFound) => {}
+            Ok(_) => return Err(Error::Exists),
+            Err(e) => return Err(e),
+        }
+        self.mkdir_all(ds, &parent_and_name(path)?.0.join("/"))?;
+        let r = self.in_snapshot(ds, snap, |p| {
+            let mut todo = alloc::vec![String::from(path)];
+            let mut n = 0;
+            while let Some(f) = todo.pop() {
+                let i = p.lookup(snap, &f)?;
+                let st = p.stat(snap, i)?;
+                // Ciò che era in una cassaforte non torna in chiaro: la cassaforte cancellata non si rifà.
+                let up = p.lookup(ds, &parent_and_name(&f)?.0.join("/"))?;
+                let vault = |p: &mut Pool, d: DsId, i: Ino| {
+                    let Pool { io, heads, .. } = p;
+                    Self::vault_of(io, heads.get_mut(&d).unwrap(), i)
+                };
+                if vault(p, snap, i)? != vault(p, ds, up)? {
+                    return Err(Error::Invalid);
+                }
+                match st.ftype {
+                    FileType::Dir => {
+                        p.mkdir(ds, &f)?;
+                        todo.extend(p.readdir(snap, &f)?.into_iter().map(|e| alloc::format!("{}/{}", f.trim_end_matches('/'), e.name)));
+                    }
+                    FileType::Symlink => {
+                        let to = p.readlink(snap, &f)?;
+                        p.symlink(ds, &f, &to)?;
+                    }
+                    FileType::File => {
+                        let new = p.create(ds, &f)?;
+                        let mut at = 0;
+                        while at < st.size {
+                            let b = p.read(snap, i, at, 1 << 20)?;
+                            if b.is_empty() {
+                                return Err(Error::Corrupt);
+                            }
+                            p.write(ds, new, at, &b)?;
+                            at += b.len() as u64;
+                        }
+                        n += 1;
+                    }
+                }
+                // Con la data e i permessi di allora; le regole di accesso sono quelle della cartella dove torna.
+                let j = p.lookup(ds, &f)?;
+                let Pool { io, heads, .. } = p;
+                let h = heads.get_mut(&ds).unwrap();
+                let mut new = Self::stat_in(io, h, j)?;
+                (new.mode, new.uid, new.gid) = (st.mode, st.uid, st.gid);
+                if st.ftype != FileType::Dir {
+                    new.mtime = st.mtime;
+                }
+                Self::put_stat(io, h, &new)?;
+            }
+            Ok(n)
+        });
+        if r.is_err() {
+            self.remove_all(ds, path)?;
+        }
+        r
+    }
+
+    /// Toglie un file, o una cartella con tutto ciò che contiene.
+    fn remove_all(&mut self, ds: DsId, path: &str) -> Result<(), Error> {
+        let Ok(i) = self.lookup(ds, path) else { return Ok(()) };
+        if self.stat(ds, i)?.ftype != FileType::Dir {
+            return self.unlink(ds, path);
+        }
+        let mut dirs = alloc::vec![String::from(path)];
+        let mut i = 0;
+        while let Some(d) = dirs.get(i).cloned() {
+            for e in self.readdir(ds, &d)? {
+                let f = alloc::format!("{d}/{}", e.name);
+                if e.ftype == FileType::Dir { dirs.push(f) } else { self.unlink(ds, &f)? }
+            }
+            i += 1;
+        }
+        dirs.iter().rev().try_for_each(|d| self.rmdir(ds, d))
     }
 
     /// Il contenuto di `path` com'era nello snapshot `snap` di `ds`.

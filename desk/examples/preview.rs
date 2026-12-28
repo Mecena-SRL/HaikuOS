@@ -3155,6 +3155,19 @@ fn main() {
             d.event(haiku_desk::input::Event::Wheel(-4));
             snap(&mut d, &dir, &format!("server_riservata_{k}"));
         }
+        // Il limite di spazio di un utente.
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        sv.show(8, false);
+        snap(&mut d, &dir, "server_utenti");
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        if let Some(r) = sv.hit(200) {
+            d.click(r.cx(), r.cy());
+        }
+        for k in 0..3 {
+            snap(&mut d, &dir, &format!("server_utente_{k}"));
+            d.pointer(d.w / 2 + 60, d.h / 2);
+            d.event(haiku_desk::input::Event::Wheel(-3));
+        }
     }
     if want("desktop") {
         let mut d = new(10);

@@ -13,7 +13,7 @@ use crate::par::{Executor, Job, Serial};
 use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_MAX};
 use crate::Error;
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 pub const NODE_SIZE: usize = 16384;
@@ -677,6 +677,40 @@ pub fn children(io: &mut Io, p: &BlockPtr) -> Result<Vec<BlockPtr>, Error> {
     };
     walk(io, p, &mut f)?;
     Ok(v)
+}
+
+/// Le foglie che stanno solo in uno dei due alberi: legge solo i nodi diversi, un livello alla volta.
+/// `None` se sono più di `max` nodi.
+pub fn differ(io: &mut Io, a: &BlockPtr, b: &BlockPtr, max: usize) -> Result<Option<[Vec<BlockPtr>; 2]>, Error> {
+    let mut wait = [alloc::vec![*a], alloc::vec![*b]];
+    let mut out = [Vec::new(), Vec::new()];
+    let mut n = 0;
+    while let Some(level) = wait.iter().flatten().map(|p| p.level).max() {
+        // Tutti i nodi di questo livello ci sono: quelli in comune si riconoscono adesso.
+        let mut now = [BTreeMap::new(), BTreeMap::new()];
+        for (w, now) in wait.iter_mut().zip(&mut now) {
+            w.retain(|p| p.level != level || now.insert(p.sum, *p).is_some());
+        }
+        for i in 0..2 {
+            for p in now[i].values().filter(|p| !now[1 - i].contains_key(&p.sum)) {
+                n += 1;
+                if n > max {
+                    return Ok(None);
+                }
+                if level == 0 {
+                    out[i].push(*p);
+                } else {
+                    for k in children(io, p)? {
+                        if k.level + 1 != level {
+                            return Err(Error::Corrupt);
+                        }
+                        wait[i].push(k);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 /// Elementi di una foglia (servono le chiavi se il dataset è cifrato).

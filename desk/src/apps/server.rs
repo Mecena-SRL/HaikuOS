@@ -952,12 +952,12 @@ impl Server {
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         ui::toggle(p, zone[0].1, r.is_some(), &th);
         self.hits.area(zone[0].1, RIS);
-        y = self.riga_spazio(cx, p, area, sotto - 6, None, SPAZIO) - 6;
+        y = sotto - 6;
         if let Some(l) = r {
             let now: Vec<Option<Access>> = users.iter().map(|u| Some(l.iter().find(|x| x.0 == u.1).map_or(Access::None, |x| x.1))).collect();
             y = self.levels(cx, p, area, y, users, &now, DACC) + 12;
         }
-        y
+        self.riga_spazio(cx, p, area, y, None, SPAZIO) - 6
     }
 
     fn page_services(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
