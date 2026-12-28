@@ -12,11 +12,12 @@ use h3d::formati::Formato;
 use h3d::miscela::{Chi, Conto, Miscela, Peso, Uscita};
 use h3d::programmi::{facce, Fila, Forma, Linea, Modo, Stampo, Tipo};
 use h3d::quadro::{self, Misure, Registro, Scritto};
-use hvk::calcolo::{Legami, Note};
+use haiku_gpu::hal::Gpu;
+use hvk::calcolo::{Legami, Note, GRUPPI};
 use hvk::disegno::{Attributo, Disegno};
 use hvk::modulo::Errore;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Memorie da cui un disegno prende i suoi vertici.
 pub const FILE: usize = 32;
@@ -38,20 +39,47 @@ pub struct Stato {
     prova: bool,
     scrive: bool,
     confronto: u32,
-    /// Fuori dai limiti della profondità ci si ferma, o non ci si taglia nemmeno. E di quanto la si sposta.
+    /// Fuori dai limiti della profondità ci si ferma, o ci si taglia: se nessuno lo dice, chi si ferma non si taglia. Dove comincia
+    /// la profondità: da 0, o da -1. E di quanto la si sposta.
     ferma: bool,
-    intera: bool,
+    taglia: Option<bool>,
+    simmetrica: bool,
     spinge: bool,
     spinta: [f32; 3],
-    /// I tratti di una linea ([`quadro::Disegno::tratti`]).
+    /// I tratti di una linea ([`quadro::Disegno::tratti`]), come si fa, e se di una figura parla l'ultimo vertice.
     tratti: u32,
+    linea: Linea,
+    ultimo: bool,
     /// Lo stampo di chi si vede davanti e di chi si vede da dietro.
     timbra: bool,
     stampo: [Stampo; 2],
+    /// Quante volte raddoppiano i campioni di un pixel, quali si usano, se l'alfa ne copre solo una parte, e se poi diventa 1.
+    lisci: u8,
+    campioni: u32,
+    alfa: bool,
+    piena: bool,
+    colori: [Colore; 8],
+    /// Un'operazione fra bit al posto delle miscele, col suo nome in Vulkan.
+    bit: (bool, VkLogicOp),
     /// Non si disegna niente: contano solo le memorie in cui scrive il programma dei vertici.
     nulla: bool,
     /// Byte da un vertice all'altro.
     pub passi: [u32; FILE],
+}
+/// Come si mescola su un'immagine, e quali valori se ne scrivono.
+#[derive(Clone, Copy)]
+struct Colore {
+    sfuma: bool,
+    voci: Voci,
+    maschera: u8,
+}
+type Voci = [(Peso, Peso, Conto); 2];
+/// Chi copre del tutto non ha bisogno di sapere che cosa c'è sotto.
+const COPRE: Voci = [(Peso::Uno, Peso::Zero, Conto::Somma); 2];
+impl Default for Colore {
+    fn default() -> Self {
+        Colore { sfuma: false, voci: COPRE, maschera: 15 }
+    }
 }
 /// Ciò che un comando può cambiare, e come si copia.
 type Copia = fn(&mut Stato, &Stato);
@@ -82,16 +110,37 @@ const MOBILI: &[(VkDynamicState, Copia)] = &[
     // La profondità fra due valori non la offriamo.
     (VK_DYNAMIC_STATE_DEPTH_BOUNDS, |_, _| {}),
     (VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, |_, _| {}),
+    (VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT, |a, b| a.ferma = b.ferma),
+    (VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT, |a, b| a.taglia = b.taglia),
 ];
+/// Lo stesso, per ciò che sta scritto nei programmi ([`Veste`]).
+const SCRITTI: &[(VkDynamicState, Copia)] = &[
+    (VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT, |a, b| a.simmetrica = b.simmetrica),
+    (VK_DYNAMIC_STATE_POLYGON_MODE_EXT, |a, b| a.riempi = b.riempi),
+    (VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT, |a, b| a.ultimo = b.ultimo),
+    (VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT, |a, b| a.linea.tipo = b.linea.tipo),
+    (VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT, |a, b| a.linea.tratti = b.linea.tratti),
+    (VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT, |a, b| a.lisci = b.lisci),
+    (VK_DYNAMIC_STATE_SAMPLE_MASK_EXT, |a, b| a.campioni = b.campioni),
+    (VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT, |a, b| a.alfa = b.alfa),
+    (VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT, |a, b| a.piena = b.piena),
+    (VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT, |a, b| a.bit.0 = b.bit.0),
+    (VK_DYNAMIC_STATE_LOGIC_OP_EXT, |a, b| a.bit.1 = b.bit.1),
+    (VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT, |a, b| colori_di(a, b, |a, b| a.sfuma = b.sfuma)),
+    (VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT, |a, b| colori_di(a, b, |a, b| a.voci = b.voci)),
+    (VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT, |a, b| colori_di(a, b, |a, b| a.maschera = b.maschera)),
+];
+fn colori_di(a: &mut Stato, b: &Stato, f: impl Fn(&mut Colore, &Colore)) {
+    a.colori.iter_mut().zip(&b.colori).for_each(|(a, b)| f(a, b));
+}
 fn facce_di(a: &mut Stato, b: &Stato, f: impl Fn(&mut Stampo, &Stampo)) {
     a.stampo.iter_mut().zip(&b.stampo).for_each(|(a, b)| f(a, b));
 }
 
 pub struct Grafica {
     sorgente: Sorgente,
-    /// Le prime contano i pixel che passano: servono solo a chi colora in ordine.
-    pub versioni: [Versioni<quadro::Programma>; 2],
-    ordine: bool,
+    /// I programmi per ogni veste in cui li si è voluti: stanno fermi nella loro scatola finché c'è la pipeline.
+    vestiti: Mutex<Vec<Box<Vestito>>>,
     stato: Stato,
     /// Ciò che della pipeline non conta, perché lo dicono i comandi.
     mobili: Vec<Copia>,
@@ -102,19 +151,66 @@ struct Sorgente {
     pixel: Option<Tenuto>,
     legami: Arc<Legami>,
     attributi: BTreeMap<u32, Attributo>,
-    uscite: Vec<Uscita>,
+    /// Come sono fatte le immagini su cui si disegna: i colori, se la profondità è a 16 bit, e se c'è uno stampo da guardare.
+    formati: Vec<Option<Formato>>,
+    sedici: bool,
+    stampo: bool,
+    /// Per quale parte dei campioni il pixel si colora da capo, almeno.
+    ogni: f32,
+}
+/// Ciò che di un disegno sta scritto nei suoi programmi: se un comando lo cambia, ne servono altri.
+#[derive(PartialEq)]
+struct Veste {
     modo: Modo,
+    uscite: Vec<Uscita>,
     punti: bool,
     simmetrica: bool,
 }
+struct Vestito {
+    veste: Veste,
+    ordine: bool,
+    /// Le prime contano i pixel che passano: servono solo a chi colora in ordine. Niente, se non si traduce.
+    versioni: Option<[Versioni<quadro::Programma>; 2]>,
+}
 impl Sorgente {
-    fn scrivi(&self, note: &Note, conta: bool) -> Result<Scritto, Errore> {
-        let mut f = Disegno::nuovo(self.vertici.p(), self.pixel.as_ref().map(|p| p.p()), &self.legami, note, &self.attributi, self.uscite.len() as u32, self.punti);
-        f.simmetrica = self.simmetrica;
+    fn scrivi(&self, v: &Veste, note: &Note, conta: bool) -> Result<Scritto, Errore> {
+        let mut f = Disegno::nuovo(self.vertici.p(), self.pixel.as_ref().map(|p| p.p()), &self.legami, note, &self.attributi, v.uscite.len() as u32, v.punti);
+        f.simmetrica = v.simmetrica;
         // Un'immagine a cui nessuno dà un colore resta com'è.
-        let uscite: Vec<_> = (0..).zip(&self.uscite).map(|(k, u)| if f.colora(k) { *u } else { Uscita { miscela: None, maschera: 0, ..*u } }).collect();
-        let s = Scritto::nuovo(&f, &uscite, Modo { conta, ..self.modo });
+        let uscite: Vec<_> = (0..).zip(&v.uscite).map(|(k, u)| if f.colora(k) { *u } else { Uscita { miscela: None, maschera: 0, ..*u } }).collect();
+        let s = Scritto::nuovo(&f, &uscite, Modo { conta, ..v.modo });
         f.fatto().map(|_| s)
+    }
+    fn vesti(&self, d: &Dispositivo, veste: Veste) -> Result<Vestito, (Veste, Errore)> {
+        let note = Note::default();
+        let fatto = self.scrivi(&veste, &note, false).and_then(|s| Ok((s.ordine(), Versioni::nuove(note, || traduci(d, &s))?)));
+        match fatto {
+            Ok((ordine, v)) => Ok(Vestito { veste, ordine, versioni: Some([v.altre(), v]) }),
+            Err(e) => Err((veste, e)),
+        }
+    }
+}
+impl Grafica {
+    /// Il programma per come si disegna adesso, e per le immagini legate.
+    pub fn scegli(&self, d: &Dispositivo, s: &Stato, conta: bool, gruppi: &[u32; GRUPPI as usize]) -> Option<&quadro::Programma> {
+        let veste = s.veste(&self.sorgente);
+        let mut vestiti = self.vestiti.lock().unwrap();
+        let k = vestiti.iter().position(|v| v.veste == veste).unwrap_or_else(|| {
+            let v = self.sorgente.vesti(d, veste).unwrap_or_else(|(veste, e)| {
+                crate::dire(|| format!("programma non tradotto: {e:?}"));
+                Vestito { veste, ordine: false, versioni: None }
+            });
+            vestiti.push(Box::new(v));
+            vestiti.len() - 1
+        });
+        // SAFETY: nessuno la sposta e nessuno la cambia.
+        let v = unsafe { &*(&raw const *vestiti[k]) };
+        drop(vestiti);
+        let conta = conta && v.ordine;
+        v.versioni.as_ref()?[!conta as usize].scegli(d, gruppi, |note| traduci(d, &self.sorgente.scrivi(&v.veste, note, conta)?))
+    }
+    pub fn libera(self, gpu: &mut dyn Gpu) {
+        self.vestiti.into_inner().unwrap().into_iter().filter_map(|v| v.versioni).flatten().for_each(|v| v.libera(|p| p.libera(gpu)));
     }
 }
 
@@ -139,7 +235,7 @@ fn peso(v: VkBlendFactor) -> Result<Peso, Errore> {
         _ => return Err(Errore::Manca("un peso per mescolare", v as u32)),
     })
 }
-fn miscela(a: &VkPipelineColorBlendAttachmentState) -> Result<Option<Miscela>, Errore> {
+fn voci(a: &VkColorBlendEquationEXT) -> Result<Voci, Errore> {
     let voce = |da, a, come| {
         let conto = match come {
             VK_BLEND_OP_ADD => Conto::Somma,
@@ -151,9 +247,26 @@ fn miscela(a: &VkPipelineColorBlendAttachmentState) -> Result<Option<Miscela>, E
         };
         Ok((peso(da)?, peso(a)?, conto))
     };
-    let voci = [voce(a.srcColorBlendFactor, a.dstColorBlendFactor, a.colorBlendOp)?, voce(a.srcAlphaBlendFactor, a.dstAlphaBlendFactor, a.alphaBlendOp)?];
-    // Chi copre del tutto non ha bisogno di sapere che cosa c'è sotto.
-    Ok((a.blendEnable != 0 && voci != [(Peso::Uno, Peso::Zero, Conto::Somma); 2]).then_some(Miscela::Pesi(voci)))
+    Ok([voce(a.srcColorBlendFactor, a.dstColorBlendFactor, a.colorBlendOp)?, voce(a.srcAlphaBlendFactor, a.dstAlphaBlendFactor, a.alphaBlendOp)?])
+}
+fn riempi(m: VkPolygonMode) -> Forma {
+    match m {
+        VK_POLYGON_MODE_POINT => Forma::Punti,
+        VK_POLYGON_MODE_LINE => Forma::Linee,
+        _ => Forma::Triangoli,
+    }
+}
+fn tipo_di(m: VkLineRasterizationModeEXT) -> Tipo {
+    match m {
+        VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT => Tipo::Gradini,
+        VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT => Tipo::Sfumata,
+        _ => Tipo::Dritta,
+    }
+}
+/// Una parte della richiesta, che può mancare se tutto ciò che dice lo dicono i comandi.
+unsafe fn forse<T: Copy>(p: *const T) -> T {
+    // SAFETY: sono solo numeri e puntatori.
+    p.as_ref().copied().unwrap_or_else(|| std::mem::zeroed())
 }
 
 pub unsafe extern "system" fn vkCreateGraphicsPipelines(d: VkDevice, _: VkPipelineCache, n: u32, i: *const VkGraphicsPipelineCreateInfo, _: crate::Ali, p: *mut VkPipeline) -> VkResult {
@@ -162,12 +275,12 @@ pub unsafe extern "system" fn vkCreateGraphicsPipelines(d: VkDevice, _: VkPipeli
 }
 unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<Grafica, Errore> {
     let mobili = i.pDynamicState.as_ref().map_or(&[][..], |m| fila(m.pDynamicStates, m.dynamicStateCount));
-    let copie = mobili.iter().map(|m| MOBILI.iter().find(|q| q.0 == *m).map(|q| q.1).ok_or(Errore::Manca("uno stato che cambia", *m as u32))).collect::<Result<_, _>>()?;
+    let copie = mobili.iter().map(|m| MOBILI.iter().chain(SCRITTI).find(|q| q.0 == *m).map(|q| q.1).ok_or(Errore::Manca("uno stato che cambia", *m as u32))).collect::<Result<_, _>>()?;
     let cambia = |quale| mobili.contains(&quale);
     let mut s = Stato { limiti: [0.0, 1.0], ..Default::default() };
 
     // I vertici.
-    let (v, a) = (&*i.pVertexInputState, &*i.pInputAssemblyState);
+    let (v, a) = (&*i.pVertexInputState, forse(i.pInputAssemblyState));
     s.fila = in_fila(a.topology).ok_or(Errore::Manca("un disegno fatto di", a.topology as u32))?;
     s.riparte = a.primitiveRestartEnable != 0;
     let file = fila(v.pVertexBindingDescriptions, v.vertexBindingDescriptionCount);
@@ -182,47 +295,36 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     }
 
     // Dove cadono, e quali si vedono.
-    let r = &*i.pRasterizationState;
+    let r = forse(i.pRasterizationState);
     (s.butta, s.orario, s.ferma) = (r.cullMode, r.frontFace == VK_FRONT_FACE_CLOCKWISE, r.depthClampEnable != 0);
-    // Se nessuno dice altro, chi si ferma ai limiti non si taglia.
     let taglia = attaccata::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT);
-    s.intera = taglia.map_or(s.ferma, |t| t.depthClipEnable == 0);
+    s.taglia = taglia.map(|t| t.depthClipEnable != 0);
     (s.spinge, s.spinta) = (r.depthBiasEnable != 0, [r.depthBiasConstantFactor, r.depthBiasSlopeFactor, r.depthBiasClamp]);
-    (s.larga, s.riempi) = match r.polygonMode {
-        VK_POLYGON_MODE_POINT => (r.lineWidth, Forma::Punti),
-        VK_POLYGON_MODE_LINE => (r.lineWidth, Forma::Linee),
-        _ => (r.lineWidth, Forma::Triangoli),
-    };
+    (s.larga, s.riempi) = (r.lineWidth, riempi(r.polygonMode));
+    let ultimo = attaccata::<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT);
+    s.ultimo = ultimo.is_some_and(|u| u.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
+    if let Some(l) = attaccata::<VkPipelineRasterizationLineStateCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT) {
+        s.linea = Linea { tipo: tipo_di(l.lineRasterizationMode), tratti: l.stippledLineEnable != 0 };
+        s.tratti(l.lineStippleFactor, l.lineStipplePattern);
+    }
     // Senza pixel, ciò che segue può non esserci: non si guarda nemmeno.
     s.nulla = r.rasterizerDiscardEnable != 0 && !cambia(VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
     if let Some(v) = i.pViewportState.as_ref().filter(|_| !s.nulla) {
         v.pViewports.as_ref().into_iter().for_each(|v| s.vista(v));
         v.pScissors.as_ref().into_iter().for_each(|v| s.forbici(v));
     }
-    let simmetrica = i.pViewportState.as_ref().filter(|_| !s.nulla).and_then(|v| {
-        attaccata::<VkPipelineViewportDepthClipControlCreateInfoEXT>(v.pNext, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT)
-    });
+    let vista = i.pViewportState.as_ref().filter(|_| !s.nulla).map_or(std::ptr::null(), |v| v.pNext);
+    let simmetrica = attaccata::<VkPipelineViewportDepthClipControlCreateInfoEXT>(vista, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT);
+    s.simmetrica = simmetrica.is_some_and(|v| v.negativeOneToOne != 0);
+
+    // Le immagini su cui si disegna.
     let (colorate, fondi) = formati(i);
-    let mut modo = Modo { forma: s.fila.forma(), ..Modo::default() };
-    let ultimo = attaccata::<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT);
-    modo.ultimo = ultimo.is_some_and(|u| u.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
-    // Le linee, e i triangoli di cui si vedono i lati.
-    let linee = [modo.forma, s.riempi].iter().any(|f| *f == Forma::Linee) && modo.forma != Forma::Punti;
-    if let Some(l) = attaccata::<VkPipelineRasterizationLineStateCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT).filter(|_| linee) {
-        let tipo = match l.lineRasterizationMode {
-            VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT => Tipo::Gradini,
-            VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT => Tipo::Sfumata,
-            _ => Tipo::Dritta,
-        };
-        modo.linea = Linea { tipo, tratti: l.stippledLineEnable != 0 };
-        s.tratti(l.lineStippleFactor, l.lineStipplePattern);
-    }
+    let (mut sedici, mut stampo, mut ogni) = (false, false, 0.0);
+    s.campioni = !0;
     if let Some(m) = i.pMultisampleState.as_ref().filter(|_| !s.nulla) {
-        let tutti = (1 << m.rasterizationSamples) - 1;
-        modo.lisci = m.rasterizationSamples.trailing_zeros() as u8;
-        modo.ogni = m.sampleShadingEnable != 0 && m.minSampleShading * m.rasterizationSamples as f32 > 1.0;
-        (modo.alfa, modo.piena) = (m.alphaToCoverageEnable != 0, m.alphaToOneEnable != 0);
-        modo.esclusi = m.pSampleMask.as_ref().map_or(0, |v| (!v & tutti) as u8);
+        (s.lisci, s.alfa, s.piena) = (m.rasterizationSamples.trailing_zeros() as u8, m.alphaToCoverageEnable != 0, m.alphaToOneEnable != 0);
+        s.campioni = m.pSampleMask.as_ref().copied().unwrap_or(!0);
+        ogni = if m.sampleShadingEnable != 0 { m.minSampleShading } else { 0.0 };
     }
     if let Some(p) = i.pDepthStencilState.as_ref().filter(|_| !s.nulla) {
         (s.prova, s.scrive, s.confronto) = (p.depthTestEnable != 0, p.depthWriteEnable != 0, p.depthCompareOp as u32);
@@ -231,26 +333,18 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
             let mosse = [o.failOp, o.depthFailOp, o.passOp].map(|m| m as u32);
             Stampo { passa: o.compareOp as u32, valore: o.reference, guarda: o.compareMask, scrive: o.writeMask, mosse }
         });
-        let [profondo, stampo] = [(0, VK_IMAGE_ASPECT_DEPTH_BIT), (1, VK_IMAGE_ASPECT_STENCIL_BIT)].map(|(k, a)| piani(fondi[k]).into_iter().find(|p| p.0 == a));
-        modo.sedici = profondo.is_some_and(|p| p.1.sedici);
-        modo.stampo = stampo.is_some() && (s.timbra || cambia(VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE));
+        let c_e = [(0, VK_IMAGE_ASPECT_DEPTH_BIT), (1, VK_IMAGE_ASPECT_STENCIL_BIT)].map(|(k, a)| piani(fondi[k]).into_iter().find(|p| p.0 == a));
+        sedici = c_e[0].as_ref().is_some_and(|p| p.1.sedici);
+        stampo = c_e[1].is_some() && (s.timbra || cambia(VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE));
     }
-
-    // I colori.
-    let mut uscite = Vec::new();
     if let Some(c) = i.pColorBlendState.as_ref().filter(|_| !s.nulla) {
-        s.fisso = c.blendConstants;
-        for (k, a) in fila(c.pAttachments, c.attachmentCount).iter().enumerate() {
-            let t = colorate.get(k).and_then(|f| piani(*f).first().map(|t| t.1));
-            // Il nome di un'operazione fra bit è la sua tavola della verità. Con una di quelle nessuno sfuma.
-            let (miscela, resta) = match (c.logicOpEnable != 0, c.logicOp) {
-                (false, _) => (miscela(a)?, false),
-                (_, VK_LOGIC_OP_COPY) => (None, false),
-                (_, op) => (Some(Miscela::Bit(op as u32)), op == VK_LOGIC_OP_NO_OP),
-            };
-            uscite.push(Uscita { formato: t.map_or(Formato::RGBA8, |t| t.f), miscela, maschera: if t.is_some() && !resta { a.colorWriteMask as u8 } else { 0 } });
+        (s.fisso, s.bit) = (c.blendConstants, (c.logicOpEnable != 0, c.logicOp));
+        for (q, a) in s.colori.iter_mut().zip(fila(c.pAttachments, c.attachmentCount)) {
+            let e = VkColorBlendEquationEXT { srcColorBlendFactor: a.srcColorBlendFactor, dstColorBlendFactor: a.dstColorBlendFactor, colorBlendOp: a.colorBlendOp, srcAlphaBlendFactor: a.srcAlphaBlendFactor, dstAlphaBlendFactor: a.dstAlphaBlendFactor, alphaBlendOp: a.alphaBlendOp };
+            *q = Colore { sfuma: a.blendEnable != 0, voci: if a.blendEnable != 0 { voci(&e)? } else { COPRE }, maschera: a.colorWriteMask as u8 };
         }
     }
+    let colorate = if s.nulla { Vec::new() } else { colorate.iter().map(|f| piani(*f).first().map(|t| t.1.f)).collect() };
 
     // I programmi.
     let fasi = fila(i.pStages, i.stageCount);
@@ -259,11 +353,10 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     }
     let fase = |q| fasi.iter().find(|f| f.stage == q).map(|f| passo(f)).transpose();
     let vertici = fase(VK_SHADER_STAGE_VERTEX_BIT)?.ok_or(Errore::Rotto("un disegno senza vertici"))?;
-    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, uscite, modo, punti: s.punti(), simmetrica: simmetrica.is_some_and(|v| v.negativeOneToOne != 0) };
-    let note = Note::default();
-    let scritto = sorgente.scrivi(&note, false)?;
-    let versioni = Versioni::nuove(note, || traduci(d, &scritto))?;
-    Ok(Grafica { sorgente, versioni: [versioni.altre(), versioni], ordine: scritto.ordine(), stato: s, mobili: copie })
+    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, sedici, stampo, ogni };
+    // Se la veste la dicono anche i comandi si aspetta il primo disegno.
+    let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente)).map_err(|e| e.1)?)] };
+    Ok(Grafica { sorgente, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
 }
 fn in_fila(t: VkPrimitiveTopology) -> Option<Fila> {
     Some(match t {
@@ -292,8 +385,38 @@ impl Stato {
     fn punti(&self) -> bool {
         self.fila == Fila::Punti || self.fila.forma() == Forma::Triangoli && self.riempi == Forma::Punti
     }
+    fn veste(&self, s: &Sorgente) -> Veste {
+        let (forma, campioni) = (self.fila.forma(), 1u32 << self.lisci);
+        let linee = forma == Forma::Linee || forma == Forma::Triangoli && self.riempi == Forma::Linee;
+        let modo = Modo {
+            stampo: s.stampo,
+            sedici: s.sedici,
+            conta: false,
+            forma,
+            lisci: self.lisci,
+            ogni: s.ogni * campioni as f32 > 1.0,
+            alfa: self.alfa,
+            esclusi: (!self.campioni & ((1 << campioni) - 1)) as u8,
+            piena: self.piena,
+            ultimo: self.ultimo,
+            linea: if linee { self.linea } else { Linea::default() },
+        };
+        let uscita = |(f, c): (&Option<Formato>, &Colore)| {
+            // Il nome di un'operazione fra bit è la sua tavola della verità. Con una di quelle nessuno sfuma.
+            let (miscela, resta) = match self.bit {
+                (false, _) => ((c.sfuma && c.voci != COPRE).then_some(Miscela::Pesi(c.voci)), false),
+                (_, VK_LOGIC_OP_COPY) => (None, false),
+                (_, op) => (Some(Miscela::Bit(op as u32)), op == VK_LOGIC_OP_NO_OP),
+            };
+            Uscita { formato: f.unwrap_or(Formato::RGBA8), miscela, maschera: if f.is_some() && !resta { c.maschera } else { 0 } }
+        };
+        Veste { modo, uscite: s.formati.iter().zip(&self.colori).map(uscita).collect(), punti: self.punti(), simmetrica: self.simmetrica }
+    }
     fn tratti(&mut self, passo: u32, disegno: u16) {
         self.tratti = disegno as u32 | passo.max(1) << 16;
+    }
+    fn colori<T>(&mut self, da: u32, v: &[T], f: impl Fn(&mut Colore, &T)) {
+        self.colori[da as usize..].iter_mut().zip(v).for_each(|(c, v)| f(c, v));
     }
     fn vista(&mut self, v: &VkViewport) {
         (self.vista, self.limiti) = ([v.x, v.y, v.width, v.height], [v.minDepth, v.maxDepth]);
@@ -302,16 +425,18 @@ impl Stato {
         self.forbici = [r.offset.x as u32, r.offset.y as u32, r.extent.width, r.extent.height];
     }
 }
-/// I comandi che cambiano lo stato e basta.
+/// I comandi che cambiano lo stato e basta, e che cosa si fa dopo.
 macro_rules! scelte {
-    ($(fn $nome:ident($($a:ident: $t:ty),*) $s:ident => $fai:expr;)*) => { $(
+    ($poi:expr => $(fn $nome:ident($($a:ident: $t:ty),*) $s:ident => $fai:expr;)*) => { $(
         pub unsafe extern "system" fn $nome(c: VkCommandBuffer, $($a: $t),*) {
-            let $s = &mut comandi(c).stato;
+            let c = comandi(c);
+            let $s = &mut c.stato;
             $fai;
+            $poi(c);
         }
     )* }
 }
-scelte! {
+scelte! { |_| () =>
     fn vkCmdSetViewport(_da: u32, _n: u32, v: *const VkViewport) s => s.vista(&*v);
     fn vkCmdSetViewportWithCount(_n: u32, v: *const VkViewport) s => s.vista(&*v);
     fn vkCmdSetScissor(_da: u32, _n: u32, r: *const VkRect2D) s => s.forbici(&*r);
@@ -324,7 +449,6 @@ scelte! {
     fn vkCmdSetLineStippleEXT(passo: u32, disegno: u16) s => s.tratti(passo, disegno);
     fn vkCmdSetCullMode(v: VkCullModeFlags) s => s.butta = v;
     fn vkCmdSetFrontFace(v: VkFrontFace) s => s.orario = v == VK_FRONT_FACE_CLOCKWISE;
-    fn vkCmdSetPrimitiveTopology(v: VkPrimitiveTopology) s => s.fila = in_fila(v).unwrap_or(s.fila);
     fn vkCmdSetPrimitiveRestartEnable(v: VkBool32) s => s.riparte = v != 0;
     fn vkCmdSetDepthTestEnable(v: VkBool32) s => s.prova = v != 0;
     fn vkCmdSetDepthWriteEnable(v: VkBool32) s => s.scrive = v != 0;
@@ -332,6 +456,29 @@ scelte! {
     fn vkCmdSetDepthBiasEnable(v: VkBool32) s => s.spinge = v != 0;
     fn vkCmdSetStencilTestEnable(v: VkBool32) s => s.timbra = v != 0;
     fn vkCmdSetRasterizerDiscardEnable(v: VkBool32) s => s.nulla = v != 0;
+    fn vkCmdSetDepthClampEnableEXT(v: VkBool32) s => s.ferma = v != 0;
+    fn vkCmdSetDepthClipEnableEXT(v: VkBool32) s => s.taglia = Some(v != 0);
+}
+// Questi cambiano la [`Veste`].
+scelte! { Comandi::altra_veste =>
+    fn vkCmdSetPrimitiveTopology(v: VkPrimitiveTopology) s => s.fila = in_fila(v).unwrap_or(s.fila);
+    fn vkCmdSetDepthClipNegativeOneToOneEXT(v: VkBool32) s => s.simmetrica = v != 0;
+    fn vkCmdSetPolygonModeEXT(v: VkPolygonMode) s => s.riempi = riempi(v);
+    fn vkCmdSetProvokingVertexModeEXT(v: VkProvokingVertexModeEXT) s => s.ultimo = v == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    fn vkCmdSetLineRasterizationModeEXT(v: VkLineRasterizationModeEXT) s => s.linea.tipo = tipo_di(v);
+    fn vkCmdSetLineStippleEnableEXT(v: VkBool32) s => s.linea.tratti = v != 0;
+    fn vkCmdSetRasterizationSamplesEXT(v: VkSampleCountFlagBits) s => s.lisci = v.trailing_zeros() as u8;
+    fn vkCmdSetSampleMaskEXT(_n: VkSampleCountFlagBits, v: *const VkSampleMask) s => s.campioni = v.as_ref().copied().unwrap_or(!0);
+    fn vkCmdSetAlphaToCoverageEnableEXT(v: VkBool32) s => s.alfa = v != 0;
+    fn vkCmdSetAlphaToOneEnableEXT(v: VkBool32) s => s.piena = v != 0;
+    fn vkCmdSetLogicOpEnableEXT(v: VkBool32) s => s.bit.0 = v != 0;
+    fn vkCmdSetLogicOpEXT(v: VkLogicOp) s => s.bit.1 = v;
+    fn vkCmdSetColorBlendEnableEXT(da: u32, n: u32, v: *const VkBool32) s => s.colori(da, fila(v, n), |c, v| c.sfuma = *v != 0);
+    fn vkCmdSetColorWriteMaskEXT(da: u32, n: u32, v: *const VkColorComponentFlags) s => s.colori(da, fila(v, n), |c, v| c.maschera = *v as u8);
+    fn vkCmdSetColorBlendEquationEXT(da: u32, n: u32, v: *const VkColorBlendEquationEXT) s => s.colori(da, fila(v, n), |c, v| match voci(v) {
+        Ok(v) => c.voci = v,
+        Err(e) => crate::dire(|| format!("{e:?}")),
+    });
 }
 /// Lo stampo delle facce scelte.
 unsafe fn stampi(c: VkCommandBuffer, facce: VkStencilFaceFlags, f: impl Fn(&mut Stampo)) {
@@ -380,8 +527,8 @@ impl Comandi {
     /// Un disegno con tutto ciò che è legato adesso; mancano solo i numeri dei vertici.
     fn modello(&mut self) -> Option<(&'static quadro::Programma, quadro::Disegno)> {
         let g = self.grafica()?;
-        let conta = g.ordine && self.conta.is_some();
-        let p = self.versione(0, |d, gruppi| g.versioni[!conta as usize].scegli(d, gruppi, |note| traduci(d, &g.sorgente.scrivi(note, conta)?)))?;
+        let conta = self.conta.is_some();
+        let p = self.versione(0, |d, s, gruppi| g.scegli(d, s, conta, gruppi))?;
         let costanti = self.tavola(0);
         let s = &self.stato;
         let d = quadro::Disegno {
@@ -397,14 +544,17 @@ impl Comandi {
             passa: if s.prova { s.confronto } else { 7 },
             scrive: s.prova && s.scrive,
             ferma: s.ferma,
-            intera: s.intera,
+            intera: !s.taglia.unwrap_or(!s.ferma),
             tratti: s.tratti,
             spinta: if s.spinge { s.spinta } else { [0.0; 3] },
             stampo: s.timbra.then_some(s.stampo),
             fisso: s.fisso,
             ..Default::default()
         };
-        crate::racconta(3, || format!("{:?} {:?} {d:?}", g.sorgente.modo, g.sorgente.uscite));
+        crate::racconta(3, || {
+            let v = self.stato.veste(&g.sorgente);
+            format!("{:?} {:?} {d:?}", v.modo, v.uscite)
+        });
         Some((p, d))
     }
 }

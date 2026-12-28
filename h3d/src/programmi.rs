@@ -1419,18 +1419,38 @@ impl<'a> Pixel<'a> {
         };
         Punto { secondo, terzo, q }
     }
-    /// Quanto copre del pixel una linea sfumata: ciò che ne copre per il lungo per ciò che ne copre di traverso.
-    fn copertura(&self, linea: &Tratto<'a>) -> F<'a> {
-        let ([qui, lontano], meta) = (linea.misura(self.sullo_schermo([None; 2])), f(self.disegni.at(self.suo + LARGO)) * 0.5);
-        let parte = |v: F<'a>, a: F<'a>, b: F<'a>| ((v + 0.5).min(b) - (v - 0.5).max(a)).clamp(0.0, 1.0);
-        parte(qui, self.g.k(0.0), linea.lunga) * parte(lontano, -meta, meta)
-    }
-    /// È in un buco del tratteggio?
-    fn spenta(&self, linea: &Tratto<'a>) -> B<'a> {
+    /// Il tratteggio: quanti pixel è lungo un suo passo, quanta strada c'era prima di questa linea, e se a un certo passo la linea c'è.
+    fn tratteggio(&self) -> (F<'a>, F<'a>, impl Fn(F<'a>) -> B<'a>) {
         let (tratti, prima) = (self.disegni.at(self.suo + TRATTI), self.pronti.at(self.posto + RIGA) >> 2);
-        // Un poco di più: il centro di un pixel cade spesso proprio dove comincia un bit.
-        let strada = linea.misura(self.sullo_schermo([None; 2]))[0].max(0.0) + prima.f() * (1.0 / 256.0) + 1.0 / 64.0;
-        (tratti >> ((strada / (tratti >> 16).f()).u() & 15) & 1).eq(0)
+        ((tratti >> 16).f(), prima.f() * (1.0 / 256.0), move |quale| (tratti >> (quale.u() & 15) & 1).ne(0))
+    }
+    /// Quanto copre del pixel una linea sfumata per il lungo, da dove comincia a dove finisce e senza i buchi del tratteggio.
+    fn quanta(&self, linea: &Tratto<'a>) -> F<'a> {
+        let qui = linea.misura(self.sullo_schermo([None; 2]))[0];
+        let (da, a) = ((qui - 0.5).max(0.0), (qui + 0.5).min(linea.lunga));
+        if !self.modo.linea.tratti {
+            return (a - da).clamp(0.0, 1.0);
+        }
+        // In un pixel il tratteggio cambia al più una volta: quanta linea c'è prima, e quanta dopo.
+        let (passo, prima, acceso) = self.tratteggio();
+        let (da, a) = (da + prima, a + prima);
+        let quale = (da / passo).floor();
+        let cambia = ((quale + 1.0) * passo).min(a);
+        (acceso(quale).sel(cambia - da, 0.0) + acceso(quale + 1.0).sel(a - cambia, 0.0)).clamp(0.0, 1.0)
+    }
+    /// Quanto ne copre in tutto: per il lungo, e di traverso.
+    fn copertura(&self, linea: &Tratto<'a>) -> F<'a> {
+        let (lontano, meta) = (linea.misura(self.sullo_schermo([None; 2]))[1], f(self.disegni.at(self.suo + LARGO)) * 0.5);
+        self.quanta(linea) * ((lontano + 0.5).min(meta) - (lontano - 0.5).max(-meta)).clamp(0.0, 1.0)
+    }
+    /// È in un buco del tratteggio? Il bordo di un tratto sfumato ci entra: c'è finché ne copre un poco.
+    fn spenta(&self, linea: &Tratto<'a>) -> B<'a> {
+        if self.modo.linea.tipo == Tipo::Sfumata {
+            return self.quanta(linea).lt(1.0 / 256.0);
+        }
+        let (passo, prima, acceso) = self.tratteggio();
+        // Un poco di più: il centro di un pixel cade spesso proprio dove comincia un tratto.
+        !acceso((linea.misura(self.sullo_schermo([None; 2]))[0].max(0.0) + prima + 1.0 / 64.0) / passo)
     }
     /// I campioni che il triangolo copre, un bit l'uno, senza quelli esclusi: se se ne colora uno solo, quello.
     pub fn coperti(&self) -> U<'a> {
@@ -1481,6 +1501,21 @@ impl<'a> Pixel<'a> {
         }
         let [a, b, c] = [0, 1, 2].map(|k| f(self.angolo(i, k)));
         (c - a).mad(p.terzo, (b - a).mad(p.secondo, a))
+    }
+    /// Il valore `i` qui è sotto zero, cioè oltre un piano che taglia? Chi sta proprio sul taglio segue la regola dei lati di un
+    /// triangolo: è dentro se il dentro è alla sua destra, o sotto di lui. Così chi è tagliato da un piano prende gli stessi pixel di
+    /// chi ha un lato su quel piano, e due metà divise dallo stesso piano non ne hanno in comune.
+    pub fn sotto_zero(&self, i: u32) -> B<'a> {
+        if self.modo.forma != Forma::Triangoli || self.linea.is_some() {
+            return self.valore(i, self.qui).lt(0.0);
+        }
+        // Diviso per w sullo schermo cambia in linea retta: quanto vale, e quanto cresce a ogni pixel verso destra e verso il basso.
+        let ([a, b, c], [secondo, terzo, q]) = ([0, 1, 2].map(|k| f(self.angolo(i, k))), self.piani);
+        let piano = [0, 1, 2].map(|k| (c - a).mad(terzo[k], (b - a).mad(secondo[k], a * q[k])));
+        let ([v], [_, dx, dy]) = (self.piani([piano], [None; 2]), piano);
+        let quanto = dx.abs() + dy.abs();
+        let (sul_taglio, dritto) = (v.abs().lt(quanto * (1.0 / 512.0)), dx.abs().lt(quanto * 1e-4));
+        sul_taglio & dritto.sel(dy, dx).le(0.0) | !sul_taglio & v.lt(0.0)
     }
 }
 

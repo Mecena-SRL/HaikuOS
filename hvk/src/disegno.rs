@@ -131,7 +131,7 @@ impl Fase for Disegno<'_> {
     /// Le distanze da chi taglia.
     fn taglia<'a>(&self, p: &Pixel<'a>) -> Option<B<'a>> {
         let tagliato = |(i, c): (u32, &Chi)| match c.0 {
-            Some((TAGLIO, _)) => Some(p.valore(i, p.qui).lt(0.0)),
+            Some((TAGLIO, _)) => Some(p.sotto_zero(i)),
             Some((ESCLUSO, _)) => [0, 1, 2].map(|k| p.angolo(i, k).bits::<f32>().lt(0.0)).into_iter().reduce(|a, b| a & b),
             _ => None,
         };

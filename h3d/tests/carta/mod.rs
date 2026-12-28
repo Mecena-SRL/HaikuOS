@@ -74,9 +74,9 @@ pub struct Punto {
     pub nel_punto: [f64; 2],
     /// Di quanto possono essere diversi i pesi: i vertici di una linea stanno sui 256esimi di pixel, e una corta se ne accorge.
     pub mossi: f64,
-    /// Di una linea: quanta strada c'è da dove comincia, in pixel, e quanto copre del pixel se è sfumata.
+    /// Di una linea: quanta strada c'è da dove comincia, in pixel. E se è sfumata il pezzo che ne sta nel pixel, e quanto è spesso lì.
     pub strada: f64,
-    pub copre: f64,
+    pub copre: [f64; 3],
 }
 /// Quanto può essere lontano un vertice da dove dovrebbe, in pixel.
 const PASSO: f64 = 0.004;
@@ -136,7 +136,7 @@ impl Sottile {
             let fuori = lontano[0].abs().max(lontano[1].abs()) - self.mezzo;
             pesi[self.quali[0]] = 1.0;
             let nel_punto = lontano.map(|d| d / (2.0 * self.mezzo) + 0.5);
-            return Punto { dentro: fuori < 0.0, incerto: fuori.abs() < PASSO, z: a[3] / a[2], vago: self.vago, pesi, nel_punto, mossi: PASSO / self.mezzo, strada: 0.0, copre: 1.0 };
+            return Punto { dentro: fuori < 0.0, incerto: fuori.abs() < PASSO, z: a[3] / a[2], vago: self.vago, pesi, nel_punto, mossi: PASSO / self.mezzo, strada: 0.0, copre: [0.0, 1.0, 1.0] };
         }
         // La retta che passa per i due capi, anche se uno sta alle spalle, e il suo punto più vicino al pixel.
         let l = [a[1] * b[2] - b[1] * a[2], b[0] * a[2] - a[0] * b[2], a[0] * b[1] - b[0] * a[1]];
@@ -158,13 +158,13 @@ impl Sottile {
         let corta = distanza(capi[0], capi[1]);
         if corta < 0.01 {
             let incerto = corta > 0.0 && distanza(capi[0], c) < self.mezzo * 1.5 + 0.1;
-            return Punto { dentro: false, incerto, z: self.capi[0][3] / self.capi[0][2], vago: 1.0, pesi: [1.0, 0.0, 0.0], nel_punto: [0.0; 2], mossi: 1.0, strada: 0.0, copre: 1.0 };
+            return Punto { dentro: false, incerto, z: self.capi[0][3] / self.capi[0][2], vago: 1.0, pesi: [1.0, 0.0, 0.0], nel_punto: [0.0; 2], mossi: 1.0, strada: 0.0, copre: [0.0, 1.0, 1.0] };
         }
         pesi[self.quali[0]] = 1.0 - t;
         pesi[self.quali[1]] = t;
         let dentro = lontano.abs() < self.mezzo && (self.pezzo[0]..=self.pezzo[1]).contains(&t);
         let incerto = !((lontano.abs() - self.mezzo).abs() > PASSO && capo[0].min(capo[1]) > PASSO);
-        let mut p = Punto { dentro, incerto, z: z(t), vago: self.vago + 2.0 * (z(altro) - z(t)).abs(), pesi, nel_punto: [0.0; 2], mossi: 2.0 * (altro - t).abs(), strada: 0.0, copre: 1.0 };
+        let mut p = Punto { dentro, incerto, z: z(t), vago: self.vago + 2.0 * (z(altro) - z(t)).abs(), pesi, nel_punto: [0.0; 2], mossi: 2.0 * (altro - t).abs(), strada: 0.0, copre: [0.0, 1.0, 1.0] };
         // Lungo la linea, dal primo capo, e quanto è lunga.
         let lungo = if self.tipo == Tipo::Gradini { (c[k] - capi[0][k]) * (capi[1][k] - capi[0][k]).signum() } else { (0..2).map(|k| (c[k] - capi[0][k]) * (capi[1][k] - capi[0][k]) / corta).sum() };
         p.strada = lungo.max(0.0);
@@ -172,8 +172,9 @@ impl Sottile {
             Tipo::Dritta => {}
             Tipo::Gradini => (p.dentro, p.incerto) = self.gradini(capi, k, c),
             Tipo::Sfumata => {
-                let parte = |v: f64, a: f64, b: f64| ((v + 0.5).min(b) - (v - 0.5).max(a)).clamp(0.0, 1.0);
-                p.copre = parte(lungo, 0.0, corta) * parte(lontano, -self.mezzo, self.mezzo);
+                let parte = |v: f64, a: f64, b: f64| [(v - 0.5).max(a), (v + 0.5).min(b)];
+                let ([da, a], [su, giu]) = (parte(lungo, 0.0, corta), parte(lontano, -self.mezzo, self.mezzo));
+                p.copre = [da, a.max(da), (giu - su).clamp(0.0, 1.0)];
                 let bordo = (self.mezzo + 0.5 - lontano.abs()).min(lungo + 0.5).min(corta + 0.5 - lungo);
                 (p.dentro, p.incerto) = (bordo > 0.0, bordo.abs() < 2.0 * PASSO);
                 // Fuori dalla linea i suoi numeri sono quelli dei capi, ma non la profondità.
@@ -271,6 +272,6 @@ impl Tri {
             let suo: f64 = (0..3).map(|i| suoi[i] * self.v[i][2].abs()).sum();
             (1e-5 + e * (suo * k.abs() + volume * z.abs()), e * (suoi.iter().sum::<f64>() / q.abs() + volume))
         };
-        Punto { dentro, incerto, z: z + o, vago, pesi: n.map(|n| n / q), nel_punto: [0.0; 2], mossi, strada: 0.0, copre: 1.0 }
+        Punto { dentro, incerto, z: z + o, vago, pesi: n.map(|n| n / q), nel_punto: [0.0; 2], mossi, strada: 0.0, copre: [0.0, 1.0, 1.0] }
     }
 }

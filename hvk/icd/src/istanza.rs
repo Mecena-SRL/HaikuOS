@@ -86,6 +86,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_EXT_depth_clip_enable", 1),
     ("VK_EXT_extended_dynamic_state", 1),
     ("VK_EXT_extended_dynamic_state2", 1),
+    ("VK_EXT_extended_dynamic_state3", 2),
     ("VK_EXT_host_query_reset", 1),
     ("VK_EXT_image_robustness", 1),
     ("VK_EXT_index_type_uint8", 1),
@@ -247,7 +248,15 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT => si!(p, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT: extendedDynamicState),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT => {
-                si!(p, VkPhysicalDeviceExtendedDynamicState2FeaturesEXT: extendedDynamicState2)
+                si!(p, VkPhysicalDeviceExtendedDynamicState2FeaturesEXT: extendedDynamicState2 extendedDynamicState2LogicOp)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceExtendedDynamicState3FeaturesEXT:
+                    extendedDynamicState3DepthClampEnable extendedDynamicState3DepthClipEnable extendedDynamicState3DepthClipNegativeOneToOne
+                    extendedDynamicState3PolygonMode extendedDynamicState3ProvokingVertexMode extendedDynamicState3LineRasterizationMode
+                    extendedDynamicState3LineStippleEnable extendedDynamicState3RasterizationSamples extendedDynamicState3SampleMask
+                    extendedDynamicState3AlphaToCoverageEnable extendedDynamicState3AlphaToOneEnable extendedDynamicState3LogicOpEnable
+                    extendedDynamicState3ColorBlendEnable extendedDynamicState3ColorBlendEquation extendedDynamicState3ColorWriteMask)
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT => {
                 si!(p, VkPhysicalDeviceCustomBorderColorFeaturesEXT: customBorderColors customBorderColorWithoutFormat)
@@ -440,6 +449,9 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties2(s: VkPhysicalDevice
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
                 pulita::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>(p).maxCustomBorderColorSamplers = 1 << 16;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT => {
+                si!(p, VkPhysicalDeviceExtendedDynamicState3PropertiesEXT: dynamicPrimitiveTopologyUnrestricted)
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT => {
                 pulita::<VkPhysicalDeviceProvokingVertexPropertiesEXT>(p).provokingVertexModePerPipeline = VK_TRUE;

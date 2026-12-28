@@ -202,13 +202,13 @@ impl Comandi {
     fn calcolo(&mut self) -> Option<(Pipe, u32)> {
         // SAFETY: come sopra.
         let c = unsafe { self.legato[1].pipeline.as_ref() }.and_then(|p| if let Pipeline::Calcolo(c) = p { Some(c) } else { None })?;
-        self.versione(1, |d, gruppi| c.pipe(d, gruppi)).map(|p| (*p, c.blocco))
+        self.versione(1, |d, _, gruppi| c.pipe(d, gruppi)).map(|p| (*p, c.blocco))
     }
     /// La versione di un programma per ciò che è legato adesso: si cerca di nuovo solo se cambia qualcosa.
-    pub fn versione<T: 'static>(&mut self, quale: usize, cerca: impl FnOnce(&'static Dispositivo, &[u32; GRUPPI as usize]) -> Option<&'static T>) -> Option<&'static T> {
+    pub fn versione<T: 'static>(&mut self, quale: usize, cerca: impl FnOnce(&'static Dispositivo, &Stato, &[u32; GRUPPI as usize]) -> Option<&'static T>) -> Option<&'static T> {
         let (d, l) = (self.d(), &mut self.legato[quale]);
         if l.versione.is_null() {
-            l.versione = cerca(d, &l.gruppi).map_or(std::ptr::null(), |t| (t as *const T).cast());
+            l.versione = cerca(d, &self.stato, &l.gruppi).map_or(std::ptr::null(), |t| (t as *const T).cast());
         }
         // SAFETY: l'ha messa qui la stessa funzione; vive quanto la pipeline.
         unsafe { (l.versione as *const T).as_ref() }
@@ -224,9 +224,14 @@ impl Comandi {
             (l.tavola, l.versione) = (None, std::ptr::null());
         }
     }
+    /// Il prossimo disegno può volere un altro programma.
+    pub fn altra_veste(&mut self) {
+        self.legato[0].versione = std::ptr::null();
+    }
     /// Da qui i pixel che passano si contano in quella parola.
     fn conta(&mut self, dove: Option<u32>) {
-        (self.conta, self.legato[0].versione) = (dove, std::ptr::null());
+        self.conta = dove;
+        self.altra_veste();
     }
     pub fn ospite(&mut self, f: impl Fn(&Dispositivo) + Send + Sync + 'static) {
         self.passo(Passo::Ospite(Arc::new(f)));

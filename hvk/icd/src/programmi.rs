@@ -177,7 +177,7 @@ pub unsafe extern "system" fn vkDestroyPipeline(d: VkDevice, p: VkPipeline, _: A
         let mut gpu = di::<Dispositivo>(d as u64).gpu.clone();
         match *Box::from_raw(p as *mut Pipeline) {
             Pipeline::Calcolo(c) => c.versioni.libera(|p| _ = gpu.drop_pipeline(p)),
-            Pipeline::Disegno(g) => g.versioni.into_iter().for_each(|v| v.libera(|p| p.libera(&mut gpu))),
+            Pipeline::Disegno(g) => g.libera(&mut gpu),
         }
     }
 }

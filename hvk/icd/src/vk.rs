@@ -52,21 +52,37 @@ pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: i32 = 6;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: i32 = 8;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: i32 = 4;
 pub const VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR: u32 = 1 << 0;
+pub const VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT: i32 = 1000455007;
+pub const VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT: i32 = 1000455008;
 pub const VK_DYNAMIC_STATE_BLEND_CONSTANTS: i32 = 4;
+pub const VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT: i32 = 1000455010;
+pub const VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT: i32 = 1000455011;
+pub const VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT: i32 = 1000455012;
 pub const VK_DYNAMIC_STATE_CULL_MODE: i32 = 1000267000;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS: i32 = 3;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE: i32 = 1000377002;
 pub const VK_DYNAMIC_STATE_DEPTH_BOUNDS: i32 = 5;
 pub const VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE: i32 = 1000267009;
+pub const VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT: i32 = 1000455003;
+pub const VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT: i32 = 1000455016;
+pub const VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT: i32 = 1000455022;
 pub const VK_DYNAMIC_STATE_DEPTH_COMPARE_OP: i32 = 1000267008;
 pub const VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE: i32 = 1000267006;
 pub const VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE: i32 = 1000267007;
 pub const VK_DYNAMIC_STATE_FRONT_FACE: i32 = 1000267001;
+pub const VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT: i32 = 1000455020;
+pub const VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT: i32 = 1000455021;
 pub const VK_DYNAMIC_STATE_LINE_STIPPLE_EXT: i32 = 1000259000;
 pub const VK_DYNAMIC_STATE_LINE_WIDTH: i32 = 2;
+pub const VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT: i32 = 1000455009;
+pub const VK_DYNAMIC_STATE_LOGIC_OP_EXT: i32 = 1000377003;
+pub const VK_DYNAMIC_STATE_POLYGON_MODE_EXT: i32 = 1000455004;
 pub const VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE: i32 = 1000377004;
 pub const VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY: i32 = 1000267002;
+pub const VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT: i32 = 1000455019;
+pub const VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT: i32 = 1000455005;
 pub const VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE: i32 = 1000377001;
+pub const VK_DYNAMIC_STATE_SAMPLE_MASK_EXT: i32 = 1000455006;
 pub const VK_DYNAMIC_STATE_SCISSOR: i32 = 1;
 pub const VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT: i32 = 1000267004;
 pub const VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: i32 = 6;
@@ -226,6 +242,8 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES: i3
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES: i32 = 1000196000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: i32 = 1000044003;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT: i32 = 1000377000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT: i32 = 1000455000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT: i32 = 1000455001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: i32 = 1000267000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1000059000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES: i32 = 1000197000;
@@ -562,6 +580,9 @@ pub struct VkClearDepthStencilValue { pub depth: f32, pub stencil: u32 }
 pub struct VkClearRect { pub rect: VkRect2D, pub baseArrayLayer: u32, pub layerCount: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkColorBlendEquationEXT { pub srcColorBlendFactor: VkBlendFactor, pub dstColorBlendFactor: VkBlendFactor, pub colorBlendOp: VkBlendOp, pub srcAlphaBlendFactor: VkBlendFactor, pub dstAlphaBlendFactor: VkBlendFactor, pub alphaBlendOp: VkBlendOp }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkCommandBufferAllocateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub commandPool: VkCommandPool, pub level: VkCommandBufferLevel, pub commandBufferCount: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -830,6 +851,12 @@ pub struct VkPhysicalDeviceDynamicRenderingFeatures { pub sType: VkStructureType
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceExtendedDynamicState2FeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub extendedDynamicState2: VkBool32, pub extendedDynamicState2LogicOp: VkBool32, pub extendedDynamicState2PatchControlPoints: VkBool32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceExtendedDynamicState3FeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub extendedDynamicState3TessellationDomainOrigin: VkBool32, pub extendedDynamicState3DepthClampEnable: VkBool32, pub extendedDynamicState3PolygonMode: VkBool32, pub extendedDynamicState3RasterizationSamples: VkBool32, pub extendedDynamicState3SampleMask: VkBool32, pub extendedDynamicState3AlphaToCoverageEnable: VkBool32, pub extendedDynamicState3AlphaToOneEnable: VkBool32, pub extendedDynamicState3LogicOpEnable: VkBool32, pub extendedDynamicState3ColorBlendEnable: VkBool32, pub extendedDynamicState3ColorBlendEquation: VkBool32, pub extendedDynamicState3ColorWriteMask: VkBool32, pub extendedDynamicState3RasterizationStream: VkBool32, pub extendedDynamicState3ConservativeRasterizationMode: VkBool32, pub extendedDynamicState3ExtraPrimitiveOverestimationSize: VkBool32, pub extendedDynamicState3DepthClipEnable: VkBool32, pub extendedDynamicState3SampleLocationsEnable: VkBool32, pub extendedDynamicState3ColorBlendAdvanced: VkBool32, pub extendedDynamicState3ProvokingVertexMode: VkBool32, pub extendedDynamicState3LineRasterizationMode: VkBool32, pub extendedDynamicState3LineStippleEnable: VkBool32, pub extendedDynamicState3DepthClipNegativeOneToOne: VkBool32, pub extendedDynamicState3ViewportWScalingEnable: VkBool32, pub extendedDynamicState3ViewportSwizzle: VkBool32, pub extendedDynamicState3CoverageToColorEnable: VkBool32, pub extendedDynamicState3CoverageToColorLocation: VkBool32, pub extendedDynamicState3CoverageModulationMode: VkBool32, pub extendedDynamicState3CoverageModulationTableEnable: VkBool32, pub extendedDynamicState3CoverageModulationTable: VkBool32, pub extendedDynamicState3CoverageReductionMode: VkBool32, pub extendedDynamicState3RepresentativeFragmentTestEnable: VkBool32, pub extendedDynamicState3ShadingRateImageEnable: VkBool32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceExtendedDynamicState3PropertiesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub dynamicPrimitiveTopologyUnrestricted: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceExtendedDynamicStateFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub extendedDynamicState: VkBool32 }
@@ -1321,23 +1348,39 @@ pub type PFN_vkCmdResetEvent2 = unsafe extern "system" fn(commandBuffer: VkComma
 pub type PFN_vkCmdResetQueryPool = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, firstQuery: u32, queryCount: u32);
 pub type PFN_vkCmdResolveImage = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, srcImage: VkImage, srcImageLayout: VkImageLayout, dstImage: VkImage, dstImageLayout: VkImageLayout, regionCount: u32, pRegions: *const VkImageResolve);
 pub type PFN_vkCmdResolveImage2 = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pResolveImageInfo: *const VkResolveImageInfo2);
+pub type PFN_vkCmdSetAlphaToCoverageEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, alphaToCoverageEnable: VkBool32);
+pub type PFN_vkCmdSetAlphaToOneEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, alphaToOneEnable: VkBool32);
 pub type PFN_vkCmdSetBlendConstants = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, blendConstants: *const [f32; 4]);
+pub type PFN_vkCmdSetColorBlendEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstAttachment: u32, attachmentCount: u32, pColorBlendEnables: *const VkBool32);
+pub type PFN_vkCmdSetColorBlendEquationEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstAttachment: u32, attachmentCount: u32, pColorBlendEquations: *const VkColorBlendEquationEXT);
+pub type PFN_vkCmdSetColorWriteMaskEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstAttachment: u32, attachmentCount: u32, pColorWriteMasks: *const VkColorComponentFlags);
 pub type PFN_vkCmdSetCullMode = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, cullMode: VkCullModeFlags);
 pub type PFN_vkCmdSetDepthBias = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthBiasConstantFactor: f32, depthBiasClamp: f32, depthBiasSlopeFactor: f32);
 pub type PFN_vkCmdSetDepthBiasEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthBiasEnable: VkBool32);
 pub type PFN_vkCmdSetDepthBounds = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, minDepthBounds: f32, maxDepthBounds: f32);
 pub type PFN_vkCmdSetDepthBoundsTestEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthBoundsTestEnable: VkBool32);
+pub type PFN_vkCmdSetDepthClampEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthClampEnable: VkBool32);
+pub type PFN_vkCmdSetDepthClipEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthClipEnable: VkBool32);
+pub type PFN_vkCmdSetDepthClipNegativeOneToOneEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, negativeOneToOne: VkBool32);
 pub type PFN_vkCmdSetDepthCompareOp = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthCompareOp: VkCompareOp);
 pub type PFN_vkCmdSetDepthTestEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthTestEnable: VkBool32);
 pub type PFN_vkCmdSetDepthWriteEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, depthWriteEnable: VkBool32);
 pub type PFN_vkCmdSetEvent = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, event: VkEvent, stageMask: VkPipelineStageFlags);
 pub type PFN_vkCmdSetEvent2 = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, event: VkEvent, pDependencyInfo: *const VkDependencyInfo);
 pub type PFN_vkCmdSetFrontFace = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, frontFace: VkFrontFace);
+pub type PFN_vkCmdSetLineRasterizationModeEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, lineRasterizationMode: VkLineRasterizationModeEXT);
 pub type PFN_vkCmdSetLineStippleEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, lineStippleFactor: u32, lineStipplePattern: u16);
+pub type PFN_vkCmdSetLineStippleEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, stippledLineEnable: VkBool32);
 pub type PFN_vkCmdSetLineWidth = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, lineWidth: f32);
+pub type PFN_vkCmdSetLogicOpEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, logicOp: VkLogicOp);
+pub type PFN_vkCmdSetLogicOpEnableEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, logicOpEnable: VkBool32);
+pub type PFN_vkCmdSetPolygonModeEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, polygonMode: VkPolygonMode);
 pub type PFN_vkCmdSetPrimitiveRestartEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, primitiveRestartEnable: VkBool32);
 pub type PFN_vkCmdSetPrimitiveTopology = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, primitiveTopology: VkPrimitiveTopology);
+pub type PFN_vkCmdSetProvokingVertexModeEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, provokingVertexMode: VkProvokingVertexModeEXT);
+pub type PFN_vkCmdSetRasterizationSamplesEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, rasterizationSamples: VkSampleCountFlagBits);
 pub type PFN_vkCmdSetRasterizerDiscardEnable = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, rasterizerDiscardEnable: VkBool32);
+pub type PFN_vkCmdSetSampleMaskEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, samples: VkSampleCountFlagBits, pSampleMask: *const VkSampleMask);
 pub type PFN_vkCmdSetScissor = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstScissor: u32, scissorCount: u32, pScissors: *const VkRect2D);
 pub type PFN_vkCmdSetScissorWithCount = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, scissorCount: u32, pScissors: *const VkRect2D);
 pub type PFN_vkCmdSetStencilCompareMask = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, faceMask: VkStencilFaceFlags, compareMask: u32);
@@ -1569,23 +1612,39 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkCmdResetQueryPool", unsafe { std::mem::transmute::<PFN_vkCmdResetQueryPool, Funzione>(crate::comandi::vkCmdResetQueryPool) }),
     ("vkCmdResolveImage", unsafe { std::mem::transmute::<PFN_vkCmdResolveImage, Funzione>(crate::copie::vkCmdResolveImage) }),
     ("vkCmdResolveImage2", unsafe { std::mem::transmute::<PFN_vkCmdResolveImage2, Funzione>(crate::copie::vkCmdResolveImage2) }),
+    ("vkCmdSetAlphaToCoverageEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetAlphaToCoverageEnableEXT, Funzione>(crate::disegni::vkCmdSetAlphaToCoverageEnableEXT) }),
+    ("vkCmdSetAlphaToOneEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetAlphaToOneEnableEXT, Funzione>(crate::disegni::vkCmdSetAlphaToOneEnableEXT) }),
     ("vkCmdSetBlendConstants", unsafe { std::mem::transmute::<PFN_vkCmdSetBlendConstants, Funzione>(crate::disegni::vkCmdSetBlendConstants) }),
+    ("vkCmdSetColorBlendEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetColorBlendEnableEXT, Funzione>(crate::disegni::vkCmdSetColorBlendEnableEXT) }),
+    ("vkCmdSetColorBlendEquationEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetColorBlendEquationEXT, Funzione>(crate::disegni::vkCmdSetColorBlendEquationEXT) }),
+    ("vkCmdSetColorWriteMaskEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetColorWriteMaskEXT, Funzione>(crate::disegni::vkCmdSetColorWriteMaskEXT) }),
     ("vkCmdSetCullMode", unsafe { std::mem::transmute::<PFN_vkCmdSetCullMode, Funzione>(crate::disegni::vkCmdSetCullMode) }),
     ("vkCmdSetDepthBias", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthBias, Funzione>(crate::disegni::vkCmdSetDepthBias) }),
     ("vkCmdSetDepthBiasEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthBiasEnable, Funzione>(crate::disegni::vkCmdSetDepthBiasEnable) }),
     ("vkCmdSetDepthBounds", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthBounds, Funzione>(crate::disegni::vkCmdSetDepthBounds) }),
     ("vkCmdSetDepthBoundsTestEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthBoundsTestEnable, Funzione>(crate::disegni::vkCmdSetDepthBoundsTestEnable) }),
+    ("vkCmdSetDepthClampEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthClampEnableEXT, Funzione>(crate::disegni::vkCmdSetDepthClampEnableEXT) }),
+    ("vkCmdSetDepthClipEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthClipEnableEXT, Funzione>(crate::disegni::vkCmdSetDepthClipEnableEXT) }),
+    ("vkCmdSetDepthClipNegativeOneToOneEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthClipNegativeOneToOneEXT, Funzione>(crate::disegni::vkCmdSetDepthClipNegativeOneToOneEXT) }),
     ("vkCmdSetDepthCompareOp", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthCompareOp, Funzione>(crate::disegni::vkCmdSetDepthCompareOp) }),
     ("vkCmdSetDepthTestEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthTestEnable, Funzione>(crate::disegni::vkCmdSetDepthTestEnable) }),
     ("vkCmdSetDepthWriteEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetDepthWriteEnable, Funzione>(crate::disegni::vkCmdSetDepthWriteEnable) }),
     ("vkCmdSetEvent", unsafe { std::mem::transmute::<PFN_vkCmdSetEvent, Funzione>(crate::comandi::vkCmdSetEvent) }),
     ("vkCmdSetEvent2", unsafe { std::mem::transmute::<PFN_vkCmdSetEvent2, Funzione>(crate::comandi::vkCmdSetEvent2) }),
     ("vkCmdSetFrontFace", unsafe { std::mem::transmute::<PFN_vkCmdSetFrontFace, Funzione>(crate::disegni::vkCmdSetFrontFace) }),
+    ("vkCmdSetLineRasterizationModeEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetLineRasterizationModeEXT, Funzione>(crate::disegni::vkCmdSetLineRasterizationModeEXT) }),
     ("vkCmdSetLineStippleEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetLineStippleEXT, Funzione>(crate::disegni::vkCmdSetLineStippleEXT) }),
+    ("vkCmdSetLineStippleEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetLineStippleEnableEXT, Funzione>(crate::disegni::vkCmdSetLineStippleEnableEXT) }),
     ("vkCmdSetLineWidth", unsafe { std::mem::transmute::<PFN_vkCmdSetLineWidth, Funzione>(crate::disegni::vkCmdSetLineWidth) }),
+    ("vkCmdSetLogicOpEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetLogicOpEXT, Funzione>(crate::disegni::vkCmdSetLogicOpEXT) }),
+    ("vkCmdSetLogicOpEnableEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetLogicOpEnableEXT, Funzione>(crate::disegni::vkCmdSetLogicOpEnableEXT) }),
+    ("vkCmdSetPolygonModeEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetPolygonModeEXT, Funzione>(crate::disegni::vkCmdSetPolygonModeEXT) }),
     ("vkCmdSetPrimitiveRestartEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetPrimitiveRestartEnable, Funzione>(crate::disegni::vkCmdSetPrimitiveRestartEnable) }),
     ("vkCmdSetPrimitiveTopology", unsafe { std::mem::transmute::<PFN_vkCmdSetPrimitiveTopology, Funzione>(crate::disegni::vkCmdSetPrimitiveTopology) }),
+    ("vkCmdSetProvokingVertexModeEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetProvokingVertexModeEXT, Funzione>(crate::disegni::vkCmdSetProvokingVertexModeEXT) }),
+    ("vkCmdSetRasterizationSamplesEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetRasterizationSamplesEXT, Funzione>(crate::disegni::vkCmdSetRasterizationSamplesEXT) }),
     ("vkCmdSetRasterizerDiscardEnable", unsafe { std::mem::transmute::<PFN_vkCmdSetRasterizerDiscardEnable, Funzione>(crate::disegni::vkCmdSetRasterizerDiscardEnable) }),
+    ("vkCmdSetSampleMaskEXT", unsafe { std::mem::transmute::<PFN_vkCmdSetSampleMaskEXT, Funzione>(crate::disegni::vkCmdSetSampleMaskEXT) }),
     ("vkCmdSetScissor", unsafe { std::mem::transmute::<PFN_vkCmdSetScissor, Funzione>(crate::disegni::vkCmdSetScissor) }),
     ("vkCmdSetScissorWithCount", unsafe { std::mem::transmute::<PFN_vkCmdSetScissorWithCount, Funzione>(crate::disegni::vkCmdSetScissorWithCount) }),
     ("vkCmdSetStencilCompareMask", unsafe { std::mem::transmute::<PFN_vkCmdSetStencilCompareMask, Funzione>(crate::disegni::vkCmdSetStencilCompareMask) }),
