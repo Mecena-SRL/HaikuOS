@@ -45,12 +45,16 @@ function tratto2(e, c) {
   gesto(e, { soglia: 3, scorri: 1, cursore: 'ew-resize', mossa(dx, dy, ev) { let f = stringi(alTempo(ev), 0, fine()); if (!e.altKey) f += calamita([f], [], ev); [M.da, M.a] = f < f0 ? [f, f0] : [f0, f]; V.scelti.clear(); disegna(); mostra(); fumetto(breve(M.a - M.da), aX(f), scorre.getBoundingClientRect().top - 8); }, fine(vivo) { if (!vivo) [M.da, M.a] = c ? [c.a, c.a + c.d] : [null, null]; else fatta('tratto12'); tutto(); } });
 }
 TOCCA['segno-t'] = (e, x) => { const k = x.dataset.v, f0 = M[k] ?? (k === 'da' ? 0 : fine()); gesto(e, { scorri: 1, cursore: 'ew-resize', mossa(dx, dy, ev) { let f = f0 + Math.round(dx * FPS / V.s); f += calamita([f], [], ev); M[k] = k === 'da' ? stringi(f, 0, (M.a ?? fine()) - 1) : stringi(f, (M.da ?? 0) + 1, fine()); disegna(); mostra(); fumetto(breve((M.a ?? fine()) - (M.da ?? 0)), aX(M[k]), scorre.getBoundingClientRect().top - 8); }, fine: () => tutto() }); };
-// La musica continua sotto, come quando si toglie un pezzo; titoli, rumori e riprese sopra se ne vanno con le immagini su cui stavano.
+// La musica continua sotto, come quando si toglie un pezzo; titoli, rumori e riprese sopra se ne vanno con le immagini su cui stavano. Chi passa sopra
+// tutto il tratto non si spezza, si accorcia in fondo; una ripresa sopra che parla sì, se no perde il tempo.
+function viaTratto(a, b, vuoto) {
+  const n = b - a, di = c => !['musica', 'mix', 'sotto'].includes(c.tr) && !M.chiuse[c.tr], lungo = c => !vuoto && c.a < a && c.a + c.d > b && (/titoli|effetti/.test(c.tr) || c.tr === 'sopra' && !PARLATO[c.src]), lunghi = M.clip.filter(c => di(c) && lungo(c)); for (const f of [a, b]) M.clip.filter(c => di(c) && !lunghi.includes(c) && c.a < f && c.a + c.d > f).forEach(c => spezza(c, f)); lunghi.forEach(c => { c.d -= n; });
+  const via = M.clip.filter(c => di(c) && !lunghi.includes(c) && c.a >= a && c.a + c.d <= b); M.clip = M.clip.filter(c => !via.includes(c)); if (vuoto && via.some(c => c.tr === 'film')) M.clip.push({ ...nuovo('film', 'vuoto', 0, 1), a, d: n }); if (!vuoto) M.clip.forEach(c => { if (di(c) && c.a >= b) c.a -= n; });
+}
 function tratto1(vuoto) {
   if (M.da === null && M.a === null) return 0; const a = Math.round(M.da ?? 0), b = Math.min(fine(), Math.round(M.a ?? 1e9)), n = b - a; if (n < 1) return 0; fatta('via12');
   azione(vuoto ? 'Togli il tratto e lascia il vuoto' : 'Togli il tratto', () => {
-    const di = c => !['musica', 'mix', 'sotto'].includes(c.tr) && !M.chiuse[c.tr]; for (const f of [a, b]) M.clip.filter(c => di(c) && c.a < f && c.a + c.d > f).forEach(c => spezza(c, f));
-    const via = M.clip.filter(c => di(c) && c.a >= a && c.a + c.d <= b); M.clip = M.clip.filter(c => !via.includes(c)); if (vuoto && via.some(c => c.tr === 'film')) M.clip.push({ ...nuovo('film', 'vuoto', 0, 1), a, d: n }); if (!vuoto) M.clip.forEach(c => { if (di(c) && c.a >= b) c.a -= n; }); M.da = M.a = null; V.scelti.clear();
+    viaTratto(a, b, vuoto); M.da = M.a = null; V.scelti.clear();
   }, vuoto ? 'Al suo posto resta un vuoto' : 'Tolti ' + breve(n) + ': il resto si è chiuso'); vai(a, 1); tutto(); return 1;
 }
 

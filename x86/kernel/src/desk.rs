@@ -398,6 +398,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     crate::usbvol::reset(&mut d.fs);
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
+                    d.siti = crate::kfs::siti();
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::library_read("Tables").and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);

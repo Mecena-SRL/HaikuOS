@@ -333,8 +333,8 @@ pub fn in_odt(note: &[Vec<Voce>]) -> Vec<(String, String)> {
 /// Le frasi lette da un `.odt` (nome, da dove, fin dove se è un tratto) sul testo `t`: di ogni byte quale commento, da
 /// 1, e le frasi di ognuno. Una frase nello stesso punto di un'altra le risponde; una su niente prende la parola lì.
 pub fn da_odt(t: &[u8], mut frasi: Vec<(Vec<u8>, usize, Option<usize>, Voce)>) -> (Vec<u8>, Vec<Vec<Voce>>) {
-    // LibreOffice scrive prima le risposte.
-    frasi.sort_by(|x, y| (x.1, x.3.quando, x.0.len(), &x.0).cmp(&(y.1, y.3.quando, y.0.len(), &y.0)));
+    // LibreOffice scrive prima le risposte; i nomi dicono in che ordine sono nate.
+    frasi.sort_by(|x, y| (x.1, x.0.len(), &x.0, x.3.quando).cmp(&(y.1, y.0.len(), &y.0, y.3.quando)));
     let (mut di, mut note, mut dove) = (vec![0u8; t.len()], Vec::<Vec<Voce>>::new(), Vec::new());
     for (_, a, b, voce) in frasi {
         if let Some(k) = dove.iter().position(|&d: &(usize, Option<usize>)| d.0 == a && (b.is_none() || d.1 == b)) {

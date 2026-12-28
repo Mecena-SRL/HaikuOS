@@ -588,3 +588,12 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
 - 2026-12-28 Commenti in Griglia e Scena: `desk/src/apps/commenti.rs` (`Nota`, `Mossa`, `evidenza`), `desk/src/apps/note_office.rs` (`in_xlsx`, `da_xlsx`, `in_pptx`, `da_pptx`, `in_odt`, `da_odt`), `office/src/rich.rs` `write_odt_notes`/`read_odt_notes`, `slides::slide_files`; Griglia salva in `.xlsx`.
+- GPU Intel, 7ª generazione (HD 4000 e Iris 5100 dei MacBook Pro 2013): `hgpu/src/eu.rs` `Chip.ivy`, `seven`; `gpudrv/src/intel/pages.rs` `Tree` (solo dall'8ª), `Hw::{put, entry, flush, start}`; scheda finta in `gpudrv/tests/intel/seven.rs`; prova comune `confini` in `tests/banco`.
+- Scrivania fuori dal kernel, tappa 1: apps/scrivania (haiku-desk come programma a sé), confine in docs/scrivania-fuori.md.
+- 2026-12-28 Estrazione ZIP un pezzo per giro, con avanzamento e Ferma: `archivi.rs` (`Pezzo`, `estrai_a_pezzi`), `fs.rs` (`Fs::in_coda`, `Arrivi`), prova `desk/tests/copie.rs`.
+- 2026-12-28 Browser, dati dei siti sul disco: `web/src/vault.rs` (`Vault`, `Disk`, `Undo`), `web/src/storage.rs` (`Storage`, `Origin`, `Local`), `web/src/net.rs` (`Jar`), `desk` `Ctx.siti`/`Desk.siti`, `x86/kernel/src/kfs.rs` (`siti`), prova `x86/scripts/test-siti.sh`.
+
+- docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
+- 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
+- wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
