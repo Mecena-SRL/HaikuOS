@@ -97,6 +97,9 @@ pub struct Track {
     pub timescale: u32,
     pub codec_private: Vec<u8>,
     pub duration_ms: u64,
+    /// Dove finisce davvero il suono, nei tick di `pts`: oltre c'è solo ciò che il codificatore aggiunge per riempire
+    /// l'ultimo pacchetto. `None`: il file non lo dice.
+    pub end: Option<i64>,
     /// Lingua ISO 639-2 ("ita", "eng"); vuota se ignota.
     pub lang: String,
     /// Fourcc originale (AVI, IVF, MP4) o formato dei pixel per `Raw`.
