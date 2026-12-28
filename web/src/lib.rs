@@ -33,6 +33,7 @@ pub mod storage;
 pub mod svg;
 pub mod sw;
 pub mod url;
+pub mod vault;
 pub mod video;
 
 use alloc::rc::Rc;
