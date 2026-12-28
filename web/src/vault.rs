@@ -84,34 +84,42 @@ struct Log {
     from: Option<usize>,
 }
 
-fn num(out: &mut Vec<u8>, mut n: u32) {
+/// Un numero, sette bit per byte; una stringa: quanto è lunga, e i suoi byte.
+pub fn num(out: &mut Vec<u8>, mut n: u64) {
     while n > 127 {
         out.push(n as u8 | 128);
         n >>= 7;
     }
     out.push(n as u8);
 }
-fn take_num(b: &mut &[u8]) -> Option<u32> {
+pub fn take_num(b: &mut &[u8]) -> Option<u64> {
     let mut n = 0;
-    for i in 0..5 {
-        let (&c, rest) = b.split_first()?;
-        *b = rest;
-        n |= (c as u32 & 127) << (7 * i);
+    for i in 0..10 {
+        let c = *b.split_off_first()?;
+        n |= (c as u64 & 127) << (7 * i);
         if c < 128 {
             return Some(n);
         }
     }
     None
 }
+pub fn text(out: &mut Vec<u8>, s: &str) {
+    num(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+pub fn take_text(b: &mut &[u8]) -> Option<String> {
+    let n = take_num(b)? as usize;
+    Some(String::from_utf8_lossy(b.split_off(..n)?).into_owned())
+}
 
 impl Log {
     fn line(&mut self, k: &[u8], s: Option<&Spot>) {
         let from = self.open();
         self.new.push(if s.is_some() { PUT } else { DEL });
-        num(&mut self.new, k.len() as u32);
+        num(&mut self.new, k.len() as u64);
         self.new.extend_from_slice(k);
         for n in s.iter().flat_map(|s| [s.len, s.seg, s.at]) {
-            num(&mut self.new, n);
+            num(&mut self.new, n as u64);
         }
         if self.new.len() - from > NEAR {
             self.close(from);
@@ -246,8 +254,7 @@ impl Vault {
             }
             i += need;
             at += need as u64;
-            while let Some((&tag, rest)) = b.split_first() {
-                b = rest;
+            while let Some(&tag) = b.split_off_first() {
                 if tag == END {
                     (whole, self.log.n, self.log.at) = (true, n, at);
                     was.clear();
@@ -257,7 +264,7 @@ impl Vault {
                 let k: Box<[u8]> = b.split_off(..n).unwrap_or(&[]).into();
                 let spot = if tag == PUT { take_num(&mut b).zip(take_num(&mut b)).zip(take_num(&mut b)) } else { None };
                 let old = match spot {
-                    Some(((len, seg), at)) => self.map.insert(k.clone(), Spot { seg, at, len }),
+                    Some(((len, seg), at)) => self.map.insert(k.clone(), Spot { seg: seg as u32, at: at as u32, len: len as u32 }),
                     None => self.map.remove(&k),
                 };
                 if whole {
@@ -377,6 +384,16 @@ impl Vault {
     pub fn del(&mut self, k: &[u8], undo: &mut Undo) {
         if undo.1 == self.era && self.map.contains_key(k) {
             self.point(k, None, undo);
+        }
+    }
+    /// Toglie le chiavi che cominciano per `head`; torna quante erano.
+    pub fn clear(&mut self, head: &[u8], undo: &mut Undo) -> usize {
+        let mut n = 0;
+        loop {
+            let k = self.under(head).next().map(|x| x.0.to_vec());
+            let Some(k) = k.filter(|_| undo.1 == self.era) else { return n };
+            self.point(&k, None, undo);
+            n += 1;
         }
     }
     /// Cambia il posto di una chiave e tiene i conti.
