@@ -17,6 +17,7 @@ struct Kart {
     sinistra: bool,
     destra: bool,
     pausa: bool,
+    velato: bool,
     prossimo: u32,
 }
 
@@ -98,16 +99,20 @@ impl gioco::Gioco for Kart {
                 self.r.tick(Some(self.in_));
             }
         }
-        if (n == 0 || self.pausa) && !nuovo {
+        if !nuovo && if self.pausa { self.velato } else { n == 0 } {
             return false;
         }
         render::draw(&self.r, px, w as usize, h as usize, 0);
+        if self.pausa {
+            gioco::velo(px, w, h);
+        }
+        self.velato = self.pausa;
         true
     }
 }
 
 extern "C" fn run() -> ! {
     let r = Race::new(&TRACKS[0], 8, gioco::ms() | 1);
-    gioco::gira(&mut Kart { r, pista: 0, in_: Input::default(), sinistra: false, destra: false, pausa: false, prossimo: 0 })
+    gioco::gira(&mut Kart { r, pista: 0, in_: Input::default(), sinistra: false, destra: false, pausa: false, velato: false, prossimo: 0 })
 }
 gioco::avvio!(run);

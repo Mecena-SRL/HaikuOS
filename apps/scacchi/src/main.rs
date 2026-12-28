@@ -109,6 +109,9 @@ impl gioco::Gioco for Scacchi {
     fn carica(&mut self, b: &[u8]) {
         if core::str::from_utf8(b).is_ok_and(|t| self.a.load(t)) {
             self.mosse = self.a.game.ply();
+            if self.mosse == 0 {
+                self.a.set_message("Muove il bianco.");
+            }
             self.sporco = true;
         }
     }

@@ -45,6 +45,9 @@ struct Ottone {
     visto: (u32, u8),
     /// Il livello aspetta un tasto: all’ingresso e dopo una vita persa, per non morire da fermi.
     fermo: bool,
+    /// In pausa, e il velo già consegnato.
+    pausa: bool,
+    velato: bool,
 }
 
 impl gioco::Gioco for Ottone {
@@ -52,6 +55,10 @@ impl gioco::Gioco for Ottone {
         500_000
     }
     fn tasto(&mut self, k: u32) {
+        if k == 27 || self.pausa {
+            (self.pausa, self.velato, self.tenuti) = (!self.pausa, false, 0);
+            return;
+        }
         self.tenuti |= tasto(k);
         self.premuti |= tasto(k);
         self.fermo &= tasto(k) == 0;
@@ -59,7 +66,19 @@ impl gioco::Gioco for Ottone {
     fn su(&mut self, k: u32) {
         self.tenuti &= !tasto(k);
     }
+    fn barra(&self, d: &mut Cmds) {
+        d.menu(b"Partita");
+        d.item(100, self.pausa as u8 * 2, b"Esc", b"Pausa");
+        d.status(b"Frecce: cammina \xc2\xb7 Spazio: salta \xc2\xb7 X: corri \xc2\xb7 Esc: pausa");
+    }
+    fn voce(&mut self, _id: u16) {
+        (self.pausa, self.velato) = (!self.pausa, false);
+    }
+    fn stato(&self) -> u32 {
+        self.pausa as u32
+    }
     fn clic(&mut self, _x: i32, _y: i32, _w: i32, _h: i32) {
+        self.pausa = false;
         if self.g.state != State::Playing {
             self.premuti |= BTN_START;
         }
@@ -81,7 +100,7 @@ impl gioco::Gioco for Ottone {
         }
     }
     fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool {
-        let n = passi(&mut self.prossimo, ms);
+        let n = if self.pausa { 0 } else { passi(&mut self.prossimo, ms) };
         for _ in 0..n {
             let prima = (self.g.state, self.g.lives);
             if !(self.fermo && self.g.state == State::Playing) {
@@ -90,16 +109,20 @@ impl gioco::Gioco for Ottone {
             let dopo = (self.g.state, self.g.lives);
             self.fermo |= dopo.0 == State::Playing && dopo != prima;
         }
-        if n == 0 && !nuovo {
+        if n == 0 && !nuovo && !(self.pausa && !self.velato) {
             return false;
         }
         // SAFETY: un solo thread; lo sfondo lo usa solo il disegno.
         render::draw(&self.g, px, unsafe { &mut *addr_of_mut!(SFONDO) }, w as usize, h as usize);
+        if self.pausa {
+            gioco::velo(px, w, h);
+            self.velato = true;
+        }
         true
     }
 }
 
 extern "C" fn run() -> ! {
-    gioco::gira(&mut Ottone { g: Game::new(), tenuti: 0, premuti: 0, prossimo: 0, visto: (0, 3), fermo: false })
+    gioco::gira(&mut Ottone { g: Game::new(), tenuti: 0, premuti: 0, prossimo: 0, visto: (0, 3), fermo: false, pausa: false, velato: false })
 }
 gioco::avvio!(run);

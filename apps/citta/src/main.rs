@@ -105,6 +105,9 @@ impl gioco::Gioco for Citta {
             }
             return;
         }
+        if self.g.status() != Status::Playing && (k == 13 || k == 32) {
+            return self.nuova(gioco::ms());
+        }
         match k {
             K_LEFT => self.g.move_cursor(-1, 0),
             K_RIGHT => self.g.move_cursor(1, 0),
@@ -170,6 +173,12 @@ impl gioco::Gioco for Citta {
         self.sporco = false;
         let mut f = view::render(&self.g, w as usize, h as usize);
         view::overlay(&mut f, self.schermo);
+        match self.g.status() {
+            Status::Playing => {}
+            Status::Won => view::cartello(&mut f, "Hai vinto!"),
+            Status::Lost => view::cartello(&mut f, "Hai perso"),
+            Status::Draw => view::cartello(&mut f, "Pareggio"),
+        }
         for (o, c) in px.iter_mut().zip(&f.px) {
             *o = u32::from_be_bytes([0xFF, c[0], c[1], c[2]]);
         }
