@@ -128,8 +128,15 @@ impl Rete for Filo<'_> {
         self.chiedi(34, k, &[], 0, &[]);
     }
     fn conti(&mut self) -> String {
-        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
-        core::str::from_utf8(&self.0.cmds[..n]).unwrap_or("").into()
+        // A pezzi: coi gettoni di rinnovo gli account sono lunghi.
+        let mut v = Vec::new();
+        while let Some(n) = self.chiedi(41, 0, &[], v.len() as u32, &[]) {
+            v.extend_from_slice(&self.0.cmds[..n]);
+            if n < 4096 || v.len() > 64 << 10 {
+                break;
+            }
+        }
+        core::str::from_utf8(&v).unwrap_or("").into()
     }
     fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool {
         // Nomi lunghi: si tiene la coda, con l'estensione.
