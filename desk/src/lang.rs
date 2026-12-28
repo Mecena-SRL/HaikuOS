@@ -1306,6 +1306,7 @@ const EN: &[(&str, &str)] = &[
     ("Ordina per tipo", "Sort by kind"),
     ("Ordine", "Sorter"),
     ("Ordine diapositive", "Slide Sorter"),
+    ("Ordine inverso", "Reverse order"),
     ("Ore di lavoro", "Timesheet"),
     ("Orizzonte", "Horizon"),
     ("Orizzonte con le frecce", "Horizon with the arrows"),
