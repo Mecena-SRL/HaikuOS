@@ -3,6 +3,7 @@
 use crate::formati::Numeri;
 use crate::miscela::Uscita;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use haiku_gpu::typed::{Buf, Shader, Var, Word, Writer, V};
 use haiku_gpu::AtomOp::{Add, Or};
 
@@ -33,6 +34,7 @@ pub const PROGRAMMA: u32 = 16;
 /// Le costanti dell'app: da che parola della sua memoria.
 pub const COSTANTI: u32 = 17;
 /// Angoli per istanza, prima istanza, primo vertice (o quanto si somma all'indice), indici: da che byte, e di quanti byte (0 = niente).
+/// Con un programma di geometria ([`Fase::geometria`]) qui, in [`SALTO`] e in [`VERTICI`] non si contano angoli, ma figure che entrano.
 pub const ISTANZA: u32 = 18;
 pub const PRIMA: u32 = 19;
 pub const VERTICE: u32 = 20;
@@ -63,6 +65,13 @@ pub const QUANTI: u32 = 41;
 /// Per chi salva i vertici in memoria: dove ha scritto [`figure`], e quante istanze sono di pezzi già fatti.
 pub const SALVA: u32 = 42;
 pub const SALTATE: u32 = 43;
+/// Dove un programma di geometria lascia quante figure ha creato da ognuna, `!0` se non serve a nessuno.
+pub const CREATE: u32 = 44;
+/// Per chi sceglie ([`Fase::sceglie`]): quale parola di una figura dice su che strato va, quale in che riquadro (0 = nessuna), e quanti
+/// riquadri ci sono. Ognuno ha una copia di queste parole, una dopo l'altra.
+pub const STRATO: u32 = 45;
+pub const RIQUADRO: u32 = 46;
+pub const RIQUADRI: u32 = 47;
 
 /// Parole di un triangolo pronto. Prima i segni: nei 16 bit bassi il disegno, poi…
 pub const TRI: u32 = 32;
@@ -158,6 +167,8 @@ pub struct Modo {
     pub linea: Linea,
     /// I vertici si salvano anche nella memoria dell'app ([`Fase::salvati`]).
     pub salva: bool,
+    /// Arrivano anche i vertici vicini ([`Fila::LineeVicine`]), e nessun programma di geometria che li guardi.
+    pub vicini: bool,
 }
 /// Come si fa una linea.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -300,17 +311,28 @@ fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1
 /// Memorie: 0 i disegni, 1 gli angoli, 2 i triangoli pronti, 3 le maschere.
 ///
 /// `sottili`: non triangoli, ma linee, punti e contorni, ognuno fatto di due triangoli; se la linea è a tratti c'è anche la memoria di
-/// [`strada`]. `lisci`: un pixel ha più campioni.
-pub fn triangoli(sottili: Option<Linea>, lisci: bool) -> Shader {
-    Shader::write(BLOCCO, |g| prepara(g, sottili, lisci))
+/// [`strada`]. `lisci`: un pixel ha più campioni. `sceglie`: solo le figure di uno strato, ognuna nel suo riquadro ([`Fase::sceglie`]).
+pub fn triangoli(sottili: Option<Linea>, lisci: bool, sceglie: bool) -> Shader {
+    Shader::write(BLOCCO, |g| prepara(g, sottili, lisci, sceglie))
 }
-fn prepara<'a>(g: &'a Writer, sottili: Option<Linea>, lisci: bool) {
-    let [disegno, riga, passo] = g.params();
+fn prepara<'a>(g: &'a Writer, sottili: Option<Linea>, lisci: bool, sceglie: bool) {
+    let [disegno, riga, passo, strato] = g.params();
     let [disegni, angoli, pronti, maschere] = [0, 1, 2, 3].map(|k| g.buf(k));
-    let p = |k: u32| disegni.at(disegno + k);
     let t = g.gid();
     g.once(|| {
-        g.stop_if(t.ge(p(TRIANGOLI)));
+        g.stop_if(t.ge(disegni.at(disegno + TRIANGOLI)));
+        let disegno = if sceglie {
+            let p = |k: u32| disegni.at(disegno + k);
+            let (quanti, figura) = (p(SOTTILE) & 3, if sottili.is_some() { t / (p(SOTTILE) & 3).eq(3).sel(6u32, 2u32) } else { t });
+            let prima = p(ANGOLI) + figura * quanti * p(PASSO);
+            let scelta = |k: u32| p(k).eq(0).sel(0u32, angoli.at(prima + p(k)));
+            g.stop_if(scelta(STRATO).ne(strato));
+            // Un riquadro che non c'è è il primo.
+            disegno + scelta(RIQUADRO).lt(p(RIQUADRI)).sel(scelta(RIQUADRO), 0u32) * DISEGNO
+        } else {
+            disegno
+        };
+        let p = |k: u32| disegni.at(disegno + k);
         // Linee e punti si tagliano da sé.
         let (n, largo, suoi) = (p(PRIMO) + t, p(PASSO), p(SEGNI) | if sottili.is_some() { INTERA } else { 0 });
         let suo = sottili.map(|linea| sottile(g, p, angoli, t, linea));
@@ -700,19 +722,21 @@ impl<'a> Segmento<'a> {
 }
 /// Quanta strada c'è prima di ogni linea di una striscia a tratti, in 256esimi di pixel: un filo solo, dopo i vertici.
 ///
-/// Memorie: 0 i disegni, 1 gli angoli, 2 dove si scrive. Parametri: il disegno, quante linee ha un'istanza, e la parola in cui si
-/// lascia la strada fatta a chi disegna il pezzo dopo.
+/// Memorie: 0 i disegni, 1 gli angoli, 2 dove si scrive. Parametri: il disegno, quante linee ha, quante ne ha un'istanza (0: di ognuna,
+/// se continua quella prima, l'ha scritto [`Fuori`] dove va la sua strada), e la parola in cui si lascia la strada fatta a chi disegna
+/// il pezzo dopo.
 pub fn strada(gradini: bool) -> Shader {
     Shader::write(1, |g| {
-        let ([disegno, suoi, riporto], [disegni, angoli, fuori]) = (g.params(), [0, 1, 2].map(|k| g.buf(k)));
+        let ([disegno, linee, suoi, riporto], [disegni, angoli, fuori]) = (g.params(), [0, 1, 2].map(|k| g.buf(k)));
         let p = |k: u32| disegni.at(disegno + k);
         let (largo, fatta) = (p(PASSO), g.var(f(fuori.at(riporto))));
-        g.each(p(VERTICI) >> 1, |k| {
+        g.each(linee, |k| {
             let da = p(ANGOLI) + k * 2 * largo;
             let [a, b] = [0, 1].map(|c| [0, 1, 3].map(|k| f(angoli.at(da + largo * c + k))));
             // Si ricomincia a ogni istanza, dove la striscia riparte, e dopo una linea che passa alle spalle di chi guarda.
             let vuota = a[2].le(0.0) | b[2].le(0.0);
-            let prima = (vuota | (((p(SALTO) >> 1) + k) % suoi).eq(0)).sel(0.0, fatta.get());
+            let continua = g.either(suoi.eq(0), || fuori.at(p(STRADA) + k), || ((p(SALTO) >> 1) + k) % suoi);
+            let prima = (vuota | continua.eq(0)).sel(0.0, fatta.get());
             fuori.put(p(STRADA) + k, (prima * 256.0).round().u());
             let [x, y] = [0, 1].map(|c| (b[c] / b[2] - a[c] / a[2]) * f(p(VISTA + c as u32)));
             let quanta = prima + if gradini { x.abs().max(y.abs()) } else { (x * x + y * y).sqrt() };
@@ -1096,6 +1120,22 @@ pub trait Fase {
     fn salvati(&self) -> Salvati {
         Salvati::default()
     }
+    /// Quale valore di un vertice, un numero intero, dice su che strato delle immagini va la sua figura ([`Tela::strati`]), e quale in
+    /// che riquadro ([`Disegno::altri`]). Conta il vertice che comanda, come per ciò che non sfuma.
+    ///
+    /// [`Tela::strati`]: crate::quadro::Tela::strati
+    /// [`Disegno::altri`]: crate::quadro::Disegno::altri
+    fn sceglie(&self) -> [Option<u32>; 2] {
+        [None; 2]
+    }
+    /// Fra i vertici e i pixel c'è un programma che da ogni figura ne crea altre? Allora non si chiama [`vertice`](Fase::vertice), ma
+    /// [`crea`](Fase::crea).
+    fn geometria(&self) -> Option<Geometria> {
+        None
+    }
+    /// Dai vertici di una figura, da calcolare, quelle nuove: [`Fuori::vertice`] vuole ciò che darebbe [`vertice`](Fase::vertice). Di
+    /// posti dove metterle ce n'è uno per fila ([`Geometria::file`]).
+    fn crea<'a>(&self, _: &[Vertice<'a>], _: &[Fuori<'a>]) {}
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a>;
     /// Butta dei pixel con [`Tinta::scarta`]?
     fn scarta(&self) -> bool {
@@ -1125,12 +1165,15 @@ pub trait Fase {
 
 /// Memorie in cui si possono salvare i vertici.
 pub const SALVATE: usize = 4;
+/// Le parole che [`figure`] lascia a chi salva: quante figure ci stanno, quante ne ha un'istanza, da che parola comincia ogni memoria.
+pub const LASCIATE: u32 = 2 + SALVATE as u32;
 /// I numeri di un vertice da salvare ([`Modo::salva`]): di ognuno in quale memoria, e a che parola del vertice. E quante parole ha un
-/// vertice in ogni memoria (0 = non si usa).
+/// vertice in ogni memoria (0 = non si usa), e di che fila sono i suoi vertici ([`Geometria::file`]).
 #[derive(Clone, Debug, Default)]
 pub struct Salvati {
     pub quali: Vec<[u32; 2]>,
     pub passi: [u32; SALVATE],
+    pub file: [u32; SALVATE],
 }
 
 /// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, quali campioni si tengono (un
@@ -1143,7 +1186,36 @@ pub struct Tinta<'a> {
     pub fondo: Option<F<'a>>,
 }
 
+/// Un programma di geometria: quanti vertici ha una figura che entra (1, 2, 3, e coi vicini 4 o 6), quante volte gira per ognuna, quanti
+/// vertici dà al più ogni volta, e che cosa fanno: punti, spezzate, strisce di triangoli.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometria {
+    pub entrano: u32,
+    pub giri: u32,
+    pub vertici: u32,
+    pub forma: Forma,
+    /// Quante file di figure crea, una indipendente dall'altra: si salvano e si contano tutte, e se ne disegna una.
+    pub file: u32,
+    pub disegna: u32,
+}
+impl Geometria {
+    /// Quale fila sta in quel posto delle memorie di lavoro: quella che si disegna è la prima.
+    pub fn fila(self, posto: u32) -> u32 {
+        (posto + self.disegna) % self.file
+    }
+    /// Quante figure vengono al più da una: il posto c'è per tutte, e quelle che mancano stanno alle spalle di chi guarda.
+    pub fn posti(self) -> u32 {
+        (self.giri * (self.vertici + 1).saturating_sub(self.forma as u32)).max(1)
+    }
+}
+/// Quante parole ha un angolo. Se dopo un programma di geometria i vertici si salvano, ci sono anche i numeri da salvare: chi li copia
+/// ([`copia`]) sa dove solo quando si sa quante figure ha creato ogni filo. L'ultimo valore resta in fondo.
+pub fn passo(app: &dyn Fase, modo: Modo) -> u32 {
+    4 + app.valori() + if modo.salva && app.geometria().is_some() { app.salvati().quali.len() as u32 + 1 } else { 0 }
+}
+
 /// Che cosa riceve chi calcola un vertice.
+#[derive(Clone, Copy)]
 pub struct Vertice<'a> {
     pub g: &'a Writer,
     /// La memoria dell'app: chi la legge soltanto, e chi ci scrive. Poi la parola da cui cominciano le costanti del disegno.
@@ -1174,26 +1246,50 @@ pub enum Fila {
     Linee,
     Spezzata,
     Punti,
+    /// Le stesse coi vertici vicini, che vede solo chi crea figure ([`Fase::geometria`]). Una linea ha quello prima e quello dopo, un
+    /// triangolo uno oltre ogni lato: i suoi sono il primo, il terzo e il quinto.
+    LineeVicine,
+    SpezzataVicina,
+    ScioltiVicini,
+    StrisciaVicina,
 }
 impl Fila {
     pub fn forma(self) -> Forma {
         match self {
             Fila::Punti => Forma::Punti,
-            Fila::Linee | Fila::Spezzata => Forma::Linee,
+            Fila::Linee | Fila::Spezzata | Fila::LineeVicine | Fila::SpezzataVicina => Forma::Linee,
             _ => Forma::Triangoli,
+        }
+    }
+    /// Quanti vertici ha una figura, coi vicini.
+    pub fn vertici(self) -> u32 {
+        match self {
+            Fila::LineeVicine | Fila::SpezzataVicina => 4,
+            Fila::ScioltiVicini | Fila::StrisciaVicina => 6,
+            _ => self.forma() as u32,
+        }
+    }
+    /// Quella che non lega le figure fra loro, se ognuna ha tanti vertici.
+    fn sciolta(vertici: u32) -> Fila {
+        match vertici {
+            1 => Fila::Punti,
+            2 => Fila::Linee,
+            3 => Fila::Sciolti,
+            4 => Fila::LineeVicine,
+            _ => Fila::ScioltiVicini,
         }
     }
     /// Ogni vertice fa una figura con quelli di prima?
     pub fn lega(self) -> bool {
-        matches!(self, Fila::Striscia | Fila::Ventaglio | Fila::Spezzata)
+        self != Fila::sciolta(self.vertici())
     }
-    /// Quante figure vengono da tanti vertici.
-    pub fn figure(self, vertici: u32) -> u32 {
-        let per = self.forma() as u32;
-        if self.lega() {
-            vertici.saturating_sub(per - 1)
-        } else {
-            vertici / per
+    /// Quante figure vengono da tanti vertici. Se la striscia riparte si prova da ogni vertice, e non tutte ci sono.
+    pub fn figure(self, vertici: u32, riparte: bool) -> u32 {
+        let per = self.vertici();
+        match self {
+            Fila::StrisciaVicina if !riparte => vertici.saturating_sub(4) / 2,
+            _ if self.lega() => vertici.saturating_sub(per - 1),
+            _ => vertici / per,
         }
     }
 }
@@ -1249,9 +1345,19 @@ fn ultimo<'a>([a, b]: [U<'a>; 2]) -> U<'a> {
     b.ne(0).sel(b.msb() + 32, a.msb())
 }
 /// Quali di 64 indici compiono una figura: ne vogliono prima `servono`, della stessa striscia. Quella aperta all'inizio ne ha già `tanti`.
-fn compie<'a>(g: &'a Writer, [a, b]: [U<'a>; 2], tanti: U<'a>, servono: U<'a>) -> [U<'a>; 2] {
-    let (due, presto) = (servono.gt(1), tanti.lt(servono).sel((g.k(1u32) << (servono - tanti)) - 1, 0));
-    [a | a << 1 | due.sel(a << 2, 0) | presto, b | b << 1 | a >> 31 | due.sel(b << 2 | a >> 30, 0)].map(|v| !v)
+fn compie<'a>(g: &'a Writer, r: [U<'a>; 2], tanti: U<'a>, servono: U<'a>) -> [U<'a>; 2] {
+    let mut no = [r[0] | tanti.lt(servono).sel((g.k(1u32) << (servono - tanti)) - 1, 0), r[1]];
+    for k in 1..6 {
+        let serve = servono.ge(k);
+        no = [no[0] | serve.sel(r[0] << k, 0), no[1] | serve.sel(r[1] << k | r[0] >> (32 - k), 0)];
+    }
+    // Coi triangoli e i loro vicini se ne compie una ogni due indici: se la striscia comincia da un posto pari, nei dispari. Quali
+    // strisce cominciano così lo dice una somma: 1 al loro primo indice le spegne tutte, fino a dove si riparte.
+    let (pari, dentro) = (0x5555_5555, r.map(|r| !r));
+    let comincia = [(r[0] << 1 & pari | !tanti & 1) & dentro[0], (r[1] << 1 | r[0] >> 31) & pari & dentro[1]];
+    let basso = dentro[0] + comincia[0];
+    let somma = [basso, dentro[1] + comincia[1] + basso.lt(comincia[0]).sel(1u32, 0u32)];
+    [0, 1].map(|k| !(no[k] | servono.eq(5).sel(dentro[k] & !somma[k] ^ !pari, 0)))
 }
 
 /// Dell'indice `fine` in una striscia che riparte: da quale comincia la sua striscia, se compie una figura, e quante ce ne sono prima.
@@ -1261,7 +1367,7 @@ fn ripresa<'a>(g: &'a Writer, segni: Buf<'a>, riprese: U<'a>, fine: U<'a>, servo
     let sotto = |[a, b]: [U<'a>; 2]| [a & alto.sel(NESSUNO, bit - 1), b & alto.sel(bit - 1, 0)];
     let r = sotto([a, b]);
     let da = (r[0] | r[1]).ne(0).sel(primo + ultimo(r) + 1, aperta);
-    let intera = (alto.sel(b, a) & bit).eq(0) & (fine - da).ge(servono);
+    let intera = (alto.sel(b, a) & bit).eq(0) & (fine - da).ge(servono) & (servono.ne(5) | ((fine - da) & 1).ne(0));
     let [a, b] = sotto(compie(g, [a, b], primo - aperta, servono));
     (da, intera, altre + a.ones() + b.ones())
 }
@@ -1270,18 +1376,33 @@ fn ripresa<'a>(g: &'a Writer, segni: Buf<'a>, riprese: U<'a>, fine: U<'a>, servo
 /// ai vertici quel numero, quante ce ne sono in un'istanza, e da che parola di ogni memoria si comincia.
 ///
 /// Memorie: 0 quella dell'app, 1 i segni delle strisce che ripartono. Parametri: quante figure ha al più un'istanza, le istanze, i
-/// vertici di una figura, i segni della striscia; dove si lascia ciò che serve ai vertici, e dove l'app dice le memorie: la prima parola
-/// delle quattro, quanti byte hanno, quanti sono pieni. Poi a che parole si sommano, a 64 bit, le figure salvate (e subito dopo quelle da
-/// salvare) e quelle uscite. In fondo i passi di [`Salvati`]. Ciò che non serve è `!0`.
-pub fn figure() -> Shader {
+/// vertici di una figura, i segni della striscia, l'ultimo indice, quanti ne servono prima di quello che compie una figura; dove si
+/// lascia ciò che serve ai vertici, e dove l'app dice le memorie: la prima parola delle quattro, quanti byte hanno, quanti sono pieni.
+/// Poi a che parole si sommano, a 64 bit, le figure salvate (e subito dopo quelle da salvare) e quelle uscite. In fondo i passi di
+/// [`Salvati`]. Ciò che non serve è `!0`.
+///
+/// `create`: dopo un programma di geometria. Al posto dei segni c'è quante figure ha creato ogni filo, e i fili sono il primo parametro:
+/// diventa quante ce n'erano prima, e in fondo quante sono in tutto.
+pub fn figure(create: bool) -> Shader {
     Shader::write(1, |g| {
-        let [al_piu, istanze, vertici, riprese, dove, memorie, salvate, uscite, a, b, c, d] = g.params();
+        let [al_piu, istanze, vertici, riprese, ultimo, servono, dove, memorie, salvate, uscite, a, b, c, d] = g.params();
         let passi = [a, b, c, d];
         let (viva, segni) = (g.buf(0), g.buf(1));
-        let una = g.either(riprese.eq(NESSUNO), || al_piu, || {
-            let (_, intera, prima) = ripresa(g, segni, riprese, al_piu + vertici - 2, vertici - 1);
-            prima + intera.sel(1u32, 0u32)
-        });
+        let una = if create {
+            let somma = g.var(0u32);
+            g.each(al_piu, |k| {
+                let (qui, prima) = (riprese + k, somma.get());
+                somma.set(prima + segni.at(qui));
+                segni.put(qui, prima);
+            });
+            segni.put(riprese + al_piu, somma.get());
+            somma.get()
+        } else {
+            g.either(riprese.eq(NESSUNO), || al_piu, || {
+                let (_, intera, prima) = ripresa(g, segni, riprese, ultimo, servono);
+                prima + intera.sel(1u32, 0u32)
+            })
+        };
         let tutte = [una * istanze, una.mul_hi(istanze)];
         let conta = |dove: U<'_>, n: [U<'_>; 2]| {
             g.when(dove.ne(NESSUNO), || {
@@ -1313,6 +1434,44 @@ pub fn figure() -> Shader {
     })
 }
 
+/// Il posto di una figura in una striscia: da che vertice comincia, da quale comincia la striscia, e se è girata: nei triangoli dispari
+/// si scambiano due vertici, così vanno tutti dalla stessa parte. Poi il suo numero, e se c'è: dove si riparte ci sono dei buchi.
+struct Anello<'a> {
+    qui: U<'a>,
+    da: U<'a>,
+    girata: B<'a>,
+    numero: U<'a>,
+    intera: B<'a>,
+}
+impl<'a> Anello<'a> {
+    /// La figura `t` di un'istanza, se ognuna ha tanti vertici coi vicini.
+    fn nuovo(g: &'a Writer, segni: Buf<'a>, p: &impl Fn(u32) -> U<'a>, t: U<'a>, vertici: u32) -> Self {
+        let (qui, da, numero, intera) = (g.var(if vertici == 6 { t * 2 } else { t }), g.var(0u32), g.var(t), g.var(true));
+        let riprese = p(RIPRESE);
+        g.when(riprese.ne(NESSUNO), || {
+            // L'indice che compie la figura.
+            let (inizio, c_e, prima) = ripresa(g, segni, riprese, t + (vertici - 1), g.k(vertici - 1));
+            qui.set(t);
+            da.set(inizio);
+            numero.set(prima);
+            intera.set(c_e);
+        });
+        let (qui, da) = (qui.get(), da.get());
+        let dispari = |bit: u32| ((qui - da) & bit).ne(0) & p(FILA).ne(Fila::Ventaglio as u32);
+        let girata = if vertici % 3 == 0 { dispari(vertici / 3) } else { g.k(false) };
+        Anello { qui, da, girata, numero: numero.get(), intera: intera.get() }
+    }
+}
+/// Il vertice `v` di un'istanza, come lo vuole il programma dell'app: se ci sono gli indici, quello che dicono loro.
+fn vertice<'a>(g: &'a Writer, [mem, viva]: [Buf<'a>; 2], p: &impl Fn(u32) -> U<'a>, [v, istanza, figura]: [U<'a>; 3]) -> Vertice<'a> {
+    let larghi = p(LARGHI);
+    let v = g.either(larghi.eq(0), || v, || indice(g, mem, [p(INDICI), larghi, p(QUANTI)], v));
+    let (primo, prima) = (p(VERTICE), p(PRIMA));
+    let istanza = istanza + prima;
+    // A un disegno fatto in più volte si spostano le istanze, ma la prima che dice l'app è sempre quella.
+    Vertice { g, mem, viva, costanti: p(COSTANTI), indice: v + primo, istanza, primo, prima: prima - p(SALTATE), figura, numero: p(NUMERO) }
+}
+
 /// Un filo per angolo: sceglie il vertice, chiama il programma dell'app e mette via ciò che dà.
 ///
 /// Memorie: 0 quella dell'app, 1 i disegni, 2 gli angoli, 3 quella dell'app, dove si scrive, 4 i segni delle strisce che ripartono e ciò
@@ -1333,34 +1492,27 @@ pub fn vertici(app: &dyn Fase, modo: Modo) -> Shader {
             let (t, k) = (n1 / forma as u32, n1 % forma as u32);
             // Se di un triangolo conta l'ultimo vertice, gli angoli girano finché è lui il primo.
             let gira = |quanto: U<'a>| if modo.ultimo && forma == Forma::Triangoli { (k + quanto) % 3 } else { k };
-            let (v, figura, intera) = (g.var(n1 - k + gira(g.k(2))), g.var(t), g.var(true));
-            let (fila, servono) = (p(FILA), forma as u32 - 1);
-            let sciolta = match forma {
-                Forma::Triangoli => Fila::Sciolti,
-                Forma::Linee => Fila::Linee,
-                Forma::Punti => Fila::Punti,
+            // I vicini si saltano.
+            let fra_i_vicini = |k: U<'a>| match forma {
+                _ if !modo.vicini => k,
+                Forma::Triangoli => k * 2,
+                _ => k + 1,
             };
-            g.when(fila.ne(sciolta as u32), || {
-                // L'indice che compie la figura, e quello da cui comincia la sua striscia.
-                let (fine, da, riprese) = (t + servono, g.var(0u32), p(RIPRESE));
-                g.when(riprese.ne(NESSUNO), || {
-                    let (inizio, c_e, prima) = ripresa(g, segni, riprese, fine, g.k(servono));
-                    da.set(inizio);
-                    intera.set(c_e);
-                    figura.set(prima);
-                });
-                // In una striscia nei dispari si scambiano gli ultimi due, così girano tutti dalla stessa parte.
-                let (ventaglio, dispari) = (fila.eq(Fila::Ventaglio as u32), ((fine - servono - da.get()) & 1).ne(0) & fila.eq(Fila::Striscia as u32));
-                let k = gira((ventaglio | dispari).sel(1u32, 2u32));
-                v.set(ventaglio.sel(k.eq(2).sel(da.get(), t + k + 1), t + (dispari & k.ne(0)).sel(3 - k, k)));
+            let entrano = if modo.vicini { forma as u32 * 2 } else { forma as u32 };
+            let primo = if modo.vicini { t * entrano } else { n1 - k };
+            let (v, figura, intera, fila) = (g.var(primo + fra_i_vicini(gira(g.k(2)))), g.var(t), g.var(true), p(FILA));
+            g.when(fila.ne(Fila::sciolta(entrano) as u32), || {
+                let (a, ventaglio) = (Anello::nuovo(g, segni, &p, t, entrano), fila.eq(Fila::Ventaglio as u32));
+                intera.set(a.intera);
+                figura.set(a.numero);
+                let k = gira((ventaglio | a.girata).sel(1u32, 2u32));
+                let quale = fra_i_vicini((a.girata & k.ne(0)).sel(3 - k, k));
+                v.set(ventaglio.sel(k.eq(2).sel(a.da, t + k + 1), a.qui + quale));
             });
             // Dove si riparte non c'è nessuna figura: gli angoli stanno tutti alle spalle di chi guarda.
             g.when(!intera.get(), || (0..4).for_each(|k| angoli.put(dove + k, 0u32)));
             g.when(intera.get(), || {
-                let (v, larghi) = (v.get(), p(LARGHI));
-                let v = g.either(larghi.eq(0), || v, || indice(g, mem, [p(INDICI), larghi, p(QUANTI)], v));
-                let (primo, prima) = (p(VERTICE), p(PRIMA));
-                let (posto, valori) = app.vertice(&Vertice { g, mem, viva, costanti: p(COSTANTI), indice: v + primo, istanza: istanza + prima, primo, prima, figura: figura.get(), numero: p(NUMERO) });
+                let (posto, valori) = app.vertice(&vertice(g, [mem, viva], &p, [v.get(), istanza, figura.get()]));
                 let (tutti, suoi) = (posto.into_iter().chain(valori).collect::<Vec<_>>(), 4 + app.valori() as usize);
                 (0..).zip(tutti.iter().take(suoi)).for_each(|(k, v)| angoli.put(dove + k, *v));
                 if modo.salva {
@@ -1378,6 +1530,165 @@ pub fn vertici(app: &dyn Fase, modo: Modo) -> Shader {
         });
     }
     Shader::write(BLOCCO, |g| corpo(g, app, modo))
+}
+
+/// Dove un programma di geometria mette i vertici che crea: uno dopo l'altro fanno punti, una spezzata o una striscia di triangoli.
+pub struct Fuori<'a> {
+    g: &'a Writer,
+    angoli: Buf<'a>,
+    segni: Buf<'a>,
+    modo: Modo,
+    /// Quante figure ci stanno, quali parole di un angolo si scrivono, e quale è la sua ultima che serve ai pixel.
+    posti: u32,
+    scrive: Vec<bool>,
+    ultima: usize,
+    /// Dove cominciano gli angoli di questo filo, e dove si dice di ogni linea se continua quella prima ([`strada`]).
+    da: U<'a>,
+    strada: U<'a>,
+    /// Le figure delle strisce finite, e i vertici di quella aperta.
+    fatte: Var<'a, u32>,
+    aperti: Var<'a, u32>,
+    /// Finché i vertici si danno uno dopo l'altro, senza condizioni e senza cicli, quei due numeri si sanno già: qui, e a che
+    /// profondità di quelli si è cominciato.
+    noti: Cell<Option<[u32; 2]>>,
+    fondo: Cell<usize>,
+}
+impl<'a> Fuori<'a> {
+    fn quanti(&self) -> [U<'a>; 2] {
+        self.noti.set(self.noti.get().filter(|_| self.g.depth() == self.fondo.get()));
+        self.noti.get().map_or_else(|| [self.fatte.get(), self.aperti.get()], |n| n.map(|v| self.g.k(v)))
+    }
+    fn segna(&self, [fatte, aperti]: [U<'a>; 2], noti: impl Fn([u32; 2]) -> [u32; 2]) {
+        self.fatte.set(fatte);
+        self.aperti.set(aperti);
+        self.noti.set(self.noti.get().map(noti));
+    }
+    /// Un vertice in più: la posizione, e ciò che darebbe [`Fase::vertice`].
+    pub fn vertice(&self, posto: [F<'a>; 4], valori: Vec<F<'a>>) {
+        let (g, forma, passo, [fatte, aperti]) = (self.g, self.modo.forma as u32, self.scrive.len(), self.quanti());
+        let mut tutti: Vec<_> = posto.into_iter().chain(valori).take(passo).collect();
+        if tutti.len() < passo {
+            tutti.push(tutti[self.ultima]);
+        }
+        // È l'ultimo di una figura, il secondo di quella dopo e il primo di un'altra ancora: una che non si compie si riscrive, o si butta.
+        for j in 0..forma {
+            let (quale, posto) = (aperti - j, fatte + aperti - j);
+            g.when(aperti.ge(j) & posto.lt(self.posti), || {
+                // Il primo angolo è di chi comanda, e i triangoli dispari sono girati.
+                let angolo = match (forma, if self.modo.ultimo { (j + 1) % 3 } else { j }) {
+                    (3, 1) => (quale & 1) + 1,
+                    (3, 2) => 2 - (quale & 1),
+                    (3, _) => g.k(0),
+                    _ => g.k(j),
+                };
+                let dove = self.da + (posto * forma + angolo) * passo as u32;
+                (0..).zip(&tutti).zip(&self.scrive).filter(|s| *s.1).for_each(|((k, v), _)| self.angoli.put(dove + k, *v));
+                if self.modo.linea.tratti && (forma, j) == (2, 0) {
+                    self.segni.put(self.strada + posto, aperti.min(1));
+                }
+            });
+        }
+        self.segna([fatte, aperti + 1], |[fatte, aperti]| [fatte, aperti + 1]);
+    }
+    /// La striscia finisce qui, e il prossimo vertice ne comincia un'altra.
+    pub fn finisci(&self) {
+        let (meno, [fatte, aperti]) = (self.modo.forma as u32 - 1, self.quanti());
+        self.segna([fatte + aperti.max(meno) - meno, self.g.k(0)], |[fatte, aperti]| [fatte + aperti.max(meno) - meno, 0]);
+    }
+}
+/// Al posto di [`vertici`], con le stesse memorie: un filo per figura che entra. Dà i suoi vertici al programma dell'app, e mette via le
+/// figure che crea.
+pub fn geometria(app: &dyn Fase, modo: Modo, e: Geometria) -> Shader {
+    fn corpo<'a>(g: &'a Writer, app: &dyn Fase, modo: Modo, e: Geometria) {
+        let ([disegno], n, vertici, posti, forma, passo) = (g.params(), g.gid(), e.entrano, e.posti(), modo.forma as u32, passo(app, modo));
+        let [mem, disegni, angoli, viva, segni] = [0, 1, 2, 3, 4].map(|k| g.buf(k));
+        let p = |k: u32| disegni.at(disegno + k);
+        g.when(n.lt(p(VERTICI)), || {
+            let (per, qui) = (p(ISTANZA), n + p(SALTO));
+            let istanza = g.either(qui.lt(per), || 0u32, || qui / per);
+            let t = qui - istanza * per;
+            let (v, figura, intera, fila) = ((0..vertici).map(|j| g.var(t * vertici + j)).collect::<Vec<_>>(), g.var(t), g.var(true), p(FILA));
+            g.when(fila.ne(Fila::sciolta(vertici) as u32), || {
+                let a = Anello::nuovo(g, segni, &p, t, vertici);
+                figura.set(a.numero);
+                intera.set(a.intera);
+                let mut suoi: Vec<_> = (0..vertici).map(|j| a.qui + j).collect();
+                if vertici == 6 {
+                    // Oltre il primo lato c'è il triangolo prima, e oltre il secondo quello dopo: chi non li ha ha un vertice suo.
+                    let dopo = g.either(p(RIPRESE).eq(NESSUNO), || (t + 1).lt(per), || (t + 2).lt(per) & ripresa(g, segni, p(RIPRESE), t + 7, g.k(5)).1);
+                    (suoi[1], suoi[3], suoi[5]) = (a.qui.eq(a.da).sel(a.qui + 1, a.qui - 2), a.qui + dopo.sel(6u32, 5u32), a.qui + 3);
+                }
+                let gira = |j: u32| (vertici + if modo.ultimo { vertici / 3 } else { 0 } - j) % vertici;
+                for (j, v) in (0..vertici).zip(&v) {
+                    let suo = a.girata.sel(suoi[gira(j) as usize], suoi[j as usize]);
+                    let (centro, altri) = if modo.ultimo { (0, 0) } else { (2, 1) };
+                    v.set(if vertici == 3 { fila.eq(Fila::Ventaglio as u32).sel(if j == centro { a.da } else { a.qui + j + altri }, suo) } else { suo });
+                }
+            });
+            let (salvati, suoi) = (app.salvati(), 4 + app.valori());
+            let posto = |fila: u32| (fila + e.file - e.disegna) % e.file;
+            // Solo della fila che si disegna servono la posizione e i valori. Di ognuna, i numeri che vanno nelle sue memorie.
+            let serve = |fila: u32, k: u32| match salvati.quali.get(k.wrapping_sub(suoi) as usize) {
+                Some(q) => salvati.file[q[0] as usize] == fila,
+                None => fila == e.disegna,
+            };
+            let fuori: Vec<_> = (0..e.file)
+                .map(|fila| Fuori {
+                    g,
+                    angoli,
+                    segni,
+                    modo,
+                    posti,
+                    scrive: (0..passo).map(|k| serve(fila, k)).collect(),
+                    ultima: suoi as usize - 1,
+                    da: p(ANGOLI) + (p(VERTICI) * posto(fila) + n) * (posti * forma * passo),
+                    strada: p(STRADA) + n * posti,
+                    fatte: g.var(0u32),
+                    aperti: g.var(0u32),
+                    noti: Cell::new(Some([0; 2])),
+                    fondo: Cell::new(g.depth() + 1),
+                })
+                .collect();
+            g.when(intera.get(), || {
+                let v: Vec<_> = v.iter().map(|v| vertice(g, [mem, viva], &p, [v.get(), istanza, figura.get()])).collect();
+                app.crea(&v, &fuori);
+                fuori.iter().for_each(|f| f.finisci());
+            });
+            let fatte = |f: &Fuori<'a>| f.fatte.get().min(posti);
+            // Di quelle che si disegnano, chi manca sta alle spalle di chi guarda.
+            let (qui, quante) = (&fuori[e.disegna as usize], fatte(&fuori[e.disegna as usize]));
+            g.each(posti - quante, |k| (0..forma).for_each(|c| angoli.put(qui.da + ((quante + k) * forma + c) * passo + 3, 0u32)));
+            g.when(p(CREATE).ne(NESSUNO), || (0..).zip(&fuori).for_each(|(fila, f)| segni.put(p(CREATE) + (p(VERTICI) + 1) * posto(fila) + n, fatte(f))));
+        });
+    }
+    Shader::write(BLOCCO, |g| corpo(g, app, modo, e))
+}
+/// Dopo [`geometria`] e [`figure`]: porta i numeri da salvare dagli angoli alle memorie dell'app. Un filo per ogni posto di una figura,
+/// una fila dopo l'altra.
+///
+/// Memorie: 0 i disegni, 1 gli angoli, 2 quella dell'app, 3 i segni.
+pub fn copia(app: &dyn Fase, modo: Modo, e: Geometria) -> Shader {
+    Shader::write(BLOCCO, |g| {
+        let ([disegno], n, posti, forma, salvati) = (g.params(), g.gid(), e.posti(), modo.forma as u32, app.salvati());
+        let [disegni, angoli, viva, segni] = [0, 1, 2, 3].map(|k| g.buf(k));
+        let p = |k: u32| disegni.at(disegno + k);
+        let (entrano, da) = (p(VERTICI), n / posti);
+        g.when(da.lt(entrano * e.file), || {
+            let (k, fila) = (n - da * posti, if e.file > 1 { da / entrano } else { g.k(0) });
+            let ([prima, dopo], suoi) = ([0, 1].map(|k| segni.at(p(CREATE) + da + fila + k)), p(SALVA) + fila * LASCIATE);
+            g.when(k.lt(dopo - prima) & (prima + k).lt(segni.at(suoi)), || {
+                for c in 0..forma {
+                    // In memoria i vertici stanno nell'ordine in cui sono arrivati, senza girare.
+                    let vertice = (prima + k) * forma + if modo.ultimo && forma == 3 { (c + 2) % 3 } else { c };
+                    let qui = p(ANGOLI) + (n * forma + c) * passo(app, modo) + 4 + app.valori();
+                    for posto in 0..e.file {
+                        let sue = (0..).zip(&salvati.quali).filter(|(_, q)| salvati.file[q[0] as usize] == e.fila(posto));
+                        g.when(fila.eq(posto), || sue.for_each(|(k, &[m, parola])| viva.put(segni.at(suoi + 2 + m) + vertice * salvati.passi[m as usize] + parola, angoli.at(qui + k))));
+                    }
+                }
+            });
+        });
+    })
 }
 
 /// Che cosa riceve chi colora un pixel.
@@ -1435,10 +1746,10 @@ pub struct Punto<'a> {
 }
 impl<'a> Pixel<'a> {
     /// Del triangolo che sta in `posto`, dei disegni che cominciano da `primo`.
-    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli, viva]: [Buf<'a>; 5], primo: U<'a>, valori: u32, modo: Modo, posto: U<'a>, q: &Qui<'a>, quale: Option<U<'a>>) -> Self {
+    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli, viva]: [Buf<'a>; 5], primo: U<'a>, passo: u32, modo: Modo, posto: U<'a>, q: &Qui<'a>, quale: Option<U<'a>>) -> Self {
         let r = |k: u32| pronti.at(posto + k);
         let (stato, dove) = (r(STATO), r(DOVE));
-        let (passo, suo) = (4 + valori, primo + (stato & 0xFFFF) * DISEGNO);
+        let suo = primo + (stato & 0xFFFF) * DISEGNO;
         // Gli angoli che non ci sono non contano: si legge il primo.
         let dove = match modo.forma {
             Forma::Punti => [dove; 3],
@@ -1687,7 +1998,7 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         // Colora un punto di un triangolo, e mette il colore nei campioni che lo vogliono.
         let tinge = |nome: U<'a>, quale: Option<U<'a>>, vogliono: &[B<'a>]| {
             let q = qui(n >> 6, n, l.griglia());
-            let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, (nome & 0xFFFF) * TRI, &q, quale);
+            let p = Pixel::nuovo(g, memorie, l.0[19], passo(app, modo), modo, (nome & 0xFFFF) * TRI, &q, quale);
             let mut colori = app.colore(&p).colori;
             rifinisci(&p, uscite, &mut colori);
             for (k, (c, u)) in colori.into_iter().zip(uscite).enumerate() {
@@ -1750,7 +2061,7 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
             let toccati: Vec<Var<'a, bool>> = modo.posti().map(|_| g.var(false)).collect();
             passa(g, modo, [pronti, maschere], t, &q, |dove, stato, coperti| {
                 let r = |k: u32| pronti.at(dove + k);
-                let pixel = |quale| Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, dove, &q, quale);
+                let pixel = |quale| Pixel::nuovo(g, memorie, l.0[19], passo(app, modo), modo, dove, &q, quale);
                 for s in 0..modo.campioni() {
                     if modo.esclusi >> s & 1 != 0 {
                         coperti.togli(s as usize, g.k(true));

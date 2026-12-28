@@ -450,6 +450,12 @@ impl<'a, 'p> Giro<'a, 'p> {
                 self.deposita(&l, &v)?;
             }
             99 => self.scrivi_pixel(w)?,
+            218 | 220 => {
+                let fila = if x.op == 220 { p.costante(q(0)?)? } else { 0 };
+                self.mondo.emette(g, fila, &p.usciti().map(|e| self.stato[e.0 as usize]).collect::<Vec<_>>());
+            }
+            219 => self.mondo.finisce(0),
+            221 => self.mondo.finisce(p.costante(q(0)?)?),
             // Da qui in poi il pixel non conta più, ma va avanti: serve ai suoi vicini.
             5380 => {
                 self.scrivi_posto(0, g.k(!0u32));
