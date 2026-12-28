@@ -707,3 +707,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
 - 2026-12-28 Moviola, il cuore (`moviola/`, crate `haiku-moviola`, puro): `tempo.rs` (`SECONDO` in tacche, `Cadenza`, timecode), `film.rs` (`Film`, `Cosa` = `Titolo` `Serie` `Traccia` `Raccolta` `Ripresa` `Pezzo` `Passaggio` `Segno` `Effetto`, una riga per cosa, `gesto`/`disfa`/`applica`), `valori.rs` (`Par`, `Valori`, punti nel tempo, `Mappa` della velocità).
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
+- 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
