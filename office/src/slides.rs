@@ -843,15 +843,137 @@ fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
     if !(open && closed) {
         return Err(Error::Corrupt);
     }
-    // Le parole degli oggetti di Scena stanno negli oggetti, che vengono dopo il testo.
-    let mine = xml.windows(14).position(|w| w == b"name=\"Oggetto ");
-    let cut = mine.and_then(|i| xml[..i].windows(6).rposition(|w| w == b"<p:sp>" || w == b"<p:pic"));
-    read_text(&xml[..cut.unwrap_or(xml.len())], out)
+    // Le parole di ciò che diventa un oggetto stanno nell'oggetto: qui si legge quel che c'è attorno.
+    let (mut o, mut da, mut at) = (0, 0, 0);
+    while da < xml.len() {
+        let prossimo = element(&xml[at..]).map(|(a, b)| (at + a, at + b));
+        let fino = prossimo.map_or(xml.len(), |p| p.0);
+        if let Some((a, b)) = prossimo {
+            at = b;
+            if forma(&dati(&xml[a..b], &[0; 6])?, read_text(&xml[a..b], &mut [0; 4096]) != Ok(0)).is_none() {
+                continue;
+            }
+        }
+        let sep = usize::from(o > 0 && o < out.len());
+        let n = read_text(&xml[da..fino], &mut out[o + sep..])?;
+        if n > 0 {
+            if sep > 0 {
+                out[o] = b'\n';
+            }
+            o += sep + n;
+        }
+        da = if prossimo.is_some() { at } else { xml.len() };
+    }
+    Ok(o)
+}
+
+/// Quel che di un elemento serve a farne un oggetto.
+struct Dati<'a> {
+    name: &'a [u8],
+    prst: &'a [u8],
+    embed: &'a [u8],
+    colore: Option<u32>,
+    off: (i64, i64),
+    ext: (i64, i64),
+    flip: (bool, bool),
+    pic: bool,
+    freccia: bool,
+    ph: bool,
+    vuoto: bool,
+}
+
+/// `tema`: i sei accenti, per i colori che un file dà per nome.
+fn dati<'a>(e: &'a [u8], tema: &[u32; 6]) -> Result<Dati<'a>, Error> {
+    let mut d = Dati { name: b"", prst: b"", embed: b"", colore: None, off: (0, 0), ext: (0, 0), flip: (false, false), pic: e.starts_with(b"<p:pic>"), freccia: false, ph: false, vuoto: false };
+    let (mut in_pr, mut in_ln, mut in_ref, mut stile) = (false, false, 0, [None; 2]);
+    for_tags(e, |t, close, raw| {
+        match t {
+            b"p:spPr" => in_pr = !close,
+            b"a:ln" => in_ln = !close && !raw.ends_with(b"/"),
+            // Lo stile della forma: il riempimento (1) e il filo (2) che valgono se non ne ha di suoi.
+            b"a:fillRef" => in_ref = u8::from(!close),
+            b"a:lnRef" => in_ref = 2 * u8::from(!close),
+            _ if close => {}
+            b"p:cNvPr" => d.name = attr(raw, b"name").unwrap_or(b""),
+            b"p:ph" => d.ph = true,
+            b"a:blip" => d.embed = attr(raw, b"r:embed").unwrap_or(b""),
+            b"a:xfrm" => d.flip = (attr(raw, b"flipH") == Some(b"1"), attr(raw, b"flipV") == Some(b"1")),
+            b"a:off" => d.off = (value(raw, b"x").unwrap_or(0), value(raw, b"y").unwrap_or(0)),
+            b"a:ext" if in_pr => d.ext = (value(raw, b"cx").unwrap_or(0), value(raw, b"cy").unwrap_or(0)),
+            b"a:prstGeom" => d.prst = attr(raw, b"prst").unwrap_or(b""),
+            b"a:noFill" if in_pr && !in_ln => d.vuoto = true,
+            b"a:srgbClr" | b"a:schemeClr" if in_pr || in_ref > 0 => {
+                let v = attr(raw, b"val").unwrap_or(b"");
+                let c = match v {
+                    _ if t == b"a:srgbClr" => core::str::from_utf8(v).ok().and_then(|v| u32::from_str_radix(v, 16).ok()),
+                    [b'a', b'c', b'c', b'e', b'n', b't', n @ b'1'..=b'6'] => Some(tema[(n - b'1') as usize]),
+                    b"lt1" | b"bg1" => Some(0xFFFFFF),
+                    b"dk1" | b"tx1" => Some(0),
+                    _ => None,
+                };
+                if in_pr {
+                    d.colore = d.colore.or(c);
+                } else {
+                    stile[in_ref as usize - 1] = c;
+                }
+            }
+            b"a:tailEnd" | b"a:headEnd" => d.freccia |= attr(raw, b"type").is_some_and(|t| t != b"none"),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    d.colore = d.colore.or(if matches!(d.prst, b"line" | b"straightConnector1") { stile[1] } else if d.vuoto { None } else { stile[0] });
+    Ok(d)
+}
+
+/// Che oggetto è; `None`: non lo è, le sue parole restano nel testo.
+fn forma(d: &Dati, parole: bool) -> Option<u8> {
+    let nostro = d.name.starts_with(b"Oggetto ");
+    if d.pic {
+        return (d.ext != (0, 0)).then_some(IMMAGINE);
+    }
+    if d.ph || matches!(d.name, b"Titolo" | b"Testo" | b"Filo") || d.ext == (0, 0) {
+        return None;
+    }
+    let pieno = d.colore.is_some() && !d.vuoto;
+    let f = match d.prst {
+        b"roundRect" => TONDO,
+        b"ellipse" => ELLISSE,
+        b"line" | b"straightConnector1" => return (nostro || d.colore.is_some()).then_some(if d.freccia { FRECCIA } else { LINEA }),
+        b"rect" => RETT,
+        _ => return None,
+    };
+    match () {
+        // Le caselle di testo: le nostre non hanno colore, le altrui neanche un riempimento.
+        _ if f == RETT && (nostro && d.colore.is_none() || !nostro && parole && !pieno) => Some(TESTO),
+        // Le forme altrui senza un colore non si saprebbero disegnare.
+        _ => (nostro || pieno).then_some(f),
+    }
+}
+
+/// I colori d'accento del tema (quelli di Office se non si leggono).
+fn accenti(pptx: &[u8], scratch: &mut [u8]) -> [u32; 6] {
+    let mut c = [0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47];
+    let Ok(n) = zip::extract(pptx, b"ppt/theme/theme1.xml", scratch) else { return c };
+    let mut k = None;
+    let _ = for_tags(&scratch[..n], |t, close, raw| {
+        match t {
+            [b'a', b':', b'a', b'c', b'c', b'e', b'n', b't', n @ b'1'..=b'6'] => k = (!close).then_some((n - b'1') as usize),
+            b"a:srgbClr" if !close => {
+                if let (Some(k), Some(v)) = (k, attr(raw, b"val").and_then(|v| u32::from_str_radix(core::str::from_utf8(v).ok()?, 16).ok())) {
+                    c[k] = v;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+    c
 }
 
 /// Gli oggetti della diapositiva `i`, nell'ordine di come stanno uno sull'altro: le forme di Scena, e dai file
-/// altrui le immagini e le forme senza parole (le parole altrui restano nel testo). `text` accoglie le parole di
-/// un oggetto alla volta.
+/// altrui le immagini, le forme colorate e le caselle di testo al loro posto. `text` accoglie le parole di un
+/// oggetto alla volta.
 pub fn read_pptx_objects(
     pptx: &[u8], i: usize, scratch: &mut [u8], text: &mut [u8], mut f: impl FnMut(Oggetto),
 ) -> Result<(), Error> {
@@ -864,6 +986,7 @@ pub fn read_pptx_objects(
         }
         Ok(())
     })?;
+    let tema = accenti(pptx, scratch);
     let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
     let id = *ids[..total].get(i).ok_or(Error::Corrupt)?;
     // Le immagini collegate: (numero della relazione, nome della parte).
@@ -882,44 +1005,10 @@ pub fn read_pptx_objects(
         let Some((start, end)) = element(&xml[at..]).map(|(a, b)| (at + a, at + b)) else { break };
         at = end;
         let e = &xml[start..end];
-        let pic = e.starts_with(b"<p:pic>");
-        let (mut name, mut prst, mut embed, mut colore): (&[u8], &[u8], &[u8], Option<u32>) = (b"", b"", b"", None);
-        let (mut off, mut ext, mut flip, mut freccia, mut ph, mut vuoto, mut in_pr, mut in_ln) = ((0, 0), (0, 0), (false, false), false, false, false, false, false);
-        for_tags(e, |t, close, raw| {
-            match t {
-                b"p:spPr" => in_pr = !close,
-                b"a:ln" => in_ln = !close && !raw.ends_with(b"/"),
-                _ if close => {}
-                b"p:cNvPr" => name = attr(raw, b"name").unwrap_or(b""),
-                b"p:ph" => ph = true,
-                b"a:blip" => embed = attr(raw, b"r:embed").unwrap_or(b""),
-                b"a:xfrm" => flip = (attr(raw, b"flipH") == Some(b"1"), attr(raw, b"flipV") == Some(b"1")),
-                b"a:off" => off = (value(raw, b"x").unwrap_or(0), value(raw, b"y").unwrap_or(0)),
-                b"a:ext" if in_pr => ext = (value(raw, b"cx").unwrap_or(0), value(raw, b"cy").unwrap_or(0)),
-                b"a:prstGeom" => prst = attr(raw, b"prst").unwrap_or(b""),
-                b"a:noFill" if in_pr && !in_ln => vuoto = true,
-                b"a:srgbClr" if in_pr && colore.is_none() => colore = attr(raw, b"val").and_then(|v| u32::from_str_radix(core::str::from_utf8(v).ok()?, 16).ok()),
-                b"a:tailEnd" | b"a:headEnd" => freccia |= attr(raw, b"type").is_some_and(|t| t != b"none"),
-                _ => {}
-            }
-            Ok(())
-        })?;
-        let nostro = name.starts_with(b"Oggetto ");
+        let d = dati(e, &tema)?;
         let len = read_text(e, text).unwrap_or(0);
-        let forma = match prst {
-            _ if pic => IMMAGINE,
-            _ if ph || matches!(name, b"Titolo" | b"Testo" | b"Filo") || !nostro && len > 0 => continue,
-            b"roundRect" => TONDO,
-            b"ellipse" => ELLISSE,
-            b"line" | b"straightConnector1" => if freccia { FRECCIA } else { LINEA },
-            b"rect" if nostro && colore.is_none() => TESTO,
-            b"rect" => RETT,
-            _ => continue,
-        };
-        // Le forme altrui senza un colore scritto qui non si saprebbero disegnare.
-        if !nostro && !pic && (colore.is_none() || vuoto && forma < LINEA) || ext == (0, 0) {
-            continue;
-        }
+        let Some(forma) = forma(&d, len > 0) else { continue };
+        let Dati { embed, colore, off, ext, flip, pic, .. } = d;
         let to = |v: i64, of: i64, side: i64| (v.clamp(-4 * of, 4 * of) * side / of) as i32;
         let (mut x, mut y, mut w, mut h) = (to(off.0, size.0, 960), to(off.1, size.1, 540), to(ext.0, size.0, 960), to(ext.1, size.1, 540));
         if flip.0 && forma >= LINEA && !pic {
@@ -1012,6 +1101,22 @@ fn read_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
 #[cfg(test)]
 mod section_tests {
     use super::*;
+
+    #[test]
+    fn caselle_e_forme_altrui_diventano_oggetti() {
+        let e = |prst: &str, fill: &str, t: &str| alloc_free(prst, fill, t);
+        fn alloc_free(prst: &str, fill: &str, t: &str) -> std::string::String {
+            std::format!("<p:sp><p:spPr><a:xfrm><a:off x=\"1\" y=\"1\"/><a:ext cx=\"9\" cy=\"9\"/></a:xfrm><a:prstGeom prst=\"{prst}\"/>{fill}</p:spPr><a:p><a:t>{t}</a:t></a:p></p:sp>")
+        }
+        let xml = std::format!("<p:sld><p:sp><p:nvSpPr><p:ph/></p:nvSpPr><a:p><a:t>Titolo</a:t></a:p></p:sp>{}{}</p:sld>", e("rect", "<a:noFill/>", "casella"), e("ellipse", "<a:schemeClr val=\"accent2\"/>", "dentro"));
+        let mut out = [0; 64];
+        let n = read_slide_text(xml.as_bytes(), &mut out).unwrap();
+        assert_eq!(&out[..n], b"Titolo");
+        let due = e("ellipse", "<a:schemeClr val=\"accent2\"/>", "");
+        let d = dati(due.as_bytes(), &[1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!((d.colore, forma(&d, false)), (Some(2), Some(ELLISSE)));
+        assert_eq!(forma(&dati(e("rect", "<a:noFill/>", "x").as_bytes(), &[0; 6]).unwrap(), true), Some(TESTO));
+    }
 
     #[test]
     fn follows_relationship_order_and_rejects_missing_slide() {

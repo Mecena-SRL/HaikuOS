@@ -39,7 +39,7 @@ impl Desk {
         let low = n.name.to_ascii_lowercase();
         let si = match n.kind {
             crate::fs::Kind::Image { .. } | crate::fs::Kind::Text(_) | crate::fs::Kind::Code(_) | crate::fs::Kind::Rich(_) => true,
-            crate::fs::Kind::Office(_) => [".pdf", ".docx", ".odt"].iter().any(|e| low.ends_with(e)),
+            crate::fs::Kind::Office(_) => [".pdf", ".docx", ".odt", ".xlsx", ".ods", ".csv"].iter().any(|e| low.ends_with(e)),
             _ => false,
         };
         si.then_some(f)
