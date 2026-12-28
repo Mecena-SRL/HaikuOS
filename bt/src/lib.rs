@@ -2,13 +2,15 @@
 //! (`Init`) e ricerca dei dispositivi vicini, classici (inquiry estesa) e LE (annunci).
 //! Nessun accesso all'hardware: il driver USB manda i byte e passa quelli ricevuti.
 //! Su USB: comandi con richiesta di controllo (`USB_CMD`), eventi dalla pipe interrupt IN,
-//! dati ACL sulle pipe bulk. Sopra: `host` (collegamenti, tastiere e mouse LE), `smp` (abbinamento LE) e
-//! `classic` (cuffie e casse: L2CAP, SDP, A2DP, AVRCP).
+//! dati ACL sulle pipe bulk. Sopra: `host` (collegamenti, ingressi LE), `smp` (abbinamento LE), `classic` (cuffie,
+//! casse, tastiere, mouse e gamepad classici: L2CAP, SDP, A2DP, AVRCP, HID), `input` (rapporti HID).
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
 mod classic;
 pub mod host;
+pub mod input;
+mod sdp;
 pub mod smp;
 pub mod vendor;
 mod voice;
@@ -134,6 +136,8 @@ pub fn event(f: &[u8]) -> Option<Event<'_>> {
         0x01 => Event::InquiryComplete(*p.first()?),
         // Un risultato, poi i suoi dati (EIR, 240).
         0x2F if p.len() >= 15 && p[0] == 1 => Event::Extended(result(&p[1..15], &p[15..])?),
+        // I più vecchi: senza potenza, e la classe un posto più in là. Uno per evento, come fanno tutti.
+        0x02 if p.len() >= 15 && p[0] == 1 => Event::Extended(Found { rssi: -70, class: u32::from_le_bytes([p[10], p[11], p[12], 0]), ..result(&p[1..15], &[])? }),
         0x22 => Event::Results(p.get(1..1 + 14 * *p.first()? as usize)?),
         0x07 => Event::Name { addr: p.get(1..7)?.try_into().ok()?, name: if p[0] == 0 { p[7..].split(|b| *b == 0).next()? } else { &[] } },
         0x04 if p.get(9) == Some(&1) => Event::Call(p[..6].try_into().ok()?),

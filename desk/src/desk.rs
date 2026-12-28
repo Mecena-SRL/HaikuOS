@@ -7271,6 +7271,23 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Un tasto del suono, da tastiere e telecomandi (usage HID «consumer»). Il volume va anche a schermo bloccato; un
+    /// passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        use crate::bluetooth::Tasto::*;
+        let suona = self.media.playing;
+        self.cuffie(match usage {
+            0xE9 | 0xEA => Volume((self.media.volume + if usage == 0xE9 { 50 } else { -50 }).clamp(0, 1000)),
+            0xE2 => Muto,
+            0xCD => Suona,
+            0xB0 if !suona => Suona,
+            0xB1 | 0xB7 => Ferma,
+            0xB5 => Avanti,
+            0xB6 => Indietro,
+            _ => return,
+        });
+    }
+
     /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
     fn cuffie(&mut self, t: crate::bluetooth::Tasto) {
         use crate::bluetooth::Tasto::*;

@@ -34,7 +34,7 @@ fn coherent(d: pci::Dev) {
 }
 
 /// I registri di una scheda virtio, ognuno dov'è davvero.
-fn way(d: pci::Dev) -> Option<Way> {
+pub fn way(d: pci::Dev) -> Option<Way> {
     let mut cfg = [0; 256];
     for (i, w) in cfg.chunks_exact_mut(4).enumerate() {
         w.copy_from_slice(&pci::read(d.bus, d.dev, d.func, 4 * i as u8).to_le_bytes());
