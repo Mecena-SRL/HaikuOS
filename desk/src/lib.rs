@@ -49,6 +49,7 @@ pub mod exe;
 pub mod fs;
 pub mod servizio;
 pub mod figure;
+pub mod foto_casa;
 pub mod importa;
 pub mod lato;
 pub mod gruppo;
