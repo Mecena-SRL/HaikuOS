@@ -664,3 +664,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 
 - USB: tasti multimediali «consumer» (`hid::media` e `extra_if` in `usb/src/hid.rs`, secondo endpoint della tastiera in `x86/kernel/src/usbhid.rs`).
 - 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
+- 2026-12-28 Testo: `apps/testocore/src/forma.rs` (codifiche UTF-8/UTF-16/Windows-1252, CRLF, binari e file oltre 1 MB non aperti); `desk/src/importa.rs::di_testo` manda i testi in altre codifiche a Testo.

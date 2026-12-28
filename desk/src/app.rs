@@ -271,6 +271,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     } else if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("hgame") {
         // Un gioco di Haiku Studio.
         AppKind::Studio
+    } else if matches!(k, Kind::Office(_)) && crate::importa::di_testo(name) {
+        // Un testo in un'altra codifica.
+        AppKind::Editor
     } else {
         app_for(k)
     }
@@ -280,7 +283,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
-    let text = matches!(k, Kind::Text(_) | Kind::Code(_));
+    let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
     for (a, si) in [(AppKind::Diapason, note), (AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {

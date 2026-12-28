@@ -284,6 +284,7 @@ pub struct Iso {
     /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
     doc: usize,
     mio: u64,
+    resto: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
@@ -329,7 +330,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -766,8 +767,10 @@ impl Iso {
             // 17: il file intero, dritto nella memoria dell'app (i PDF).
             1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
-            2 if off <= bytes.len() => {
-                let mut v = bytes[..off].to_vec();
+            2 if off <= bytes.len() + self.resto.len() => {
+                // `resto`: la lettera che il pezzo di prima ha spezzato a metà.
+                let resto = core::mem::take(&mut self.resto);
+                let mut v = if off <= bytes.len() { bytes[..off].to_vec() } else if off == bytes.len() + resto.len() { [bytes, &resto[..]].concat() } else { return None };
                 v.extend_from_slice(&d[1 + d[0] as usize..]);
                 let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
                 self.mio = crate::desk::impronta(&v);
@@ -776,11 +779,21 @@ impl Iso {
                 }
                 let node = cx.fs.node_mut(f);
                 (node.size, node.mtime) = (v.len() as u64, cx.now_min);
+                let resto = &mut self.resto;
+                let mut testo = |v: alloc::vec::Vec<u8>| {
+                    String::from_utf8(v).or_else(|e| {
+                        // Solo una lettera a metà in fondo: il prossimo pezzo la finisce.
+                        let (taglio, rotta) = (e.utf8_error().valid_up_to(), e.utf8_error().error_len());
+                        let mut v = e.into_bytes();
+                        *resto = v.split_off(taglio);
+                        rotta.map_or_else(|| String::from_utf8(v).ok(), |_| None).ok_or(())
+                    })
+                };
                 node.kind = match &node.kind {
                     Kind::Office(_) => Kind::Office(v),
-                    Kind::Code(_) => Kind::Code(String::from_utf8(v).ok()?),
-                    Kind::Rich(_) => Kind::Rich(String::from_utf8(v).ok()?),
-                    _ => Kind::Text(String::from_utf8(v).ok()?),
+                    Kind::Code(_) => Kind::Code(testo(v).ok()?),
+                    Kind::Rich(_) => Kind::Rich(testo(v).ok()?),
+                    _ => Kind::Text(testo(v).ok()?),
                 };
                 Some(alloc::vec::Vec::new())
             }
