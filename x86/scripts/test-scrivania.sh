@@ -28,4 +28,4 @@ P
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 for n in 0 1 2; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/scrivania-$n.ppm build/scrivania-$n.png; done
 grep -a -E "scrivania|PANIC|app fermata|ECCEZIONE" build/scrivania.log
-grep -aqF "[scrivania] salvato " build/scrivania.log
+grep -aqF "[scrivania] salvato" build/scrivania.log && ! grep -aqF "non salvato" build/scrivania.log

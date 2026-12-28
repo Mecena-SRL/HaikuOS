@@ -1,0 +1,14 @@
+[package]
+name = "haiku-linuxfs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Btrfs e XFS (docs/filesystems.md): no_std + alloc, sola lettura, vede solo il suo volume.
+[dependencies]
+haiku-vol = { path = "../vol" }
+
+[dev-dependencies]
+haiku-vol = { path = "../vol", features = ["test"] }
+
+[workspace]

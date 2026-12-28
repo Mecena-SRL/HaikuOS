@@ -115,9 +115,13 @@ struct State {
     home: Option<String>,
     /// I brani di casa che la scrivania conosce (`musica_numero`).
     brani: Vec<String>,
+    #[cfg(feature = "scrivania-fuori")]
+    files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new() };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(),
+    #[cfg(feature = "scrivania-fuori")]
+    files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -1474,6 +1478,28 @@ fn carta_name(name: &str) -> bool {
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
 fn carta_dir() -> String {
     st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
+}
+
+/// Il servizio dei file (docs/servizio-file.md) per chi sta fuori dal kernel.
+#[cfg(feature = "scrivania-fuori")]
+pub fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
+    let s = st();
+    Some(f(&mut s.files, s.pool.as_mut()?, s.fs))
+}
+
+/// Apre un documento dell'utente a pezzi: `rel` sta sotto Documenti e non ne esce.
+#[cfg(feature = "scrivania-fuori")]
+pub fn file_open(rel: &str, mode: kintsugi::service::Mode) -> Option<usize> {
+    if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
+        return None;
+    }
+    let path = format!("{}/{}", carta_dir(), rel);
+    files(|f, p, ds| {
+        if matches!(mode, kintsugi::service::Mode::New | kintsugi::service::Mode::Replace) {
+            p.mkdir_all(ds, path.rsplit_once('/')?.0).ok()?;
+        }
+        f.open(p, ds, &path, mode).ok()
+    })?
 }
 
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {

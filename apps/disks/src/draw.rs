@@ -37,6 +37,7 @@ pub fn fs_color(fs: &Fs) -> Tok {
         Fs::Ntfs => Tok::A(4),
         Fs::Ext => Tok::A(5),
         Fs::Apfs | Fs::HfsPlus => Tok::A(6),
+        Fs::Btrfs | Fs::Xfs => Tok::A(5),
         Fs::Swap => Tok::A(3),
         Fs::Unknown => Tok::A(7),
         Fs::Empty => Tok::A(6),

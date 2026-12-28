@@ -14,7 +14,77 @@ const MIN: i32 = 12;
 const CALAMITA: i32 = 7;
 
 /// Le forme, coi numeri del `.pptx` di `haiku_office::slides`.
-pub use haiku_office::slides::{ELLISSE, FRECCIA, GRAFICO, IMMAGINE, LINEA, RETT, TESTO, TONDO};
+pub use haiku_office::slides::{ELLISSE, FRECCIA, GRAFICO, IMMAGINE, LINEA, RETT, TABELLA, TESTO, TONDO};
+
+/// Lo stile di un campo di testo, come in `haiku_office::slides::Stile`.
+#[derive(Clone, Default, Debug)]
+pub struct Stile {
+    /// Un segno per byte (`haiku_office::rich::RUN_B`, `RUN_I`, `RUN_U`); vuoto: nessuno.
+    pub segni: Vec<u8>,
+    pub grande: i8,
+    pub allinea: u8,
+}
+
+/// I segni mancanti in fondo valgono zero.
+impl PartialEq for Stile {
+    fn eq(&self, o: &Self) -> bool {
+        (self.grande, self.allinea) == (o.grande, o.allinea) && (0..self.segni.len().max(o.segni.len())).all(|i| self.segno(i) == o.segno(i))
+    }
+}
+
+impl Stile {
+    pub fn segno(&self, i: usize) -> u8 {
+        self.segni.get(i).copied().unwrap_or(0)
+    }
+    /// La grandezza `base` coi suoi passi.
+    pub fn scala(&self, base: i32) -> i32 {
+        (base * haiku_office::slides::SCALA[(self.grande.clamp(-3, 5) + 3) as usize] / 100).max(1)
+    }
+    /// Il testo fra `a` e `b` è diventato lungo `n`: quel che entra ha il segno della parola che continua.
+    pub fn segui(&mut self, a: usize, b: usize, n: usize) {
+        if self.segni.is_empty() {
+            return;
+        }
+        let m = self.segno(if b > a { a } else { a.saturating_sub(1) });
+        if self.segni.len() < b {
+            self.segni.resize(b, 0);
+        }
+        self.segni.splice(a..b, core::iter::repeat_n(m, n));
+    }
+    /// Accende il segno `m` fra `a` e `b`, o lo spegne se c'è già dappertutto.
+    pub fn alterna(&mut self, m: u8, a: usize, b: usize) {
+        if self.segni.len() < b {
+            self.segni.resize(b, 0);
+        }
+        let tutto = self.segni[a..b].iter().all(|&s| s & m != 0);
+        self.segni[a..b].iter_mut().for_each(|s| *s = if tutto { *s & !m } else { *s | m });
+    }
+}
+
+/// Le celle di una tabella: (riga, colonna, inizio, fine) nel testo. Righe su righe, celle divise da tab.
+pub fn celle(testo: &str) -> Vec<(usize, usize, usize, usize)> {
+    let mut v = Vec::new();
+    let mut a = 0;
+    for (r, riga) in testo.split('\n').enumerate() {
+        for (c, cella) in riga.split('\t').enumerate() {
+            v.push((r, c, a, a + cella.len()));
+            a += cella.len() + 1;
+        }
+    }
+    v
+}
+
+/// Quante righe e colonne ha.
+pub fn griglia(testo: &str) -> (usize, usize) {
+    testo.split('\n').fold((0, 1), |(r, c), riga| (r + 1, c.max(riga.split('\t').count())))
+}
+
+/// Il riquadro della cella (`r`, `c`) in una tabella `q` di `n` righe e colonne.
+pub fn cella(q: Rect, (r, c): (usize, usize), n: (usize, usize)) -> Rect {
+    let x = |c: usize| q.x + q.w * c as i32 / n.1.max(1) as i32;
+    let y = |r: usize| q.y + q.h * r as i32 / n.0.max(1) as i32;
+    Rect::new(x(c), y(r), x(c + 1) - x(c), y(r + 1) - y(r))
+}
 
 #[derive(Clone)]
 pub struct Foto {
@@ -38,11 +108,12 @@ pub struct Oggetto {
     pub colore: u32,
     pub testo: String,
     pub foto: Option<Foto>,
+    pub stile: Stile,
 }
 
 impl PartialEq for Oggetto {
     fn eq(&self, o: &Self) -> bool {
-        self.forma == o.forma && self.r == o.r && self.colore == o.colore && self.testo == o.testo && self.foto.as_ref().map(|f| &f.file) == o.foto.as_ref().map(|f| &f.file)
+        self.forma == o.forma && self.r == o.r && self.colore == o.colore && self.testo == o.testo && self.stile == o.stile && self.foto.as_ref().map(|f| &f.file) == o.foto.as_ref().map(|f| &f.file)
     }
 }
 
@@ -54,12 +125,13 @@ impl Oggetto {
             LINEA | FRECCIA => (260, 0),
             ELLISSE => (220, 220),
             GRAFICO => (600, 340),
+            TABELLA => (600, 180),
             _ => (300, 180),
         };
         let d = (n % 8) as i32 * 16;
         // Una casella di testo non ha un colore suo.
         let colore = if forma == TESTO { 0 } else { colore };
-        Oggetto { forma, r: Rect::new((PW - w) / 2 + d, (PH - h) / 2 + d, w, h), colore, testo: String::new(), foto: None }
+        Oggetto { forma, r: Rect::new((PW - w) / 2 + d, (PH - h) / 2 + d, w, h), colore, testo: String::new(), foto: None, stile: Stile::default() }
     }
 
     /// L'immagine, grande quanto può stare in due terzi della pagina, con le sue proporzioni.
@@ -67,7 +139,7 @@ impl Oggetto {
         let (bw, bh) = (foto.b.w.max(1), foto.b.h.max(1));
         let (w, h) = if bw * 360 >= bh * 640 { (640, 640 * bh / bw) } else { (360 * bw / bh, 360) };
         let d = (n % 8) as i32 * 16;
-        Oggetto { forma: IMMAGINE, r: Rect::new((PW - w) / 2 + d, (PH - h) / 2 + d, w.max(MIN), h.max(MIN)), colore: 0, testo: String::new(), foto: Some(foto) }
+        Oggetto { forma: IMMAGINE, r: Rect::new((PW - w) / 2 + d, (PH - h) / 2 + d, w.max(MIN), h.max(MIN)), colore: 0, testo: String::new(), foto: Some(foto), stile: Stile::default() }
     }
 
     pub fn linea(&self) -> bool {
@@ -76,7 +148,7 @@ impl Oggetto {
 
     /// Può avere parole dentro.
     pub fn parlante(&self) -> bool {
-        matches!(self.forma, TESTO | RETT | TONDO | ELLISSE | GRAFICO)
+        matches!(self.forma, TESTO | RETT | TONDO | ELLISSE | GRAFICO | TABELLA)
     }
 
     /// Il riquadro sullo schermo nella pagina `p` (le linee: sempre con misure positive).
@@ -165,6 +237,17 @@ impl Oggetto {
             RETT => pa.fill(q, c),
             TONDO => pa.rrect(q, (q.w.min(q.h) / 6).max(1), c),
             ELLISSE => ellisse(pa, q, c),
+            TABELLA => {
+                let n = griglia(&self.testo);
+                pa.fill(q, 0xFFFF_FFFF);
+                pa.fill(cella(q, (0, 0), (n.0, 1)), c);
+                for i in 0..=n.1 {
+                    pa.fill(Rect::new(q.x + (q.w - 1) * i as i32 / n.1 as i32, q.y, 1, q.h), 0xFFC9C3BC);
+                }
+                for i in 0..=n.0 {
+                    pa.fill(Rect::new(q.x, q.y + (q.h - 1) * i as i32 / n.0.max(1) as i32, q.w, 1), 0xFFC9C3BC);
+                }
+            }
             // In un grafico `colore` è il tipo.
             GRAFICO => crate::grafico::su_carta(pa, q, self.colore, &self.testo, (p.w * 16 / PW).max(1)),
             IMMAGINE => {

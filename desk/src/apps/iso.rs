@@ -407,13 +407,17 @@ impl Iso {
                     self.files.len()
                 }
             };
-            self.told = self.told.max(h);
+            // Anche quello che non entra in questa risposta: se no parte un «Apri con» non chiesto.
+            self.told = self.told.max(self.files.len());
             r.extend_from_slice(&(h as u16).to_le_bytes());
             r.push(t);
             for v in [w.min(65535) as u16, hh.min(65535) as u16, secs.min(65535) as u16] {
                 r.extend_from_slice(&v.to_le_bytes());
             }
-            r.extend_from_slice(&n.mtime.to_le_bytes());
+            // Foto: il giorno dello scatto (EXIF), in minuti dal 1970, se no quelle di prima del 2026
+            // non hanno un posto. Musica: la data del file.
+            let data = if which == 1 { da_1970(crate::apps::fotocat::taken(cx.fs, id)) } else { n.mtime };
+            r.extend_from_slice(&data.to_le_bytes());
             r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
             r.push(n.fav as u8);
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
@@ -885,7 +889,18 @@ impl App for Iso {
         if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
     }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
-        self.d.menus.clone()
+        // Il menu senza nome è quello del tasto destro.
+        self.d.menus.iter().filter(|m| !m.0.is_empty()).cloned().collect()
+    }
+    /// Tasto destro: l'app sceglie la voce lì sotto (clic con Maiusc e `SYS_DESTRO`) e il sistema
+    /// apre il suo menu senza nome.
+    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<alloc::vec::Vec<MenuItem>> {
+        let items = self.d.menus.iter().find(|m| m.0.is_empty())?.1.clone();
+        let (ox, oy, k) = self.at;
+        if self.ask == 0 && x >= ox && y >= oy {
+            self.send(clic(((x - ox) / k, (y - oy) / k), Mods { shift: true, ..Mods::NONE }) | SYS_DESTRO);
+        }
+        Some(items)
     }
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
         if self.player.intero() {
@@ -1008,6 +1023,20 @@ impl App for Iso {
                 _ => return false,
             }
             return true;
+        }
+        // Il suono è del sistema: Ctrl ↑↓ volume e M muto in ogni app che suona (bibbia §7).
+        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) {
+            match k {
+                Key::Up | Key::Down if m.ctrl => {
+                    cx.media.volume = (cx.media.volume + if k == Key::Up { 50 } else { -50 }).clamp(0, 1000);
+                    return true;
+                }
+                Key::Char('m' | 'M') if !m.ctrl => {
+                    cx.media.muta();
+                    return true;
+                }
+                _ => {}
+            }
         }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();
@@ -1266,6 +1295,9 @@ const SEGNI: [Sym; 54] = [
     Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
 ];
 
+/// Il bit del clic col tasto destro, per chi ha un menu senza nome.
+const SYS_DESTRO: u32 = 1 << 25;
+
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
 pub fn rotella(x: i32, d: i32) -> u32 {
     KEY_SYS | SYS_WHEEL | (x.clamp(0, 0xFFF) as u32) << 12 | d.clamp(-127, 127) as i8 as u8 as u32
@@ -1284,6 +1316,13 @@ pub fn di_lato(at: (i32, i32), destra: bool) -> u32 {
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
     paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {}, None)
+}
+
+/// Minuti dal 1/1/1970 di `(anno, mese 0-11, giorno, ore, minuti)`.
+fn da_1970((y, m, d, h, mi): (u32, u32, u32, u32, u32)) -> u32 {
+    let (y, m) = (y as u64 - (m < 2) as u64, (m as u64 + 10) % 12);
+    let giorni = (y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d as u64).saturating_sub(719_469);
+    (giorni * 1440 + h as u64 * 60 + mi as u64).min(u32::MAX as u64) as u32
 }
 
 /// Primi `n` byte di `t` senza spezzare una lettera.

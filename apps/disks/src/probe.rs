@@ -16,6 +16,8 @@ pub enum Fs {
     Ntfs,
     Ext,
     Apfs,
+    Btrfs,
+    Xfs,
     HfsPlus,
     Swap,
     Unknown,
@@ -32,6 +34,8 @@ impl Fs {
             Fs::Ntfs => "NTFS",
             Fs::Ext => "ext2/3/4",
             Fs::Apfs => "APFS",
+            Fs::Btrfs => "Btrfs",
+            Fs::Xfs => "XFS",
             Fs::HfsPlus => "HFS+",
             Fs::Swap => "Swap",
             Fs::Unknown => "Sconosciuto",
@@ -83,7 +87,7 @@ pub fn part_dev(d: &Dev, p: &Part) -> Option<PartDev> {
     Some(PartDev { dev: d.clone(), start: p.first / SPB, blocks: p.sectors() / SPB })
 }
 
-/// Riconosce il file system dalle firme note nei primi 64 KiB.
+/// Riconosce il file system dalle firme note nei primi 128 KiB.
 pub fn detect(head: &[u8]) -> Fs {
     let s0 = &head[..512];
     for slot in 2..10 {
@@ -105,6 +109,12 @@ pub fn detect(head: &[u8]) -> Fs {
     if sig && &s0[54..57] == b"FAT" {
         return Fs::Fat;
     }
+    if &s0[..4] == b"XFSB" {
+        return Fs::Xfs;
+    }
+    if head.len() >= 0x10048 && &head[0x10040..0x10048] == b"_BHRfS_M" {
+        return Fs::Btrfs;
+    }
     if le16(head, 1024 + 56) == 0xEF53 {
         return Fs::Ext;
     }
@@ -125,12 +135,12 @@ pub fn detect(head: &[u8]) -> Fs {
 
 /// Esamina una partizione: tipo di file system, etichetta, occupazione, pool Kintsugi.
 pub fn probe(d: &Dev, p: &Part) -> Volume {
-    let n = (64 * 1024 / SECTOR).min(p.sectors());
+    let n = (128 * 1024 / SECTOR).min(p.sectors());
     let Ok(head) = sector::read(d, p.first, n) else {
         return Volume { fs: Fs::Unknown, label: String::new(), used: None, pool: None };
     };
     let mut head = head;
-    head.resize(64 * 1024, 0);
+    head.resize(128 * 1024, 0);
     let fs = detect(&head);
     let mut v = Volume { fs: fs.clone(), label: String::new(), used: None, pool: None };
     match fs {

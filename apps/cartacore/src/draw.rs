@@ -362,6 +362,9 @@ impl Carta {
             item(o, 91, 0, "", "Elimina riga");
             item(o, 92, 0, "", "Colonna a destra");
             item(o, 93, 0, "", "Elimina colonna");
+            for (i, s) in ["Grafico a colonne", "Grafico a barre", "Grafico a linee", "Grafico a torta"].iter().enumerate() {
+                item(o, 130 + i as u16, self.t.m.cells as u8, "", s);
+            }
         }
         item(o, note::COMMENTA, (self.t.m.cells || self.t.lines[self.t.cur.row].trim().is_empty()) as u8, "Ctrl Alt M", "Commento");
         o.push(3);

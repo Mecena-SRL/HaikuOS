@@ -127,15 +127,20 @@ extern "C" fn enter_s3() {
     sleep(b"_S3_");
 }
 
-/// Sospende in RAM (S3). Vero dopo il risveglio, falso se il firmware non offre S3.
-/// Al risveglio si rifanno CPU, seriale, tempo, APIC e core secondari; gli altri dispositivi no.
-pub fn suspend() -> bool {
-    let Some(f) = table(b"FACP") else { return false };
+/// Dove il firmware vuole l'indirizzo del risveglio (FACS), se questo computer sa sospendersi in RAM e poi
+/// riaccendere lo schermo.
+pub fn can_suspend() -> Option<usize> {
+    let f = table(b"FACP")?;
     let x = if u32at(f + 4) >= 140 { u32at(f + 132) | u32at(f + 136) << 32 } else { 0 };
     let facs = if x != 0 { x } else { u32at(f + 36) };
-    if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
-        return false;
-    }
+    let wakes = crate::gpus::wakes() && crate::mem::firmware_intact();
+    (facs != 0 && rd(facs, 4) == b"FACS" && sx(u32at(f + 40), b"_S3_").is_some() && wakes).then_some(facs)
+}
+
+/// Sospende in RAM (S3). Vero dopo il risveglio, falso se non si può (`can_suspend`) o qualcuno rifiuta.
+/// Al risveglio si rifanno CPU, seriale, tempo, APIC, core secondari e schermo; gli altri dispositivi no.
+pub fn suspend() -> bool {
+    let Some(facs) = can_suspend() else { return false };
     // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
     // Poi la rete.
     let ready = crate::cpumk::hold() && crate::nic::sleep();
@@ -155,6 +160,7 @@ pub fn suspend() -> bool {
     crate::snd::sleep();
     // Dopo unimem, che può ancora scrivere sul disco di scambio. Al risveglio ripartono al primo uso.
     crate::blkdev::sleep();
+    crate::gpus::sleep();
     crate::smp::arm();
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
@@ -167,7 +173,9 @@ pub fn suspend() -> bool {
     // Il suono ha già lasciato i suoi core: restano al più lavori brevi già cominciati.
     if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::gpus::wake();
         crate::snd::wake();
+        crate::usbhid::wake();
         crate::unimem::wake();
         crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
@@ -183,6 +191,7 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    crate::gpus::wake();
     crate::snd::wake();
     crate::usbhid::wake();
     crate::smp::restart();

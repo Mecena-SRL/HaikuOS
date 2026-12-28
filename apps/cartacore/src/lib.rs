@@ -54,13 +54,16 @@ fn chars(s: &str) -> usize {
 }
 
 /// Inizio di elenco della riga: «• » o «12. » (in caratteri, 0 se non c'è) e il numero.
-fn prefix(l: &str) -> (usize, Option<u32>) {
+pub fn prefix(l: &str) -> (usize, Option<u32>) {
+    // I rientri davanti sono il livello, quattro spazi l'uno.
+    let s = l.len() - l.trim_start_matches(' ').len();
+    let l = &l[s..];
     if l.starts_with("• ") {
-        return (2, None);
+        return (s + 2, None);
     }
     let d = l.bytes().take_while(u8::is_ascii_digit).count();
     if (1..=3).contains(&d) && l[d..].starts_with(". ") {
-        return (d + 2, l[..d].parse().ok());
+        return (s + d + 2, l[..d].parse().ok());
     }
     (0, None)
 }
@@ -89,6 +92,11 @@ struct Vis {
     cella: [i32; 2],
 }
 
+/// Gli spazi in testa a un paragrafo.
+fn rientro(l: &str) -> usize {
+    l.len() - l.trim_start_matches(' ').len()
+}
+
 pub struct Carta {
     pub t: Testo<rich::Rich>,
     /// Zoom in percento; `None`: 100, o meno se la pagina non entra.
@@ -97,6 +105,8 @@ pub struct Carta {
     pub pages: Option<bool>,
     /// Si sta scrivendo nel margine: `false` intestazione, `true` piè di pagina.
     bordo: Option<bool>,
+    /// Chiesto un grafico dalla tabella: il suo tipo (`haiku_grafici::TIPI`), da disegnare a chi ha il pittore.
+    pub grafico: Option<u32>,
     /// Aperto il menu degli stili.
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
@@ -152,7 +162,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -716,10 +726,11 @@ impl Carta {
         let mut dc = 0i32;
         for (i, r) in (r0..=r1).rev().enumerate() {
             let p = prefix(&self.t.lines[r]).0;
+            let rientro = " ".repeat(rientro(&self.t.lines[r]));
             let new = match (all, num) {
                 (true, _) => String::new(),
-                (_, true) => format!("{}. ", start as usize + r - r0 + 1),
-                _ => String::from("• "),
+                (_, true) => format!("{rientro}{}. ", start as usize + r - r0 + 1),
+                _ => rientro + "• ",
             };
             if r == c.row {
                 dc = chars(&new) as i32 - p as i32;
@@ -733,18 +744,52 @@ impl Carta {
         self.renumber(r1 + 1);
     }
 
-    /// Rinumera i paragrafi numerati da `r` in giù (un passo con quello prima).
+    /// Rinumera l'elenco intorno alla riga `r`: un conto per livello (un passo con quello prima).
     fn renumber(&mut self, mut r: usize) {
         let c = self.t.cur;
-        while r > 0 && r < self.t.lines.len() {
-            let (Some(prev), (p, Some(n))) = (prefix(&self.t.lines[r - 1]).1, prefix(&self.t.lines[r])) else { break };
-            if n != prev + 1 {
-                self.t.replace_range(at(r, 0), at(r, p), &format!("{}. ", prev + 1));
-                self.t.chain();
+        let voce = |s: &Self, r: usize| s.t.lines.get(r).is_some_and(|l| prefix(l).0 > 0);
+        r = r.min(self.t.lines.len() - 1);
+        if !voce(self, r) {
+            r = r.saturating_sub(1);
+        }
+        while r > 0 && voce(self, r - 1) {
+            r -= 1;
+        }
+        let mut conti = [0u32; 8];
+        while voce(self, r) {
+            let (p, n) = prefix(&self.t.lines[r]);
+            let spazi = rientro(&self.t.lines[r]);
+            let l = (spazi / 4).min(7);
+            conti[l + 1..].fill(0);
+            if let Some(n) = n {
+                // Il primo elenco può cominciare da dove vuole; i sottoelenchi da 1.
+                let giusto = if conti[l] > 0 { conti[l] + 1 } else if l == 0 { n } else { 1 };
+                conti[l] = giusto;
+                if n != giusto {
+                    self.t.replace_range(at(r, 0), at(r, p), &format!("{}{giusto}. ", " ".repeat(spazi)));
+                    self.t.chain();
+                }
+            } else {
+                conti[l] = 0;
             }
             r += 1;
         }
         self.t.go(c, false);
+    }
+
+    /// Tab (e Maiusc Tab) in una voce d'elenco: un livello più dentro (o più fuori).
+    fn livello(&mut self, dentro: bool) {
+        let c = self.t.cur;
+        let spazi = rientro(&self.t.lines[c.row]);
+        if dentro && spazi < 16 {
+            self.t.replace_range(at(c.row, 0), at(c.row, 0), "    ");
+        } else if !dentro && spazi >= 4 {
+            self.t.replace_range(at(c.row, 0), at(c.row, 4), "");
+        } else {
+            return;
+        }
+        self.t.go(at(c.row, if dentro { c.col + 4 } else { c.col.saturating_sub(4) }), false);
+        self.renumber(c.row);
     }
 
     /// Invio: negli elenchi continua (o finisce, sulla voce vuota); il resto come Testo.
@@ -757,7 +802,8 @@ impl Carta {
         if chars(&l) == p {
             return self.t.replace_range(at(c.row, 0), at(c.row, p), "");
         }
-        let next = n.map_or(String::from("• "), |n| format!("{}. ", n + 1));
+        let rientro = " ".repeat(rientro(&l));
+        let next = n.map_or_else(|| format!("{rientro}• "), |n| format!("{rientro}{}. ", n + 1));
         self.t.type_str(&format!("\n{next}"));
         if n.is_some() {
             self.renumber(c.row + 2);
@@ -821,6 +867,7 @@ impl Carta {
             note::COMMENTA => self.commenta(),
             57 => self.chiedi_figura = true,
             100..=113 => self.act_carattere(id),
+            130..=133 => self.grafico = Some((id - 130) as u32),
             120 | 121 => self.scrivi_bordo(Some(id == 121)),
             122 => (self.t.side.numeri, self.pages, self.t.ver) = (!self.t.side.numeri, Some(true), self.t.ver + 1),
             58 => self.nuova_tabella(),
@@ -1004,7 +1051,9 @@ impl Carta {
                 return true;
             }
             9 if doc => {
-                if !shift {
+                if self.t.sel().is_none() && prefix(&self.t.lines[self.t.cur.row]).0 > 0 {
+                    self.livello(!shift);
+                } else if !shift {
                     self.t.type_str("    ");
                 }
                 return true;
