@@ -278,8 +278,6 @@ impl<H: Host, R: Regs> Panel<H, R> {
         self.hw.until(100_000, |r| r.r32(pipe) & 1 << 30 == 0);
         if !ivy {
             self.set(SOURCE, ON | 7 << 28 | 7 << 24, 0);
-        }
-        if !ivy {
             self.talk(0x600, &[2], &mut []);
         }
         self.port(false);

@@ -107,8 +107,9 @@ struct Desk {
     rest: u64,
     /// Da quando la luce è spenta.
     dim: u64,
-    /// Quando finisce il messaggio sul canale di servizio.
+    /// Quando finisce il messaggio sul canale di servizio, e da quando se ne può mandare un altro.
     busy: u64,
+    hush: u64,
     /// Il pannello: ciò che dice di sé, i suoi registri, da quando risponde, se è sveglio, se non sente più.
     caps: [u8; 15],
     dpcd: BTreeMap<u32, u8>,
@@ -123,10 +124,13 @@ struct Desk {
     lock: usize,
     since: u64,
     looks: u32,
+    looked: u64,
     sulk: u32,
     began: u64,
-    /// Quando sono partiti uscita, orologi e parte di scheda dell'ingrandimento; la pipe, quando si è fermata.
+    /// Quando sono partiti (o si sono fermati) uscita, orologi e parte di scheda dell'ingrandimento; la pipe,
+    /// quando si è fermata; se a uscita spenta si è fermato anche il disegno.
     lit: u64,
+    still: bool,
     tuned: u64,
     source: u64,
     locked: u64,
@@ -270,19 +274,22 @@ impl Desk {
     }
 
     /// La scheda perde la corrente: tutto deve essere già spento, e niente resta com'era. `how`: 0 = al
-    /// risveglio tutto fermo, 1 = anche l'orologio, 2 = il firmware lo schermo l'ha riacceso a modo suo.
+    /// risveglio tutto fermo, 1 = anche l'orologio, 2 = il firmware lo schermo l'ha riacceso a modo suo, 3 = il
+    /// computer non si è addormentato.
     fn s3(&mut self, how: u32) {
         assert!(!self.fed && self.now >= self.turn, "si dorme col pannello acceso");
         assert!(!self.moves() && !self.shown && self.get(PORT) & (ON | 1 << 14) == 0, "si dorme con la scheda accesa");
         assert!(LAMPS.iter().all(|&at| self.get(at) & ON == 0) && self.get(FEED) & 0xf == 0, "si dorme con la luce accesa");
         assert!(self.ivy() || self.get(DRAW) & ON == 0, "si dorme mentre si disegna");
-        self.regs.values_mut().for_each(|v| *v = 0);
-        (self.well, self.fresh, self.awake, self.lock, self.locked, self.source, self.tuned) = (NEVER, false, false, 0, 0, 0, 0);
-        self.now += 1_000_000;
+        if how < 3 {
+            self.regs.values_mut().for_each(|v| *v = 0);
+            (self.well, self.fresh, self.awake, self.lock, self.locked, self.source, self.tuned) = (NEVER, false, false, 0, 0, 0, 0);
+            (self.still, self.now) = (true, self.now + 1_000_000);
+        }
         if how == 2 {
             self.dpcd = [(0x100, 6), (0x101, 1)].into();
             self.power(false);
-        } else if !self.ivy() {
+        } else if how < 2 && !self.ivy() {
             let beat = self.some(self.pc.beats.len()) as usize;
             self.regs.insert(CLOCK, self.pc.beats[beat].0 | if how == 1 { ON | 1 << 22 | 1 << 21 } else { 0 });
             self.locked = if how == 1 { NEVER } else { 0 };
@@ -329,6 +336,12 @@ impl Desk {
             }
             return (1 << 28, vec![]);
         }
+        if at == 0x202 && self.looked < self.since {
+            self.looked = self.now;
+            assert!(self.now < self.since + self.pause() + 1000, "aspetta più di quanto il pannello chiede");
+        }
+        let most = self.dpcd.get(&0x103) == Some(&0x0e) && self.dpcd.get(&0x102) == Some(&0x21);
+        assert!(!most || at != 0x103 || m[4] != 0x0e, "insiste col massimo");
         match self.rng.below(8) {
             0 => return (1 << 28, vec![]),
             1 => return (1 << 25, vec![0; n + 1]),
@@ -363,21 +376,31 @@ impl Desk {
         (0, vec![0])
     }
 
+    /// Quale parte dell'addestramento è: zero l'orologio, uno i simboli.
+    fn part(&self) -> usize {
+        self.dpcd.get(&0x102).is_none_or(|n| n & 3 != 1) as usize
+    }
+
+    /// Quanto gli serve prima di dire com'è andata.
+    fn pause(&self) -> u64 {
+        match self.caps[14] & 0x7f {
+            0 => [100, 400][self.part()],
+            n => n as u64 * 4000,
+        }
+    }
+
     /// Che cosa sente il pannello, e che cosa chiede: i sei byte da 0x202.
     fn status(&mut self) -> [u8; 6] {
         let d = |at: u32| self.dpcd.get(&at).copied().unwrap_or(0);
         let (n, lanes, told) = (d(0x102), (d(0x101) & 0x1f) as usize, d(0x103));
-        let part = (n & 3 != 1) as usize;
-        let pause = match self.caps[14] & 0x7f {
-            0 => [100, 400][part],
-            n => n as u64 * 4000,
-        };
+        let (part, pause) = (self.part(), self.pause());
         let force = (0..lanes as u32).all(|i| d(0x103 + i) == told);
         let line = (d(0x100), d(0x101), [2, 0, 1, 4][n as usize & 3], self.code(told));
         // Il terzo disegno serve al doppio della velocità; chi lo sa fare vuole quello.
         let third = !self.ivy() && self.caps[0] == 0x12 && self.caps[2] & 0x40 != 0;
         let clean = n >> 2 == 8 && (part == 0 || (n & 3 == 3) == third) && (d(0x107), d(0x108)) == (0, 1);
         let fine = clean && force && self.sent() == Some(line) && self.now >= self.since + pause && self.lock >= part;
+        assert!(self.sent().is_none_or(|s| force && s.3 == line.3), "al pannello dice una forza e ne manda un'altra");
         self.looks += 1;
         assert!(self.looks < 20, "il pannello non cambia idea, la scheda insiste");
         let ask = self.asks[part][self.at.min(self.asks[part].len() - 1)];
@@ -411,7 +434,7 @@ impl Desk {
             s[i / 2] |= bits << (4 * (i % 2));
             s[4 + i / 2] |= wish << (4 * (i % 2));
         }
-        s[2] = 0x80 | (done && part == 1) as u8;
+        s[2] = 0x80 | (part == 1 && (done || self.at % 2 == 0)) as u8;
         s
     }
 
@@ -473,7 +496,7 @@ impl Desk {
             REF => {
                 let apart = 3 << 13;
                 assert!(v & apart == 0 || (v ^ old) & !apart == 0 && now >= self.source + 200, "l'uscita dell'orologio prima della sorgente");
-                assert!(!self.moves() && self.get(PORT) & 1 << 14 == 0, "cambia l'orologio a chi lo usa");
+                assert!(!self.moves() && self.get(PORT) & 1 << 14 == 0 && now >= self.tuned + 200, "cambia l'orologio a chi lo usa");
                 self.source = now;
             }
             0x4_6100 => assert!(self.get(PORT) & ON == 0, "cambia l'orologio a un'uscita accesa"),
@@ -485,7 +508,8 @@ impl Desk {
             }
             AUX => {
                 let state = 1 << 30 | 1 << 28 | 1 << 25;
-                assert!(now >= self.busy, "canale di servizio occupato");
+                assert!(now >= self.busy && old & state == 0, "canale di servizio occupato");
+                assert!(now >= self.hush, "riprova troppo presto");
                 assert_eq!((v & state, v >> 26 & 3, v >> 16 & 15), (state, (self.pc.who == 4) as u32, 3), "canale di servizio");
                 let m: Vec<u8> = (1..6).flat_map(|i| self.get(AUX + 4 * i).to_be_bytes()).take(v as usize >> 20 & 0x1f).collect();
                 let (how, answer) = self.hear(&m, v & 0x7ff);
@@ -495,12 +519,17 @@ impl Desk {
                     (0..4).for_each(|j| w[j] = answer.get(4 * i + j).copied().unwrap_or(w[j]));
                     self.regs.insert(AUX + 4 + 4 * i as u32, u32::from_be_bytes(w));
                 }
+                if how == 1 << 25 || answer == [0x20] {
+                    self.hush = self.busy + 400;
+                }
                 let done = if how == 1 << 28 { (self.some(2) as u32) << 30 } else { 1 << 30 };
                 self.regs.insert(at, done | how | (answer.len() as u32) << 20 | v & 0xf_ffff);
                 return;
             }
             DRAW => {
                 assert!(!falls(ON) || self.get(PORT) & ON == 0, "toglie il disegno a un'uscita accesa");
+                assert!(!rises(ON) || now >= self.lit + 8, "disegno nuovo prima che l'uscita si fermi");
+                self.still |= falls(ON);
                 self.draws(old, v);
             }
             PORT => {
@@ -508,12 +537,13 @@ impl Desk {
                     let wires = if ivy { 3 << 29 | 7 << 19 | 1 << 18 | 3 << 16 | 1 << 15 | 3 << 3 } else { 1 << 16 | 1 << 4 | 7 << 1 };
                     assert_eq!(v & wires, self.was(at) & wires, "corsie");
                     assert!(self.moves() == ivy && (ivy || self.get(DRAW) & (ON | 7 << 8) == ON && old & !ON == v & !ON), "uscita fuori ordine");
+                    assert!(ivy || self.still, "uscita riaccesa col disegno di prima");
                     self.lit = now;
                 }
                 if falls(ON) {
                     assert!(!self.moves() && (ivy || self.get(SOURCE) & ON == 0), "spegne l'uscita con la pipe accesa");
                     assert!(old >> 8 & 7 == 2 || !ivy, "spegne l'uscita a metà di un disegno");
-                    (self.lit, self.lock) = (now, 0);
+                    (self.lit, self.lock, self.still) = (now, 0, false);
                 }
                 if ivy {
                     if rises(1 << 14) {
@@ -521,7 +551,10 @@ impl Desk {
                         assert!((v ^ old) & 3 << 16 == 0 && now >= self.since + 500, "velocità decisa troppo tardi");
                         self.tuned = now;
                     }
-                    assert!(!falls(1 << 14) || !self.moves() && old & ON == 0, "spegne l'orologio a chi lo usa");
+                    if falls(1 << 14) {
+                        assert!(!self.moves() && old & ON == 0, "spegne l'orologio a chi lo usa");
+                        self.tuned = now;
+                    }
                     self.draws(old, v);
                 }
                 if old >> 22 & 0x3f != v >> 22 & 0x3f && self.lock == 2 && v & ON != 0 {
@@ -656,7 +689,7 @@ impl Fake {
         let mut caps = [0; 15];
         // Versione, velocità e corsie massime, terzo disegno, quanto aspettare fra una lettura e l'altra.
         caps[..3].copy_from_slice(&[[0x11, 0x12][rng.below(2)], 20, 4 | 0x80]);
-        caps[14] = [0, 0, 1, 2, 0x81][rng.below(5)];
+        caps[14] = [0, 0x80, 1, 2, 0x81][rng.below(5)];
         // Nella prima versione questo bit non vuol dire niente.
         if rng.below(2) == 0 {
             caps[2] |= 0x40;
@@ -676,6 +709,7 @@ impl Fake {
             rest: 0,
             dim: 0,
             busy: 0,
+            hush: 0,
             caps,
             dpcd: [(0x100, rate), (0x101, lanes | (rng.below(2) as u8) << 7)].into(),
             up: 0,
@@ -687,9 +721,11 @@ impl Fake {
             lock: 2,
             since: 0,
             looks: 0,
+            looked: 0,
             sulk: 0,
             began: 0,
             lit: 0,
+            still: true,
             tuned: 0,
             source: 0,
             locked: 0,
@@ -750,7 +786,7 @@ fn schermo_dopo_il_sonno() {
         let f = Fake::new(pc, seed);
         let mut p = f.find().unwrap_or_else(|| panic!("{} {seed}: {:?}", pc.name, f.0.borrow().lines));
         f.check();
-        for how in 0..3 {
+        for how in 0..4 {
             f.dim();
             p.sleep();
             f.0.borrow_mut().s3(how);
