@@ -30,17 +30,27 @@ const IDLE: u64 = 60;
 const TURN: usize = 512 << 10;
 const SHARE: usize = 64 << 10;
 
-/// Flusso di byte (TCP in chiaro o TLS). Chi avvolge un flusso inoltra tutto.
+/// Flusso di byte (TCP in chiaro o TLS). Chi si ferma ad aspettare la rete scrive `write_all` e `read`; chi non aspetta mai
+/// scrive gli altri, e quei due vengono da sé. Chi avvolge un flusso inoltra tutto.
 pub trait Stream {
-    fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError>;
+    fn write_all(&mut self, mut data: &[u8]) -> Result<(), HttpError> {
+        while !data.is_empty() {
+            data = &data[self.send(data)?..];
+        }
+        Ok(())
+    }
     /// 0 = chiusura ordinata.
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError>;
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
+        loop {
+            if let Some(n) = self.recv(buf)? {
+                return Ok(n);
+            }
+        }
+    }
     /// Protocollo negoziato con ALPN (`b"h2"` per HTTP/2).
     fn alpn(&self) -> Option<&[u8]> {
         None
     }
-
-    // Senza aspettare. Chi scrive solo i primi due si ferma finché la rete non risponde: va bene per le prove.
 
     /// Nome trovato, collegamento e cifratura fatti.
     fn ready(&mut self) -> Result<bool, HttpError> {

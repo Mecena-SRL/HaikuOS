@@ -1,0 +1,18 @@
+[package]
+name = "haiku-conn"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Collegamenti un passo alla volta: nomi dal DNS cifrato, gara fra IPv6 e IPv4, TLS. no_std + alloc."
+
+[dependencies]
+haiku-net = { path = "../net" }
+web = { path = "../web" }
+rustls = { version = "0.23", default-features = false }
+
+[dev-dependencies]
+haiku-servertls = { path = "../servertls" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12", "std"] }
+
+[workspace]
