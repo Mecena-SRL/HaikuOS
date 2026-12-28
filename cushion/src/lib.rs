@@ -1162,14 +1162,16 @@ impl Session {
 
 /// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file. È compresso a
 /// pezzi (`apps/build.sh`), così si scioglie solo quello che serve: quanto è lungo, dove comincia ogni pezzo, i pezzi in DEFLATE.
-static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.z");
+fn dati_hmac() -> &'static [u8] {
+    haiku_sistema::grande!("../../apps/bin/hmac-x86_64.z")
+}
 const PIECE: u64 = 1 << 16;
 fn hmac(i: usize) -> usize {
-    HMAC.get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    dati_hmac().get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
 }
 fn piece(k: u64) -> Vec<u8> {
     let mut b = alloc::vec![0; (hmac(0) as u64).saturating_sub(k * PIECE).min(PIECE) as usize];
-    let n = HMAC.get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
+    let n = dati_hmac().get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
     b.truncate(n.unwrap_or(0));
     b
 }

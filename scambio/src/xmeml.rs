@@ -434,6 +434,10 @@ impl Scrittore<'_> {
         } else if q.dopo == 0 {
             "end"
         } else {
+            // L'XML 7 sa dire solo inizio, centro o fine.
+            if c.a(taglio) != (c.a(taglio - q.avanti) + c.a(taglio + q.dopo)) / 2 {
+                self.r.vicino("dissolvenza non centrata: il taglio va al centro", &q.tipo);
+            }
             "center"
         };
         let nome = match q.tipo.as_str() {

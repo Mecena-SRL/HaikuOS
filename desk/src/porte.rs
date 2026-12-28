@@ -69,6 +69,33 @@ impl Porta {
     }
 }
 
+const COSE: [Cosa; 9] = [
+    Cosa::Altoparlanti,
+    Cosa::Cuffie,
+    Cosa::Microfono,
+    Cosa::Linea,
+    Cosa::Usb,
+    Cosa::Bluetooth,
+    Cosa::Hdmi,
+    Cosa::Digitale,
+    Cosa::Altro,
+];
+
+/// Le porte come testo, per passare dal kernel alla scrivania fuori (`da_testo` le rilegge).
+pub fn in_testo(v: &[Porta]) -> String {
+    let flag = |p: &Porta| p.ingresso as u8 | (p.collegata as u8) << 1 | (p.usata as u8) << 2;
+    v.iter().map(|p| format!("{}\t{}\t{}\t{}\n", p.numero, p.cosa as u8, flag(p), p.scheda)).collect()
+}
+
+pub fn da_testo(t: &str) -> Vec<Porta> {
+    let riga = |r: &str| {
+        let mut c = r.splitn(4, '\t');
+        let (numero, cosa, f): (u8, usize, u8) = (c.next()?.parse().ok()?, c.next()?.parse().ok()?, c.next()?.parse().ok()?);
+        Some(Porta { scheda: c.next()?.into(), numero, cosa: *COSE.get(cosa)?, ingresso: f & 1 != 0, collegata: f & 2 != 0, usata: f & 4 != 0 })
+    };
+    t.lines().filter_map(riga).collect()
+}
+
 /// Una porta voluta: scheda e numero.
 pub type Scelta = (String, u8);
 

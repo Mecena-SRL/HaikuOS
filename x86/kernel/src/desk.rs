@@ -219,7 +219,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         random: crate::rng::u64,
         free: || (crate::mem::frames_free(), crate::mem::heap_free()),
         net: crate::linuxnet::new,
-        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
+        officina: haiku_sistema::grande!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
@@ -554,6 +554,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Persone di Foto: accese o spente si salva subito; poi una foto per giro, finite le miniature.
+        if core::mem::take(&mut d.fs.persone.cambiato) {
+            crate::kfs::library_write("Faces", if d.fs.persone.acceso { &[1] } else { &[] });
+        }
+        if !locked && now > last_in + 2_000_000 && d.fs.da_ridurre.is_empty() {
+            if let Some((h, dati)) = d.volti_passo() {
+                if let Some(size) = (h & crate::kfs::DI_FOTO != 0).then(|| crate::kfs::foto_lunga(h)).flatten() {
+                    let mut v = Vec::new();
+                    haiku_desk::foto_casa::voce(&mut v, &crate::kfs::foto_voce(h, size), &dati);
+                    crate::kfs::library_append("Faces", &v, d.fs.persone.da_fare.len() % 16 == 0);
+                }
+                moved = true;
+            }
+        }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega
         // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
         if !locked && now > last_tables + 5_000_000 {
@@ -644,6 +658,27 @@ fn load_docs(d: &mut Desk) {
     }
 }
 
+/// Il modello dei volti (SFace, `ia/scarica.sh`): senza, le persone non si accendono.
+const MODELLO_VOLTI: &str = "/Library/IA/volti.onnx";
+
+/// Persone di Foto accese da chi è entrato: `~/Library/Faces` è vuoto se spente, altrimenti un byte e le impronte.
+fn persone_salvate(d: &mut Desk) {
+    let dati = crate::kfs::library_read("Faces").unwrap_or_default();
+    if dati.is_empty() || !haiku_desk::volti::accendi(&mut d.fs, true) {
+        return;
+    }
+    d.fs.persone.cambiato = false;
+    let voci = haiku_desk::foto_casa::voci(&dati[1..]);
+    for id in d.fs.all_of(d.fs.pictures, |k| matches!(k, haiku_desk::fs::Kind::Image { .. })) {
+        let Some(h) = d.fs.numero(id).filter(|h| h & crate::kfs::DI_FOTO != 0) else { continue };
+        let Some(size) = crate::kfs::foto_lunga(h) else { continue };
+        if let Some(v) = voci.get(crate::kfs::foto_voce(h, size).as_bytes()) {
+            haiku_desk::volti::salvate(&mut d.fs, id, v);
+        }
+    }
+    haiku_desk::volti::gia_viste(&mut d.fs);
+}
+
 /// Foto dell'utente (`Pictures` della sua casa) in Immagini; quelle già presenti per nome restano. Restano sul
 /// disco: di quelle già viste si legge solo la riga dei dati, la miniatura quando si disegna (`haiku_desk::foto_casa`).
 fn load_photos(d: &mut Desk) {
@@ -669,6 +704,9 @@ fn load_photos(d: &mut Desk) {
         }
         crate::kfs::library_write("Thumbnails.index", &nuovo);
     }
+    // Le persone sono di chi entra: si riparte da capo, col suo file (vuoto = spente; dentro, le impronte salvate).
+    d.fs.persone = Default::default();
+    d.fs.persone.modello = Some(|| crate::kfs::read(MODELLO_VOLTI));
     let (dir, mut n) = (d.fs.pictures, 0);
     for (chiave, name, h, size) in foto {
         match voci.get(chiave.as_bytes()) {
@@ -676,6 +714,7 @@ fn load_photos(d: &mut Desk) {
             _ => n += !foto_casa::nuova(&mut d.fs, dir, &name, &crate::kfs::foto_leggi(h, 192 << 10).unwrap_or_default(), h, size) as u32,
         }
     }
+    persone_salvate(d);
     console::puts(&alloc::format!("[foto] indice di {} KB, {} salvate, {} da fare, {n} non lette, {} ms\n", indice.len() >> 10, d.fs.mini.len(), d.fs.da_ridurre.len(), (timer::now_us() - t0) / 1000));
 }
 
@@ -908,8 +947,9 @@ struct Suo {
     file: fn() -> String,
 }
 
-/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati.
-static mut SUOI: [Suo; 2] = [
+/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati; la rubrica, chi si conosce.
+static mut SUOI: [Suo; 3] = [
+    Suo { nome: "Contacts.vcf", cosa: "contatti: rubrica", di: String::new(), load: haiku_desk::rubrica_dati::load, take: haiku_desk::rubrica_dati::take_change, file: haiku_desk::rubrica_dati::file },
     Suo { nome: "Vpn", cosa: "vpn: configurazione", di: String::new(), load: haiku_desk::vpn::load, take: haiku_desk::vpn::take_change, file: haiku_desk::vpn::file },
     Suo { nome: "Wifi", cosa: "wifi: rete", di: String::new(), load: haiku_desk::wifi::load, take: haiku_desk::wifi::take_change, file: haiku_desk::wifi::file },
 ];

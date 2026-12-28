@@ -106,14 +106,23 @@ impl App for Calc {
     fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
         self.sent.3.campi()
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if let Some(v) = iso::tasto_appunti(k, m).and_then(|c| iso::appunti(&self.d, cx.clip, c)) {
+            v.into_iter().for_each(|c| _ = self.send(c));
+            return true;
+        }
         self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)))
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        use haiku_testo::draw::{COPIA, INCOLLA};
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            if matches!(id, COPIA | INCOLLA) {
+                iso::appunti(&self.d, cx.clip, id == COPIA).into_iter().flatten().for_each(|c| _ = self.send(c));
+                return;
+            }
             self.send(K_MENU | id as u32);
         }
     }
