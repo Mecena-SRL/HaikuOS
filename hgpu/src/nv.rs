@@ -28,6 +28,8 @@ use alloc::{vec, vec::Vec};
 pub enum Arch {
     Maxwell,
     Pascal,
+    Turing,
+    Ampere,
 }
 
 /// Un programma tradotto e ciò che serve a lanciarlo.
@@ -133,9 +135,11 @@ const FLAG: u64 = 0;
 const TEST: u64 = 1;
 const PT: u64 = 7;
 const NOT: u64 = 8;
-/// Ciò che un'istruzione aspetta: i registri, poi i predicati, poi il riporto.
+/// Ciò che un'istruzione aspetta: i registri, i predicati, il riporto, i registri uguali per tutti i fili.
 const PRED: usize = 256;
 const CARRY: usize = PRED + 8;
+const UREG: usize = CARRY + 1;
+const ALL: usize = UREG + 64;
 
 // Confronti (`compare`): tra interi il bit basso dice se hanno il segno.
 const EQ: u64 = 2;
@@ -148,7 +152,7 @@ const IGE: u64 = 6 << 1;
 /// Quanto ci mette un'istruzione.
 #[derive(Clone, Copy, PartialEq)]
 enum Pace {
-    /// Sei cicli per un registro o il riporto, tredici per un predicato.
+    /// Sei cicli per un registro o il riporto, `FLAGS` per un predicato.
     Fixed,
     /// Un tempo suo: quando ha finito alza una di sei barriere.
     Late,
@@ -156,6 +160,8 @@ enum Pace {
     Stop,
 }
 use Pace::*;
+/// Cicli prima che un predicato decida se un'istruzione si esegue.
+const FLAGS: u32 = 13;
 
 /// Una barriera non ancora aspettata: da quando, e che cosa scrive e legge chi la alza.
 struct Bar {
@@ -171,6 +177,10 @@ trait Chip: Default {
     const GUARD: u32;
     /// Cicli dopo un salto.
     const JUMP: u32;
+    /// Cicli prima che un calcolo usi un predicato, prima di riscriverlo, prima di riscrivere ciò che qualcuno legge.
+    const SOON: u32;
+    const AGAIN: u32;
+    const REUSE: u32;
 
     /// Il posto nel gruppo (`0x21`) o il gruppo (`0x25`) del filo.
     fn who(w: &mut W<Self>, d: u8, what: u32);
@@ -226,21 +236,29 @@ struct W<'a, G> {
     now: u32,
     hold: u32,
     /// Da quale ciclo ogni cosa si può leggere, e da quale riscrivere.
-    ready: [u32; CARRY + 1],
-    free: [u32; CARRY + 1],
+    ready: [u32; ALL],
+    free: [u32; ALL],
     bars: [Option<Bar>; 6],
 }
 
 impl<G: Chip> W<'_, G> {
     /// Aggiunge un'istruzione che scrive `d` e legge `s`, e dice a quella prima quanto aspettare.
     fn put(&mut self, word: u128, pace: Pace, d: &[usize], s: &[usize]) -> usize {
-        let real = |r: &[usize]| r.iter().copied().filter(|r| *r != RZ as usize).collect::<Vec<_>>();
+        let real = |r: &[usize]| r.iter().copied().filter(|r| ![RZ as usize, PRED + PT as usize].contains(r)).collect::<Vec<_>>();
         let (d, s) = (real(d), real(s));
         // Il predicato si guarda subito, anche in un'istruzione che ci mette un tempo suo.
         let guard = PRED + (word >> G::GUARD & 7) as usize;
         let mut at = self.now + self.hold;
-        s.iter().chain([&guard]).for_each(|r| at = at.max(self.ready[*r]));
+        for r in &s {
+            let early = if pace == Fixed && (PRED..CARRY).contains(r) { FLAGS - G::SOON } else { 0 };
+            at = at.max(self.ready[*r].saturating_sub(early));
+        }
+        at = at.max(self.ready[guard]);
         d.iter().for_each(|r| at = at.max(self.free[*r]));
+        if pace == Stop {
+            // Chi arriva da un salto trova tutto pronto.
+            at = self.ready.iter().chain(&self.free).fold(at, |a, r| a.max(r.saturating_sub(G::JUMP)));
+        }
         // Chi sta ancora scrivendo ciò che serve qui, o leggendo ciò che qui cambia.
         let clash = |b: &Bar| b.d.iter().any(|r| d.contains(r) || s.contains(r)) || b.s.iter().any(|r| d.contains(r));
         let mut wait = 0;
@@ -260,16 +278,15 @@ impl<G: Chip> W<'_, G> {
         if let Some(last) = self.code.last_mut() {
             last.1 |= (at - self.now) as u64;
         }
-        // Chi legge ci mette fino a quattro cicli.
-        s.iter().chain([&guard]).for_each(|r| self.free[*r] = self.free[*r].max(at + 4));
+        s.iter().chain([&guard]).for_each(|r| self.free[*r] = self.free[*r].max(at + G::REUSE));
         let (mut wrote, mut read) = (7, 7);
         if pace == Late {
             *(if d.is_empty() { &mut read } else { &mut wrote }) = own as u64;
             self.bars[own] = Some(Bar { since: at, d, s });
         } else {
             for r in d {
-                let done = at + if (PRED..CARRY).contains(&r) { 13 } else { 6 };
-                (self.ready[r], self.free[r]) = (done, done);
+                let (done, again) = if (PRED..CARRY).contains(&r) { (FLAGS, G::AGAIN) } else { (6, 6) };
+                (self.ready[r], self.free[r]) = (at + done, at + again);
             }
         }
         (self.now, self.hold) = (at, if pace == Stop { G::JUMP } else { 1 });
@@ -584,8 +601,8 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
         flag: None,
         now: 0,
         hold: 1,
-        ready: [0; CARRY + 1],
-        free: [0; CARRY + 1],
+        ready: [0; ALL],
+        free: [0; ALL],
         bars: Default::default(),
     };
     // Chi è il filo: il posto nel gruppo e il gruppo li dice la scheda.

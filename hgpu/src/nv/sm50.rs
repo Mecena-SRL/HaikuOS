@@ -110,6 +110,9 @@ impl Chip for Old {
     };
     const GUARD: u32 = 16;
     const JUMP: u32 = 13;
+    const SOON: u32 = 13;
+    const AGAIN: u32 = 13;
+    const REUSE: u32 = 4;
 
     fn who(w: &mut W<Self>, d: u8, what: u32) {
         w.raw(S2R | d as u64 | (what as u64) << 20, Late, &[d as usize], &[]);
