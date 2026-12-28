@@ -696,6 +696,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 2026-12-28 Lanterna, OpenGL 3.1 con Zink (docs/grafica-3d.md, «Vertici salvati» e «OpenGL»): `h3d` `Salvati`, `Salva`, programma `figure`, `Fase::salvati`; `hvk` `Programma::salvati`, `Giro::piatto` (rami oltre i 16 della lingua), pendenze di pendenze, `interpolateAt` con indici mobili; `hvk/icd` `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering` (`Se`, `Passo::Se`), `VK_EXT_primitives_generated_query`; prova `hvk/prove/salvate.py`; `hgpu` `Writer::depth`.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
 - Impostazioni fuori dal kernel: `desk/src/salvate.rs` (`VOCI`), usata da `x86/kernel/src/desk.rs` e `apps/scrivania`; prefisso `impostazioni:/` in `kfs::file_open`.

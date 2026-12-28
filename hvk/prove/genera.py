@@ -168,6 +168,12 @@ class Gen:
             else: s.p(c + ';')
             return
         if x < .8:
+            if r.random() < .03:
+                # Tante condizioni una dentro l'altra: più di quante la nostra lingua ne apra.
+                funs, s.funs = s.funs, []
+                for k in range(r.randint(8, 22)):
+                    s.p(f"{'} else ' if k else ''}if ({s.cond(env)}) {{"); s.ind += 1; s.block(env, 0, r.randint(1, 2), None, None); s.ind -= 1
+                s.p("}"); s.funs = funs; return
             s.p(f"if ({s.cond(env)}) {{"); s.ind += 1; s.block(env, d-1, r.randint(1, 3), loop, ret); s.ind -= 1
             if r.random() < .5: s.p("} else {"); s.ind += 1; s.block(env, d-1, r.randint(1, 3), loop, ret); s.ind -= 1
             s.p("}"); return
