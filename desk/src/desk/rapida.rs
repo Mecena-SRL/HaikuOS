@@ -85,7 +85,12 @@ impl Desk {
             self.ql.pagina = Some(b.2.clone());
         } else if matches!(n.kind, Kind::Office(_) | Kind::Archive | Kind::Text(_) | Kind::Code(_)) {
             // Quel che il sistema non sa mostrare, o mostra solo come testo (i disegni DXF), lo chiede a un programma installato.
-            self.ql.altro = crate::fornitori::Richiesta::nuova(&mut self.fs, f).map(|r| (r, self.now));
+            // Prima si guarda se il file si porta dentro la sua immagine: c'è subito; se è piccola il programma ne farà una migliore.
+            let pezzo = !matches!(n.kind, Kind::Archive);
+            self.ql.pagina = pezzo.then(|| crate::pacchetti::byte(&self.fs, f)).flatten().and_then(|b| crate::incluse::dentro(&b));
+            if self.ql.pagina.as_ref().is_none_or(|b| b.w.max(b.h) < 512) {
+                self.ql.altro = crate::fornitori::Richiesta::nuova(&mut self.fs, f).map(|r| (r, self.now));
+            }
         }
         let dur = apps::music::secs(&self.fs, f) * 1000;
         if dur > 0 {

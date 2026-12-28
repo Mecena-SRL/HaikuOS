@@ -30,6 +30,14 @@ pub fn aggiungi(f: Fornitore) {
     }
 }
 
+/// L'immagine che c'è in `b`, se è di misura ragionevole (un punto solo vuol dire «niente»): viene da un programma o da un file non fidati.
+pub fn immagine(b: &[u8]) -> Option<Bitmap> {
+    let i = prisma::probe::probe(b).filter(|i| b.len() <= 8 << 20 && i.w.checked_mul(i.h).is_some_and(|n| (2..=6 << 20).contains(&n)))?;
+    let g = i.w.max(i.h) as i32;
+    let b = prisma::image::decode(b).ok().map(|i| Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.into() })?;
+    Some(if g > 1600 { b.downscale((b.w * 1600 / g).max(1), (b.h * 1600 / g).max(1)) } else { b })
+}
+
 enum Chi {
     Strato(Fornitore, u32),
     /// Le app Linux le fa girare la scrivania, un turno per fotogramma.
@@ -75,10 +83,7 @@ impl Richiesta {
         if b.starts_with(b"%PDF") {
             return Some(Some(Pagina::Pdf(b)));
         }
-        // Quel che torna è di un programma non fidato: poco e di misura ragionevole.
-        let ok = b.len() <= 8 << 20 && prisma::probe::probe(&b).is_some_and(|i| (1..=4096).contains(&i.w) && (1..=4096).contains(&i.h) && i.w * i.h <= 6 << 20);
-        let b = ok.then(|| prisma::image::decode(&b).ok()).flatten().map(|i| Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.into() });
-        Some(b.map(|b| Pagina::Punti(if b.w.max(b.h) > 1600 { b.downscale(b.w * 1600 / b.w.max(b.h), b.h * 1600 / b.w.max(b.h)) } else { b })))
+        Some(immagine(&b).map(Pagina::Punti))
     }
 }
 

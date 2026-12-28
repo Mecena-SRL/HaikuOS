@@ -62,6 +62,12 @@ immagini li faccia a strisce (al più 256 righe): si legge solo quella che serve
 **Barra spaziatrice**: la prima pagina dei PDF (la disegna un secondo esemplare del programma isolato, senza
 finestra: `iso::RAPIDA`) e di Carta, Word, ODT e fogli di calcolo (come si stampano). PDF con password: solo l'icona.
 
+**Immagine già dentro il file** (`desk/src/incluse.rs`): molti programmi mettono nei loro file una miniatura, e la barra spaziatrice la
+mostra subito, senza alcun programma. Photoshop (`.psd`), AutoCAD (`.dwg`), Blender fino alla 4 non compressi, FreeCAD, Krita,
+OpenRaster, Sketch, Pixelmator, Pages e Keynote, stampa 3D (`.3mf`), PowerPoint e LibreOffice. Se è più piccola di 512 punti e c'è un
+programma installato che sa fare di meglio, la sua arriva dopo. Provati con file veri: Krita e LibreOffice; gli altri con file costruiti
+da noi secondo le descrizioni pubbliche dei formati.
+
 **Programmi installati**: per i file che il sistema non sa mostrare, la barra spaziatrice chiede a
 `desk/src/fornitori.rs`. Ogni strato (nativo, Linux, Windows, Mac) registra con `fornitori::aggiungi` tre
 funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra, col solo file in lettura;

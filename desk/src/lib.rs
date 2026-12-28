@@ -57,6 +57,7 @@ pub mod apps;
 pub mod desk;
 pub mod exe;
 pub mod fornitori;
+pub mod incluse;
 pub mod fs;
 pub mod salvate;
 pub mod servizio;
