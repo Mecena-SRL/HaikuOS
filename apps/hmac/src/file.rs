@@ -126,7 +126,7 @@ c! {
     }
     fn creat(p: *const u8, m: u32) -> i32 { open(p, 0x601, m) }
     fn close(fd: i32) -> i32 { net::forget(fd); call!(3, fd) as i32 }
-    fn read(fd: i32, b: *mut u8, n: usize) -> isize { call!(0, fd, b, n) }
+    fn read(fd: i32, b: *mut u8, n: usize) -> isize { let r = thread::point(|| call!(0, fd, b, n)); if r <= 0 { thread::pthread_testcancel(); } r }
     fn write(fd: i32, b: *const u8, n: usize) -> isize { call!(1, fd, b, n) }
     fn pread(fd: i32, b: *mut u8, n: usize, o: i64) -> isize { call!(17, fd, b, n, o) }
     fn pwrite(fd: i32, b: *const u8, n: usize, o: i64) -> isize { call!(18, fd, b, n, o) }

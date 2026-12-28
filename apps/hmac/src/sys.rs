@@ -70,7 +70,7 @@ pub struct Action { f: usize, mask: u32, flags: i32 }
 static mut ACTIONS: [Action; 32] = [Action { f: 0, mask: 0, flags: 0 }; 32];
 
 #[unsafe(naked)]
-unsafe extern "C" fn restorer() {
+pub unsafe extern "C" fn restorer() {
     naked_asm!("mov eax, 15", "syscall")
 }
 

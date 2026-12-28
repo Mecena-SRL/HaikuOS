@@ -12,12 +12,14 @@ const SLOTS: usize = 1024;
 
 #[repr(C)]
 pub struct Thread {
-    /// Il posto 0 è l'indirizzo del blocco stesso; il 6 è di Go.
+    /// Il posto 0 è l'indirizzo del blocco stesso; l'1 le pulizie di `pthread_cleanup_push`; il 6 è di Go.
     pub slots: [usize; SLOTS],
     pub errno: i32,
     /// Un segnale è arrivato a una funzione del programma: chi aspettava si deve fermare.
     pub called: bool,
     pub tid: i32,
+    /// `pthread_cancel`: 1 chiesto, 2 rimandato, 4 il thread è in un'attesa che si può interrompere.
+    halt: AtomicU32,
     detached: bool,
     main: bool,
     start: usize,
@@ -157,11 +159,20 @@ unsafe fn sleep(c: *const Cond, m: *mut Mutex, t: *const [i64; 2]) -> i32 {
     let me = (*m).owner;
     ((*m).count, (*m).owner) = (0, 0);
     (*m).lock.leave();
-    let r = wait(&(*c).seq, s, t);
+    let r = point(|| wait(&(*c).seq, s, t));
     (*m).lock.take();
     ((*m).count, (*m).owner) = (n, me);
+    pthread_testcancel();
     if r == 110 { 60 } else { 0 }
 }
+/// Un'attesa che `pthread_cancel` interrompe; dopo, chi chiama guarda con `pthread_testcancel` se deve finire.
+pub unsafe fn point<T: Default>(f: impl FnOnce() -> T) -> T {
+    let old = me().halt.fetch_or(4, SeqCst);
+    let r = if old & 3 == 1 { T::default() } else { f() };
+    if old & 4 == 0 { me().halt.fetch_and(!4, SeqCst); }
+    r
+}
+extern "C" fn nothing(_s: i32) {}
 /// Quanto manca all'ora `t`.
 unsafe fn left(t: *const [i64; 2]) -> [i64; 2] {
     let mut now = [0i64; 2];
@@ -216,6 +227,10 @@ c! {
         0
     }
     fn pthread_exit(v: usize) -> ! {
+        let t = me();
+        t.halt.store(2, SeqCst);
+        // Funzione, argomento, la prossima.
+        while t.slots[1] != 0 { let h = *(t.slots[1] as *const [usize; 3]); t.slots[1] = h[2]; core::mem::transmute::<usize, extern "C" fn(usize)>(h[0])(h[1]); }
         finish();
         me().ret = v;
         raw!(60, 0);
@@ -232,10 +247,26 @@ c! {
         0
     }
     fn pthread_detach(t: *mut Thread) -> i32 { (*t).detached = true; LOCK.take(); (*&raw mut DEAD).push(t); LOCK.leave(); 0 }
-    fn pthread_cancel(_t: usize) -> i32 { 45 }
-    fn pthread_setcancelstate(_s: i32, o: *mut i32) -> i32 { if !o.is_null() { *o = 1; } 0 }
+    fn pthread_cancel(t: *mut Thread) -> i32 {
+        // Un segnale che il Mac non ha, solo per svegliare: le attese finiscono a metà.
+        let k = [nothing as *const () as usize, 0x0400_0000, sys::restorer as *const () as usize, 0];
+        raw!(13, 40, k.as_ptr(), 0, 8);
+        (*t).halt.fetch_or(1, SeqCst);
+        // Se arriva appena prima dell'attesa va perso: si insiste finché il thread non ne è fuori.
+        while (*t).halt.load(SeqCst) == 5 {
+            raw!(234, raw!(39), core::ptr::read_volatile(&(*t).tid), 40);
+            raw!(35, &[0u64, 50_000] as *const u64, 0);
+        }
+        0
+    }
+    fn pthread_setcancelstate(s: i32, o: *mut i32) -> i32 {
+        let h = &me().halt;
+        let old = if s == 0 { h.fetch_or(2, SeqCst) } else { h.fetch_and(!2, SeqCst) };
+        if !o.is_null() { *o = (old & 2 == 0) as i32; }
+        0
+    }
     fn pthread_setcanceltype(_s: i32, o: *mut i32) -> i32 { if !o.is_null() { *o = 2; } 0 }
-    fn pthread_testcancel() {}
+    fn pthread_testcancel() { if me().halt.load(Relaxed) & 3 == 1 { pthread_exit(1) } }
     fn pthread_threadid_np(t: *const Thread, o: *mut u64) -> i32 { *o = if t.is_null() { me().tid } else { (*t).tid } as u64; 0 }
     fn pthread_mach_thread_np(t: *const Thread) -> u32 { (*t).tid as u32 }
     fn pthread_setname_np(n: *const u8) -> i32 { put(me().name.as_mut_ptr(), 64, bytes(n)); raw!(157, 15, me().name.as_ptr()); 0 }
@@ -394,7 +425,7 @@ c! {
     fn sem_destroy(_s: usize) -> i32 { fail(78) }
     fn sem_getvalue(_s: usize, _o: usize) -> i32 { fail(78) }
     fn sem_post(s: *mut AtomicU32) -> i32 { up(s); 0 }
-    fn sem_wait(s: *mut AtomicU32) -> i32 { down(s, u64::MAX) as i32 }
+    fn sem_wait(s: *mut AtomicU32) -> i32 { while (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_err() { point(|| wait(s, 0, null())); pthread_testcancel(); } 0 }
     fn sem_trywait(s: *mut AtomicU32) -> i32 { if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { 0 } else { fail(35) } }
 }
 static NAMED_LOCK: Lock = Lock::new();
