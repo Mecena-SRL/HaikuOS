@@ -13,8 +13,8 @@ Una per persona, in vCard: `Library/Contacts.vcf` (nella casa cifrata se c'è un
 
 | `File` | cosa fa | chi |
 |---|---|---|
-| op 43, `off` | legge fino a 4 KB da `off` (meno di 4 KB = fine) | Contatti; le altre col permesso `contacts` («leggere i tuoi contatti») |
-| op 44, `off` | scrive un pezzo; il pezzo vuoto chiude e sostituisce la rubrica | solo Contatti |
+| op 60, `off` | legge fino a 4 KB da `off` (meno di 4 KB = fine) | Contatti; le altre col permesso `contacts` («leggere i tuoi contatti») |
+| op 61, `off` | scrive un pezzo; il pezzo vuoto chiude e sostituisce la rubrica | solo Contatti |
 
 Chi la legge usa `Book::read_vcard` (`haiku-phonecore`). Oggi: Telefono (la rilegge ogni minuto). Fino a 2000 persone.
 

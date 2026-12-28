@@ -1,6 +1,6 @@
 //! Contatti isolati (ring 3 / EL0) col cuore `haiku-contatti` (come GNOME Contatti), lo stesso
 //! della scrivania (`desk/src/apps/contacts.rs`), sopra la rubrica del telefono (`haiku-phonecore`):
-//! disegno a comandi, ☰ e verbi dichiarati, rubrica di sistema (`File` op 43-44) e ordine in `ordine`
+//! disegno a comandi, ☰ e verbi dichiarati, rubrica di sistema (`File` op 60-61) e ordine in `ordine`
 //! nella cartella dell'app; un `.vcf` dato dall'utente (Apri con, `K_OPEN`) si importa,
 //! «Esporta» crea Contatti.vcf in Documenti. Oggi da `Call::Time` (anni e compleanni).
 #![no_std]
@@ -71,12 +71,12 @@ fn save(out: &mut Out, h: u8, name: &[u8], s: &str) -> bool {
     true
 }
 
-/// La rubrica di sistema (op 43), la legge anche Telefono; `None` se il sistema non risponde.
+/// La rubrica di sistema (op 60), la legge anche Telefono; `None` se il sistema non risponde.
 fn rubrica(out: &mut Out) -> Option<Vec<u8>> {
     let mut v = Vec::new();
     loop {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.req(43, 0, b"", v.len() as u32, &[], &mut out.reply);
+        d.req(60, 0, b"", v.len() as u32, &[], &mut out.reply);
         let n = d.file_wait(&mut out.reply)?;
         v.extend_from_slice(&out.cmds[..n]);
         if n < 4096 {
@@ -85,12 +85,12 @@ fn rubrica(out: &mut Out) -> Option<Vec<u8>> {
     }
 }
 
-/// La riscrive (op 44): a pezzi, e il pezzo vuoto chiude.
+/// La riscrive (op 61): a pezzi, e il pezzo vuoto chiude.
 fn keep(out: &mut Out, s: &str) -> bool {
     let mut off = 0;
     for part in s.as_bytes().chunks(4000).chain(Some(&b""[..])) {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.req(44, 0, b"", off, part, &mut out.reply);
+        d.req(61, 0, b"", off, part, &mut out.reply);
         if d.file_wait(&mut out.reply).is_none() {
             return false;
         }

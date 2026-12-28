@@ -218,3 +218,35 @@ fn il_fuso_scelto_dice_la_sua_tz() {
     assert_eq!(tz("New York"), "<-0500>+5:00<-0400>,M3.2.0/2,M11.1.0/2");
     assert_eq!(tz("Nuova Delhi"), "<+0530>-5:30");
 }
+
+#[test]
+fn sveglia_nuova_timer_col_nome_e_giri() {
+    let mut c = orologio(620, 520);
+    for (at, name) in [(720 + 1, "a"), (720 + 2, "b")] {
+        c.alarms.push(Alarm { at, days: 0x7F, on: true, name: name.into(), snooze: 10, again: 0 });
+    }
+    // La prima non fermata lascia il posto alla seconda.
+    c.set_now(2000, DAY, 12 * 3600 + 60);
+    c.set_now(3000, DAY, 12 * 3600 + 120);
+    assert_eq!(c.ring, Some(Ring::Alarm(1)));
+    c.key(13);
+    // «7 Pasta» e un minuto in più.
+    c.key(K_ALT | '4' as u32);
+    typ(&mut c, "7 Pasta");
+    c.key(13);
+    c.key('+' as u32);
+    assert_eq!((c.timers[0].title().as_str(), c.timers[0].dur, c.left(&c.timers[0])), ("Pasta", 480, 480));
+    // I giri che non ci stanno si scorrono.
+    c.key(K_ALT | '3' as u32);
+    c.laps = (1..=40).map(|i| i * 1000).collect();
+    let mut o = Vec::new();
+    c.paint(&mut o);
+    c.key(K_DOWN);
+    assert_eq!(c.top[2], 1);
+    // L'ora della sveglia senza tastiera.
+    c.key(K_ALT | '2' as u32);
+    c.key(K_CTRL | 'n' as u32);
+    c.key(K_RIGHT);
+    c.key(K_PGUP);
+    assert_eq!(c.ed.as_ref().unwrap().time, "14:05");
+}

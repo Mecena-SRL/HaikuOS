@@ -9,11 +9,11 @@
 use crate::modulo::{Blocco, Errore, Esito, Istr, ROTTO};
 use crate::programma::{Numero, Programma, Risorsa, Sfuma, VUOTO};
 use crate::rami::{Caso, Nodo, Salto};
-use crate::{F, U};
+use crate::{B, F, U};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
 use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
-use haiku_gpu::{Mem, Op};
+use haiku_gpu::{Mem, Op, DEPTH};
 
 mod conti;
 mod figure;
@@ -46,8 +46,8 @@ pub struct Figura<'a> {
 
 /// Ciò che sta fuori dal programma: chi disegna o fa partire un calcolo sa dove si trova.
 pub trait Mondo<'a> {
-    /// Un numero che entra: qui (`punto` 0), nel pixel accanto a destra o sinistra (1), sopra o sotto (2). E in che posto del pixel, se
-    /// non è quello che dice lui.
+    /// Un numero che entra: qui (`punto` 0), nel pixel accanto a destra o sinistra (1), sopra o sotto (2), in tutti e due i versi (3). E in
+    /// che posto del pixel, se non è quello che dice lui.
     fn entra(&self, g: &'a Writer, n: &Numero, punto: usize, dove: Option<Dove<'a>>) -> Esito<U<'a>>;
     /// Da che parte sono quei due pixel: 1 o -1.
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2];
@@ -106,10 +106,12 @@ pub(crate) struct Studio {
     cornici: Vec<(bool, bool)>,
     /// Per ogni funzione: i valori usati fuori dal ramo in cui nascono, e quanti registri occupano.
     fughe: BTreeMap<u32, Vec<(u32, usize)>>,
-    /// Valori e variabili che servono anche nei pixel accanto, e lì sono diversi.
-    vicini: BTreeSet<u32>,
+    /// Valori e variabili che servono anche nei pixel accanto, e lì sono diversi: in quanti pixel si contano, 3 o 4.
+    vicini: BTreeMap<u32, usize>,
     letti: BTreeSet<u32>,
     pub butta: bool,
+    /// Un pixel buttato può andare avanti: ciò che scrive da lì in poi non si vede.
+    spegne: bool,
     /// Scrive nella memoria dell'app.
     pub scrive: bool,
 }
@@ -143,8 +145,11 @@ struct Nota {
     archi: Vec<(u32, u32)>,
     /// Valori di cui si chiede quanto cambiano da un pixel all'altro.
     radici: Vec<u32>,
+    /// Chi dice quanto cambia, e che valore: se la sua risposta serve anche accanto, quel valore serve in tutti e quattro i pixel.
+    pendenze: Vec<(u32, u32)>,
     letti: BTreeSet<u32>,
     butta: bool,
+    spegne: bool,
     /// Scrive il pixel di un'immagine: le istruzioni che lo fanno si mettono solo la seconda volta.
     scrive: bool,
 }
@@ -258,9 +263,9 @@ pub(crate) struct Giro<'a, 'p> {
     punto: usize,
     diverso: bool,
     valori: Vec<Option<Valore<'a>>>,
-    valori_vicini: [BTreeMap<u32, Valore<'a>>; 2],
+    valori_vicini: [BTreeMap<u32, Valore<'a>>; 3],
     stato: Vec<U<'a>>,
-    stato_vicino: [BTreeMap<u32, U<'a>>; 2],
+    stato_vicino: [BTreeMap<u32, U<'a>>; 3],
     /// Ogni ramo è un ambito: chi lo contiene, e la cornice che lo ha aperto se può anche non esserci. Poi quelli aperti, e dove è nato
     /// ogni valore.
     ambiti: Vec<(usize, Option<usize>)>,
@@ -278,6 +283,8 @@ pub(crate) struct Giro<'a, 'p> {
     nomi: u32,
     /// I prodotti che una somma può prendersi dentro, per registro, coi loro fattori.
     prodotti: BTreeMap<u32, (U<'a>, U<'a>)>,
+    /// Quando vale ciò che si scrive adesso, se si è dentro un ramo che non si è potuto aprire.
+    piatto: Option<B<'a>>,
     /// L'ultima lettura di un'immagine che ha chiesto quanto cambia il punto, e la risposta: nei pixel accanto è la stessa.
     cambiata: (u32, Option<[[F<'a>; 3]; 2]>),
 }
@@ -313,6 +320,7 @@ impl<'a, 'p> Giro<'a, 'p> {
             corrente: 0,
             nomi: INVENTATI,
             prodotti: BTreeMap::new(),
+            piatto: None,
             cambiata: (0, None),
         }
     }
@@ -327,7 +335,7 @@ impl<'a, 'p> Giro<'a, 'p> {
         let scritto = Shader::write(1, |g| esito = percorri(p, g));
         let n = esito?;
         let vera = |k: &usize| n.salti.contains(k);
-        let mut s = Studio { toccati: n.toccati.iter().map(|t| t.iter().copied().collect()).collect(), letti: n.letti, butta: n.butta, ..Studio::default() };
+        let mut s = Studio { toccati: n.toccati.iter().map(|t| t.iter().copied().collect()).collect(), letti: n.letti, butta: n.butta, spegne: n.spegne, ..Studio::default() };
         s.scrive = n.scrive || scritto.ops().iter().any(|o| matches!(o.mem(), Some(Mem::Buf(_))) && !matches!(o, Op::Load(..)));
         s.cornici = (0..s.toccati.len() + 1).map(|k| (vera(&k), n.attraversa.iter().any(|(a, v)| *a == k && v.iter().any(vera)))).collect();
         let fughe = n.fughe.iter().copied().chain(n.sospesi.iter().filter(|f| vera(&f.1)).map(|f| f.0)).collect::<BTreeSet<_>>();
@@ -351,7 +359,8 @@ impl<'a, 'p> Giro<'a, 'p> {
         if !n.radici.is_empty() {
             let servono = raggiunge(&da, n.radici);
             let varia = p.entrano.iter().filter(|e| e.1.sfuma != Sfuma::Piatto && e.1.interno.is_none_or(|q| matches!(q.0, 15 | 16))).map(|e| POSTI + e.0).collect();
-            s.vicini = raggiunge(&verso, varia).intersection(&servono).copied().collect();
+            let quattro = raggiunge(&da, n.pendenze.iter().filter(|q| servono.contains(&q.0)).map(|q| q.1).collect());
+            s.vicini = raggiunge(&verso, varia).intersection(&servono).map(|v| (*v, 3 + quattro.contains(v) as usize)).collect();
         }
         Ok(s)
     }
@@ -412,9 +421,9 @@ impl<'a, 'p> Giro<'a, 'p> {
         self.aperti.pop();
     }
 
-    /// I pixel in cui serve un valore o una variabile: sempre questo, a volte i due accanto.
+    /// I pixel in cui serve un valore o una variabile: sempre questo, a volte i due accanto, di rado anche quello di fronte.
     fn punti(&self, nome: u32) -> impl Iterator<Item = usize> + 'static {
-        0..if self.vero() && self.p.studio.vicini.contains(&nome) { 3 } else { 1 }
+        0..self.p.studio.vicini.get(&nome).copied().filter(|_| self.vero()).unwrap_or(1)
     }
 
     fn apri(&mut self) -> usize {
@@ -469,10 +478,14 @@ impl<'a, 'p> Giro<'a, 'p> {
         for c in caselle {
             let ora = self.stato_di(c.posto, c.punto);
             if !ora.same(c.noto) && !ora.same(c.var.live()) {
-                c.var.set(ora);
+                self.mettici(c.var, ora);
                 c.cambia = true;
             }
         }
+    }
+
+    fn mettici(&self, r: Var<'a, u32>, v: U<'a>) {
+        r.set(self.piatto.map_or(v, |c| c.sel(v, r.live())));
     }
 
     fn incornicia(&mut self, chi: Chi, caselle: Vec<Casella<'a>>) {
@@ -612,6 +625,17 @@ impl<'a, 'p> Giro<'a, 'p> {
         }
         let k = self.apri();
         let mut c = self.caselle(k);
+        // Troppo in fondo non si aprono altri rami: si fanno tutte e due le strade, e vale ciò che scrive quella giusta.
+        if self.piatto.is_some() || self.vero() && self.g.depth() + 4 >= DEPTH && self.dritti(si) && self.dritti(no) {
+            let fuori = self.piatto;
+            for (cond, strada) in [(vero, si), (!vero, no)] {
+                self.piatto = Some(fuori.map_or(cond, |f| f & cond));
+                self.braccio(strada, &mut c)?;
+            }
+            self.piatto = fuori;
+            self.chiudi(c);
+            return Ok(true);
+        }
         let (cond, primo, altro) = if si.is_empty() { (!vero, no, si) } else { (vero, si, no) };
         self.g.open_if(cond);
         let mut arriva = self.braccio(primo, &mut c)?;
@@ -624,6 +648,15 @@ impl<'a, 'p> Giro<'a, 'p> {
         self.g.close_if();
         self.chiudi(c);
         Ok(arriva)
+    }
+    /// Si va dall'inizio alla fine senza cicli, salti, funzioni chiamate o fili che si aspettano.
+    fn dritti(&self, nodi: &[Nodo]) -> bool {
+        nodi.iter().all(|n| match n {
+            Nodo::Blocco(b) => self.blocchi()[*b].istr.iter().all(|x| !matches!(x.op, 57 | 224)),
+            Nodo::Arco(..) => true,
+            Nodo::Se { si, no, .. } => self.dritti(si) && self.dritti(no),
+            _ => false,
+        })
     }
     /// Una strada: comincia coi valori di prima.
     fn braccio(&mut self, nodi: &'p [Nodo], c: &mut [Casella<'a>]) -> Esito<bool> {
@@ -761,7 +794,7 @@ impl<'a, 'p> Giro<'a, 'p> {
         }
         for (chi, v) in nuovi {
             match self.phi.get(&chi).filter(|p| self.aperti.contains(&p.0)) {
-                Some((_, var)) => var.iter().zip(v).for_each(|(r, v)| r.set(v)),
+                Some((_, var)) => var.iter().zip(v).for_each(|(r, v)| self.mettici(*r, v)),
                 // Chi arriva per primo, e per forza: il registro nasce col suo valore.
                 None => _ = self.phi.insert(chi, (*self.aperti.last().unwrap(), v.into_iter().map(|v| self.g.var(v)).collect())),
             }
@@ -770,7 +803,7 @@ impl<'a, 'p> Giro<'a, 'p> {
     }
 
     /// Una funzione si copia dove la si chiama.
-    fn chiama(&mut self, nome: u32, esito: u32, argomenti: Vec<[Option<Valore<'a>>; 3]>) -> Esito<()> {
+    fn chiama(&mut self, nome: u32, esito: u32, argomenti: Vec<[Option<Valore<'a>>; 4]>) -> Esito<()> {
         let p = self.p;
         if self.funzioni.contains(&nome) || self.funzioni.len() > 60 {
             return Err(Errore::Rotto("una funzione che chiama sé stessa"));
@@ -807,7 +840,7 @@ impl<'a, 'p> Giro<'a, 'p> {
             _ => (&nodi[..], 0),
         };
         let arriva = self.lista(corpo)?;
-        let mut valori: [Option<Valore<'a>>; 3] = [None, None, None];
+        let mut valori: [Option<Valore<'a>>; 4] = Default::default();
         if arriva && n > 0 {
             if ultimo == 0 {
                 // Una funzione che non dice che valore dà, perché lì non si arriva mai.

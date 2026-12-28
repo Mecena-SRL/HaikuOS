@@ -4,8 +4,10 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod aaf;
 mod ale;
 mod cantiere;
+mod cfb;
 mod edl;
 mod fcpxml;
 mod otio;
@@ -67,6 +69,8 @@ pub enum Formato {
     Fcpxml,
     /// OpenTimelineIO.
     Otio,
+    /// AAF di Avid (e di Premiere e Resolve). Solo lettura.
+    Aaf,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +92,9 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
     let t = testo(&byte[..byte.len().min(4096)]);
     let t = t.trim_start_matches('\u{feff}').trim_start();
     let est = nome.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if t.starts_with("Heading") {
+    if byte.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        Some(Formato::Aaf)
+    } else if t.starts_with("Heading") {
         Some(Formato::Ale)
     } else if t.starts_with('{') && (est == "otio" || t.contains("OTIO_SCHEMA")) {
         Some(Formato::Otio)
@@ -114,20 +120,22 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
         Formato::Xmeml => xmeml::leggi(base, &testo(byte))?,
         Formato::Fcpxml => fcpxml::leggi(base, &testo(byte))?,
         Formato::Otio => otio::leggi(base, &testo(byte))?,
+        Formato::Aaf => aaf::leggi(base, byte)?,
     };
     Ok(Letto { formato, film, resoconto })
 }
 
-/// La sequenza `serie` del film nel formato chiesto.
-pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> (Vec<u8>, Resoconto) {
+/// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto.
+pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> Option<(Vec<u8>, Resoconto)> {
     let (s, r) = match formato {
+        Formato::Aaf => return None,
         Formato::Edl => edl::scrivi(film, serie),
         Formato::Ale => ale::scrivi(film),
         Formato::Xmeml => xmeml::scrivi(film, serie),
         Formato::Fcpxml => fcpxml::scrivi(film, serie),
         Formato::Otio => otio::scrivi(film, serie),
     };
-    (s.into_bytes(), r)
+    Some((s.into_bytes(), r))
 }
 
 /// UTF-8, UTF-16 col segno in testa, o Latin-1 (le EDL vecchie).

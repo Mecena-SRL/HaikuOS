@@ -49,6 +49,9 @@ impl Cantiere {
             posto += 1;
         }
     }
+    pub fn ripresa_gia(&self, chiave: &str) -> Option<Id> {
+        self.riprese.get(chiave).copied()
+    }
     /// La ripresa con quella chiave.
     pub fn ripresa(&mut self, chiave: &str, fai: impl FnOnce() -> Ripresa) -> Id {
         if let Some(&id) = self.riprese.get(chiave) {

@@ -56,12 +56,12 @@ fn load(out: &mut Out) -> Vec<u8> {
     }
 }
 
-/// La rubrica di sistema (op 43); vuota senza il permesso della persona.
+/// La rubrica di sistema (op 60); vuota senza il permesso della persona.
 fn rubrica(out: &mut Out) -> Vec<u8> {
     let mut v = Vec::new();
     loop {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.req(43, 0, b"", v.len() as u32, &[], &mut out.reply);
+        d.req(60, 0, b"", v.len() as u32, &[], &mut out.reply);
         let Some(n) = d.file_wait(&mut out.reply) else { return v };
         v.extend_from_slice(&out.cmds[..n]);
         if n < 4096 {
