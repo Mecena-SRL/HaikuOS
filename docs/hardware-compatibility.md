@@ -104,7 +104,7 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | Sospensione | manca solo lo schermo al risveglio (serve il driver Intel); il resto si risveglia in QEMU ([power.md](power.md)) |
 | Webcam | 10,2: USB UVC, c'è il driver, da provare; 11,1: Broadcom PCIe (14e4:1570), nessun driver |
 | Thunderbolt | dischi e schede attaccati all'accensione ([thunderbolt.md](thunderbolt.md)), mai provato; non a macchina accesa |
-| Manca | Wi-Fi interno |
+| Wi-Fi interno | BCM4331 (10,2): driver nostro in corso, per ora legge solo l'indirizzo; BCM4360 (11,1): nessun driver |
 
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
