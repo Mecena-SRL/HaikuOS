@@ -755,6 +755,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 28/12 NVIDIA Ampere (RTX 30): `gpudrv/src/nvidia/{chip,falcon,pages}.rs` (fila di code coi registri suoi, firmware firmati presi dalla RAM), `nvgr/src/ctx.rs` (GA102-GA107), `firmware/nvidia/ga.tar.lzma`, `fwbox.rs`; il posto dei firmware passa da 8 a 16 MB (kernel fino a 68 MB, loader a 68, firmware a 72).
 - Rete del Browser fuori dal kernel: `apps/scrivania/src/rete.rs` ↔ `x86/kernel/src/scrivania.rs` (0x138-0x13C, pila propria `su_pila`).
 - 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).

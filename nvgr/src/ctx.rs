@@ -1,5 +1,5 @@
 //! Contesto di GR (`ctxgf100.c` con le funzioni di `gm200_grctx`, `gp102_grctx`, `gp104_grctx`,
-//! `gp107_grctx` e `tu102_grctx`): i registri scritti mentre FECS tiene legato il canale, prima del salvataggio
+//! `gp107_grctx`, `tu102_grctx` e `ga102_grctx`): i registri scritti mentre FECS tiene legato il canale, prima del salvataggio
 //! del contesto d'oro.
 
 use crate::init::Bar;
@@ -8,7 +8,7 @@ use crate::topo::{gpc_unit, Gen, Topo};
 /// Buffer globali di GR: misure uguali per ogni chip e indirizzi virtuali nel canale.
 pub const BUNDLE_SIZE: u32 = 0x3000;
 pub const PAGEPOOL_SIZE: u32 = 0x2_0000;
-/// Quello che hanno solo le Turing (`unknown_size`): a cosa serva non è scritto da nessuna parte.
+/// Quello che hanno dalle Turing in poi (`unknown_size`): a cosa serva non è scritto da nessuna parte.
 pub const EXTRA_SIZE: u32 = 0x8_0000;
 
 pub struct Bufs {
@@ -34,7 +34,7 @@ const fn ppc_unit(g: usize, p: usize, r: u32) -> u32 {
 }
 
 /// Registri dei buffer globali (`gp100` pagepool, `gm107` bundle, `gp100` attrib_cb, `gp102`
-/// attrib; per il Maxwell tutti `gm107`, per le Turing `gv100` e `tu102`): scritti subito per il contesto d'oro, poi nella lista
+/// attrib; per il Maxwell tutti `gm107`, dalle Turing `gv100` e `tu102`): scritti subito per il contesto d'oro, poi nella lista
 /// mmio di ogni canale.
 pub fn patch(t: &Topo, b: &Bufs, mut w: impl FnMut(u32, u32)) {
     let (pp, bu, at) = (b.pagepool, b.bundle, b.attrib);
@@ -108,8 +108,8 @@ pub fn patch(t: &Topo, b: &Bufs, mut w: impl FnMut(u32, u32)) {
 
 /// `gf100_grctx_generate_main`: lista `sw_ctx`, buffer globali, registri
 /// sconosciuti di `gk104`, floorsweep, bundle (`sw_bundle_init`, comandi interni con attesa sui
-/// GO_IDLE; dalle Turing anche `sw_veid_bundle_init`) e metodi delle classi (`sw_method_init`,
-/// coppie (metodo << 16 | classe, dato)).
+/// GO_IDLE; dalle Turing anche `sw_veid_bundle_init` e quelli a 64 bit, che un'Ampere ha nel firmware: `wide`)
+/// e metodi delle classi (`sw_method_init`, coppie (metodo << 16 | classe, dato)).
 pub fn main<B: Bar>(
     b: &mut B,
     t: &Topo,
@@ -117,20 +117,25 @@ pub fn main<B: Bar>(
     ctx: impl Iterator<Item = (u32, u32)>,
     bundle: impl Iterator<Item = (u32, u32)>,
     veid: impl Iterator<Item = (u32, u32)>,
+    wide: impl Iterator<Item = (u32, u64)>,
     method: impl Iterator<Item = (u32, u32)>,
 ) -> Result<(), &'static str> {
-    let new = t.chip.gen >= Gen::Turing;
+    let (new, last) = (t.chip.gen >= Gen::Turing, t.chip.gen >= Gen::Ampere);
     for (a, v) in ctx {
         b.wr(a, v);
     }
     if new {
         b.mask(0x41_9bd8, 0x700, 0); // `gv100_gr_init_419bd8`
     }
+    if last {
+        let v = b.rd(0x50_4728);
+        b.wr(0x41_9ea8, v | 0x0800_0000); // `ga102_grctx_generate_r419ea8`
+    }
     idle(b)?;
     let timeout = b.rd(0x40_4154);
     b.wr(0x40_4154, 0);
     patch(t, bufs, |a, v| b.wr(a, v));
-    for (a, m) in [(0x41_8c6c, 1), (0x41_980c, 0x10), (0x41_be08, 4), (0x40_64c0, 0x8000_0000), (0x40_5800, 0x0800_0000), (0x41_9c00, 8)].into_iter().skip(new as usize) {
+    for (a, m) in [(0x41_8c6c, 1), (0x41_980c, 0x10), (0x41_be08, 4), (0x40_64c0, 0x8000_0000), (0x40_5800, 0x0800_0000), (0x41_9c00, 8)].into_iter().take(if last { 3 } else { 6 }).skip(new as usize) {
         b.mask(a, m, m);
     }
     floorsweep(b, t);
@@ -138,12 +143,14 @@ pub fn main<B: Bar>(
     if new {
         b.mask(0x40_0088, 0x0006_0000, 0); // `gv100_grctx_generate_r400088`
     }
-    icmd(b, bundle, false)?;
+    let plain = |(a, v): (u32, u32)| (a, v as u64);
+    icmd(b, bundle.map(plain), false)?;
     // Ogni voce vale per i 64 sottocontesti; prima delle Turing la lista è vuota: solo apri e chiudi.
-    icmd(b, veid.flat_map(|(a, v)| (0..if a & 0xffff == 0xe100 { 1 } else { 64 }).map(move |i| (a + (i << 20), v))), false)?;
+    icmd(b, veid.flat_map(|(a, v)| (0..if a & 0xffff == 0xe100 { 1 } else { 64 }).map(move |i| (a + (i << 20), v as u64))), false)?;
     if new {
-        // `tu102_grctx_pack_sw_bundle64_init`.
-        icmd(b, [(0x1000, 4)].into_iter().chain((0x2020..0x2060).map(|a| (a, 0))).chain([(0x1_e100, 1)]), true)?;
+        // Nelle Turing sempre gli stessi: `tu102_grctx_pack_sw_bundle64_init`.
+        let fixed = [(0x1000, 4)].into_iter().chain((0x2020..0x2060).map(|a| (a, 0))).chain([(0x1_e100, 1)]);
+        icmd(b, fixed.filter(|_| !last).chain(wide), true)?;
         b.mask(0x40_0088, 0, 0x0006_0000);
     }
     b.wr(0x40_4154, timeout);
@@ -159,12 +166,12 @@ pub fn main<B: Bar>(
         b.wr(0x41_8e94, 0xc423_0000); // `gm200_grctx_generate_r418e94`
         b.wr(0x41_8e4c, 0x7000_0000);
     }
-    if new {
+    if t.chip.gen == Gen::Turing {
         // `tu102_grctx_generate_r419c0c`.
         for (a, m, v) in [(0x41_9c0c, 0, 0x8000_0000), (0x40_584c, 8, 0), (0x40_0080, 0, 0)] {
             b.mask(a, m, v);
         }
-    } else {
+    } else if !new {
         b.mask(0x41_9a3c, 0x14, 0); // `gm200_grctx_generate_r419a3c`
     }
     if t.chip.last {
@@ -179,15 +186,15 @@ fn idle<B: Bar>(b: &mut B) -> Result<(), &'static str> {
 
 /// `gf100_gr_icmd`: dato in `0x400204` quando cambia, indirizzo in `0x400200`, attesa che il
 /// comando sia preso (`0x400700` bit 2); dopo un GO_IDLE (`0xe100`) GR deve fermarsi. Con `wide` il
-/// dato è di 64 bit, e quelli alti sono zero.
-fn icmd<B: Bar>(b: &mut B, list: impl Iterator<Item = (u32, u32)>, wide: bool) -> Result<(), &'static str> {
+/// dato è di 64 bit.
+fn icmd<B: Bar>(b: &mut B, list: impl Iterator<Item = (u32, u64)>, wide: bool) -> Result<(), &'static str> {
     b.wr(0x40_0208, 0x8000_0000);
     let mut last = None;
     for (a, v) in list {
         if last != Some(v) {
-            b.wr(0x40_0204, v);
+            b.wr(0x40_0204, v as u32);
             if wide {
-                b.wr(0x40_020c, 0);
+                b.wr(0x40_020c, (v >> 32) as u32);
             }
             last = Some(v);
         }
@@ -206,7 +213,7 @@ const fn tpc_unit(g: usize, t: usize, r: u32) -> u32 {
 }
 
 /// `gf100_grctx_generate_floorsweep`: numeri degli SM, TPC per GPC, mappa dei ROP, tabella dei
-/// TPC saltati, maschere e configurazione degli SM. Nelle Turing il resto è in `init::gr`.
+/// TPC saltati, maschere e configurazione degli SM. Dalle Turing il resto è in `init::gr`.
 pub fn floorsweep<B: Bar>(b: &mut B, t: &Topo) {
     let new = t.chip.gen >= Gen::Turing;
     for (sm, &(g, tpc)) in t.sm[..t.sm_nr].iter().enumerate() {
@@ -214,7 +221,9 @@ pub fn floorsweep<B: Bar>(b: &mut B, t: &Topo) {
         if new {
             let own = t.place(g, tpc);
             b.wr(tpc_unit(g, own, 0x608), sm); // `tu102_grctx_generate_sm_id`
-            b.wr(tpc_unit(g, own, 0x088), sm);
+            if t.chip.gen == Gen::Turing {
+                b.wr(tpc_unit(g, own, 0x088), sm);
+            }
         } else {
             b.wr(tpc_unit(g, tpc, 0x698), sm); // `gm107_grctx_generate_sm_id`
             b.wr(gpc_unit(g, 0x0c10 + tpc as u32 * 4), sm);
