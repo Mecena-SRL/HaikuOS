@@ -47,6 +47,7 @@ pub enum AppIcon {
     Officina,
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
+    Archivi,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -529,6 +530,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Archivi => {
+                // La scatola col coperchio e la linguetta.
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 20, 36, 60, 44, 5, white);
+                rr(&mut p, r, 16, 22, 68, 18, 5, white);
+                rr(&mut p, r, 40, 48, 20, 8, 4, rgba(SABBIA, 170));
             }
             AppIcon::Diapason => {
                 let r = plate(&mut p, n, GLICINE);

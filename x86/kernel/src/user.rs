@@ -1074,6 +1074,7 @@ static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/musica-x86_64.elf"),
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
     include_bytes!("../../../apps/bin/studio-x86_64.elf"),
+    include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1238,6 +1239,11 @@ type Req = Option<(u8, u16, u32, alloc::vec::Vec<u8>)>;
 /// Richieste `File` per la scrivania (file dati dall'utente), una per programma.
 static mut DESK_REQ: [Req; ISO_TOT] = [const { None }; ISO_TOT];
 
+/// Lettura intera in corso (op 17): dove l'app la vuole, `(indirizzo, capienza)`.
+static mut BULK: [Option<(u64, u32)>; ISO_TOT] = [None; ISO_TOT];
+/// Misura massima di un file passato intero fra app e scrivania.
+const MAX_BULK: usize = 48 << 20;
+
 /// Richiesta `File` del programma `prog` da servire nella scrivania.
 pub fn iso_req(prog: u8) -> Req {
     // SAFETY: solo il core 0 (ciclo della scrivania).
@@ -1247,6 +1253,23 @@ pub fn iso_req(prog: u8) -> Req {
 /// Risposta della scrivania a `iso_req` (`None` = errore).
 pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
     if let Some(app) = iso_slot(prog) {
+        // SAFETY: solo il core 0 (ciclo della scrivania).
+        let bulk = unsafe { (*addr_of_mut!(BULK))[prog as usize].take() };
+        let len;
+        let r = match (bulk, r) {
+            (Some((va, cap)), Some(d)) if d.len() <= MAX_BULK => {
+                // Il file va dritto nella memoria dell'app; se non ci sta, l'app sa solo quanto è grande.
+                if d.len() <= cap as usize {
+                    if let Some(out) = space(app).bytes(va, d.len(), true) {
+                        out.copy_from_slice(d);
+                    }
+                }
+                len = (d.len() as u32).to_le_bytes();
+                Some(&len[..])
+            }
+            (Some(_), _) => None,
+            (None, r) => r,
+        };
         with_mono(|m| m.file_answer(app, r));
         crate::cpumk::wake(app);
     }
@@ -1255,7 +1278,27 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 /// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
-    let Some((op, h, off, d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
+    // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
+    if matches!(op, 17 | 18 | 20) {
+        let at = 1 + d.first().copied().unwrap_or(0) as usize;
+        let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
+        let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));
+        d.truncate(at);
+        if op == 17 {
+            // SAFETY: solo il core 0 (ciclo della scrivania).
+            unsafe { (*addr_of_mut!(BULK))[prog as usize] = Some((va, n)) };
+        } else {
+            let mut s = space(app);
+            // Un file vuoto (o una cartella) non ha un indirizzo da guardare.
+            let letto = if n == 0 { Some(&mut [][..]) } else { (n as usize <= MAX_BULK).then(|| s.bytes(va, n as usize, false)).flatten() };
+            let Some(data) = letto.filter(|b| d.try_reserve_exact(b.len()).is_ok()) else {
+                return iso_answer(prog, None);
+            };
+            d.extend_from_slice(data);
+        }
+    }
     if h != 0 || op >= 3 {
         // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).
         // SAFETY: solo il core 0 (ciclo della scrivania).
@@ -1323,6 +1366,7 @@ pub fn iso_close(prog: u8) {
         (*addr_of_mut!(ISO_ENTRY))[prog as usize] = 0;
         (*addr_of_mut!(ISO_SLOT))[prog as usize] = 0;
         (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
+        (*addr_of_mut!(BULK))[prog as usize] = None;
     }
     iso_end(app);
     crate::console::puts("[iso] app isolata chiusa\n");
