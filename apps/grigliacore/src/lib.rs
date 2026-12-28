@@ -117,6 +117,19 @@ pub struct Cell {
     expr: Option<Rc<formula::Expr>>,
 }
 
+pub use haiku_grafici::{Dati, Tipo};
+
+/// Un grafico posato sul foglio: che cosa mostra, da quale area, in quale cella sta il suo angolo e quanto è grande
+/// (punti, con le celle alla misura normale: 78×23).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Grafico {
+    pub tipo: Tipo,
+    pub area: (u32, u16, u32, u16),
+    pub titolo: String,
+    pub pos: (u32, u16),
+    pub misura: (u16, u16),
+}
+
 #[derive(Clone, Default)]
 pub struct Sheet {
     pub name: String,
@@ -125,6 +138,7 @@ pub struct Sheet {
     pub widths: BTreeMap<u16, u16>,
     /// Righe e colonne bloccate in alto e a sinistra.
     pub freeze: (u32, u16),
+    pub grafici: Vec<Grafico>,
 }
 
 impl Sheet {
@@ -139,6 +153,7 @@ impl Sheet {
 enum Op {
     Cell(usize, (u32, u16), Option<Cell>),
     Width(usize, u16, Option<u16>),
+    Grafici(usize, Vec<Grafico>),
     /// Righe, colonne o fogli spostati: tutto com'era.
     Sheets(Vec<Sheet>),
 }
@@ -197,6 +212,7 @@ impl Book {
                 let m = &mut self.sheets[s].widths;
                 Op::Width(s, c, match v { Some(v) => m.insert(c, v), None => m.remove(&c) })
             }
+            Op::Grafici(s, v) => Op::Grafici(s, core::mem::replace(&mut self.sheets[s].grafici, v)),
             Op::Sheets(v) => Op::Sheets(core::mem::replace(&mut self.sheets, v)),
         }
     }
@@ -348,6 +364,30 @@ impl Book {
         spot.or(Some((0, 0, 0)))
     }
 
+    /// I grafici del foglio come devono essere (senza chiudere il gesto).
+    pub fn set_grafici(&mut self, s: usize, g: Vec<Grafico>) {
+        if self.sheets[s].grafici != g { self.apply(Op::Grafici(s, g)); }
+    }
+
+    /// I numeri di un'area, come li prende Calc: la prima riga di parole dà i nomi alle serie, la prima colonna di
+    /// parole le categorie, ogni altra colonna coi numeri è una serie. Al più 1000 righe e 12 serie.
+    pub fn serie(&self, s: usize, (r0, c0, r1, c1): (u32, u16, u32, u16), it: bool) -> Dati {
+        let (rows, cols) = self.sheets[s].used();
+        let (r1, c1) = (r1.min(rows), c1.min(cols));
+        let parola = |r: u32, c: u16| matches!(self.value(s, r, c), Value::Text(_));
+        let testa = r1 > r0 && (c0 + (c1 > c0) as u16..=c1).any(|c| parola(r0, c));
+        let da = r0 + testa as u32;
+        let r1 = r1.min(da.saturating_add(999));
+        let nomi = c1 > c0 && (da..=r1).any(|r| parola(r, c0));
+        let mut d = Dati { categorie: (da..=r1).map(|r| if nomi { self.shown(s, r, c0, it) } else { format!("{}", r - da + 1) }).collect(), serie: Vec::new() };
+        for c in c0 + nomi as u16..=c1 {
+            if d.serie.len() == 12 { break; }
+            let v: Vec<f64> = (da..=r1).map(|r| match self.value(s, r, c) { Value::Num(n) => n, _ => f64::NAN }).collect();
+            if v.iter().any(|v| !v.is_nan()) { d.serie.push((if testa { self.shown(s, r0, c, it) } else { formula::col_name(c) }, v)); }
+        }
+        d
+    }
+
     fn structural(&mut self, f: impl FnOnce(&mut Vec<Sheet>)) {
         let mut new = self.sheets.clone();
         f(&mut new);
@@ -390,6 +430,13 @@ impl Book {
             if !rows {
                 let w = core::mem::take(&mut sheet.widths);
                 sheet.widths = w.into_iter().filter_map(|(c, w)| Some((mv(c as u32)? as u16, w))).collect();
+            }
+            // I grafici seguono i loro dati, e l'angolo la sua cella.
+            for g in &mut sheet.grafici {
+                let (a, b) = if rows { (g.area.0, g.area.2) } else { (g.area.1 as u32, g.area.3 as u32) };
+                let (a, b) = (mv(a).unwrap_or(at), mv(b).unwrap_or(at.saturating_sub(1)));
+                let p = mv(if rows { g.pos.0 } else { g.pos.1 as u32 }).unwrap_or(at);
+                if rows { (g.area.0, g.area.2, g.pos.0) = (a, b.max(a), p); } else { (g.area.1, g.area.3, g.pos.1) = (a as u16, b.max(a) as u16, p as u16); }
             }
             Self::rewrite(sheets, |i, f| {
                 formula::map_refs(f, |mut r| {
