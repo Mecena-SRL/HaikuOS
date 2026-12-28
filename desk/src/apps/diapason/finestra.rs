@@ -26,6 +26,9 @@ pub struct Finestra {
     /// Differenza tenuta premuta: si sente solo ciò che l'effetto cambia.
     pub tenuta: bool,
     pub pari: bool,
+    /// Di quante righe di valori si è scesi, e da dove cominciano.
+    giu: usize,
+    valori: i32,
     /// Il punto dell'equalizzatore o la banda di cui si vedono i valori.
     punto: usize,
     storia: VecDeque<Probe>,
@@ -275,9 +278,9 @@ impl Diapason {
         false
     }
 
-    pub(super) fn rotella_finestra(&mut self, d: i32) {
+    pub(super) fn rotella_finestra(&mut self, y: i32, d: i32) {
         let Some(s) = self.slot().cloned() else { return };
-        let v = self.fin.as_ref().map(|f| f.rotella(&s, d)).unwrap_or_default();
+        let v = self.fin.as_mut().map(|f| f.rotella(&s, y, d)).unwrap_or_default();
         if !v.is_empty() {
             self.ricorda();
             self.muovi_effetto(&v);
@@ -424,9 +427,13 @@ impl Finestra {
         let colonne = (q.w / 112).max(2) as usize;
         let righe_max = ((q.b() - y - 40 - 110) / 36).max(1) as usize;
         // Chi può ascoltare un'altra traccia lo chiede in fondo, come un valore.
-        let altra = v.altra.map(|si| ("Ascolta", if si { "Un'altra traccia" } else { "Questa traccia" }));
-        mostrati.truncate(colonne * righe_max.min(3) - altra.is_some() as usize);
-        let righe = (mostrati.len() + altra.is_some() as usize).div_ceil(colonne) as i32;
+        let altra = v.altra.map(|si| ("Ascolta", if si { "Un'altra traccia" } else { "Questa traccia" }.into(), Fin::Altra));
+        let valori: Vec<(&str, String, Fin)> = mostrati.iter().filter_map(|&k| s.param(k).map(|pa| (pa.name, scritto(pa, s.vals[k]), Fin::Valore(k)))).chain(altra).collect();
+        // Quelli che non ci stanno si raggiungono con la rotella.
+        let tutte = valori.len().div_ceil(colonne);
+        let viste = tutte.min(righe_max.min(3));
+        let giu = self.giu.min(tutte - viste);
+        let righe = viste as i32;
         let piede = Rect::new(q.x, q.b() - 40, q.w, 40);
         let grafico = Rect::new(q.x + 12, y + 4, q.w - 24, piede.y - righe * 36 - y - 10);
         p.rrect(grafico, 8, b.incavo);
@@ -437,8 +444,7 @@ impl Finestra {
             p.restore(old);
         }
         let cella = (q.w - 16) / colonne as i32;
-        let valori = mostrati.iter().filter_map(|&k| s.param(k).map(|pa| (pa.name, scritto(pa, s.vals[k]), Fin::Valore(k))));
-        for (n, (nome, vale, f)) in valori.chain(altra.map(|(n, v)| (n, v.into(), Fin::Altra))).enumerate() {
+        for (n, (nome, vale, f)) in valori.into_iter().skip(giu * colonne).take(viste * colonne).enumerate() {
             let r = Rect::new(q.x + 8 + (n % colonne) as i32 * cella, grafico.b() + 4 + (n / colonne) as i32 * 36, cella, 34);
             if p.tocco(r) > 0 {
                 p.rrect(r, 6, b.riga);
@@ -446,6 +452,10 @@ impl Finestra {
             b.testo(p, Rect::new(r.x + 6, r.y + 2, r.w - 8, 14), 0, nome, b.ink3, false);
             b.testo(p, Rect::new(r.x + 6, r.y + 16, r.w - 8, 16), 1, &vale, b.ink, false);
             z.push((r, f));
+        }
+        if tutte > viste {
+            let (h, alto) = (righe * 36, grafico.b() + 4);
+            p.rrect(Rect::new(q.r() - 6, alto + h * giu as i32 / tutte as i32, 3, h * viste as i32 / tutte as i32), 1, b.forte);
         }
         // Il piede: entra, quanto effetto, a volume pari, esce.
         p.fill(Rect::new(q.x, piede.y, q.w, 1), b.giunto);
@@ -475,7 +485,7 @@ impl Finestra {
             if pari { p.rrect(pallino, 4, b.accento) } else { p.stroke(pallino, 4, 1, b.ink3) }
             z.push((r, Fin::Pari));
         }
-        (self.grafico, self.tutta) = (grafico, q);
+        (self.grafico, self.tutta, self.giu, self.valori) = (grafico, q, giu, grafico.b());
         if let Some((k, r)) = self.menu {
             let (voci, ora) = parole(s, k);
             let n = voci.len() as i32;
@@ -795,8 +805,12 @@ impl Finestra {
         }
     }
 
-    /// La rotella sulla finestra allarga il punto dell'equalizzatore scelto.
-    pub fn rotella(&self, s: &Slot, d: i32) -> Vec<(usize, f32)> {
+    /// La rotella scorre i valori; sul disegno allarga il punto dell'equalizzatore scelto.
+    pub fn rotella(&mut self, s: &Slot, y: i32, d: i32) -> Vec<(usize, f32)> {
+        if y >= self.valori {
+            self.giu = self.giu.saturating_add_signed(-d.signum() as isize);
+            return Vec::new();
+        }
         let k = s.index(&format!("{}.largo", self.punto)).filter(|_| s.id == "equalizzatore");
         k.map(|k| (k, math::round(s.vals[k] * math::pow(1.1, -d.signum() as f32) * 100.0) / 100.0)).into_iter().collect()
     }

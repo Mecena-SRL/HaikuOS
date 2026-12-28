@@ -172,7 +172,8 @@ impl Vista {
             }
             Tocco::Via => self.mano = None,
             Tocco::Rotella(d) => {
-                let v = self.f.rotella(&self.s, d);
+                let y = self.mano.map_or(i32::MAX, |m| punti(m).1);
+                let v = self.f.rotella(&self.s, y, d);
                 self.cambia(p, &v, INIZIO | VALE | FINE);
             }
         }
