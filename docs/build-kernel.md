@@ -15,12 +15,12 @@ Senza `apt-get update` prima, `apt-get install` non trova `qemu-system-x86`.
 
 ## Quanto può essere grande
 
-- **In memoria** codice, dati, bss e stack devono finire entro 76 MB (`linker.ld` si ferma prima di fare un kernel più grande): fin lì arrivano le
-  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 23/12/2026 si arriva a 41 MB.
-  Sopra, a indirizzi fissi: firmware 80, microcodice 84, buffer video 96, archivio d'installazione 132, heap grande 160-320.
+- **In memoria** codice, dati, bss, stack e pacco dei file devono finire entro 68 MB (`linker.ld` e `build.sh` si fermano prima): fin lì arrivano le
+  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 28/12/2026 si arriva a 60 MB.
+  Sopra, a indirizzi fissi: firmware 72, microcodice 88, buffer video 96, archivio d'installazione 132, heap grande 160-320.
 - **Sul disco di prova** (non compresso) kernel e pacco dei file hanno 108 MB (`mkimage.py`), e ne usano 41.
 - **Nella ISO, sul disco installato e negli aggiornamenti** `kernel.bin` è compresso (`lz4 -l`, in `mkiso.sh`) e il loader lo scioglie:
-  30 MB diventano 17. I firmware delle schede (`nvfw.tar`) stanno in 8 MB (`FW_MAX` in `loader.asm` e `mem.rs`), a 80 MB di memoria; il 27/12/2026 ne usano 8,0 su 8,4 (in byte), quindi per altre schede va prima allargato il posto. Gli aggiornamenti (`slot.tar`) pesano la somma: oggi 26 MB, e i sistemi installati prima del 22/12 ne scaricano al massimo 32.
+  30 MB diventano 17. I firmware delle schede (`nvfw.tar`) stanno in 16 MB (`FW_MAX` in `loader.asm` e `mem.rs`), a 72 MB di memoria; il 28/12/2026 ne usano 7,8. Gli aggiornamenti (`slot.tar`) pesano la somma: oggi 26 MB, e i sistemi installati prima del 22/12 ne scaricano al massimo 32.
   Chi aggiunge dati al kernel non deve fare niente; i file grossi conviene comunque metterli già compressi (come `officina-x86_64.gz`).
 
 ## Virgola mobile e registri vettoriali

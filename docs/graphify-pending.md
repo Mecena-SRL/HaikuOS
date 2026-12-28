@@ -755,6 +755,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 28/12 NVIDIA Ampere (RTX 30): `gpudrv/src/nvidia/{chip,falcon,pages}.rs` (fila di code coi registri suoi, firmware firmati presi dalla RAM), `nvgr/src/ctx.rs` (GA102-GA107), `firmware/nvidia/ga.tar.lzma`, `fwbox.rs`; il posto dei firmware passa da 8 a 16 MB (kernel fino a 68 MB, loader a 68, firmware a 72).
 - Rete del Browser fuori dal kernel: `apps/scrivania/src/rete.rs` ↔ `x86/kernel/src/scrivania.rs` (0x138-0x13C, pila propria `su_pila`).
 - 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
@@ -797,4 +798,8 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
 - 28/12: `apps/dos/src/win16.rs` (nuovo): caricatore NE e le prime funzioni di Windows 3.1; `exe::is_dos` prende anche i NE.
+Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = quello a vista).
+- 28/12: Linux d'epoca: `cushion/src/pulse/oss.rs` (`Dsp`, `/dev/dsp`, `/dev/mixer`), `Task::sent` (SI_TKILL per `setuid` e `pthread_cancel`), `Catalogo::a_ritroso`, `EPOCA`, `librerie.txt` (`librerie.py`), `progetto::{di_ubuntu, a_32_bit}`, `da_file`; `officina::{elf, archivio}` in desk.
 - 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
+- Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.

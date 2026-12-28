@@ -3,7 +3,7 @@
 //! Quello che scarica lo scaricano attrezzi fidati; il codice del progetto gira dopo, senza rete (`unshare`).
 use crate::app::{sgonfia, Fabbrica};
 use crate::catalogo::{self, Catalogo};
-use crate::progetto::{archivio, elf, zip, Pezzo, Progetto};
+use crate::progetto::{archivio, elf, elfi, zip, Pezzo, Progetto};
 use crate::{passo, Res};
 use haiku_pkg::{EXEC, LINK};
 use std::collections::{BTreeMap, BTreeSet};
@@ -536,7 +536,8 @@ fn installa(mut p: Progetto, script: &str, librerie: &BTreeMap<String, String>) 
         return Err(NIENTE.into());
     }
     let sue: BTreeSet<String> = p.pezzi.iter().map(|f| nome(&f.0)).collect();
-    p.librerie = p.pezzi.iter().filter_map(|f| elf(&f.1)).flat_map(|e| e.serve).filter(|l| !sue.contains(l)).map(|l| librerie.get(&l).cloned().unwrap_or(l)).collect();
+    // Quelle a 32 bit qui non ci sono: si cercano per nome.
+    p.librerie = elfi(&p.pezzi).into_iter().flat_map(|e| { let p = e.piccolo; e.serve.into_iter().map(move |l| (l, p)) }).filter(|l| !sue.contains(&l.0)).map(|(l, p)| librerie.get(&l).filter(|_| !p).cloned().unwrap_or(l)).collect();
     p.librerie.extend(std::fs::read_to_string("/var/tmp/chiesti").unwrap_or_default().lines().map(String::from));
     let _ = (std::fs::remove_dir_all(LAVORO), std::fs::remove_dir_all("/opt"), std::fs::remove_dir_all("/usr/local"));
     Ok(p)

@@ -95,7 +95,7 @@ class Imap(Capo):
             elif cmd in ("LOGIN", "AUTHENTICATE"):
                 p = pezzi(arg)
                 if cmd == "LOGIN":
-                    dentro = p == [UTENTE, PASSWORD]
+                    dentro = p in ([UTENTE, PASSWORD], ["altra@haiku.test", PASSWORD])
                 else:
                     dentro = f"Bearer {PASSWORD}" in base64.b64decode(p[1]).decode()
                 self.dì(ok if dentro else f"{tag} NO [AUTHENTICATIONFAILED] password sbagliata")
