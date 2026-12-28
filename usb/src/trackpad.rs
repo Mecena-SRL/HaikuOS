@@ -1,10 +1,11 @@
-//! Trackpad interno dei MacBook (USB, «wellspring»): dai rapporti grezzi a puntatore, clic e
-//! scorrimento a due dita. Formato e identificativi dal driver FreeBSD `wsp` (BSD-2-Clause,
+//! Trackpad interno dei MacBook (USB, «wellspring»): dai rapporti grezzi a puntatore, clic,
+//! scorrimento e pizzico a due dita. Formato e identificativi dal driver FreeBSD `wsp` (BSD-2-Clause,
 //! Huang Wen Hui, 2012); codice nostro.
 
 /// Byte del rapporto grezzo più lungo che si legge (16 dita, tipo 3).
 pub const BUF: usize = 512;
 const FINGER: usize = 28;
+pub const PIZZICO: u8 = 8;
 
 #[derive(Default)]
 pub struct Pad {
@@ -13,8 +14,9 @@ pub struct Pad {
     fingers: usize,
     /// Va chiesta la modalità grezza (rapporto feature); il tipo 3 la manda già.
     pub switch: bool,
-    last: Option<(i32, i32, usize)>,
-    rest: (i32, i32, i32),
+    /// Primo dito, quante dita, e con due quanto sono lontane.
+    last: Option<(i32, i32, usize, i32)>,
+    rest: (i32, i32, i32, i32),
     /// Tocco in corso: inizio (µs), strada fatta, dita al massimo, se c'è stato un clic.
     start: u64,
     moved: i32,
@@ -34,18 +36,22 @@ pub fn pad(product: u16) -> Option<Pad> {
 
 impl Pad {
     /// Un rapporto grezzo al tempo `now` (µs): chiama `out` con rapporti di mouse HID
-    /// (bottoni, dx, dy, rotella).
+    /// (bottoni, dx, dy, rotella). Il bottone `PIZZICO` dice che la rotella è un pizzico
+    /// (positiva = dita che si allargano).
     pub fn feed(&mut self, r: &[u8], now: u64, mut out: impl FnMut([u8; 4])) {
         if r.len() < self.fingers {
             return;
         }
         let le = |o: usize| i16::from_le_bytes([r[o], r[o + 1]]) as i32;
-        let (mut n, mut x, mut y) = (0, 0, 0);
+        let (mut n, mut x, mut y, mut via) = (0, 0, 0, 0);
         for f in r[self.fingers..].chunks_exact(FINGER) {
             let o = f.as_ptr() as usize - r.as_ptr() as usize;
             if le(o + 16) > 0 {
                 if n == 0 {
                     (x, y) = (le(o + 2), le(o + 4));
+                } else if n == 1 {
+                    // Distanza tra le prime due dita, senza radici: basta per vedere se cambia.
+                    via = (le(o + 2) - x).abs() + (le(o + 4) - y).abs();
                 }
                 n += 1;
             }
@@ -56,15 +62,25 @@ impl Pad {
         b[0] = if press { if n >= 2 { 2 } else { 1 } } else { 0 };
         if n > 0 {
             if self.most == 0 {
-                (self.start, self.moved, self.clicked, self.rest) = (now, 0, false, (0, 0, 0));
+                (self.start, self.moved, self.clicked, self.rest) = (now, 0, false, (0, 0, 0, 0));
             }
             self.most = self.most.max(n);
             self.clicked |= press;
             // Il delta vale solo con le stesse dita di prima: se no il puntatore salta.
-            if let Some((ox, oy, _)) = self.last.filter(|l| l.2 == n) {
+            if let Some((ox, oy, _, prima)) = self.last.filter(|l| l.2 == n) {
                 let (dx, dy) = (x - ox, oy - y); // nel trackpad y cresce verso l'alto
                 self.moved += dx.abs() + dy.abs();
-                if n >= 2 && !press {
+                let apre = via - prima;
+                // Si allontanano più di quanto il primo dito scorra: un dito fermo e l'altro che si muove, o tutti e due.
+                if n == 2 && !press && apre.abs() > (dx.abs() + dy.abs()) * 3 / 2 {
+                    self.moved += apre.abs();
+                    self.rest.3 += apre;
+                    b[3] = (self.rest.3 / 400).clamp(-8, 7) as i8 as u8;
+                    self.rest.3 %= 400;
+                    if b[3] != 0 {
+                        b[0] = PIZZICO;
+                    }
+                } else if n >= 2 && !press {
                     // Scorrimento «naturale» come sul Mac: il contenuto segue le dita.
                     self.rest.2 += dy;
                     b[3] = (self.rest.2 / 250).clamp(-8, 7) as i8 as u8;
@@ -76,7 +92,7 @@ impl Pad {
                     (self.rest.0, self.rest.1) = (self.rest.0 % 12, self.rest.1 % 12);
                 }
             }
-            self.last = Some((x, y, n));
+            self.last = Some((x, y, n, via));
             out(b);
         } else {
             // Tocco breve e fermo: clic (due dita: destro).

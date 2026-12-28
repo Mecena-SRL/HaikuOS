@@ -178,6 +178,8 @@ unsafe fn ready(c: *mut Class) -> &'static mut Rw {
     if (*c).flags & READY != 0 { return &mut *((*c).data as *mut Rw); }
     let up = if (*c).up.is_null() { None } else { Some(ready((*c).up)) };
     let above = up.as_ref().map_or(8, |u| u.size);
+    // Sopra la metaclasse di una classe senza madre c'è la classe stessa, che l'ha appena preparata.
+    if (*c).flags & READY != 0 { return &mut *((*c).data as *mut Rw); }
     let mut own = BTreeMap::new();
     let meta = (*c).flags & META != 0 || (*c).flags & OURS == 0 && (*(((*c).data & !7) as *const Ro)).flags & 1 != 0;
     let mut w = if (*c).flags & OURS != 0 {
@@ -560,7 +562,8 @@ pub unsafe fn arrive(sections: &[(String, usize, usize)]) {
     LOCK.take();
     for p in all("__objc_protolist") { *p = canonical(*p as *mut Protocol) as usize; }
     for p in all("__objc_protorefs") { *p = canonical(*p as *mut Protocol) as usize; }
-    for p in all("__objc_classlist") {
+    // Qualche programma ne scrive una solo fra quelle con `+load`.
+    for p in all("__objc_classlist").chain(all("__objc_nlclslist")) {
         let c = *p as *mut Class;
         let ro = &*(((*c).data & !7) as *const Ro);
         (*&raw mut CLASSES).entry(bytes(ro.name)).or_insert(c);

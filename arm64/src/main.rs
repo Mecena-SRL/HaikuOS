@@ -1,4 +1,4 @@
-//! Kernel ARM64 di HaikuOS (primo passo): avvio su QEMU virt in EL1, seriale PL011.
+//! Kernel ARM64 di HaikuOS: avvio dal device tree, a EL1 (docs/arm64-avvio.md).
 #![no_std]
 #![no_main]
 
@@ -42,6 +42,16 @@ mod snd;
 mod synth;
 #[cfg(feature = "desk")]
 mod sndhw;
+#[cfg(feature = "desk")]
+#[allow(dead_code)] // `wake`: qui non c'è ancora la sospensione S3
+#[path = "../../x86/kernel/src/sndpci.rs"]
+mod sndpci;
+#[cfg(feature = "desk")]
+mod ecam;
+#[cfg(feature = "desk")]
+#[allow(dead_code)] // del kernel x86-64: qui servono l'elenco e le BAR
+#[path = "../../x86/kernel/src/pci.rs"]
+mod pci;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
 mod phone_power;
@@ -558,7 +568,7 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     } else {
         puts("[errore] vettori di eccezione: BRK non gestito\n");
     }
-    puts("[ok] seriale PL011 e EL1\n");
+    puts("[ok] seriale e EL1\n");
     let ticks = timer::busy_wait_ms(100);
     puts("[ok] timer generico: ");
     put_dec(timer::freq());
@@ -575,6 +585,10 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     unsafe {
         // Prova voluta: indirizzo fuori dai 39 bit mappati, deve dare un abort dati leggibile.
         core::ptr::read_volatile(0x0000_7f00_dead_0000 as *const u64);
+    }
+    if board::get().gic.is_none() {
+        puts("[errore] nessun GIC nel device tree: niente timer, fermo\n");
+        halt();
     }
     irq_init();
     puts("[ok] GIC e UART RX con interrupt: scrivi nel seriale\n");

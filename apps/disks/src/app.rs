@@ -3,7 +3,7 @@
 use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
-use crate::pool::{Fit, PoolInfo, PoolReq, PoolVol, Protection};
+use crate::pool::{Every, Fit, PoolInfo, PoolReq, PoolVol, Protection};
 use crate::ops::{self, human, Format, Op, View};
 use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
@@ -133,7 +133,7 @@ pub fn rows(v: &View) -> Vec<Row> {
 }
 
 /// Formati proposti nelle finestre di dialogo.
-pub const FORMATS: [&str; 9] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "Nessuno"];
+pub const FORMATS: [&str; 13] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "APFS (Mac)", "XFS (Linux)", "ext3 (Linux vecchio)", "ext2 (Linux vecchio)", "Nessuno"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -162,6 +162,8 @@ pub enum Dialog {
     Limits { name: String, quota: u64, reserve: u64 },
     /// Il volume smette (`on`) o ricomincia di distinguere le maiuscole nei nomi dei file.
     Names { name: String, on: bool },
+    /// Copie automatiche di un volume.
+    Copies { name: String, every: Every, hold: u16 },
     /// Conferma della rimozione del disco `n` dal pool.
     RemoveDev(usize),
     ConfirmApply,
@@ -234,6 +236,8 @@ pub enum Action {
     Limits,
     /// Apre la finestra per ignorare o distinguere le maiuscole nel volume scelto.
     Names,
+    /// Apre la finestra delle copie automatiche del volume scelto.
+    Copies,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -279,6 +283,10 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
         5 => Format::Ext4 { label: name.chars().take(16).collect() },
         6 => Format::Btrfs { label: name.chars().filter(|&c| c != '/').collect() },
         7 => Format::HfsPlus { label: name.chars().collect() },
+        8 => Format::Apfs { label: name.chars().collect() },
+        9 => Format::Xfs { label: name.chars().take(12).collect() },
+        10 => Format::Ext3 { label: name.chars().take(16).collect() },
+        11 => Format::Ext2 { label: name.chars().take(16).collect() },
         _ => Format::Wipe,
     }
 }
@@ -362,6 +370,11 @@ impl App {
             Action::Names => match self.pool.vols.get(self.vol) {
                 Some(v) if v.seal != crate::pool::Seal::No => self.err("Un volume sigillato non si cambia"),
                 Some(v) => self.dialog = Dialog::Names { name: v.name.clone(), on: !v.nocase },
+                None => self.err("Scegli un volume del pool"),
+            },
+            Action::Copies => match self.pool.vols.get(self.vol) {
+                Some(v) if v.seal != crate::pool::Seal::No => self.err("Un volume sigillato non si cambia"),
+                Some(v) => self.dialog = Dialog::Copies { name: v.name.clone(), every: v.copies.every, hold: v.copies.hold },
                 None => self.err("Scegli un volume del pool"),
             },
             Action::Tool(t) => self.tool(t),
@@ -582,9 +595,9 @@ impl App {
                     let f = fmt_of(*fmt, name, pass);
                     if matches!(f, Format::Kintsugi { .. }) {
                         k = Kind::Kintsugi;
-                    } else if matches!(f, Format::Ext4 { .. } | Format::Btrfs { .. }) {
+                    } else if matches!(f, Format::Ext4 { .. } | Format::Ext3 { .. } | Format::Ext2 { .. } | Format::Btrfs { .. } | Format::Xfs { .. }) {
                         k = Kind::Linux;
-                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. }) && k == Kind::Kintsugi {
+                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. } | Format::Apfs { .. }) && k == Kind::Kintsugi {
                         k = Kind::BasicData;
                     }
                     let g = Guid::random(&mut self.rng);
@@ -714,6 +727,18 @@ impl App {
             }
             (Dialog::Names { name, on }, Action::Ok) => {
                 self.pool_reqs.push(PoolReq::Names { name: name.clone(), nocase: *on });
+                keep = false;
+            }
+            (Dialog::Copies { every, .. }, Action::NextProtection) => {
+                let all = Every::ALL;
+                *every = all[(all.iter().position(|e| e == every).unwrap_or(0) + 1) % all.len()];
+            }
+            // Dopo l'ultima scelta si torna a «nessun blocco».
+            (Dialog::Copies { hold, .. }, Action::NextFormat) => *hold = Every::HOLDS.into_iter().find(|h| h > hold).unwrap_or(0),
+            (Dialog::Copies { name, every, hold }, Action::Ok) => {
+                if self.pool.vols.iter().any(|v| v.name == *name && (v.copies.every, v.copies.hold) != (*every, *hold)) {
+                    self.pool_reqs.push(PoolReq::Copies { name: name.clone(), every: *every, hold: *hold });
+                }
                 keep = false;
             }
             (Dialog::RemoveDev(n), Action::Ok) => {

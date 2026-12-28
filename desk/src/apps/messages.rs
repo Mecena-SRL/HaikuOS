@@ -14,6 +14,8 @@ use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
+const DAL_2000_AL_2026_MIN: u32 = 9497 * 1440;
+
 pub struct Messages {
     pub phone: Phone<SimModem>,
     pub c: Messaggi,
@@ -159,7 +161,6 @@ impl Messages {
                         } else {
                             crate::messaggi_dati::send(mb, blob);
                         }
-                        self.c.note = "Messaggio cifrato in coda".into();
                     }
                     _ => {}
                 },
@@ -257,6 +258,14 @@ impl Messages {
     }
 }
 
+impl Messages {
+    fn to_clip(&mut self, cx: &mut Ctx) {
+        if let Some(t) = self.c.copy.take() {
+            *cx.clip = t;
+        }
+    }
+}
+
 impl App for Messages {
     fn go(&mut self, to: &str) {
         self.c.go(to);
@@ -293,8 +302,13 @@ impl App for Messages {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
             self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
         }
-        let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
-        let mut changed = self.c.tick(cx.now_min);
+        // `cx.now_min` conta dal 2026 ed è l'ora di casa; il cuore conta dal 2000, la rete in UTC.
+        let now = cx.now_min + DAL_2000_AL_2026_MIN;
+        let now_s = match crate::messaggi_dati::now() {
+            0 => now as u64 * 60 + cx.time.sec as u64,
+            utc => utc,
+        };
+        let mut changed = self.c.tick(now);
         crate::messaggi_dati::publish_sync(self.c.sync_min);
         if crate::messaggi_dati::take_ghost_req() {
             self.c.ghost = !self.c.ghost;
@@ -374,6 +388,10 @@ impl App for Messages {
         }
         // «Manda a…» da un'altra app: parte nella conversazione aperta (se non c'è, aspetta che l'utente la apra).
         if crate::messaggi_dati::has_share() {
+            if let Some(id) = crate::messaggi_dati::take_share_to().filter(|&id| self.c.chats.iter().any(|c| c.id == id)) {
+                (self.c.sel, self.c.page) = (Some(id), true);
+                changed = true;
+            }
             let trama = self.c.sel.and_then(|id| self.c.chats.iter().find(|c| c.id == id)).is_some_and(|c| c.chan == Chan::Trama);
             if !trama {
                 self.c.note = "Scegli la conversazione Trama a cui mandarla: l'allegato parte lì".into();
@@ -392,6 +410,9 @@ impl App for Messages {
         self.changed |= changed;
         for (peer, text) in news {
             self.c.receive(Chan::Sms, &peer, &peer, &text);
+        }
+        for (title, body) in core::mem::take(&mut self.c.news) {
+            cx.reqs.push(Req::Notify { app: AppKind::Messages, title, body });
         }
         self.pump();
         if self.changed && self.c.compose.is_empty() {
@@ -429,9 +450,19 @@ impl App for Messages {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Incolla: il testo entra dove si sta scrivendo (messaggio o Cerca).
+        if m.ctrl && k == Key::Char('v') {
+            let text = cx.clip.clone();
+            for c in text.chars().take(1000) {
+                // Un a capo incollato non deve far partire il messaggio.
+                self.send(if c.is_control() { ' ' } else { c } as u32);
+            }
+            return true;
+        }
         let f = self.d.fuoco();
         let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
+        self.to_clip(cx);
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -469,6 +500,7 @@ impl App for Messages {
             let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
             self.d.segui(f, cx.reqs);
+            self.to_clip(cx);
         }
     }
 }

@@ -394,3 +394,33 @@ fn crash_during_raid_tiering_and_resize() {
         }
     }
 }
+
+/// La radice di un volume riscritta due volte nella stessa transazione può tornare sullo stesso posto: il
+/// pool deve ricordare l'ultima. (Copiare un file scrive l'albero prima che la transazione si chiuda.)
+#[test]
+fn a_root_rewritten_in_place_is_the_new_one() {
+    for seed in 0..40u64 {
+        for parity in 0..=1u8 {
+            let d: Vec<Shared> = (0..1 + 2 * parity).map(|_| Shared::new(16 * 256)).collect();
+            let mut p = Pool::format(d.iter().map(|d| Box::new(d.clone()) as Box<dyn BlockDevice>).collect(), &seed.to_le_bytes()).unwrap();
+            let fs = p.create_fs("v", FsOpts { props: Props { parity, ..Props::default() }, ..Default::default() }).unwrap();
+            let mut m = Model::new();
+            for i in 0..8 {
+                for j in 0..4 {
+                    let r = pat(3, seed * 1000 + i * 10 + j);
+                    let (n, b) = (format!("f{}", r[0] % 9), pat(r[1] as usize * 40, r[2] as u64));
+                    p.write_file(fs, &format!("/{n}"), &b).unwrap();
+                    m.insert(n, b);
+                }
+                let from = m.keys().nth(seed as usize % m.len()).unwrap().clone();
+                p.clone_file(fs, &format!("/{from}"), &format!("/c{i}")).unwrap();
+                m.insert(format!("c{i}"), m[&from].clone());
+                p.sync().unwrap();
+                let t = p.txg() - 1;
+                p = mount(&d.iter().map(Some).collect::<Vec<_>>()).unwrap();
+                assert_eq!(p.mounted_txg, t, "seme {seed}, giro {i}: l'ultima transazione non si legge");
+                assert!(check(&mut p, fs, &m));
+            }
+        }
+    }
+}

@@ -12,6 +12,9 @@ pub struct Field {
     pub usage_page: u16,
     /// Primo usage dei campi (0 se assente).
     pub usage: u16,
+    /// Gli usage dichiarati uno per uno, al massimo 8: il valore `k` ha quello in posizione `k`.
+    pub usages: [u16; 8],
+    pub nusages: u8,
     pub logical_min: i32,
     pub logical_max: i32,
     /// Input (true) o output/feature (false).
@@ -22,6 +25,19 @@ pub struct Field {
     pub constant: bool,
     /// Variabile (true): un valore per usage. Array (false): indice di usage.
     pub variable: bool,
+    /// Spostamento (true, come un mouse) o posizione (false, come un tocco).
+    pub relative: bool,
+}
+
+impl Field {
+    /// Usage del valore `k` del campo; se ne sono dichiarati meno, l'ultimo vale per gli altri (HID
+    /// 1.11, 6.2.2.8). 0 se non ne ha.
+    pub fn usage_at(&self, k: u32) -> u16 {
+        match self.nusages {
+            0 => 0,
+            n => self.usages[(k as usize).min(n as usize - 1)],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,12 +153,15 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                     count: st.count,
                     usage_page: st.usage_page,
                     usage: if nusages > 0 { usages[0] } else { 0 },
+                    usages,
+                    nusages: nusages as u8,
                     logical_min: st.logical_min,
                     logical_max: st.logical_max,
                     input: tag == 0x80,
                     feature: tag == 0xB0,
                     constant: val & 1 != 0,
                     variable: val & 2 != 0,
+                    relative: val & 4 != 0,
                 };
                 n += 1;
                 bits[slot].2 += st.size * st.count;

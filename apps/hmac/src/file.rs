@@ -118,14 +118,15 @@ unsafe fn vec(n: usize, fd: i32, v: usize, k: i32) -> isize {
 c! {
     fn open(p: *const u8, f: i32, m: u32) -> i32 { openat(-2, p, f, m) }
     fn openat(d: i32, p: *const u8, f: i32, m: u32) -> i32 {
-        let fd = call!(257, at(d), p, f & 3 | to(&OPEN, f), m & 0xFFFF) as i32;
+        let mut fd = call!(257, at(d), p, f & 3 | to(&OPEN, f), m & 0xFFFF) as i32;
+        if fd < 0 && f & 3 == 0 { if let Some(p) = crate::text::stand_in(&crate::text(p)) { fd = call!(257, 0, p.as_ptr(), 0, 0) as i32; } }
         // `O_SHLOCK` e `O_EXLOCK`: aperto e già chiuso agli altri.
         if fd >= 0 && f & 0x30 != 0 { let r = call!(73, fd, (if f & 0x20 != 0 { 2 } else { 1 }) | f & 4); if r < 0 { raw!(3, fd); return -1; } }
         fd
     }
     fn creat(p: *const u8, m: u32) -> i32 { open(p, 0x601, m) }
     fn close(fd: i32) -> i32 { net::forget(fd); call!(3, fd) as i32 }
-    fn read(fd: i32, b: *mut u8, n: usize) -> isize { call!(0, fd, b, n) }
+    fn read(fd: i32, b: *mut u8, n: usize) -> isize { let r = thread::point(|| call!(0, fd, b, n)); if r <= 0 { thread::pthread_testcancel(); } r }
     fn write(fd: i32, b: *const u8, n: usize) -> isize { call!(1, fd, b, n) }
     fn pread(fd: i32, b: *mut u8, n: usize, o: i64) -> isize { call!(17, fd, b, n, o) }
     fn pwrite(fd: i32, b: *const u8, n: usize, o: i64) -> isize { call!(18, fd, b, n, o) }

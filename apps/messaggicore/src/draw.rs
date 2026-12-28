@@ -59,6 +59,12 @@ impl Messaggi {
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
         let mut y0 = y + 10;
+        if let Some(n) = self.picking.as_ref().map(Vec::len) {
+            let b = [x + 10, y0, w - 20, lh + 12];
+            button(o, b, n >= 2, &format!("Crea il gruppo ({n} scelti) · Esc annulla"));
+            self.hits.push((b, Hit::Gruppo));
+            y0 += lh + 20;
+        }
         if !self.folders.is_empty() {
             let mut px = x + 10;
             for i in 0..=self.folders.len() {
@@ -79,7 +85,7 @@ impl Messaggi {
         if !self.requests.is_empty() {
             let r = [x + 10, y0, w - 20, lh + 10];
             rect(o, r, 6, ACCENT);
-            label(o, r[0], self.ty(r[1], r[3]), r[2], sm, PAPER, 1 | 4, &format!("{} richieste di Trama ›", self.requests.len()));
+            label(o, r[0], self.ty(r[1], r[3]), r[2], sm, PAPER, 1 | 4, &format!("{} {} di Trama ›", self.requests.len(), if self.requests.len() == 1 { "richiesta" } else { "richieste" }));
             self.hits.push((r, Hit::Requests));
             y0 += lh + 18;
         }
@@ -110,7 +116,7 @@ impl Messaggi {
                 quando: &quando,
                 assaggio: &testo,
                 conto: c.unread as usize,
-                st: R_LATO | st(self.sel == Some(c.id) && (self.page || !self.narrow()), R_SCELTA) | st(c.unread > 0, R_NUOVA) | st(c.pinned, R_STELLA),
+                st: R_LATO | st(self.picking.as_ref().map_or(self.sel == Some(c.id) && (self.page || !self.narrow()), |p| p.contains(&c.id)), R_SCELTA) | st(c.unread > 0, R_NUOVA) | st(c.pinned, R_STELLA),
                 ..Anteprima::default()
             });
             self.hits.push((r, Hit::Row(i)));
@@ -200,7 +206,51 @@ impl Messaggi {
             hits.push(([x, y, w, hh], Hit::Head));
             top += hh;
         }
-        let bottom = self.composi(o, &mut hits, [x, y, w, h], trama) - 8;
+        let mut bottom = self.composi(o, &mut hits, [x, y, w, h], trama) - 8;
+        // Risposta o modifica in corso: una riga sopra il campo, con un tocco si lascia.
+        if self.replying.is_some() || self.editing.is_some() {
+            let testo = c.msgs.iter().find(|m| Some(m.id) == self.replying.or(self.editing)).map_or(String::new(), |m| crate::plain(&m.text).replace('\n', " "));
+            let riga = format!("{}: {}  ✕", if self.editing.is_some() { "Modifichi" } else { "Rispondi a" }, cut(&testo, 40));
+            bottom -= lh + 8;
+            fit(o, x + 16, bottom + 4, w - 32, sm, ACCENT, false, &riga);
+            hits.push(([x, bottom, w, lh + 8], Hit::Lascia));
+        }
+        // Il messaggio scelto: cosa si può fare, a righe di bottoni.
+        if let Some(m) = self.picked.and_then(|i| c.msgs.get(i)) {
+            let vivo = trama && m.id != 0;
+            let mut voci: Vec<(u16, &str)> = Vec::new();
+            if vivo {
+                voci.extend(crate::atti::REACTIONS.iter().enumerate().map(|(k, r)| (110 + k as u16, *r)));
+                voci.push((100, "Rispondi"));
+            }
+            voci.extend([(101, "Copia"), (102, "Inoltra")]);
+            if vivo && m.mine {
+                voci.extend([(103, "Modifica"), (104, "Elimina per tutti")]);
+            }
+            voci.push((105, "Elimina per me"));
+            let largo = |s: &str| self.m.largo(s, sm as i32) + 24;
+            let mut righe: Vec<Vec<(u16, &str)>> = vec![Vec::new()];
+            let mut usato = 0;
+            for v in voci {
+                if usato + largo(v.1) > w - 24 && usato > 0 {
+                    righe.push(Vec::new());
+                    usato = 0;
+                }
+                usato += largo(v.1) + 6;
+                righe.last_mut().unwrap().push(v);
+            }
+            let alta = lh + 10;
+            bottom -= righe.len() as i32 * (alta + 6);
+            for (n, riga) in righe.iter().enumerate() {
+                let mut bx = x + 12;
+                for (id, s) in riga {
+                    let b = [bx, bottom + 4 + n as i32 * (alta + 6), largo(s), alta];
+                    button(o, b, false, s);
+                    hits.push((b, Hit::Voce(*id)));
+                    bx += b[2] + 6;
+                }
+            }
+        }
         // Bolle, dall'ultima in su, larghe quanto il testo.
         let maxw = (w * 78 / 100).clamp(60, 520);
         let (px, py, tf) = (fs + 1, fs / 2, sm.saturating_sub(1).max(6));
@@ -211,7 +261,9 @@ impl Messaggi {
         while i > 0 {
             i -= 1;
             let m = &c.msgs[i];
-            let cd = crate::card(&m.text);
+            // Un invito arrivato si legge come carta: un tocco apre la conversazione cifrata.
+            let invito = crate::invite_in(&m.text).is_some();
+            let cd = crate::card(&m.text).or(invito.then_some(("invito", if m.mine { "Invito mandato" } else { "Scrivimi cifrato con Trama" }, if m.mine { "" } else { "Tocca per cominciare" })));
             let stk = cd.and_then(|(k, t, _)| if k == "adesivo" { crate::STICKERS.iter().position(|s| *s == t) } else { None });
             let dentro = maxw - 2 * px;
             let alte = cd.map(|(k, t, _)| if stk.is_some() { t.to_uppercase() } else { k.to_uppercase() });
@@ -227,11 +279,28 @@ impl Messaggi {
                 }
                 None => self.m.a_capo(&m.text, dentro, fs),
             };
+            // Sopra, a cosa si risponde; sotto, le reazioni.
+            let quota = c.msgs.iter().find(|q| m.reply != 0 && q.id == m.reply).map(|q| format!("↩ {}", cut(&crate::plain(&q.text).replace('\n', " "), 40)));
+            let voti = m.reacts.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(" · ");
+            let primo = quota.is_some() as usize;
+            let mut lines = lines;
+            if let Some(q) = &quota {
+                lines.insert(0, q);
+            }
+            if !voti.is_empty() {
+                lines.push(&voti);
+            }
             let thumb = m.att != 0 && self.have.contains(&m.att);
             let (iw, ih) = if thumb { (dentro.min(170).max(40), (dentro.min(170) * 3 / 4).max(30)) } else { (0, 0) };
             let mut tw = lines.iter().map(|l| self.m.largo(l, fs)).max().unwrap_or(0).max(iw) + if cd.is_some() { 6 } else { 0 };
             // L'ora sta in coda all'ultima riga; se non ci entra, in una riga sua.
-            let ora = format!("{}{}", when(self.now, m.t), if m.mine && m.seen { " ✓✓" } else { "" });
+            let stato = match (m.mine, m.seen, m.id != 0, m.wait.is_empty()) {
+                (true, true, ..) => " ✓✓",
+                (true, false, true, true) => " ✓",
+                (true, false, true, false) => " …",
+                _ => "",
+            };
+            let ora = format!("{}{}{stato}", if m.edited { "modificato " } else { "" }, when(self.now, m.t));
             let inside = st.time == TimePos::Inside;
             let coda = self.m.largo(lines.last().unwrap_or(&""), fs) + 10 + self.m.largo(&ora, tf as i32);
             let sotto = inside && (stk.is_some() || cd.is_some() || coda > dentro);
@@ -244,6 +313,13 @@ impl Messaggi {
                 break;
             }
             let bx = if m.mine { x + w - 12 - bw } else { x + 12 };
+            if self.picked == Some(i) {
+                rect(o, [bx - 3, by - 3, bw + 6, bh + 6], st.radius.saturating_add(3).min(24), ACCENT);
+            }
+            hits.push(([bx, by, bw, bh], Hit::Bolla(i)));
+            if invito && !m.mine {
+                hits.push(([bx, by, bw, bh], Hit::Invito(i)));
+            }
             let (fill, border, ink) = match (st.kind, m.mine) {
                 (Kind::Intreccio, true) => (Some(SOFT), Some(SEP), TEXT),
                 (Kind::Intreccio, false) | (Kind::Carta, false) => (Some(FIELD), Some(SEP), TEXT),
@@ -293,6 +369,8 @@ impl Messaggi {
             }
             for (k, l) in lines.iter().enumerate() {
                 let (ink, x0) = if stk.is_some() { (ink, bx) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + px + 6) } else { (ink, bx + px) };
+                // La citazione e le reazioni in tono minore.
+                let ink = if k < primo || (!voti.is_empty() && k + 1 == lines.len()) { if fill == Some(ACCENT) { SU_ACCENTO } else { TEXT2 } } else { ink };
                 // Il testo sta a sinistra (larghezza 0); gli adesivi si centrano nella tessera.
                 label(o, x0, by + py + if thumb { ih + 6 } else { 0 } + k as i32 * lh + (lh - fs * 5 / 4) / 2, if stk.is_some() { bw } else { 0 }, 0, ink, 4, l);
             }
@@ -348,6 +426,13 @@ impl Messaggi {
         let (pin, ver, tr) = self.cur().map_or((false, false, false), |c| (c.pinned, c.verified, c.chan == Chan::Trama));
         item(o, 1, 0, "Ctrl N", "Nuovo messaggio");
         item(o, 2, 0, "Ctrl F", "Cerca");
+        let (sms, group) = self.cur().map_or((false, false), |c| (c.chan == Chan::Sms, !c.members.is_empty()));
+        item(o, 13, 0, "", "Nuovo gruppo");
+        item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
+        item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
+        item(o, 12, none, "", "Rinomina");
+        item(o, 14, !group as u8, "", "Esci dal gruppo");
+        item(o, 15, 0, "", if self.receipts { "Conferme di lettura: spegni" } else { "Conferme di lettura: accendi" });
         item(o, 3, none, "", if pin { "Non fissare" } else { "Fissa in cima" });
         item(o, 5, none, "Ctrl I", "Dettagli");
         item(o, 60, self.requests.is_empty() as u8, "", "Accetta la richiesta");

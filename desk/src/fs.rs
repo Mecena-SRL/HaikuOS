@@ -66,6 +66,8 @@ pub struct Arrivi {
     spesi: u64,
     /// Quelli che escono da un archivio: il pezzo e la sua ricetta.
     pub zip: BTreeMap<Id, (crate::archivi::Pezzo, Option<String>)>,
+    /// Quelli che vanno su una chiavetta (`chiavette`).
+    pub(crate) fuori: BTreeMap<Id, crate::chiavette::Uscita>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +88,20 @@ pub struct Node {
     pub from: Option<Id>,
 }
 
+impl Kind {
+    /// Il contenuto di un documento letto dal disco. Un testo che non è UTF-8 resta a byte.
+    pub fn dal_disco(name: &str, data: Vec<u8>) -> Kind {
+        if ![".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e)) {
+            return Kind::Office(data);
+        }
+        match String::from_utf8(data) {
+            Ok(text) if name.ends_with(".hdoc") => Kind::Rich(text),
+            Ok(text) => Kind::Text(text),
+            Err(e) => Kind::Office(e.into_bytes()),
+        }
+    }
+}
+
 impl Node {
     pub fn is_dir(&self) -> bool {
         self.kind == Kind::Folder
@@ -103,6 +119,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::riserva::e_carattere(&self.name) => "Carattere",
             Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
@@ -148,7 +165,8 @@ pub struct Fs {
     /// non è una schermata.
     pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Miniature (JPEG) delle foto rimaste sul disco, e quelle ancora da fare (`foto_casa`).
-    pub mini: BTreeMap<Id, Vec<u8>>,
+    pub mini: BTreeMap<Id, crate::foto_casa::Mini>,
+    pub mini_leggi: Option<fn(u64, u32) -> Option<Vec<u8>>>,
     pub da_ridurre: Vec<Id>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
@@ -176,6 +194,9 @@ pub struct Fs {
     volumes: Vec<Id>,
     /// File il cui contenuto è ancora sul volume, con il numero da dare a `fetch`.
     remote: BTreeMap<Id, u64>,
+    /// Volumi su cui File scrive, e perché sugli altri no.
+    pub(crate) scrivibili: Vec<Id>,
+    pub(crate) motivi: BTreeMap<Id, &'static str>,
     /// Legge dal volume il contenuto di un file (lo mette il kernel).
     pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
     /// Come `fetch`, solo i byte da un punto in poi: per gli archivi sul volume, grandi quanto si vuole.
@@ -276,7 +297,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), da_ridurre: Vec::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), mini_leggi: None, da_ridurre: Vec::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), scrivibili: Vec::new(), motivi: BTreeMap::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -524,6 +545,11 @@ impl Fs {
 
     /// Porta il contenuto di un file ancora in viaggio. Se non si legge, il file a metà sparisce.
     pub fn arriva(&mut self, id: Id) -> Result<(), &'static str> {
+        if self.arrivi.fuori.contains_key(&id) {
+            while !self.manda(id)? {}
+            self.arrivi.fila.retain(|&a| a != id);
+            return Ok(());
+        }
         let Some(k) = self.arrivi.fila.iter().position(|&a| a == id) else { return Ok(()) };
         self.arrivi.fila.remove(k);
         let zip = self.arrivi.zip.remove(&id);
@@ -560,6 +586,15 @@ impl Fs {
     pub fn arrivi_passo(&mut self) -> Option<&'static str> {
         let (mut preso, mut errore) = (0, None);
         while let Some(&id) = self.arrivi.fila.front().filter(|_| preso < SUBITO) {
+            if self.arrivi.fuori.contains_key(&id) {
+                // Uno che va sulla chiavetta: un pezzo per giro.
+                match self.manda(id) {
+                    Ok(true) => self.arrivi.fila.retain(|&a| a != id),
+                    Ok(false) => {}
+                    Err(e) => errore = Some(e),
+                }
+                break;
+            }
             preso += self.get(id).map_or(0, |n| n.size) + 1;
             errore = self.arriva(id).err().or(errore);
         }
@@ -572,6 +607,11 @@ impl Fs {
 
     /// Ferma le copie: ciò che non è arrivato sparisce, il resto rimane.
     pub fn arrivi_ferma(&mut self) {
+        for id in self.arrivi.fila.clone() {
+            if self.arrivi.fuori.contains_key(&id) {
+                self.remove(id);
+            }
+        }
         for id in core::mem::take(&mut self.arrivi).fila {
             if self.exists(id) {
                 self.remove(id);
@@ -712,13 +752,8 @@ impl Fs {
     /// un documento di esempio con lo stesso nome lascia il posto.
     pub fn documento(&mut self, name: String, data: Vec<u8>) {
         let size = data.len() as u64;
-        let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
-        let kind = if testo {
-            let Ok(text) = String::from_utf8(data) else { return };
-            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
-        } else {
-            Kind::Office(data)
-        };
+        // Un testo che non è UTF-8 (un'altra codifica) resta a byte: non sparisce.
+        let kind = Kind::dal_disco(&name, data);
         let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
         let docs = self.mkdirs(self.docs, &folders, 0);
         match self.lookup(docs, &name) {
@@ -896,6 +931,13 @@ impl Fs {
         if name.is_empty() || name.contains('/') {
             return Err("Nome non valido");
         }
+        if self.si_scrive(id) && !self.mounted().contains(&id) {
+            let p = self.node(id).parent;
+            if self.lookup(p, name).is_some_and(|o| o != id) {
+                return Err("Esiste già un elemento con questo nome");
+            }
+            return if self.node(id).name == name { Ok(()) } else { self.sposta_chiavetta(id, p, name) };
+        }
         if let Some(e) = self.bloccato(id) {
             return Err(e);
         }
@@ -914,6 +956,9 @@ impl Fs {
 
     /// Sposta nel cestino ricordando l'origine; un'app così si disinstalla.
     pub fn trash_it(&mut self, id: Id) -> Result<(), &'static str> {
+        if self.si_scrive(id) && !self.mounted().contains(&id) {
+            return Err("Sulla chiavetta non c'è il Cestino: Maiusc+Canc elimina per sempre");
+        }
         if let Some(e) = self.bloccato(id) {
             return Err(e);
         }
@@ -963,6 +1008,9 @@ impl Fs {
         self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
         self.volumes.retain(|&v| v != id);
+        self.scrivibili.retain(|&v| v != id);
+        self.motivi.remove(&id);
+        self.annulla_uscita(id);
         self.remote.remove(&id);
         self.mini.remove(&id);
         self.da_ridurre.retain(|&a| a != id);
@@ -981,7 +1029,11 @@ impl Fs {
             return Err("Una cartella non può finire dentro se stessa");
         }
         if self.read_only(dir) {
-            return Err(READ_ONLY);
+            if !self.si_scrive(dir) {
+                return Err(self.perche(dir));
+            }
+            let n = self.free_name(dir, &self.node(id).name.clone());
+            return self.sposta_chiavetta(id, dir, &n);
         }
         if let Some(e) = self.bloccato(id) {
             return Err(e);
@@ -1010,7 +1062,7 @@ impl Fs {
             return Err("Una cartella non può finire dentro se stessa");
         }
         if self.read_only(dir) {
-            return Err(READ_ONLY);
+            return if self.si_scrive(dir) { self.esporta(id, dir, now) } else { Err(self.perche(dir)) };
         }
         if dir == self.apps && self.sola_lettura {
             return Err("Serve un amministratore");
@@ -1021,8 +1073,8 @@ impl Fs {
         if self.sigillata(id) {
             return Err("I file di sistema non si copiano"); // qui c'è solo l'elenco, non i byte
         }
-        if self.arrivi.zip.contains_key(&id) {
-            self.arriva(id)?; // copiato mentre esce dall'archivio: prima esce
+        if self.arrivi.zip.contains_key(&id) || self.arrivi.fuori.contains_key(&id) {
+            self.arriva(id)?; // copiato mentre esce dall'archivio o va sulla chiavetta: prima finisce
         }
         let mut src = self.node(id).clone();
         match crate::pacchetti::byte(self, id) {
@@ -1050,6 +1102,29 @@ impl Fs {
             self.copy_to(c, new, now)?;
         }
         Ok(new)
+    }
+
+    /// Aggiunge al filo di `f` le versioni ritrovate altrove (minuti, contenuto), quelle che mancano e finché ce n'è
+    /// posto. Ritorna quelle messe: finito di guardare si tolgono con [`Fs::togli_sigilli`].
+    pub fn presta_sigilli(&mut self, f: Id, v: Vec<(u32, Kind)>) -> Vec<(Id, u32, Kind)> {
+        let mut messe = Vec::new();
+        for (at, k) in v {
+            let suoi = self.seals.iter().filter(|s| s.0 == f);
+            if suoi.clone().count() >= 15 {
+                break; // al sedicesimo `seal` ne butterebbe via una vera
+            }
+            if self.node(f).kind == k || suoi.clone().any(|s| s.2 == k) {
+                continue;
+            }
+            let i = self.seals.iter().position(|s| s.0 == f && s.1 > at).unwrap_or(self.seals.len());
+            self.seals.insert(i, (f, at, k.clone()));
+            messe.push((f, at, k));
+        }
+        messe
+    }
+
+    pub fn togli_sigilli(&mut self, v: &[(Id, u32, Kind)]) {
+        self.seals.retain(|s| !v.contains(s));
     }
 
     /// Sigilla il contenuto di `f`: false se è uguale all'ultimo sigillo o se `f` è una cartella.

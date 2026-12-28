@@ -6,15 +6,15 @@ use crate::schermo::Catena;
 use crate::vk::*;
 use crate::{attaccata, butta, di, fila, nuovo, Ali};
 use h3d::formati::{Formato, Numeri};
-use h3d::immagini::{come, descrivi, Bordo, Lettura, Misure, DESCRITTA, LETTORE};
+use h3d::immagini::{come, descrivi, Bordo, Lettura, Misure, COME, DESCRITTA, LETTORE};
 
 /// Un formato: i canali di un pixel, e quanti byte ha per l'app.
 #[derive(Clone, Copy)]
 pub struct Tessuto {
     pub f: Formato,
     pub byte: u32,
-    /// Profondità a 16 bit: per l'app sono interi, in memoria sta come le altre, un float per pixel.
-    pub sedici: bool,
+    /// Per l'app la profondità è un intero di tanti bit, 16 o 24; in memoria sta come le altre, un float per pixel. Se no 0.
+    pub passi: u8,
 }
 /// Un float o un intero solo, da 32 bit.
 const PROFONDO: Formato = Formato { canali: [(0, 32), (0, 0), (0, 0), (0, 0)], numeri: Numeri::Float };
@@ -32,19 +32,22 @@ pub fn colori(n: VkFormat) -> Option<(Tessuto, &'static str)> {
         "EFLOAT" => Numeri::Condiviso,
         _ => Numeri::Float,
     };
-    canali.iter().all(|c| c.1 <= 32).then_some((Tessuto { f: Formato { canali, numeri: che }, byte: byte as u32, sedici: false }, numeri))
+    canali.iter().all(|c| c.1 <= 32).then_some((Tessuto { f: Formato { canali, numeri: che }, byte: byte as u32, passi: 0 }, numeri))
 }
 /// Di che pezzi è fatta un'immagine di quel formato: a che cosa serve ognuno, e com'è.
 pub fn piani(n: VkFormat) -> Vec<(VkImageAspectFlags, Tessuto)> {
-    let fondo = |sedici: bool| (VK_IMAGE_ASPECT_DEPTH_BIT, Tessuto { f: PROFONDO, byte: if sedici { 2 } else { 4 }, sedici });
-    let stampo = (VK_IMAGE_ASPECT_STENCIL_BIT, Tessuto { f: STAMPO, byte: 1, sedici: false });
+    let fondo = |passi| (VK_IMAGE_ASPECT_DEPTH_BIT, Tessuto { f: PROFONDO, byte: if passi == 16 { 2 } else { 4 }, passi });
+    let stampo = (VK_IMAGE_ASPECT_STENCIL_BIT, Tessuto { f: STAMPO, byte: 1, passi: 0 });
     match n {
-        VK_FORMAT_D16_UNORM => vec![fondo(true)],
-        VK_FORMAT_D32_SFLOAT => vec![fondo(false)],
+        VK_FORMAT_D16_UNORM => vec![fondo(16)],
+        VK_FORMAT_X8_D24_UNORM_PACK32 => vec![fondo(24)],
+        VK_FORMAT_D32_SFLOAT => vec![fondo(0)],
         VK_FORMAT_S8_UINT => vec![stampo],
-        VK_FORMAT_D16_UNORM_S8_UINT => vec![fondo(true), stampo],
-        VK_FORMAT_D32_SFLOAT_S8_UINT => vec![fondo(false), stampo],
-        VK_FORMAT_X8_D24_UNORM_PACK32 => Vec::new(),
+        VK_FORMAT_D16_UNORM_S8_UINT => vec![fondo(16), stampo],
+        VK_FORMAT_D24_UNORM_S8_UINT => vec![fondo(24), stampo],
+        VK_FORMAT_D32_SFLOAT_S8_UINT => vec![fondo(0), stampo],
+        // Zink (Mesa 25) ne scambia i due canali.
+        VK_FORMAT_R4G4_UNORM_PACK8 => Vec::new(),
         _ => colori(n).filter(|(t, c)| t.f.caso().is_some() && t.byte.is_power_of_two() && !c.ends_with("SCALED")).map(|(t, _)| (VK_IMAGE_ASPECT_COLOR_BIT, t)).into_iter().collect(),
     }
 }
@@ -142,11 +145,19 @@ pub unsafe extern "system" fn vkBindImageMemory2(d: VkDevice, n: u32, i: *const 
     }
     VK_SUCCESS
 }
+/// Dove sta un pezzo di un'immagine: lo può sapere chi ne ha una con le righe di seguito, e quelle sono di un pezzo solo.
+fn dove(m: &Immagine, q: &VkImageSubresource) -> VkSubresourceLayout {
+    let (riga, lungo) = (m.righe.unwrap_or(0) as u64, m.lunga * (q.mipLevel == 0) as u64);
+    VkSubresourceLayout { offset: 0, size: lungo, rowPitch: riga, arrayPitch: lungo, depthPitch: lungo }
+}
 pub unsafe extern "system" fn vkGetImageSubresourceLayout(_: VkDevice, m: VkImage, q: *const VkImageSubresource, r: *mut VkSubresourceLayout) {
-    let v = di::<Immagine>(m);
-    let riga = v.righe.unwrap_or(0) as u64;
-    let lungo = v.lunga * ((*q).mipLevel == 0) as u64;
-    *r = VkSubresourceLayout { offset: 0, size: lungo, rowPitch: riga, arrayPitch: lungo, depthPitch: lungo };
+    *r = dove(di(m), &*q);
+}
+pub unsafe extern "system" fn vkGetImageSubresourceLayout2KHR(_: VkDevice, m: VkImage, q: *const VkImageSubresource2KHR, r: *mut VkSubresourceLayout2KHR) {
+    (*r).subresourceLayout = dove(di(m), &(*q).imageSubresource);
+}
+pub unsafe extern "system" fn vkGetDeviceImageSubresourceLayoutKHR(_: VkDevice, i: *const VkDeviceImageSubresourceInfoKHR, r: *mut VkSubresourceLayout2KHR) {
+    (*r).subresourceLayout = dove(&immagine(&*(*i).pCreateInfo), &(*(*i).pSubresource).imageSubresource);
 }
 
 // ---- Viste e lettori.
@@ -166,6 +177,15 @@ impl Dispositivo {
         let posto = c.0.pop()?;
         // SAFETY: un cassetto libero è solo nostro.
         unsafe { self.parole(posto, v.len() as u32) }.copy_from_slice(v);
+        Some(posto)
+    }
+    /// Un'immagine che non c'è: non ha misure, vale sempre zero, e chi ci scrive finisce in fondo al cassetto.
+    pub fn niente(&self) -> Option<u32> {
+        let mut parole = [0; CASSETTO as usize];
+        parole[COME as usize] = come(&Formato::RGBA8, 4, [4; 4], true, false)?;
+        let posto = self.cassetto(&parole)?;
+        // SAFETY: come sopra.
+        unsafe { self.parole(posto + 4, 16) }.fill(posto + CASSETTO - 4);
         Some(posto)
     }
 }
@@ -231,7 +251,7 @@ pub unsafe extern "system" fn vkCreateImageView(d: VkDevice, i: *const VkImageVi
         q @ VK_COMPONENT_SWIZZLE_R..=VK_COMPONENT_SWIZZLE_A => (q - VK_COMPONENT_SWIZZLE_R) as u32,
         _ => k as u32,
     });
-    let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.sedici) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
+    let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.passi > 0) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
     let parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette);
     let Some(posto) = di::<Dispositivo>(d as u64).cassetto(&parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
     *v = nuovo(Vista { posto, immagine: i.image, formato: i.format, livello: livelli[0], strato: fette[0] });
@@ -279,6 +299,9 @@ pub unsafe extern "system" fn vkCreateSampler(d: VkDevice, i: *const VkSamplerCr
         VK_BORDER_COLOR_INT_OPAQUE_BLACK => [0, 0, 0, 1],
         VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE => [uno; 4],
         VK_BORDER_COLOR_INT_OPAQUE_WHITE => [1; 4],
+        VK_BORDER_COLOR_FLOAT_CUSTOM_EXT | VK_BORDER_COLOR_INT_CUSTOM_EXT => {
+            attaccata::<VkSamplerCustomBorderColorCreateInfoEXT>(i.pNext, VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT).map_or([0; 4], |c| c.customBorderColor.uint32)
+        }
         _ => [0; 4],
     };
     let mut parole = [0; LETTORE as usize];
@@ -295,7 +318,7 @@ pub unsafe extern "system" fn vkDestroySampler(d: VkDevice, s: VkSampler, _: Ali
 pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalDevice, f: VkFormat, p: *mut VkFormatProperties) {
     const COPIA: u32 = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     let (mut righe, mut blocchi, mut memorie) = (0, 0, 0);
-    if let Some((t, che)) = colori(f).filter(|_| f != VK_FORMAT_D16_UNORM && f != VK_FORMAT_D32_SFLOAT && f != VK_FORMAT_X8_D24_UNORM_PACK32) {
+    if let Some((t, che)) = colori(f).filter(|_| ![VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_R4G4_UNORM_PACK8].contains(&f)) {
         let scrive = !matches!(t.f.numeri, Numeri::Srgb | Numeri::Condiviso);
         memorie |= if scrive { VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT } else { 0 };
         if t.f.caso().is_some() && t.byte.is_power_of_two() && !che.ends_with("SCALED") {
@@ -323,6 +346,14 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
 }
 pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties2(s: VkPhysicalDevice, f: VkFormat, p: *mut VkFormatProperties2) {
     vkGetPhysicalDeviceFormatProperties(s, f, &mut (*p).formatProperties);
+    if let Some(t) = attaccata::<VkFormatProperties3>((*p).pNext, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
+        let v = (*p).formatProperties;
+        [t.linearTilingFeatures, t.optimalTilingFeatures, t.bufferFeatures] = [v.linearTilingFeatures, v.optimalTilingFeatures, v.bufferFeatures].map(|v| {
+            let scrive = v & (VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) != 0;
+            let confronta = v & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT != 0;
+            v as u64 | if scrive { VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT | VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT } else { 0 } | if confronta { VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT } else { 0 }
+        });
+    }
 }
 pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhysicalDevice, f: VkFormat, tipo: VkImageType, posa: VkImageTiling, uso: VkImageUsageFlags, altro: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
     p.write_bytes(0, 1);

@@ -18,6 +18,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Conferma amministratore (passo 4 utenti): `accounts/src/users.rs` (`confirm_admin`, `CONFIRM_MS`), `desk/src/desk.rs` (`Overlay::Admin`, `admin_ok`, `admin_key`, `paint_admin`), `x86/kernel/src/desk.rs` (F7).
 - Avvio verificato: `x86/scripts/mkiso.sh` (firma GPG, `grub-mkrescue -k`, moduli nel nucleo), `x86/scripts/grub.cfg` (seriale), `x86/scripts/test-verified-boot.sh`, `docs/iso.md`.
 - Spegnimento ACPI: `x86/kernel/src/acpi.rs` (`table`, `poweroff`, `reboot`; `iommu.rs` usa `acpi::table`), `desk/src/desk.rs` (`power`, voci 4/5 del menu), feature `prova-spegni`, `x86/scripts/test-poweroff.sh`.
+- PCIe e DMA esterno: crate `pcie/`, `discovery/src/acpi.rs`, `x86/kernel/src/pcie.rs` (`init`, `poll`), `iommu.rs` (`covers`, `deny_buses`, `grant`, `revoke`), `mk` `Kind::Bus`, feature `pcie-test`, `x86/scripts/test-pcie.sh`, `docs/thunderbolt-usb4.md`.
 - RSDP da UEFI: `x86/boot/loader.asm` (tag Multiboot2 14/15 → 0x640 'RSDP', copia a 0x648), `x86/kernel/src/acpi.rs` (`table`).
 - Lingue: `desk/src/lang.rs` (`Lang`, `set`, `get`, `tr`, tabella `EN`), `tr` in `MenuItem::new`, `AppKind::name`, `app_menus`, `settings.rs` (riga Lingua, id 94/95), `HAIKU_LANG=en` in `desk/examples/preview.rs`.
 - Tasti alle app isolate: `mk/src/sandbox.rs` (`Call::Input`, `Reply::Key`, trait `Keys`, `input_with`), `mk/src/userland.rs` (`KeyQueue`, `Monolith::keys`), `mk/tests/app_input.rs`.
@@ -298,6 +299,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-21 Tavola 15 «Elenchi e menu» rifatta dalle foto del sistema vero (barra laterale, tasto destro, isola dell'app, sottomenu «Apri con», voci spente; regole: forma, posti fissi, tasti senza +, il ☰). Nome nell'intestazione delle tavole a 13. Proposta delle barre personalizzabili in design/banco/barre.html.
 - Ramo claude/project-thread-5wm0r0: `print/`, `ptp/`, `uac/`, `touch/`, `adb/`, `gblink/` (crate puri per classi di periferiche), `docs/peripheral-classes.md`.
 - Ramo claude/project-thread-5wm0r0, stampa: `desk/src/stampa.rs`, `desk/src/desk/stampa.rs`, `x86/kernel/src/usbprint.rs`, `x86/scripts/test-stampa.sh`.
+- Ramo claude/project-thread-5wm0r0, tocco: `desk/src/desk/dita.rs`, `x86/kernel/src/usbtouch.rs`, `x86/scripts/test-tocco.sh`.
 - 2026-12-22 Fotocamere USB: `ptp/src/client.rs` (client PTP/MTP in sola lettura), `x86/kernel/src/usbptp.rs` (foto in Immagini, anche a macchina accesa), `x86/scripts/test-ptp.sh`.
 - 2026-12-21 Browser JS più forte: window = oggetto globale, var sollevati, DOM e finestra più completi (dom_prelude.js), timer con id e orologio virtuale, script aggiunti dalla pagina (in linea/esterni con load/error), defer, XHR con eventi; prove web/tests/js_siti.rs, esempio web/examples/sito.rs.
 - 2026-12-21 Browser: rotate/scale/skew/matrix, transform-origin, proprietà rotate/scale, filter (blur, grayscale, sepia, invert, brightness, contrast, saturate) come livelli `Item::Layer` disegnati a parte (nero+bianco per l'alfa) e posati con la matrice; animazioni che girano (rotelline); border-radius in percentuale; bordi arrotondati di colore diverso per lato; testo diretto nei flex non va più a capo per arrotondamento. Prove web/tests/layout_flow.rs, apps/browser/tests/layer.rs.
@@ -611,9 +613,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Pittore e programmi compilati fuori dal kernel: `hdraw/src/pittore.rs` (`Pittore`, `Schede`), `hgpu/src/jit.rs` (`Prog`, `Casa`), `Desk::{set_pittore, dalla_scheda}`; tolti `x86/kernel/src/{pittore,simd}.rs`, il kernel dà solo `desk::Schede` e `smp::Squadra`; prove `il_pittore_e_chi_lo_sostituisce` (`hdraw/tests/elenco.rs`) e `un_programma_diviso_fra_i_core` (`hgpu/tests/jit.rs`).
 - File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
 - 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
+- 2026-12-28 Opera divisa ricordata: `Desk::{affianca, divisa_testo, divisa_leggi}`, riga «diviso» dopo il suo «foglio» in `~/Library/Tables`; prova `il_foglio_diviso_si_ritrova`.
 - 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- 2026-12-28 Lanterna, OpenGL 2.1 con Zink sopra il nostro Vulkan (docs/grafica-3d.md, «OpenGL»): `h3d` `Linea` (gradini, sfumate, tratteggi: programma `strada`), `Miscela::Bit`, `Modo::passi` (profondità a 16 e 24 bit), `Foglio` e `Tela::lati` (immagini di misure diverse); `hvk/icd` `Veste` (stati coi comandi, `VK_EXT_extended_dynamic_state` 1-3), dynamic rendering, imageless framebuffer, Vulkan 1.1; `hgpu/src/shape.rs` `Near::Vector` (un vettore sta in un blocco).
 - Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
 - 2026-12-28 App Archivi (docs/archivi.md): `apps/archivi` (isolata, usa `arc/`), File op 17-21 in `desk/src/apps/iso.rs`, passaggio di file interi in `x86/kernel/src/user.rs`, `MAX_SPACE` 64 MB (`mk/src/userland.rs`).
@@ -646,12 +650,79 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Traduttore NVIDIA per GTX 16, RTX 20 e RTX 30 (docs/gpu-nvidia.md §2): `hgpu/src/nv/sm70.rs` (`New`: istruzioni da 128 bit, incontri `meet`/`join`), `hgpu/src/nv.rs` (`Arch::{Turing, Ampere}`, `Kernel::{size, args, launch}` coi descrittori 2.2 e 3.0); prove comuni `hgpu/tests/nv/mod.rs`, lanciate da `hgpu/tests/{sm50,sm70}.rs`, simulatore con fili separati `hgpu/tests/warp/sm70.rs`. Manca il driver.
+- 2026-12-28 Zstd solo se ogni slot lo legge: `slots::all_read`, `boot/formato.txt`, `update::zstd_ok`, `Pool::set_zstd`.
+- Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
+
+- Musica: playlist e coda (`apps/musica/src/liste.rs`), M3U (`File` op 23 e 24 in `desk/src/apps/iso.rs`), `.m3u` → Musica in `app_for_file`.
 - 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
 - Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
 - 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
+- 28/12 Anteprima: i PDF nell'app isolata `apps/pagine` (`iso::PAGINE`, op 17 e 23, immagine handle 0 = bitmap dell'app; `Doc::letters`, `haiku_pdf::testo`).
+- 2026-12-28 Diapason e MIDI: `suite/src/diapason/scambio.rs` (`Song::midi`, `Song::da_midi`), `haudio::smf::tracks`, `Mix::Note`, `.mid` in Apri con (docs/diapason.md §12).
 - 2026-12-28 Haiku Studio in finestra segue il tema: `studio/src/theme.rs` (`imposta`, `tinta`), applicata in `studio/src/art.rs::Px`; `apps/studio` riceve `SYS_TEMA`.
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
 - 2026-12-23 Prove del pittore: `hdraw/tests/conti.rs` (operazioni per pixel, con un tetto) e `scrivania` in `gpudrv/tests/banco` (le schede finte dipingono la scrivania; `gpudrv` usa `hdraw` e `hvideo` solo per le prove).
+- 2026-12-28 VLC per Mac: nuovi `apps/hmac/src/{sound.rs,pdf.rs,table/outline.rs}` (CoreAudio in uscita, icone PDF, `NSOutlineView`), `gl.rs` (video YUV e sottotitoli), `view::night` (aspetto scuro per vista), `knobs::fitted`; `haiku_pkg::{datato,data}` (data dei file nel flag), `scarta::mac::Cosa::File { byte, segni }`, `thread::point` (attese che `pthread_cancel` interrompe); `linux::Root::mostra` e `Officina::nuova(fs, cosa, Option<Id>)` (un file grande si legge da dov'è); docs/compat-layer.md §0.4.
+- Processo isolato per i driver: `x86/kernel/src/{processo,driver}.rs`, `drv/abi.rs`, `paging::big_space` (anche registri a 4 KB), `user::run_driver`, `apps/driver-prova/`, `x86/scripts/test-driver.sh`, `docs/driver-processo.md`.
+- APFS controllo/formato/scrittura (`fs/mac/src/apfs_*.rs`), XFS formato e riparazione (`fs/linux/src/xfs/`), Btrfs riparazione, ext2/3 `format_as`.
+- 2026-12-28 Pizzico a due dita: `usb/src/trackpad.rs` (PIZZICO), `desk/src/desk/dita.rs`, `x86/kernel/src/usbhid.rs` (Ctrl e rotella); a Foto col bit 8 di `rotella` (`apps/iso.rs`).
+- 2026-12-28 App Linux e Windows su tutti i core (docs/compat-layer.md §0, «Su tutti i core»): `cushion/src/lib.rs` (`Session::{tables,drive}`, `Task::{hot,trap}`, `Machine::{crew,together}`), `x86/kernel/src/linux.rs` (`turn`, `job`, `Cpu3::together`, `speed`), pagine per core sempre nella finestra (`kpti::{window,entry}`), `unimem::AWAY` un bit a core; prova `apps/linux/coro.s`.
+
+- USB: tasti multimediali «consumer» (`hid::media` e `extra_if` in `usb/src/hid.rs`, secondo endpoint della tastiera in `x86/kernel/src/usbhid.rs`).
+- 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
+- 2026-12-28 Testo: `apps/testocore/src/forma.rs` (codifiche UTF-8/UTF-16/Windows-1252, CRLF, binari e file oltre 1 MB non aperti); `desk/src/importa.rs::di_testo` manda i testi in altre codifiche a Testo.
+- 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
+- PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
+- 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 2026-12-28 Suono dei monitor in HDMI e DisplayPort: `gpudrv/src/sound.rs` (EDID → ELD), `gpudrv/src/{nvidia,intel}/sound.rs`, `gpudrv/src/intel/aux.rs` (canale di servizio, usato anche da `screen.rs`), `haudio/src/eld.rs` e `Screen` in `hda.rs`; chiamati da `nvgpu.rs` e `igpu.rs`.
+- 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
+- 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
+- 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
+- 28/12 Anteprima: pagine (`pdfcore/src/pages.rs`, `compose`), op 18 per scrivere i PDF, immagini e PDF in finestre distinte (`desk.rs`).
+- 28/12: `apps/avventura` (nuova): `games/rpg` come app in finestra con `apps/gioco.rs` (salvataggio della posizione e della squadra), in «Giochi».
+- 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
+
+- `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- `desk/src/chiavette.rs` (nuovo): File scrive sulle chiavette (copia a pezzi in `Fs::arrivi`, cartelle, rinomina, elimina, «Espelli») tramite `Servizio`; `x86/kernel/src/usbvol.rs`: un volume aperto per volta in scrittura (`Slot`).
+- 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+- 2026-12-28 Foto oltre le 4096: 32 768 (`apps/foto` heapsort), indice `~/Library/Thumbnails.index` (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` library_pezzo/library_tieni).
+- 28/12 Anteprima: stampa dei PDF dall'app a fasce (`App::fogli/chiedi_fascia`, op 18 con h=0, `Cosa::App` in stampa.rs); pdfcore salta le immagini fuori riquadro.
+- Posta: `docs/posta.md`; account `apps/accountcore`, flussi TLS per le app isolate `x86/kernel/src/flussi.rs`, prova `x86/scripts/test-posta.sh`.
+2026-12-28 ISO: microcodice non più doppio in inst.tgz (installer lo scrive dalla memoria); `limite` in mkiso.sh, workflow iso.yml sulle PR.
+- 2026-12-28 Testo: `apps/testocore/src/col.rs` (Tab e caratteri larghi), comandi di Kate, `Aperto` per i colori su più righe, barra di scorrimento; elenco in `docs/testo.md`.
+- IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
+- apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
+- 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 2026-12-28 Lanterna, OpenGL 3.1 con Zink (docs/grafica-3d.md, «Vertici salvati» e «OpenGL»): `h3d` `Salvati`, `Salva`, programma `figure`, `Fase::salvati`; `hvk` `Programma::salvati`, `Giro::piatto` (rami oltre i 16 della lingua), pendenze di pendenze, `interpolateAt` con indici mobili; `hvk/icd` `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering` (`Se`, `Passo::Se`), `VK_EXT_primitives_generated_query`; prova `hvk/prove/salvate.py`; `hgpu` `Writer::depth`.
+- 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
+- 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- Ramo claude/project-thread-459o1y (Orologio): `apps/orologiocore` (timer col nome, `+` un minuto, giri), `desk/src/desk.rs` (`squillo`: sveglie e timer suonano e aprono Orologio), `docs/orologio.md`.
+- Impostazioni fuori dal kernel: `desk/src/salvate.rs` (`VOCI`), usata da `x86/kernel/src/desk.rs` e `apps/scrivania`; prefisso `impostazioni:/` in `kfs::file_open`.
+- 28/12: suono dei monitor AMD (HD 7000-RX 7000): `gpudrv/src/amd/sound.rs` (cinque mappe di registri `Map`), comandi AMD in `haudio/src/hda.rs` (`amd_eld`, `announce`), scheda finta `gpudrv/tests/sound/amd.{rs,tsv}`.
+- File: da o verso una chiavetta il trascinamento copia (`Fs::altro_disco`); una cartella di chiavetta staccata riporta a Casa.
+- 2026-12-28 Firmware NVIDIA in un archivio per generazione (`firmware/nvidia/{gm,gp}.tar.lzma`, `SOURCE.md`; docs/gpu-nvidia.md §5): `gpus::unpack` in `x86/kernel/src/gpus.rs` li apre per `agpu.rs` e `nvgpu.rs`; `Files::read` prende la cartella del chip, `CHIPS` non ha più le cartelle; prove comuni ad AMD e NVIDIA in `gpudrv/tests/firmware`.
+- 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
+- 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
+- 28/12: giochi provati nel sistema: pausa (Ottone, Kart, velo in `apps/gioco.rs`), cartello di fine partita (Impero), suggerimenti e scritte corretti.
+Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::salva_allegato, Rete::salva_file.
+- 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
+- 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
+- 2026-12-28 Esportazione (moviola §6): `prisma/src/video/h264/enc.rs` (`H264Encoder`, `Config`), esempio `prisma/examples/esporta.rs`; limiti in docs/video.md.
+- 28/12 Suono dei monitor su GTX 16, RTX 20 e RTX 30: `Map` (`KEPLER`, `VOLTA`) in `gpudrv/src/nvidia/sound.rs`; `rom.rs` legge anche la ROM di Ampere.
+- 2026-12-28 Moviola, il cuore (`moviola/`, crate `haiku-moviola`, puro): `tempo.rs` (`SECONDO` in tacche, `Cadenza`, timecode), `film.rs` (`Film`, `Cosa` = `Titolo` `Serie` `Traccia` `Raccolta` `Ripresa` `Pezzo` `Passaggio` `Segno` `Effetto`, una riga per cosa, `gesto`/`disfa`/`applica`), `valori.rs` (`Par`, `Valori`, punti nel tempo, `Mappa` della velocità).
+- 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
+- 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
+- 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
+- 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`; prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
+Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica le testate mancanti).
+- 2026-12-28 Moviola, i gesti del montaggio (`moviola/src/taglio.rs`): `Modo` («Spinge»/«Libero», «Unito»), `Film::{insieme, bordi, resta, tira, taglia, sposta, elimina, inserisci, togli_tratto, scivola, fra_vicini, libera, prima}`; `Mappa::corsa` (`valori.rs`).
+- 28/12 Anteprima: togli annotazioni (`Doc::marks/remove`), menu a tendina (`Kind::Choice`), incolla nei PDF (iso.rs batte gli appunti).
+- 2026-12-28 AAC-LC in scrittura: `prisma/src/audio/aac/enc.rs` (`AacEncoder`); `Mdct::forward`; `esporta` scrive MP4 con H.264 e AAC.
+- 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`, `aaf.rs` + `cfb.rs` (AAF in sola lettura); prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
+- 2026-12-28 Consegne: `prisma/src/timecode.rs`, `image/exr.rs` (fotogrammi EXR), `audio::wav::broadcast` (WAV 24 bit con bext/iXML), `container::mp4::mov` (MOV con traccia timecode).
+- 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
+- 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.

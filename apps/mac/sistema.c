@@ -31,6 +31,30 @@ static void threads(void) {
     T(count == 8000 && gone == 8 && first == 1 && mine == 99 && pthread_main_np());
 }
 
+// Fermare un thread che dorme (`pthread_cancel`), in ogni attesa: le pulizie girano, e la serratura torna libera.
+struct pulizia { void (*f)(void *); void *a; struct pulizia *poi; };
+int pthread_cancel(pthread_t), pthread_setcancelstate(int, int *); void pthread_testcancel(void); static int pulite, tubo[2];
+static void lascia(void *p) { __sync_fetch_and_add(&pulite, 1); if (p) pthread_mutex_unlock(p); }
+static void *dorme(void *p) {
+    struct pulizia **su = (struct pulizia **)pthread_self() + 1, h = {lascia, (long)p == 0 ? &m : 0, *su}; int old; char b; *su = &h;
+    if ((long)p == 4) { T(!pthread_setcancelstate(0, &old) && old == 1); usleep(3000); __sync_fetch_and_add(&pulite, 100); pthread_setcancelstate(1, &old); T(!old); pthread_testcancel(); }
+    if ((long)p == 0) { pthread_mutex_lock(&m); for (;;) pthread_cond_wait(&c, &m); }
+    if ((long)p == 1) for (;;) poll(0, 0, -1);
+    if ((long)p == 2) for (;;) read(tubo[0], &b, 1);
+    for (;;) usleep(1000000000);
+}
+static void ferma(void) {
+    pthread_t t[5]; void *r; pipe(tubo);
+    for (int giro = 0; giro < 20; giro++) {
+        pulite = 0;
+        for (long i = 0; i < 5; i++) T(!pthread_create(&t[i], 0, dorme, (void *)i));
+        if (giro % 2) usleep(1000);
+        for (int i = 0; i < 5; i++) { T(!pthread_cancel(t[i]) && !pthread_join(t[i], &r) && r == (void *)1); }
+        T(pulite == 105); pthread_mutex_lock(&m); pthread_mutex_unlock(&m);
+    }
+    close(tubo[0]); close(tubo[1]);
+}
+
 static sigjmp_buf back; static void *where; static int got;
 static void fault(int s, siginfo_t *i, void *u) { where = i->si_addr; got = s; siglongjmp(back, 1); }
 static void hello(int s, siginfo_t *i, void *u) { got = s; }
@@ -135,7 +159,7 @@ static void direct(void) {
 int main(int n, char **v) {
     if (n > 1) { if (v[1][0] == 'f') puts("sono"); return v[1][0] == 'f' ? 7 : 5; }
     T(born == 42);
-    threads(); signals(); files(); named(); waits(); kids(); processes(v[0]); machine(); patterns(); direct();
+    threads(); ferma(); signals(); files(); named(); waits(); kids(); processes(v[0]); machine(); patterns(); direct();
     printf("%d errori\n", bad);
     return bad > 99 ? 99 : bad;
 }

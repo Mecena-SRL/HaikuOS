@@ -14,6 +14,7 @@ haiku-virtio = { path = "../virtio" }
 hdraw = { path = "../hdraw" }
 hvideo = { path = "../hvideo" }
 h3d = { path = "../h3d" }
+haudio = { path = "../haudio" }
 blake2 = { version = "0.10", default-features = false }
 
 [workspace]

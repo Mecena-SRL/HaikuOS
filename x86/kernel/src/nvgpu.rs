@@ -3,11 +3,12 @@
 //! una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
 
 use alloc::{boxed::Box, format};
+use core::cell::OnceCell;
 use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_gpu::hal::Error;
-use haiku_gpudrv::nvidia::{knows, Card, Nvidia, Regs};
+use haiku_gpudrv::nvidia::{knows, sound, Card, Nvidia, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::gpus::{self, Kern};
@@ -73,9 +74,15 @@ pub fn boot0(d: pci::Dev) -> u32 {
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x10de, "nvidia", |d, name| {
-        let (Some(regs), true) = (regs(d), knows(name)) else { return Err(Error::Unsupported) };
-        let ram = pci::bar(d, 1);
-        let firmware = |file: &str| fwbox::get(fwbox::NVIDIA, file).map_err(|e| kprintln!(&format!("[nvidia] firmware {e}"))).ok();
+        let (regs, ram) = (regs(d).ok_or(Error::Unsupported)?, pci::bar(d, 1));
+        // I monitor suonano anche con schede che non calcolano.
+        sound(&Kern, &mut Mmio { regs, ram, page: 0 });
+        if !knows(name) {
+            return Err(Error::Unsupported);
+        }
+        // Un archivio per generazione: `gp106/acr/bl.bin` sta in `gp.tar.lzma`. Ciò che il driver prende gli resta.
+        let tar = OnceCell::new();
+        let firmware = |file: &str| fwbox::find(tar.get_or_init(|| gpus::unpack(fwbox::NVIDIA, &file[..2])), file).map(|b| &*b.to_vec().leak());
         let card = Card { name, screen: gpus::screen(ram), firmware: &firmware };
         Ok(Box::new(Nvidia::new(Kern, Mmio { regs, ram, page: 0 }, &gpus::LINES, card)?))
     })

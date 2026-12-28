@@ -1,6 +1,6 @@
 //! Il brano che esce dal programma: una sua parte, uno dei suoi mix, in un file. I byte escono man mano che il
 //! motore suona (`Uscita::passo`): in memoria non c'è mai il brano intero.
-use super::{deck::BLOCK, sound::Engine, Bank, Song, Track};
+use super::{deck::BLOCK, sound::Engine, Bank, Kind, Song, Track};
 use alloc::vec::Vec;
 use prisma::audio::{mp3::{id3, Mp3Encoder}, wav};
 use prisma::Result;
@@ -51,6 +51,8 @@ pub enum Mix {
     SoloVoce,
     /// Una traccia da sola, senza gli effetti dell'uscita: chi la riceve ci fa il suo mix.
     Traccia(usize),
+    /// Le note di tutti gli strumenti, senza suono: un file MIDI, per continuare il brano in un altro programma.
+    Note,
     /// Ritmo, strumenti o voci: le tre parti che chi monta un film alza e abbassa.
     Film(u8),
 }
@@ -73,6 +75,7 @@ impl Mix {
                 Mix::SenzaVoce => !t.canta(),
                 Mix::SoloVoce => t.canta(),
                 Mix::Traccia(k) => k == i,
+                Mix::Note => matches!(t.kind, Kind::Inst | Kind::Drummer),
                 Mix::Film(g) => g == t.parte(),
             }
     }
@@ -130,9 +133,12 @@ pub struct Uscita {
 impl Uscita {
     /// Il brano da `parte.0` a `parte.1` (in tick), più la coda; l'etichetta va nella canzone leggera.
     pub fn new(song: &Song, m: Mix, parte: (u32, u32), come: Come, t: &Etichetta, bank: &mut Bank) -> Result<Uscita> {
-        let mut motore = Engine::with(&song.mix(m, parte.1), come.hz, None, bank);
+        // Le note escono tutte insieme, e non suona niente.
+        let note = m == Mix::Note;
+        let come = Come { mp3: come.mp3 && !note, ..come };
+        let mut motore = Engine::with(&if note { Song::default() } else { song.mix(m, parte.1) }, come.hz, None, bank);
         motore.seek(parte.0);
-        let tutti = come.lungo(song, parte);
+        let tutti = if note { 0 } else { come.lungo(song, parte) };
         let mut enc = come.mp3.then(|| Mp3Encoder::new(come.hz, KBPS, tutti)).transpose()?;
         let (testa, suono) = match &mut enc {
             Some(e) => {
@@ -144,6 +150,7 @@ impl Uscita {
                 v.extend(h);
                 (v, n)
             }
+            None if note => (song.midi(parte), 0),
             None => (wav::head(come.hz, 2, come.bit, (tutti * come.uno()) as u32).to_vec(), tutti * come.uno()),
         };
         let lungo = testa.len() as u64 + suono;
@@ -214,6 +221,12 @@ mod tests {
         o
     }
 
+    fn tutto_note(s: &Song, parte: (u32, u32), e: &Etichetta) -> Vec<u8> {
+        let (mut u, mut o) = (Uscita::new(s, Mix::Note, parte, Come::LEGGERA, e, &mut Bank::new()).unwrap(), vec![]);
+        assert!(s.ha(Mix::Note, parte) && !u.passo(12_000, &mut o));
+        o
+    }
+
     #[test]
     fn i_file_sono_il_brano() {
         let mut s = vento::brano();
@@ -256,6 +269,7 @@ mod tests {
         let b = tutto(&s, Mix::Intero, parte, cd, &e);
         assert_eq!(b.len() as u64, cd.byte(&s, parte));
         assert!(lontani(&intero, &pcm(&b)) < 1e-6);
+        assert_eq!(tutto_note(&s, parte, &e), s.midi(parte));
         // Dopo la parte c'è solo la sua coda, anche se il ritornello va avanti; alla fine è silenzio.
         let sec = |k: usize| forza(&intero[intero.len() - k * 96_000..][..96_000]);
         assert!(sec(2) < sec(4) * 0.02, "{} {}", sec(2), sec(4));

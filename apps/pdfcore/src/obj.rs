@@ -363,6 +363,11 @@ impl File {
         Ok(f)
     }
 
+    /// Il numero d'oggetto più alto.
+    pub fn last(&self) -> u32 {
+        self.at.keys().next_back().copied().unwrap_or(0)
+    }
+
     /// L'oggetto numero `n`.
     pub fn get(&self, n: u32) -> Obj {
         match self.at.get(&n) {

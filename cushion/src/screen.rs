@@ -35,6 +35,8 @@ pub enum Event {
     Menu(u16),
     /// La risposta a `Screen::pick`: quanti file (0: ci ha ripensato) e quale tipo aveva davanti. I nomi sono in `picked`.
     Picked { n: u16, kind: u16 },
+    /// La persona ha lasciato qui dei file: i nomi sono in `Screen::dropped`.
+    Drop { x: i32, y: i32 },
 }
 
 impl Event {
@@ -52,6 +54,7 @@ impl Event {
             Event::Menu(id) => (8, [id as i32, 0, 0, 0]),
             Event::Place { x, y } => (9, [x, y, 0, 0]),
             Event::Picked { n, kind } => (10, [n as i32, kind as i32, 0, 0]),
+            Event::Drop { x, y } => (12, [x, y, 0, 0]),
         };
         [k, id as i32, v[0], v[1], v[2], v[3]]
     }
@@ -188,6 +191,8 @@ pub struct Window {
     pub full: bool,
     /// Il puntatore resta dov'è e non si vede: conta solo di quanto si muove (i giochi in prima persona).
     pub lock: bool,
+    /// Prende i file che ci si lasciano sopra.
+    pub drops: bool,
     pub title: String,
     /// Posto che il programma pensa di avere sullo schermo: per i menu conta la differenza con `owner`.
     pub x: i32,
@@ -238,8 +243,11 @@ pub struct Screen {
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
     pub picked: Vec<String>,
+    pub dropped: Vec<String>,
     /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
     pub link: Option<String>,
+    /// Quello che il programma ha stampato: il nome e il PDF. Dove va lo decide la persona.
+    pub print: Option<(String, Vec<u8>)>,
     /// Quello che il programma fa sentire. Lo dà al motore del suono la scrivania.
     pub sound: Option<Sound>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.

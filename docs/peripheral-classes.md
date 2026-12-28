@@ -17,7 +17,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 **La scoperta delle capacità usa solo richieste standard e di sola lettura.** Mai comandi vendor sconosciuti, mai scritture per "vedere cosa succede".
 
 - Consentito: GET_DESCRIPTOR, GET_DEVICE_ID (stampanti), GET_CUR/GET_MIN/GET_MAX/GET_DEF (UVC), RANGE (UAC2), GetDeviceInfo e GetStorageIDs (PTP), Get-Printer-Attributes (IPP), `~HS` e `~HI` (ZPL).
-- Non è scoperta, ed è fatto solo su richiesta esplicita: Print-Job, SET_CUR di Probe/Commit, imposta frequenza, OpenSession, SET_REPORT del modo del touchpad, AUTH di ADB.
+- Non è scoperta, ed è fatto solo su richiesta esplicita: Print-Job, SET_CUR di Probe/Commit, imposta frequenza, OpenSession, SET_REPORT del modo di uno schermo a tocco (all'accensione, §10), AUTH di ADB.
 - Un dispositivo che non risponde a una richiesta standard viene lasciato com'è.
 
 ## 3. Tabella
@@ -40,7 +40,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 25 |
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
-| `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
+| `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su, `Pointer` assoluto, modo del dispositivo | 11 |
 | `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
 | `uvc/` | **già su main** (PR #795, usato dall'app fotocamera). Non toccato qui | — |
@@ -52,7 +52,7 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 - **Stampa.** Le posizioni dei campi dell'intestazione PWG (1796 byte) vengono dalla struttura `cups_page_header2_t` e dalla PWG 5102.4: non provate su una stampante. URF non ha una specifica pubblica ufficiale: l'intestazione di 32 byte e le parole chiave (`W8`, `SRGB24`, `RS300-600`) sono da codice noto. Il PackBits è provato solo contro il nostro decodificatore. IPP-over-USB: due interfacce (richieste e stati) e l'URI `ipp://localhost/ipp/print` sono convenzioni, da verificare.
 - **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, miniature. Oggetti oltre 4 GB rifiutati.
 - **UAC.** Il driver è `haudio/src/usb.rs`; provato con schede finte e in QEMU, mai con una vera.
-- **Touch.** `haiku-hid` tiene solo il primo usage di un campo: il caso "Usage X, Usage Y, Count 2" è gestito in `touch`, altri casi no. `haiku-hid` non distingue Output da Feature, quindi il campo "modo del dispositivo" non si trova dai descrittori. Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535.
+- **Touch.** Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535. Un solo report di tocco per dispositivo. Un campo tiene al massimo 8 usage.
 - **ADB.** La firma del token (RSASSA-PKCS1-v1_5 con prefisso SHA-1 sul token già "digerito") e il formato della chiave pubblica (524 byte, `n0inv` e `rr` calcolati dal chiamante) sono scritti dalla documentazione AOSP, non provati. La crittografia non è nel crate: `Signer` è un'interfaccia. Nel repo alcuni crate (per esempio `servertls`) hanno già una dipendenza `rsa`: collegarla è lavoro da fare e da provare.
 - **Game Boy.** Il cavo ha un clock di 8192 Hz (un byte ogni 976 µs): un PC su USB non può rispondere in tempo. La parte in tempo reale deve stare nel firmware dell'adattatore. HLINK è una nostra proposta: non abbiamo verificato un protocollo comune tra gli adattatori aperti esistenti. Il comportamento a vuoto (il master legge 0xFF) è da Pan Docs, non misurato.
 - **Compilazione ARM a 32 bit.** `tools/check-archs.sh` usa `thumbv7em-none-eabi` (Cortex-M). Non copre ARMv7-A con istruzioni a 32 bit: **da verificare** se serve un quinto bersaglio.
@@ -79,14 +79,14 @@ Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego
 Limiti:
 
 - Il compositore guarda solo l'impostazione alternativa 0. IPP-over-USB sta spesso in un'altra: `print::usb::printer_ifaces` le legge tutte, il piano no.
-- `touch/` e `gblink/` non hanno descrittori USB da leggere e non dipendono da `haiku-usb`. In `touch`, `device_mode_set_report` restituisce ancora byte sciolti.
+- `touch/` e `gblink/` non hanno descrittori USB da leggere e non dipendono da `haiku-usb`.
 - `uvc/` ha un suo parser e non è stato toccato.
 
 ## 7. Come provare
 
 ```
-for c in usb print ptp uac touch adb gblink; do (cd $c && cargo test); done
-tools/check-archs.sh usb print ptp uac touch adb gblink
+for c in usb hid print ptp uac touch adb gblink; do (cd $c && cargo test); done
+tools/check-archs.sh usb hid print ptp uac touch adb gblink
 ```
 
 ## 8. Fotocamere e telefoni nel kernel x86-64
@@ -140,3 +140,32 @@ Limiti:
 Prova: `x86/scripts/test-stampa.sh` in QEMU, con le stampanti finte di `usb-stampante-finta.py`. I lavori si rileggono con `leggi-raster.py`, scritto senza usare il codice del sistema. Le prove della scrivania sono in `desk/tests/stampa.rs`.
 
 **Da verificare**: mai provata una stampante vera. In particolare i tempi di risposta, le stampanti che vogliono un URI diverso, i margini, e se tutte accettano l'A4 quando nel cassetto c'è altro.
+
+## 10. Schermi a tocco nel kernel x86-64
+
+`x86/kernel/src/usbtouch.rs` trova gli schermi a tocco HID e i puntatori assoluti (le tavolette delle macchine virtuali). `desk/src/desk/dita.rs` traduce le dita in ciò che fa già il mouse:
+
+| Gesto | Effetto |
+|---|---|
+| Un colpetto | Clic |
+| Due colpetti, anche un po' storti | Doppio clic |
+| Un dito che scorre | Trascina, da dove è sceso |
+| Un dito fermo mezzo secondo | Tasto destro |
+| Due o più dita | Scorrono, senza premere |
+
+- Il clic arriva quando il dito si alza, non quando scende: prima non si sa se sarà un trascinamento.
+- Uno schermo può dichiarare accanto un mouse o una penna: contano solo i report della raccolta "Touch Screen".
+- Se il descrittore ha il campo "modo del dispositivo", all'accensione si imposta quello a più dita. Prima si legge il report, così gli altri campi restano com'erano.
+- Se lo schermo si stacca con un dito giù, il trascinamento finisce lì.
+
+Limiti:
+
+- Solo USB. **Molti portatili e tablet hanno il tocco su I2C-HID: non va.** Serve ACPI.
+- Le dita valgono solo nella scrivania: non nei giochi a tutto schermo né nell'installazione.
+- Un solo schermo a tocco alla volta fa gesti sensati; vale per tutto lo schermo principale, senza scelta del monitor.
+- Niente pizzico, rotazione, penna. Niente tastiera su schermo che compare da sola: con il solo tocco una password non si scrive.
+- L'interfaccia non si ingrandisce da sé per le dita.
+
+Prove: `desk/tests/dita.rs` per i gesti; `x86/scripts/test-tocco.sh` in QEMU con lo schermo finto `usb-tocco-finto.py` e con `usb-tablet`, che è di QEMU.
+
+**Da verificare**: mai provato uno schermo vero.

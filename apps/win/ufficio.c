@@ -60,7 +60,9 @@ int main(void) {
     unsigned char *p = HeapAlloc(GetProcessHeap(), 0, 64); DWORD era;
     memcpy(p, "\xB8\x2A\0\0\0\xC3", 6);
     printf("scrive %d, ", VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &era));
-    printf("esegue %d\n", ((int (*)(void))p)());
+    printf("esegue %d, misura %d", ((int (*)(void))p)(), (int)HeapSize(GetProcessHeap(), 0, p));
+    p = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, HeapReAlloc(GetProcessHeap(), 0, p, 3), 70);
+    printf(" %d, %d %d\n", (int)HeapSize(GetProcessHeap(), 0, p), p[1], p[3]);
 
     int x = 3;
     PTP_WORK w = CreateThreadpoolWork(lavoro, &x, 0);

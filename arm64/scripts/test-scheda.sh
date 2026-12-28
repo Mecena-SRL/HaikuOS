@@ -79,4 +79,28 @@ common altrove
 boot storto "non multiplo di 2 MB" -M virt -cpu cortex-a72 -m 1G -device loader,file="$IMG",addr=0x50003000,cpu-num=0,force-raw=on
 stop
 check storto "non multiplo di 2 MB: fermo"
+
+# 5. Seriale 16550 (mini UART della Raspberry Pi 3), da un alias e dietro le `ranges` del bus. Quella
+# scheda non ha un GIC: il kernel lo dice e si ferma. Serve dtc (device-tree-compiler).
+dtc -q -I dts -O dtb -o build-pi3.dtb - <<'DTS' || exit 1
+/dts-v1/;
+/ { #address-cells=<1>; #size-cells=<1>; compatible="raspberrypi,3-model-b";
+ aliases { serial1="/soc/serial@7e215040"; };
+ chosen { stdout-path="serial1:115200n8"; };
+ memory@0 { device_type="memory"; reg=<0 0x3b400000>; };
+ soc { compatible="simple-bus"; #address-cells=<1>; #size-cells=<1>; ranges=<0x7e000000 0x3f000000 0x01000000>;
+  serial@7e201000 { compatible="arm,pl011","arm,primecell"; reg=<0x7e201000 0x200>; };
+  serial@7e215040 { compatible="brcm,bcm2835-aux-uart"; reg=<0x7e215040 0x40>; };
+ };
+};
+DTS
+rm -f build-scheda-pi3.log
+timeout 60 qemu-system-aarch64 -M raspi3b -kernel "$IMG" -dtb build-pi3.dtb -display none -serial null \
+  -serial file:build-scheda-pi3.log </dev/null >/dev/null 2>&1 &
+QPID=$!
+for _ in $(seq 100); do grep -qsF "nessun GIC" build-scheda-pi3.log && break; sleep 0.2; done
+stop
+check pi3 "seriale 16550 a 0x000000003f215040"
+check pi3 "MMU attiva"
+check pi3 "nessun GIC nel device tree: niente timer, fermo"
 exit $fail
