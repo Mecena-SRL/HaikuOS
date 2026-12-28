@@ -41,6 +41,7 @@ pub mod rubrica_dati;
 pub mod password_dati;
 pub mod setup;
 pub mod sigilli;
+pub mod misure;
 pub mod sysinfo;
 pub mod rcache;
 pub mod text;

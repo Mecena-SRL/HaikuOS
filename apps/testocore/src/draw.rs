@@ -476,6 +476,44 @@ pub fn testata(o: &mut Vec<u8>, m: &super::Metrics, z: [i32; 3], volto: u8, nome
     (p.alta, p.comandi)
 }
 
+/// L'andamento di un numero nel tempo (comando 27, `ui::andamento`): i valori da 0 a 254, da sinistra a destra;
+/// `IGNOTO` = lì non si sa. Con `griglia` un filo a ogni quarto.
+pub const IGNOTO: u8 = 255;
+pub fn andamento(o: &mut Vec<u8>, r: [i32; 4], griglia: bool, c: u8, v: &[u8]) {
+    let v = &v[v.len().saturating_sub(255)..];
+    if o.len() + 12 + v.len() <= MAX_PAINT {
+        o.push(27);
+        nums(o, &r);
+        o.extend([griglia as u8, c, v.len() as u8]);
+        o.extend_from_slice(v);
+    }
+}
+
+/// Fermandosi su `r` il sistema dice `s` nel cartellino (comando 28).
+pub fn cartellino(o: &mut Vec<u8>, r: [i32; 4], s: &str) {
+    if o.len() + 10 + s.len().min(255) <= MAX_PAINT {
+        o.push(28);
+        nums(o, &r);
+        put_str(o, s);
+    }
+}
+
+/// Un testo che va a capo da solo dentro `r` (comando 5): di una persona o un nome, non si traduce.
+pub fn paragrafo(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+    if o.len() + 13 + s.len() <= MAX_PAINT {
+        o.push(5);
+        nums(o, &r);
+        o.extend([fs, c]);
+        o.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        o.extend_from_slice(s.as_bytes());
+    }
+}
+
+/// Lo stesso con una frase dell'interfaccia: il sistema la traduce.
+pub fn frase(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+    paragrafo(o, r, fs, c | 128, s);
+}
+
 /// Primi `n` byte di `s` senza spezzare una lettera.
 pub fn cut(s: &str, n: usize) -> &str {
     let mut n = n.min(s.len());

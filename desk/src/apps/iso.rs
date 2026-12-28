@@ -1913,6 +1913,16 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 scelto = Some(c[1]);
                 c = &c[2..];
             }
+            (27, 12..) if c.len() >= 12 + c[11] as usize => {
+                let e = 12 + c[11] as usize;
+                crate::ui::andamento(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), &c[12..e], c[9] & 1 != 0, col(c[10]), th);
+                c = &c[e..];
+            }
+            (28, 10..) if c.len() >= 10 + c[9] as usize => {
+                let (rc, e) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), 10 + c[9] as usize);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
+                c = &c[e..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -2023,7 +2033,9 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let n = u(c, 11) as usize;
                 let s = core::str::from_utf8(&c[13..13 + n]).unwrap_or("?");
                 let size = if c[9] == 0 { th.fs } else { c[9] as i32 };
-                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10]));
+                // Col bit 7 la frase è dell'interfaccia, non della persona: si traduce.
+                let s = if c[10] & 128 != 0 { crate::lang::tr(s) } else { s };
+                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10] & 127));
                 c = &c[13 + n..];
             }
             _ => return,

@@ -1,0 +1,13 @@
+[package]
+name = "haiku-monitor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore del Monitor attività: legge le misure del sistema (testo, contatori che crescono), tiene la storia, disegna cruscotto, elenchi, risorse e mappa a strati dall'hardware alle app; lo stesso testo va al Terminale e nei file; no_std + alloc, usato da apps/monitor e dalla scrivania"
+
+[dependencies]
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

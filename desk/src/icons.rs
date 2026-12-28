@@ -63,6 +63,8 @@ pub enum AppIcon {
     Server,
     /// Installa (pacchetto su ardesia).
     Package,
+    /// Monitor attività (il battito su ardesia).
+    Monitor,
     /// Punto, l'app isolata d'esempio (bersaglio su glicine).
     Punto,
     /// App installata (`pacchetti`): la sua icona, o la tessera con l'iniziale.
@@ -593,6 +595,11 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 let r = plate(&mut p, n, ARDESIA);
                 shape(&mut p, r, &[Seg::M(50.0, 16.0), Seg::L(80.0, 31.0), Seg::L(80.0, 69.0), Seg::L(50.0, 84.0), Seg::L(20.0, 69.0), Seg::L(20.0, 31.0), Seg::Z], white);
                 for (x0, y0, x1, y1) in [(22, 33, 50, 47), (50, 47, 78, 33), (50, 47, 50, 81)] { ln(&mut p, r, x0, y0, x1, y1, 5, rgb(ARDESIA)); }
+            }
+            AppIcon::Monitor => {
+                let r = plate(&mut p, n, ARDESIA);
+                rr(&mut p, r, 15, 21, 70, 58, 9, white);
+                for (x0, y0, x1, y1) in [(24, 53, 36, 53), (36, 53, 44, 34), (44, 34, 56, 67), (56, 67, 63, 48), (63, 48, 76, 48)] { ln(&mut p, r, x0, y0, x1, y1, 6, rgb(ARDESIA)); }
             }
             AppIcon::Punto => {
                 let r = plate(&mut p, n, GLICINE);

@@ -82,12 +82,14 @@ pub enum AppKind {
     Flipper,
     /// Assistente: la chat dell'IA locale; in fondo, i numeri salvati non cambiano.
     Assistente,
+    /// Monitor attività (docs/monitor.md): chi lavora, quanto, e la mappa del sistema; in fondo, i numeri salvati non cambiano.
+    Monitor,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 41] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente];
+pub const ALL_APPS: [AppKind; 42] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente, AppKind::Monitor];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -128,6 +130,7 @@ impl AppKind {
             AppKind::Isolata => "Punto",
             AppKind::Messages => "Messaggi",
             AppKind::Assistente => "Assistente",
+            AppKind::Monitor => "Monitor attività",
             AppKind::Camera => "Fotocamera",
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
@@ -178,6 +181,7 @@ impl AppKind {
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Punto,
             AppKind::Messages | AppKind::Assistente => AppIcon::Messages,
+            AppKind::Monitor => AppIcon::Monitor,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
@@ -223,6 +227,7 @@ impl AppKind {
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
             AppKind::Assistente => "assistente ia intelligenza artificiale chat domanda",
+            AppKind::Monitor => "monitor attività gestione task manager processi servizi risorse cpu memoria ram gpu kernel microkernel mappa prestazioni lento",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
             AppKind::Officina => "officina costruttore editor programmi app crea schermate database gestionale filo",
@@ -426,6 +431,8 @@ pub enum Req {
     Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
+    /// Solo dal Monitor attività: la finestra col suo numero si chiude (0, come con la ×), si ferma senza salvare (1), viene davanti (2).
+    Finestra(u32, u8),
 }
 
 /// Una miniatura: se è ridotta da un'altra (si rifà in un attimo, e non si salva), e l'ultimo disegno in cui è servita.
