@@ -1,12 +1,18 @@
-//! Otto interi a 16 bit per volta: SSE2 su x86-64, NEON su AArch64, ciclo semplice altrove. È tutto quello che serve
-//! a trasformate, filtri e predizioni, che così si scrivono una volta sola e danno gli stessi bit ovunque. Lo usa anche
-//! `hdraw`: otto numeri sono due pixel.
+//! Otto interi a 16 bit per volta: SSE2 su x86-64 (e in WebAssembly, vedi `sse`), NEON su AArch64, ciclo semplice altrove. È
+//! tutto quello che serve a trasformate, filtri e predizioni, che così si scrivono una volta sola e danno gli stessi bit
+//! ovunque. Lo usa anche `hdraw`: otto numeri sono due pixel.
 
 pub use imp::V;
 
-#[cfg(target_arch = "x86_64")]
+/// Il processore ha i vettori. Se no [`V`] sono otto numeri qualunque, e conviene un numero per volta.
+pub const VETTORI: bool = cfg!(any(target_arch = "x86_64", target_feature = "neon", target_feature = "simd128"));
+
+#[cfg(any(target_arch = "x86_64", target_feature = "simd128"))]
 #[allow(unused_unsafe)]
 mod imp {
+    #[cfg(not(target_arch = "x86_64"))]
+    use crate::sse::*;
+    #[cfg(target_arch = "x86_64")]
     use core::arch::x86_64::*;
 
     #[derive(Clone, Copy)]
@@ -487,7 +493,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon"))))]
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon"), target_feature = "simd128")))]
 mod imp {
     #[derive(Clone, Copy)]
     pub struct V([i16; 8]);
