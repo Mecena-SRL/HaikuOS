@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod art;
+pub mod bidi;
 pub mod banco;
 pub mod brani;
 pub mod art_gpu;
@@ -23,6 +24,7 @@ pub mod vpn;
 pub mod wifi;
 pub mod bluetooth;
 pub mod porte;
+pub mod riserva;
 pub mod vt;
 pub mod net;
 pub mod officina;
@@ -49,6 +51,7 @@ pub mod exe;
 pub mod fs;
 pub mod servizio;
 pub mod figure;
+pub mod foto_casa;
 pub mod importa;
 pub mod lato;
 pub mod gruppo;

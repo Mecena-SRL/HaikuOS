@@ -1,11 +1,11 @@
 //! `gdiplus`: immagini da un file (PNG, JPEG, GIF, BMP: le legge Prisma, il motore media del sistema), e figure coi bordi
 //! sfumati e la trasparenza. Ogni cosa è un indirizzo che il programma ridà, come fa Windows. Niente testo né sfumature.
+use prisma::image::{bmp, jpeg, png};
 use crate::draw::{ellipse, Surf};
 use crate::geom::over;
 use crate::raster::{path_mask, Mask, Seg};
 use crate::*;
 use alloc::boxed::Box;
-use prisma::image::{bmp, gif, jpeg, png};
 
 const OK: i32 = 0;
 const WRONG: i32 = 2;
@@ -62,13 +62,7 @@ fn times(c: u32) -> u32 {
     (0..3).fold(a << 24, |o, i| o | (c >> (8 * i) & 255) * a / 255 << (8 * i))
 }
 pub fn read(d: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
-    let i = match d {
-        [0x89, b'P', ..] => png::decode(d),
-        [0xFF, 0xD8, ..] => jpeg::decode(d),
-        [b'G', b'I', ..] => gif::decode(d),
-        [b'B', b'M', ..] => bmp::decode(d),
-        _ => return None,
-    }.ok()?;
+    let i = prisma::image::decode(d).ok()?;
     Some((i.w as i32, i.h as i32, i.px))
 }
 unsafe fn image(d: &[u8], out: *mut *mut Image) -> i32 {

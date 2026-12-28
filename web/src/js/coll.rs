@@ -17,6 +17,8 @@ pub struct Coll {
     v: Vec<Entry>,
     map: Vec<u32>,
     dead: usize,
+    /// Le prime sono già state tolte: chi usa la tabella come una fila non le ripassa ogni volta.
+    low: usize,
     next: u32,
     /// Sono i gettoni di un `FinalizationRegistry`.
     reg: bool,
@@ -95,7 +97,7 @@ impl Coll {
     }
     fn index(&mut self) {
         self.v.retain(|e| !matches!(e.k, Value::Hole));
-        self.dead = 0;
+        (self.dead, self.low) = (0, 0);
         self.map = if self.v.len() > 8 { alloc::vec![0; (self.v.len() * 3).next_power_of_two()] } else { Vec::new() };
         if !self.map.is_empty() {
             self.v.iter().enumerate().for_each(|(i, e)| Self::link(&mut self.map, e.hash, i + 1));
@@ -108,16 +110,19 @@ impl Coll {
         if self.map.is_empty() || self.dead * 2 > self.v.len() {
             self.index();
         }
+        while self.v.get(self.low).is_some_and(|e| matches!(e.k, Value::Hole)) {
+            self.low += 1;
+        }
         true
     }
     pub fn clear(&mut self) {
         self.v.clear();
         self.map.clear();
-        self.dead = 0;
+        (self.dead, self.low) = (0, 0);
     }
     /// La prima coppia dal numero `seq` in poi, e il numero da cui ripartire.
     pub fn after(&self, seq: u32) -> Option<(u32, &Value, &Value)> {
-        let i = self.v.partition_point(|e| e.seq < seq);
+        let i = self.v.partition_point(|e| e.seq < seq).max(self.low);
         self.v[i..].iter().find(|e| !matches!(e.k, Value::Hole)).map(|e| (e.seq + 1, &e.k, &e.v))
     }
     pub fn pairs(&self) -> impl Iterator<Item = (&Value, &Value)> {

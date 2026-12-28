@@ -250,11 +250,16 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Archivi
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
+    } else if matches!(k, Kind::Office(_)) && crate::riserva::e_carattere(name) {
+        AppKind::Fonts
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
         // Un archivio: aprirlo lo estrae (`archivi`), come GNOME File e il Mac.
         AppKind::Files
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
         AppKind::Notes
+    } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8")) {
+        // Una playlist: Musica la importa.
+        AppKind::Music
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
         AppKind::Base
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("diapason") {
@@ -272,12 +277,13 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 }
 
 /// Le app che sanno aprire il file (Apri con): prima quella del sistema, poi Testo per ogni testo,
-/// Anteprima per testi e immagini, Foto per le immagini.
+/// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
     let text = matches!(k, Kind::Text(_) | Kind::Code(_));
     let img = matches!(k, Kind::Image { .. });
-    for (a, si) in [(AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
+    let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
+    for (a, si) in [(AppKind::Diapason, note), (AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
         if si && !v.contains(&a) {
             v.push(a);
         }
@@ -309,6 +315,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Image { .. } => AppIcon::Image,
         Kind::Audio { .. } => AppIcon::Audio,
         Kind::Video { .. } => AppIcon::Movie,
+        Kind::Office(_) if app_for_file(k, name) == AppKind::Fonts => AppIcon::Fonts,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Diapason => AppIcon::Diapason,
@@ -437,6 +444,10 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
 }
 
 impl Thumbs {
+    pub(crate) fn dimentica(&mut self, id: Id) {
+        self.map.retain(|k, _| k.0 != id);
+    }
+
     pub fn get(&mut self, fs: &Fs, id: Id, w: i32, h: i32) -> &Bitmap {
         self.frame(fs, id, w, h, 0)
     }
@@ -539,7 +550,7 @@ impl Thumbs {
 pub(crate) fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
     let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
     match fs.get(id).map(|n| &n.kind) {
-        Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
+        Some(Kind::Image { cap, .. }) if *cap > 0 => crate::foto_casa::pixel(fs, id, *cap, w.max(h)).map_or_else(|| Bitmap::new(w, h, 0xFF808080), |b| b.downscale(w, h)),
         Some(Kind::Video { cap, frames, .. }) if *cap > 0 => scatto(*cap as usize - 1 + (t / 16).max(0) as usize % (*frames).max(1) as usize),
         Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
         Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),

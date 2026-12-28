@@ -415,3 +415,15 @@ fn collegamenti_note_e_sommario() {
     let ha = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
     assert!(ha(b"(1. Una nota)") && ha(b"(Capitolo)"));
 }
+
+#[test]
+fn ctrl_k_dopo_un_indirizzo_lo_collega() {
+    let mut c = carta("vedi haiku.org.");
+    c.paint(&mut Vec::new());
+    c.key(K_END);
+    c.key(K_LEFT);
+    c.key(K_CTRL | 'k' as u32);
+    keys(&mut c, "\n");
+    assert_eq!((c.t.lines[0].as_str(), c.t.side.link.as_slice()), ("vedi haiku.org.", &["haiku.org".to_string()][..]));
+    assert_eq!(c.t.side.runs[0].iter().filter(|&&k| k & RUN_K != 0).count(), 9);
+}

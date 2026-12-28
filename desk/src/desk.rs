@@ -558,6 +558,8 @@ pub struct Desk {
     /// Le attività lunghe viste, quando si è guardato e il bordo destro della loro isola.
     /// La fascia di stampa aperta e le stampe in coda (`desk/stampa.rs`).
     proposta: Option<stampa::Proposta>,
+    /// Il gesto in corso sullo schermo a tocco (`desk/dita.rs`).
+    dita: dita::Dita,
     stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
@@ -809,6 +811,7 @@ mod prova;
 mod rapida;
 mod spiega;
 mod stampa;
+mod dita;
 mod comandi;
 mod posto;
 mod schede;
@@ -935,6 +938,7 @@ impl Desk {
             nude: Default::default(),
             stato_lungo: false,
             proposta: None,
+            dita: Default::default(),
             stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
@@ -1325,7 +1329,7 @@ impl Desk {
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
-            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::con(fs, file)),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(5, file)),
@@ -3278,6 +3282,7 @@ impl Desk {
         }
         self.process_reqs();
         self.stampa_tick();
+        self.dita_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;
@@ -7440,6 +7445,18 @@ impl Desk {
         n
     }
 
+    /// Una foto di casa nuova per volta: la miniatura, il numero del file e la voce da salvare.
+    pub fn miniatura_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.da_ridurre.is_empty() {
+            return None;
+        }
+        let id = self.fs.da_ridurre.last().copied()?;
+        let r = crate::foto_casa::miniatura(&mut self.fs);
+        self.thumbs.dimentica(id);
+        self.invalidate();
+        r.or(Some((0, Vec::new())))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {
@@ -7463,7 +7480,7 @@ impl Desk {
             self.walls_made = self.walls_made.wrapping_add(1);
             let b = if let Some(f) = foto {
                 match self.fs.node(f).kind {
-                    Kind::Image { cap, .. } if cap > 0 => self.fs.captures.get(cap as usize - 1).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
+                    Kind::Image { cap, .. } if cap > 0 => crate::foto_casa::pixel(&self.fs, f, cap, self.dw).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
                     // Una foto generata si disegna con le sue proporzioni, grande quanto basta a coprire.
                     Kind::Image { scene, seed, w, h, .. } => {
                         let (w, h, dw, dh) = (w.max(1) as i64, h.max(1) as i64, self.dw as i64, self.dh as i64);
@@ -7526,6 +7543,7 @@ impl Desk {
         self.vetro_pronto();
         let piena = self.pagina_piena();
         let (w, h) = (self.w, self.h);
+        self.fonts.carica(&self.fs);
         // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
         let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
         let mut p = Painter::su(su, self.dw, self.dh, self.scale, Some(&mut fonts));
