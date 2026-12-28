@@ -37,9 +37,14 @@ impl Editor {
             Some(Kind::Code(t)) => (t.as_str(), true),
             _ => ("", false),
         };
-        let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
+        let name = node.map_or("Senza titolo.txt", |n| &n.name);
+        let mut t = match node.map(|n| &n.kind) {
+            // Un testo in un'altra codifica sta a byte: si apre e si salva com'è.
+            Some(Kind::Office(b)) => Testo::apri(b.clone(), name),
+            _ => Testo::new(text, name),
+        };
         t.key(K_SYS | SYS_CERCA);
-        t.segna(text.into());
+        t.segna(t.text());
         (t.suggerisce, t.rivede) = (true, true);
         let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
@@ -53,7 +58,10 @@ impl Editor {
     }
 
     pub fn save(&mut self, cx: &mut Ctx) {
-        let text = self.t.text();
+        if self.t.muto {
+            return;
+        }
+        let bytes = self.t.bytes();
         let f = match self.file {
             Some(f) if cx.fs.exists(f) => f,
             _ => {
@@ -65,14 +73,18 @@ impl Editor {
             }
         };
         let disk = cx.fs.node(f).parent == cx.fs.docs && cx.fs.node(f).name.ends_with(".txt");
-        self.errore = disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true));
+        self.errore = disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, &bytes, true));
         if self.errore {
             cx.reqs.push(Req::Notify { app: AppKind::Editor, title: "Testo".into(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
         }
         let node = cx.fs.node_mut(f);
-        node.size = text.len() as u64;
+        node.size = bytes.len() as u64;
         node.mtime = cx.now_min;
-        node.kind = if self.code { Kind::Code(text) } else { Kind::Text(text) };
+        node.kind = match String::from_utf8(bytes) {
+            Err(e) => Kind::Office(e.into_bytes()),
+            Ok(text) if self.code => Kind::Code(text),
+            Ok(text) => Kind::Text(text),
+        };
         self.dirty = false;
     }
 
