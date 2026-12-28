@@ -1,7 +1,7 @@
 //! Lettura delle presentazioni `.odp` (LibreOffice): titolo, testo, note, immagini, forme, linee e caselle
 //! al loro posto. Solo lettura: Scena ne fa una copia in `.pptx`.
 use crate::formats::read_odt;
-use crate::slides::{attr, for_tags, Oggetto, ELLISSE, FRECCIA, IMMAGINE, LINEA, MAX_SLIDES, RETT, TESTO, TONDO};
+use crate::slides::{attr, for_tags, Oggetto, ELLISSE, FRECCIA, IMMAGINE, LINEA, MAX_SLIDES, RETT, SIGILLO, TABELLA, TESTO, TONDO};
 use crate::text::Error;
 use crate::zip;
 
@@ -119,8 +119,36 @@ pub fn read_odp(odp: &[u8], scratch: &mut [u8], text: &mut [u8], mut f: impl FnM
         match attr(apre, b"presentation:class") {
             Some(b"title") => f(k, Pezzo::Titolo(&text[..len])),
             Some(b"outline" | b"subtitle") => f(k, Pezzo::Testo(&text[..len])),
-            // Le tabelle: le parole (l'immagine di riserva non si sa disegnare).
-            _ if find(e, b"<table:table").is_some() => f(k, Pezzo::Testo(&text[..len])),
+            _ if find(e, b"<table:table").is_some() => {
+                let (mut o, mut j, mut righe, mut celle) = (0, 0, 0, 0);
+                while let Some(p) = e[j..].iter().position(|&b| b == b'<') {
+                    j += p;
+                    let riga = e[j..].starts_with(b"<table:table-row>") || e[j..].starts_with(b"<table:table-row ");
+                    if riga {
+                        if righe > 0 {
+                            crate::formats::push(text, &mut o, b'\n').ok_or(Error::BufferTooSmall)?;
+                        }
+                        (righe, celle) = (righe + 1, 0);
+                    } else if e[j..].starts_with(b"<table:table-cell") {
+                        let c = intero(e, j, b"table:table-cell");
+                        if celle > 0 {
+                            crate::formats::push(text, &mut o, b'\t').ok_or(Error::BufferTooSmall)?;
+                        }
+                        celle += 1;
+                        let n = read_odt(c, &mut text[o..])?;
+                        text[o..o + n].iter_mut().filter(|b| **b == b'\n' || **b == b'\t').for_each(|b| *b = b' ');
+                        o += n;
+                        j += c.len().saturating_sub(1);
+                    }
+                    j += 1;
+                }
+                let val = |n: &[u8]| attr(apre, n).map_or(0, misura);
+                let su = |v: i64, di: i64, a: i64| (v.clamp(-4 * di, 4 * di) * a / di) as i32;
+                let (w, h) = (su(val(b"svg:width"), lato.0, 960), su(val(b"svg:height"), lato.1, 540));
+                if righe > 0 && w > 0 && h > 0 {
+                    f(k, Pezzo::Oggetto(Oggetto { forma: TABELLA, x: su(val(b"svg:x"), lato.0, 960), y: su(val(b"svg:y"), lato.1, 540), w, h, colore: SIGILLO, testo: &text[..o], media: b"", stile: Default::default() }));
+                }
+            }
             // Numero, data e piè di pagina vengono dallo schema: non sono della diapositiva.
             Some(b"page-number" | b"date-time" | b"footer" | b"header") => {}
             _ => {
@@ -135,7 +163,7 @@ pub fn read_odp(odp: &[u8], scratch: &mut [u8], text: &mut [u8], mut f: impl FnM
                 let stile = attr(apre, b"draw:style-name").unwrap_or(b"");
                 let colore = riempimento(xml, stile);
                 let su = |v: i64, di: i64, a: i64| (v.clamp(-4 * di, 4 * di) * a / di) as i32;
-                let mut o = Oggetto { forma: RETT, x: su(x, lato.0, 960), y: su(y, lato.1, 540), w: su(w, lato.0, 960), h: su(h, lato.1, 540), colore: colore.unwrap_or(0), testo: &text[..len], media: b"" };
+                let mut o = Oggetto { forma: RETT, x: su(x, lato.0, 960), y: su(y, lato.1, 540), w: su(w, lato.0, 960), h: su(h, lato.1, 540), colore: colore.unwrap_or(0), testo: &text[..len], media: b"", stile: Default::default() };
                 if linea {
                     let freccia = find(xml, b"draw:marker-end=").is_some() && find(e, b"draw:marker").is_some();
                     o.forma = if freccia { FRECCIA } else { LINEA };
