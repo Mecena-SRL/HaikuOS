@@ -14,7 +14,7 @@ Questo è un promemoria con le fonti (lette il 28/12/2026), **non un parere lega
 [release](https://github.com/Mecena-SRL/HaikuOS/releases) offrono `haikuos.iso` a chiunque (controllato il 28/12/2026). Le app
 della ISO usano i lettori di prisma, H.264 e AAC compresi. I codificatori nuovi non li chiama nessuna app (solo l'esempio
 `esporta`), ma il loro codice è pubblico. Va deciso se tenerci AAC e H.264 (con le licenze), toglierli dalla copia distribuita, o
-proporre come formati di casa quelli liberi (AV1 e Opus, che oggi leggiamo ma non scriviamo). La scelta è di Ivan.
+proporre come formati di casa quelli liberi (AV1 e Opus, che oggi leggiamo ma non scriviamo). **Deciso da Ivan il 28/12/2026:** restano così nelle anteprime, si decide prima di una versione stabile.
 
 Nota: un commento in `prisma/src/audio/aac.rs` dice che i brevetti americani di AAC-LC sono scaduti. Il programma di Via LA continua a
 chiedere la licenza anche per AAC-LC: non darlo per acquisito.
