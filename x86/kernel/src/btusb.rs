@@ -13,12 +13,12 @@
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
-use haiku_bt::host::{self, Bond, Host, Key, Near, Out, Sound, Step, What};
+use haiku_bt::host::{self, Bond, Codec, Host, Key, Near, Out, Sound, Step, What};
 use haiku_bt::input::Input;
 use haiku_bt::vendor::{Ask, Done, Loader, INTEL};
 use haiku_bt::{Flow, Init, CMD, USB_CLASS, USB_CMD};
 use haiku_desk::bluetooth::{Cosa, Dispositivo, Id, Passo, Stato, Tasto};
-use haudio::blue::{Air, Blue, Path};
+use haudio::blue::{Air, Blue, Music, Path};
 use haudio::pipe::Pipe;
 use haudio::sbc::Conf;
 
@@ -732,8 +732,14 @@ impl BtUsb {
             }
             let name = h.bonds().iter().find(|b| b.addr == who).map(|b| b.name.clone()).filter(|n| !n.is_empty()).unwrap_or("Cuffie Bluetooth".into());
             let (air, path) = (Air::new(), Path { handle: s.handle, cid: s.cid, mtu: s.mtu, acl: h.packet() });
+            let music = match s.codec {
+                Codec::Sbc(b) => Some(Music::sbc(Conf::a2dp(b))),
+                Codec::Aac(b) => Music::aac(b, s.mtu),
+            };
+            let Some(music) = music else { continue };
+            puts(if matches!(music, Music::Aac(..)) { "[ok] bluetooth: musica in AAC\n" } else { "[ok] bluetooth: musica in SBC\n" });
             wire(|w| w.iter_mut().for_each(|w| w.from.push((air.pipe.clone(), None))));
-            crate::snd::add(Box::new(Blue::new(name, Conf::a2dp(s.sbc), path, air.clone(), Box::new(now_us), kick)));
+            crate::snd::add(Box::new(Blue::new(name, music, path, air.clone(), Box::new(now_us), kick)));
             self.voices.push(Voice { who, sound: s, air, vol: None, level: 0, before: 0, talk: None });
         }
         let level = crate::snd::level();
