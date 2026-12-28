@@ -175,9 +175,16 @@ fn windows(nome: &str) -> bool {
     matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub.
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub, un programma
+/// Java, uno script.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage" | "flatpakref")
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "run" | "jar" | "appimage" | "flatpakref" | "lua" | "php") || script(nome)
+}
+
+/// Un testo che è un programma: con un doppio clic parte, con «Apri con» si legge. Gli altri linguaggi (Lua, PHP) di solito sono pezzi
+/// di qualcos'altro: lì vale il contrario.
+pub fn script(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "sh" | "py" | "pyw" | "pl" | "rb" | "tcl")
 }
 
 /// L'officina c'è, e un disco per le app anche.
