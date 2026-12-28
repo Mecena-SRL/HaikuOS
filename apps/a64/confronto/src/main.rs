@@ -1,5 +1,10 @@
 //! `./prova.sh [quante] [seme]`: per ogni prova un'istruzione e uno stato a caso. Il programma compilato per Arm la esegue
 //! davvero (su `qemu-aarch64`) e scrive com'è finita; quello Intel la fa con `a64` e confronta registri, segni e memoria.
+//! `confronto jit QUANTE SEME`: la traduzione contro `step`. `confronto gira PROGRAMMA`: un programma Linux intero.
+#[cfg(target_arch = "x86_64")]
+mod gira;
+#[cfg(target_arch = "x86_64")]
+mod jit;
 
 /// Dove stanno i dati di prova, allo stesso indirizzo da tutte e due le parti.
 const AREA: u64 = 0x10_0000_0000;
@@ -316,6 +321,14 @@ mod intel {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    #[cfg(target_arch = "x86_64")]
+    if a[1] == "gira" { return gira::main(&a[2..]); }
+    if a[1] == "jit" {
+        area();
+        #[cfg(target_arch = "x86_64")]
+        jit::main(a[2].parse().unwrap(), a[3].parse().unwrap());
+        return;
+    }
     let (many, seed) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     area();
     #[cfg(target_arch = "aarch64")]

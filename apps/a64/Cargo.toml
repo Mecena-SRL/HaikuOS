@@ -8,4 +8,7 @@ description = "I programmi per Arm a 64 bit (Apple Silicon) su un processore Int
 [dependencies]
 libm = "0.2" # MIT, del progetto Rust
 
+[features]
+conta = []
+
 [workspace]

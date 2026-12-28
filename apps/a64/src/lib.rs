@@ -2,13 +2,17 @@
 //! volta e fa da riferimento; `jit` traduce le più usate in istruzioni Intel, e per le altre chiama `step`.
 //! Gli indirizzi del programma sono quelli veri. Ci sono le istruzioni di un Apple M1.
 #![no_std]
-#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc, clippy::too_many_arguments, clippy::type_complexity)]
+extern crate alloc;
 
 mod crypto;
 mod fp;
 mod int;
+pub mod jit;
 mod mem;
 mod simd;
+mod vec;
+mod x86;
 
 /// Lo stato di un thread del programma. L'ordine dei campi lo conosce `jit`.
 #[repr(C, align(64))]
@@ -27,7 +31,15 @@ pub struct Cpu {
     pub hold: (u64, u128),
     /// L'ora in nanosecondi (`CNTVCT_EL0`).
     pub clock: fn() -> u64,
+    /// Chi fa quello che sta fuori dal testo dei programmi (`pc` è lì): le nostre funzioni.
+    pub call: unsafe fn(&mut Cpu),
+    /// Chi risponde a `svc`, `brk` e alle istruzioni che non esistono.
+    pub trouble: unsafe fn(&mut Cpu, Stop),
+    /// La nostra pila all'ultimo ingresso (`jit::enter`).
+    pub base: u64,
 }
+fn nobody(_: &mut Cpu) { panic!("a64: nessuno risponde") }
+fn lost(c: &mut Cpu, s: Stop) { panic!("a64: {s:?} a {:x}", c.pc) }
 
 /// Perché `step` non è andato avanti: `pc` resta sull'istruzione.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,7 +53,7 @@ pub const V: u64 = 1;
 
 impl Cpu {
     pub const fn new(clock: fn() -> u64) -> Cpu {
-        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock }
+        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock, call: nobody, trouble: lost, base: 0 }
     }
     pub(crate) fn r(&self, n: u32) -> u64 { if n == 31 { 0 } else { self.x[n as usize] } }
     pub(crate) fn set(&mut self, n: u32, wide: bool, v: u64) { if n != 31 { self.x[n as usize] = if wide { v } else { v as u32 as u64 }; } }

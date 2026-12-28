@@ -11,6 +11,9 @@ libc = "0.2" # MIT o Apache-2.0
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 a64 = { path = ".." }
 
+[features]
+conta = ["a64/conta"]
+
 [profile.release]
 debug = 1
 
