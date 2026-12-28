@@ -363,6 +363,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
             last_sec = t.sec;
+            crate::mac::lid();
             d.set_time(t);
         }
         let dirty = d.tick((now / 1000) as u32);

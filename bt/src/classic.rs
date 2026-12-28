@@ -21,6 +21,8 @@ const AVDTP: u16 = 0x19;
 const MTU: u16 = 672;
 /// Quanto si lascia a chi si è collegato da sé per aprire i canali, prima di farlo noi.
 pub(crate) const POLITE_MS: u64 = 2_000;
+/// Dall'ultimo pacchetto di musica alla domanda di fermarsi.
+const HUSH_MS: u64 = 20;
 const REFUSED: Why = "ha rifiutato il suono";
 const NOT_SOUND: Why = "non ha un'uscita per la musica";
 
@@ -74,6 +76,8 @@ struct Stream {
     sbc: [u8; 4],
     open: bool,
     playing: bool,
+    /// Sta per fermarsi, o si è fermato: non deve partire più niente.
+    hush: bool,
 }
 
 #[derive(Default)]
@@ -133,6 +137,10 @@ impl Classic {
     }
     pub fn playing(&self) -> bool {
         self.stream.is_some_and(|s| s.playing)
+    }
+    /// Prende ciò che le si manda.
+    pub fn hears(&self) -> bool {
+        self.stream.is_some_and(|s| s.playing && !s.hush)
     }
 }
 
@@ -338,7 +346,7 @@ impl Shared {
             }
             (3, None) if ours && p.len() >= 2 => match codec(&p[2..]).filter(|c| sound(*c)) {
                 Some(sbc) => {
-                    c.stream = Some(Stream { seid: p[1] >> 2, sbc: [sbc[0], sbc[1], sbc[3].min(53), sbc[3].min(53)], open: false, playing: false });
+                    c.stream = Some(Stream { seid: p[1] >> 2, sbc: [sbc[0], sbc[1], sbc[3].min(53), sbc[3].min(53)], open: false, playing: false, hush: false });
                     yes(&[])
                 }
                 None => no(&[7, 0x29]),
@@ -350,7 +358,7 @@ impl Shared {
                 yes(&[])
             }
             (7, Some(s)) if ours && open => {
-                s.playing = true;
+                (s.playing, s.hush) = (true, false);
                 yes(&[])
             }
             (7, _) => no(&[p.first().copied().unwrap_or(0), 0x31]),
@@ -659,6 +667,11 @@ impl Link {
                 .await
                 .flatten();
             let Some((on, seid)) = go else { return Ok(()) };
+            self.b.borrow_mut().classic.stream.iter_mut().for_each(|s| s.hush = !on);
+            if !on {
+                // Prima finisce di partire ciò che è già in coda: dopo la pausa non deve arrivarle più niente.
+                self.wait(HUSH_MS, |_| None::<()>).await;
+            }
             let ok = self.ask(if on { 7 } else { 9 }, &[seid << 2]).await?.is_ok();
             let b = &mut *self.b.borrow_mut();
             if let Some(s) = &mut b.classic.stream {
@@ -790,7 +803,7 @@ impl Link {
                 let his = self.b.borrow().classic.stream.is_some();
                 return if his { self.wait(REPLY_MS, up).await.ok_or(SILENT) } else { Err(REFUSED) };
             }
-            self.b.borrow_mut().classic.stream = Some(Stream { seid: seid >> 2, sbc, open: true, playing: false });
+            self.b.borrow_mut().classic.stream = Some(Stream { seid: seid >> 2, sbc, open: true, playing: false, hush: false });
             self.channel(AVDTP).await?;
             return Ok(());
         }

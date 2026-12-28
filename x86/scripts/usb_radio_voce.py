@@ -91,9 +91,11 @@ class Voce:
 
     def due(s, alt):
         """I pacchetti USB dal microfono, uno al millesimo, per il tempo passato."""
-        mps = ALTS[alt]; s.alt = alt
-        if not s.sco or not mps: return
+        mps = ALTS[alt]; s.alt = alt or s.alt
+        if not s.sco: return
         size, last = ((60, 7.5) if alt == 6 else (24, 3)) if s.wide else (48, 3), int((time.time() - s.sco) * 1000)
+        # Ciò che passa nell'aria mentre nessuno prende è perso: non arriva dopo, tutto insieme.
+        if not mps: s.ms = s.at = last
         for ms in range(s.ms, last):
             if ms >= s.at:
                 s.at += size[1]; b = b""

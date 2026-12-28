@@ -6,7 +6,8 @@
 //! Da dove viene. Intel: `iwmbtfw`; Realtek: `rtlbtfw`, tutti e due di FreeBSD (BSD-2-Clause, Copyright (c) 2013
 //! Adrian Chadd, 2019 Vladimir Kondratyev, 2023 Future Crew LLC), con qualche riscontro in bumble di Google (Apache
 //! 2.0). MediaTek: `btmtk.c` di Linux (ISC, Copyright (C) 2021 MediaTek Inc.). Qualcomm: codice nostro, dal
-//! comportamento osservato. Testi delle licenze in `firmware/bluetooth/SOURCE.md`.
+//! comportamento osservato. Testi delle licenze in `firmware/bluetooth/SOURCE.md`. I Broadcom dei Mac hanno già tutto
+//! dentro; quelli dei PC vorrebbero un file che nessuno può ridistribuire, e vanno avanti con la loro ROM.
 use alloc::{boxed::Box, collections::VecDeque, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use core::future::Future;
@@ -189,6 +190,8 @@ async fn run(p: Rc<Port>, vid: u16, pid: u16) -> Done {
         }
     }
     let _ = p.command(op::RESET, &[]).await;
+    // I Broadcom rispondono prima di aver finito: 100 ms.
+    p.pause(100_000).await;
     match p.command(op::READ_LOCAL_VERSION, &[]).await {
         Ok(v) if u16at(&v, 4) == Some(0x5D) => realtek(&p, &v).await,
         Ok(v) if !matches!(u16at(&v, 4), Some(0x1D | 0x45)) => Ok(None),
