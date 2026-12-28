@@ -79,7 +79,7 @@ fn table(b: &[u8], skip: usize, w: usize) -> impl Iterator<Item = &[u8]> {
     b.get(skip..).unwrap_or(&[]).chunks_exact(w).take(n)
 }
 
-pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
+pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Option<Timecode>, Cursor)> {
     let mut off = 0;
     let moov = loop {
         let h = fetch(read, f, off, (f.len - off).min(16) as usize)?;
@@ -121,7 +121,18 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Curs
             traks.push(k);
         }
     }
-    Ok((tracks, meta, Cursor { t: traks }))
+    let time = boxes(&moov).filter(|x| &x.0 == b"trak").find_map(|(_, b)| timecode(b, f, read));
+    Ok((tracks, meta, time, Cursor { t: traks }))
+}
+
+/// Il numero del primo fotogramma, da una traccia `tmcd`.
+fn timecode(trak: &[u8], f: File, read: &mut ReadAt) -> Option<Timecode> {
+    let stbl = path(trak, &[b"mdia", b"minf", b"stbl"])?;
+    let (_, e) = boxes(child(stbl, b"stsd")?.get(8..)?).next().filter(|x| &x.0 == b"tmcd")?;
+    let at = child(stbl, b"stco").map(|d| be(d, 8, 4)).or(child(stbl, b"co64").map(|d| be(d, 8, 8)))?;
+    let (num, den) = (be(e, 16, 4) as u32, be(e, 20, 4) as u32);
+    let frame = be(&fetch(read, f, at, 4).ok()?, 0, 4) as u32;
+    (num > 0 && den > 0).then_some(Timecode { frame, rate: (num, den), drop: be(e, 12, 4) & 1 == 1 })
 }
 
 const ILST: [(&[u8; 4], &str); 6] = [(b"\xa9nam", "TITLE"), (b"\xa9ART", "ARTIST"), (b"\xa9alb", "ALBUM"), (b"\xa9day", "DATE"), (b"\xa9cmt", "COMMENT"), (b"\xa9gen", "GENRE")];
@@ -167,6 +178,14 @@ fn trak(b: &[u8], movie_ts: u32, free: Free) -> Option<(Track, Trak)> {
     };
     let mut t = Track { id: be(tkhd, if be(tkhd, 0, 1) == 1 { 20 } else { 12 }, 4) as u32, video, timescale: ts as u32, ..Default::default() };
     t.duration_ms = dur.saturating_mul(1000).checked_div(ts).unwrap_or(0);
+    // la matrice dice dove va a finire l'asse orizzontale: a destra, in basso, a sinistra o in alto
+    let m = |k: usize| be(tkhd, if be(tkhd, 0, 1) == 1 { 52 } else { 40 } + 4 * k, 4) as i32;
+    t.turns = match (m(0).signum(), m(1).signum(), m(4).signum()) {
+        (0, 1, 0) => 1,
+        (-1, 0, -1) => 2,
+        (0, -1, 0) => 3,
+        _ => 0,
+    };
     if lang != 0 && lang != 0x7FFF {
         t.lang = (0..3).map(|i| ((lang >> (10 - 5 * i) & 31) as u8 + 0x60) as char).collect();
     }
@@ -416,7 +435,8 @@ impl Trak {
 }
 
 impl Cursor {
-    pub(super) fn next(&mut self, f: File, read: &mut ReadAt) -> Result<Option<Packet>> {
+    /// Il prossimo pacchetto in ordine di file: dove sta.
+    pub(super) fn place(&mut self) -> Option<Place> {
         let mut best: Option<(usize, u64)> = None;
         for (k, t) in self.t.iter_mut().enumerate() {
             if let Some(o) = t.peek() {
@@ -425,18 +445,18 @@ impl Cursor {
                 }
             }
         }
-        let Some((k, _)) = best else { return Ok(None) };
-        let t = &mut self.t[k];
+        let t = &mut self.t[best?.0];
         let (off, size, dts, cto, key) = t.take();
-        if size > f.len {
-            return Ok(None);
-        }
-        let data = match fetch(read, f, off, size as usize) {
+        Some(Place { track: t.id, pts: dts.wrapping_add(cto).wrapping_sub(t.shift), dts: dts.wrapping_sub(t.shift), key, off, len: usize::try_from(size).unwrap_or(usize::MAX) })
+    }
+
+    pub(super) fn next(&mut self, f: File, read: &mut ReadAt) -> Result<Option<Packet>> {
+        let Some(p) = self.place() else { return Ok(None) };
+        match fetch(read, f, p.off, p.len) {
             // file troncato: finisce qui
-            Err(Error::Eof) => return Ok(None),
-            d => d?,
-        };
-        Ok(Some(Packet { track: t.id, pts: dts.wrapping_add(cto).wrapping_sub(t.shift), dts: dts.wrapping_sub(t.shift), key, data }))
+            Err(Error::Eof) => Ok(None),
+            d => Ok(Some(Packet { track: p.track, pts: p.pts, dts: p.dts, key: p.key, data: d? })),
+        }
     }
 }
 
