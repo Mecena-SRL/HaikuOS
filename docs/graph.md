@@ -6,6 +6,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
+| `desk/src/apps/terminal.rs` + `vt.rs` | parte di `desk/`, `no_std` | `linux.rs`, `sh.rs` | Terminale: finestra (schede, viste, scelta, rotella, mouse ai programmi, incolla, Ctrl+R) ed emulatore VT/xterm; collaudato con `vttest` nel kernel |
 | `x86/kernel32/` | OS, x86 32 bit (i686) | font di `x86/kernel` | kernel i686 `no_std`, passo 1: avviato dal loader sulle CPU senza long mode ma con PAE+NX+SSE2; paging PAE con W^X e pagina 0 assente, seriale, scritta sul framebuffer; prova `x86/scripts/test-i686.sh`. Sostituisce `kernel/` (rimosso in #532) |
 | `caps/` | host, no_std | - | promesse per processo a bit, solo restringibili (kernel-study riga 15), test inline |
 | `sched/` | host, no_std | - | quote fisse per CPU, round robin, interi (kernel-study riga 16), test inline |
