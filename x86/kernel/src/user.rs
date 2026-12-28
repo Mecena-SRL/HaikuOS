@@ -1118,32 +1118,32 @@ pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) ->
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
 const ISO_N: usize = haiku_desk::apps::iso::PROGS.len();
-static ISO_PROGS: [&[u8]; ISO_N - 1] = [
-    include_bytes!("../../../apps/bin/punto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calc-x86_64.elf"),
-    include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/dizionario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calendario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/contatti-x86_64.elf"),
-    include_bytes!("../../../apps/bin/posta-x86_64.elf"),
-    include_bytes!("../../../apps/bin/telefono-x86_64.elf"),
-    include_bytes!("../../../apps/bin/strumenti-iso-x86_64.elf"),
-    include_bytes!("../../../apps/bin/testo-x86_64.elf"),
-    include_bytes!("../../../apps/bin/foto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/musica-x86_64.elf"),
-    include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
-    include_bytes!("../../../apps/bin/studio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/carte-x86_64.elf"),
-    include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
-    include_bytes!("../../../apps/bin/pagine-x86_64.elf"),
-    include_bytes!("../../../apps/bin/ottone-x86_64.elf"),
-    include_bytes!("../../../apps/bin/kart-x86_64.elf"),
-    include_bytes!("../../../apps/bin/avventura-x86_64.elf"),
-    include_bytes!("../../../apps/bin/flipper-x86_64.elf"),
-    include_bytes!("../../../apps/bin/taverna-x86_64.elf"),
-    include_bytes!("../../../apps/bin/citta-x86_64.elf"),
+static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 1] = [
+    || haiku_sistema::grande!("../../../apps/bin/punto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calc-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/orologio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/dizionario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calendario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/contatti-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/posta-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/telefono-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/strumenti-iso-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/testo-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/foto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/musica-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/anteprima-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/studio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/archivi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/scacchi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/carte-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/wilkanoid-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/pagine-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/ottone-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/kart-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/avventura-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/flipper-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1152,7 +1152,7 @@ fn iso_elf(prog: u8) -> Option<&'static [u8]> {
         TESTO_BIS => TESTO,
         p if p > TESTO_BIS => p - 1,
         p => p,
-    } as usize).copied()
+    } as usize).map(|f| f())
 }
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;
@@ -1196,7 +1196,13 @@ fn iso_prog(prog: u8) -> Option<(&'static [u8], AppManifest)> {
 /// Prepara l'app di un pacchetto già verificato: parte al primo `iso_frame`, nella stessa sandbox
 /// delle app isolate del sistema e con al massimo le loro risorse.
 pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
-    if userland::layout(p.elf, haiku_elfload::EM_X86_64).is_none() {
+    // Un gioco di Studio porta solo i dati: il programma è Studio stesso.
+    const STUDIO: u8 = 13;
+    let elf = match p.gioco {
+        Some(_) => iso_elf(STUDIO).ok_or("Manca Haiku Studio.")?,
+        None => p.elf,
+    };
+    if userland::layout(elf, haiku_elfload::EM_X86_64).is_none() {
         return Err("Il programma non è fatto per questo sistema.");
     }
     let i = (0..OSPITI_N).find(|&i| ospite((ISO_N + i) as u8).is_some_and(|o| o.is_none())).ok_or("Troppe app aperte: chiudine una e riprova.")?;
@@ -1204,7 +1210,19 @@ pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
     // Il manifest può chiedere meno del massimo, mai di più.
     let max = Res { cpu_threads: if q.threads == 0 { t.cpu_threads } else { q.threads.min(t.cpu_threads as u32) as _ }, ram_kb: if q.ram_kb == 0 { t.ram_kb } else { q.ram_kb.min(t.ram_kb) }, ..t };
     let m = AppManifest { name: "pacchetto", caps: haiku_caps::Caps::from_bits(p.caps), max, ..TEST_APP };
-    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: p.elf.into(), id: p.id.into(), m, ram: p.prova.then(Default::default) });
+    let mut ram: Option<alloc::collections::BTreeMap<alloc::string::String, alloc::vec::Vec<u8>>> = p.prova.then(Default::default);
+    if let Some(g) = p.gioco {
+        let dir = alloc::format!("/Library/Application Support/{}", p.id);
+        match &mut ram {
+            Some(r) => _ = r.insert("gioco.hgame".into(), g.into()),
+            None => {
+                if !crate::kfs::write_in(&dir, &alloc::format!("{dir}/gioco.hgame"), g) {
+                    return Err("Il disco non risponde.");
+                }
+            }
+        }
+    }
+    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: elf.into(), id: p.id.into(), m, ram });
     crate::console::puts(&alloc::format!("[hpk] {} pronta{}\n", p.id, if p.prova { ", senza installarla" } else { "" }));
     Ok(n)
 }

@@ -284,7 +284,7 @@ Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si sa
 | File | Promemoria in un formato nostro | `calendario.ics` (iCalendar, come KOrganizer) nella cartella dell'app; un `.ics` aperto da File o dall'Indice si importa (lo stesso UID prende il posto dell'evento) |
 | Intestazione | Titolo; ☰ Vai | Verbi Nuovo, Oggi, Cerca (nell'evento Fatto ed Elimina); ☰ Evento, Vista, Calendari; riga in fondo «Adesso:» o «Prossimo:» |
 
-Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Delle ripetizioni si legge solo la frequenza (FREQ; niente INTERVAL, BYDAY, COUNT, UNTIL né fusi orari). Le cose da fare (VTODO) non ci sono ancora. Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
+Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Ripetizioni, attività, fusi, avvisi e inviti: [calendario.md](calendario.md). Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
 
 ### Impostazioni come le Impostazioni di sistema di KDE
 
