@@ -10,6 +10,8 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::{ata, blkdev, rtc, timer};
+use haiku_desk::servizio::{Modo, Servizio};
+use kintsugi::service::Mode;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -115,12 +117,12 @@ struct State {
     home: Option<String>,
     /// I brani di casa che la scrivania conosce (`musica_numero`).
     brani: Vec<String>,
-    #[cfg(feature = "scrivania-fuori")]
+    /// Le foto di casa che la scrivania conosce (`photo_files`).
+    foto: Vec<String>,
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(),
-    #[cfg(feature = "scrivania-fuori")]
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(),
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -1106,6 +1108,10 @@ pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).
 
 /// Nel numero di un file che sta in casa, e non su una chiavetta (`Fs::fetch`).
 pub const DI_CASA: u64 = 1 << 63;
+/// Con `DI_CASA`: è una foto, non un brano.
+pub const DI_FOTO: u64 = 1 << 62;
+/// Quante foto di casa si elencano (quante ne tiene l'app Foto).
+const FOTO_MAX: usize = 4096;
 /// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
 const TESTA_BRANO: usize = 192 << 10;
 
@@ -1487,25 +1493,43 @@ fn carta_dir() -> String {
     st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
 }
 
-/// Il servizio dei file (docs/servizio-file.md) per chi sta fuori dal kernel.
-#[cfg(feature = "scrivania-fuori")]
-pub fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
+/// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
+pub const SERVIZIO: Servizio = Servizio {
+    apri: file_open,
+    leggi: |h, off, buf| {
+        let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
+        buf[..got.len()].copy_from_slice(&got);
+        Some(got.len())
+    },
+    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
+    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
+    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
+    spazio: || files(|_, p, _| p.space()),
+};
+
+fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
     let s = st();
     Some(f(&mut s.files, s.pool.as_mut()?, s.fs))
 }
 
-/// Apre un documento dell'utente a pezzi: `rel` sta sotto Documenti e non ne esce.
-#[cfg(feature = "scrivania-fuori")]
-pub fn file_open(rel: &str, mode: kintsugi::service::Mode) -> Option<usize> {
+/// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
+fn file_open(path: &str, modo: Modo) -> Option<u64> {
+    let rel = path.strip_prefix("casa:/")?;
     if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
         return None;
     }
-    let path = format!("{}/{}", carta_dir(), rel);
+    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let mode = match modo {
+        Modo::Leggi => Mode::Read,
+        Modo::Nuovo => Mode::New,
+        Modo::Sostituisci => Mode::Replace,
+        Modo::Modifica => Mode::Modify,
+    };
     files(|f, p, ds| {
-        if matches!(mode, kintsugi::service::Mode::New | kintsugi::service::Mode::Replace) {
+        if matches!(mode, Mode::New | Mode::Replace) {
             p.mkdir_all(ds, path.rsplit_once('/')?.0).ok()?;
         }
-        f.open(p, ds, &path, mode).ok()
+        f.open(p, ds, &path, mode).ok().map(|h| h as u64)
     })?
 }
 
@@ -1640,22 +1664,69 @@ pub fn carta_files() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// Foto dell'utente: `Pictures` della sua casa cifrata (JPEG, PNG, WebP), fino a 64 file di 8 MB.
-pub fn photo_files() -> Vec<(String, Vec<u8>)> {
+/// Le foto in `Pictures` di chi ha la casa aperta: nome, numero (`Fs::fetch`) e grandezza.
+pub fn photo_files() -> Vec<(String, u64, u64)> {
     let s = st();
+    s.foto.clear();
     let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return Vec::new() };
     let Some(p) = s.pool.as_mut() else { return Vec::new() };
     let Ok(list) = p.readdir(s.fs, &dir) else { return Vec::new() };
     let mut out = Vec::new();
-    for e in list.into_iter().take(64) {
+    for e in list {
         let n = e.name.to_ascii_lowercase();
         if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || ![".jpg", ".jpeg", ".png", ".webp"].iter().any(|x| n.ends_with(x)) { continue; }
-        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= 8 << 20) { continue; }
-        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
-            out.push((e.name, b));
-        }
+        let Some(size) = p.stat(s.fs, e.ino).ok().map(|f| f.size).filter(|&n| n <= 8 << 20) else { continue };
+        out.push((e.name, DI_CASA | DI_FOTO | s.foto.len() as u64, size));
+        s.foto.push(out[out.len() - 1].0.clone());
+        if out.len() == FOTO_MAX { break; }
     }
     out
+}
+
+fn foto_path(h: u64) -> Option<String> {
+    let s = st();
+    let nome = s.foto.get((h & !(DI_CASA | DI_FOTO)) as usize)?;
+    Some(format!("{}/Pictures/{nome}", s.home.as_ref()?))
+}
+
+/// I primi `n` byte della foto numero `h`; tutta con `usize::MAX`.
+pub fn foto_leggi(h: u64, n: usize) -> Result<Vec<u8>, &'static str> {
+    let path = foto_path(h).ok_or("Il file non c'è più")?;
+    let s = st();
+    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
+    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
+    let size = p.stat(s.fs, ino).map_err(|_| "Il disco non risponde")?.size as usize;
+    p.read(s.fs, ino, 0, n.min(size)).map_err(|_| "Il disco non risponde")
+}
+
+/// La voce di `Library/Thumbnails` di una foto: cambia la grandezza, cambia il nome.
+pub fn foto_voce(h: u64, size: u64) -> String {
+    format!("{size} {}", st().foto.get((h & !(DI_CASA | DI_FOTO)) as usize).map_or("", |n| n))
+}
+
+/// La grandezza della foto numero `h` adesso.
+pub fn foto_lunga(h: u64) -> Option<u64> {
+    let path = foto_path(h)?;
+    let s = st();
+    let p = s.pool.as_mut()?;
+    p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
+}
+
+/// In fondo a un file di `~/Library`; `salva` porta tutto sul disco.
+pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
+    let path = format!("{h}/Library/{nome}");
+    let mut fai = || {
+        let ino = match p.lookup(s.fs, &path) {
+            Err(Error::NotFound) => p.mkdir_all(s.fs, &format!("{h}/Library")).and_then(|_| p.create(s.fs, &path))?,
+            i => i?,
+        };
+        let at = p.stat(s.fs, ino)?.size;
+        p.write(s.fs, ino, at, data)?;
+        if salva { p.sync() } else { Ok(()) }
+    };
+    fai().is_ok()
 }
 
 /// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non
@@ -1876,6 +1947,8 @@ pub fn home(name: &str, op: HomeOp) -> Home {
         Ok(k) => {
             kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
             // Un solo utente alla volta: la casa di prima si richiude.
+            // Le maniglie aperte erano della casa di prima.
+            s.files = kintsugi::service::Files::new();
             if let Some(old) = s.home.replace(dir).filter(|o| *o != format!("/Users/{}", name)) {
                 let _ = p.lock(fs, &old);
             }

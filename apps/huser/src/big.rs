@@ -69,12 +69,6 @@ w! {
     fn ImmGetIMEFileNameA(_k: usize, _p: usize, _n: u32) -> u32 { 0 }
     fn ImmSetCompositionStringW(_c: usize, _i: u32, _a: usize, _n: u32, _b: usize, _m: u32) -> i32 { 0 }
 
-    fn DrawThemeBackgroundEx() -> i32 { NOT_HERE }
-    fn GetThemeBackgroundRegion() -> i32 { NOT_HERE }
-    fn GetThemeBool() -> i32 { NOT_HERE }
-    fn GetThemeEnumValue() -> i32 { NOT_HERE }
-    fn GetThemePropertyOrigin() -> i32 { NOT_HERE }
-    fn GetThemeTransitionDuration() -> i32 { NOT_HERE }
 
     /// `RGNDATA`: una testa di 32 byte coi conti e il contorno, poi i rettangoli.
     fn GetRegionData(h: usize, n: u32, to: *mut u8) -> u32 {

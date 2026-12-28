@@ -13,6 +13,7 @@ mod pdf;
 pub mod rich;
 pub mod table;
 mod bordi;
+pub mod piedi;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ use alloc::vec::Vec;
 use haiku_testo::*;
 pub use haiku_testo::{at, Pos};
 use rich::*;
+
 
 /// Pagina A4 al 100%, in punti (96 per pollice); spazio fra le pagine.
 const A4W: i32 = 794;
@@ -90,6 +92,8 @@ struct Vis {
     su: i32,
     /// La cella di tabella dov'è (x e larghezza); `[0, 0]` fuori.
     cella: [i32; 2],
+    /// Voce del sommario: la riga del titolo più 1.
+    voce: usize,
 }
 
 /// Gli spazi in testa a un paragrafo.
@@ -103,8 +107,15 @@ pub struct Carta {
     pub zoom: Option<i32>,
     /// Pagine A4 o testo che scorre; `None`: pagine se c'è posto.
     pub pages: Option<bool>,
-    /// Si sta scrivendo nel margine: `false` intestazione, `true` piè di pagina.
-    bordo: Option<bool>,
+    /// Si sta scrivendo fuori dal testo (`bordi`).
+    scrive: Option<u16>,
+    /// Il collegamento che si sta scrivendo e le parole su cui va.
+    indirizzo: (String, Pos, Pos),
+    /// L'indirizzo da aprire, chiesto dal menu a chi ha il Browser.
+    pub apri_link: Option<String>,
+    /// Le note a piè di pagina nell'ordine del testo, e dove stanno: y, nota, righe.
+    ordine: Vec<usize>,
+    piedi: Vec<(i32, usize, Vec<String>)>,
     /// Chiesto un grafico dalla tabella: il suo tipo (`haiku_grafici::TIPI`), da disegnare a chi ha il pittore.
     pub grafico: Option<u32>,
     /// Aperto il menu degli stili.
@@ -162,7 +173,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], scrive: None, indirizzo: Default::default(), apri_link: None, ordine: Vec::new(), piedi: Vec::new(), grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -174,7 +185,8 @@ impl Carta {
         let (l, q) = decode(s);
         let mut c = Carta::new(l, q.tags, q.runs);
         (c.t.side.colori, c.t.side.note, c.t.side.figure) = (q.colori, q.note, q.figure);
-        (c.t.side.testa, c.t.side.piede, c.t.side.numeri) = (q.testa, q.piede, q.numeri);
+        (c.t.side.testa, c.t.side.piede, c.t.side.numeri, c.t.side.foglio) = (q.testa, q.piede, q.numeri, q.foglio);
+        (c.t.side.link, c.t.side.piedini) = (q.link, q.piedini);
         c
     }
 
@@ -231,7 +243,7 @@ impl Carta {
 
     pub fn zoom_now(&self) -> i32 {
         if self.paged() {
-            self.zoom.unwrap_or(100).clamp(30, ((self.view()[2] - 24) * 100 / A4W).max(30))
+            self.zoom.unwrap_or(100).clamp(30, ((self.view()[2] - 24) * 100 / self.foglio().0).max(30))
         } else {
             self.zoom.unwrap_or(100).clamp(50, 300)
         }
@@ -240,12 +252,19 @@ impl Carta {
     /// Pagina: larghezza, altezza, margine (testo che scorre: la vista, margine piccolo).
     fn page(&self) -> (i32, i32, i32) {
         if self.paged() {
-            let w = A4W * self.zoom_now() / 100;
-            (w, w * 297 / 210, w * 2 / 21)
+            let ((w, h), z) = (self.foglio(), self.zoom_now());
+            // Margini di 2, 1 o 3 cm.
+            let mg = [76, 38, 113][(self.t.side.foglio & 3) as usize % 3];
+            (w * z / 100, h * z / 100, mg * z / 100)
         } else {
             let w = self.view()[2];
             (w, i32::MAX / 4, if self.t.m.cells { self.t.m.adv64 / 64 } else if w < 400 { 8 } else { 16 })
         }
+    }
+
+    /// A4 in punti al 100%, in piedi o sdraiato.
+    pub(crate) fn foglio(&self) -> (i32, i32) {
+        if self.t.side.foglio & 4 != 0 { (1123, A4W) } else { (A4W, 1123) }
     }
 
     fn page_top(&self, i: usize) -> i32 {
@@ -286,6 +305,10 @@ impl Carta {
         }
         if let Some((w, _)) = figure::figura(c).and_then(|n| self.misure(n)) {
             return w * 64;
+        }
+        if let Some(n) = nota_piede(c) {
+            // Il numerino in alto, a due terzi.
+            return format!("{}", self.richiamo(n)).chars().map(|d| self.cw(d, size * 2 / 3, false, faccia)).sum();
         }
         let t = &self.adv[faccia];
         let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
@@ -372,6 +395,9 @@ impl Carta {
             return;
         }
         self.key = k;
+        self.conta_note();
+        // Le note della pagina in corso, in fondo a lei.
+        let mut sotto: Vec<(usize, usize, Vec<String>)> = Vec::new();
         let (pw, ph, mg) = self.page();
         let (tw, cells, paged, lh0) = ((pw - 2 * mg).max(8), self.t.m.cells, self.paged(), self.t.m.lh);
         let mut lay = Vec::new();
@@ -392,17 +418,36 @@ impl Carta {
                 page += 1;
                 y = self.page_top(page) + mg;
             }
+            if self.t.lines[r] == piedi::SOMMARIO {
+                let mut titoli: Vec<usize> = self.titoli().map(|h| h + 1).collect();
+                if titoli.is_empty() {
+                    titoli.push(usize::MAX);
+                }
+                for voce in titoli {
+                    if paged && y + lh > self.page_top(page) + ph - mg {
+                        page += 1;
+                        y = self.page_top(page) + mg;
+                    }
+                    lay.push(Vis { row: r, y, h: lh, size, base: size, page: page as u16, voce, ..Default::default() });
+                    y += lh;
+                }
+                y += after;
+                continue;
+            }
             if table::riga(&self.t.lines[r]) {
                 let base = Vis { row: r, y, base: size, head, page: page as u16, ..Default::default() };
                 let mut righe = Vec::new();
                 let mut fine = self.impagina_riga(&mut righe, base, tw);
                 // La riga non si spezza fra due pagine.
-                if paged && fine > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
+                let (note, alte) = self.note_di(r, 0, chars(&self.t.lines[r]), tw);
+                let occupato: i32 = sotto.iter().filter(|x| x.0 == page).map(|x| x.2.len() as i32 * (self.corpo_nota() * 7 / 5)).sum();
+                if paged && fine > self.page_top(page) + ph - mg - occupato - alte && y > self.page_top(page) + mg {
                     page += 1;
                     let d = self.page_top(page) + mg - y;
                     fine += d;
                     righe.iter_mut().for_each(|v| (v.y, v.page) = (v.y + d, page as u16));
                 }
+                sotto.extend(note.into_iter().map(|(n, t)| (page, n, t)));
                 lay.append(&mut righe);
                 y = fine + if self.t.lines.get(r + 1).is_some_and(|l| table::riga(l)) { 0 } else { size / 2 };
                 continue;
@@ -420,10 +465,13 @@ impl Carta {
                 let base = size;
                 let (size, lh) = if cells { (size, lh0) } else { self.alte(r, a, b, base, head) };
                 let (su, lh) = ((alta - lh).max(0), lh.max(alta));
-                if paged && y + lh > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
+                let (note, alte) = self.note_di(r, a, b, tw);
+                let occupato: i32 = sotto.iter().filter(|x| x.0 == page).map(|x| x.2.len() as i32 * (self.corpo_nota() * 7 / 5)).sum();
+                if paged && y + lh > self.page_top(page) + ph - mg - occupato - alte && y > self.page_top(page) + mg {
                     page += 1;
                     y = self.page_top(page) + mg;
                 }
+                sotto.extend(note.into_iter().map(|(n, t)| (page, n, t)));
                 let x0 = indent + if i > 0 { hang } else { 0 };
                 let (w, spaces) = self.measure(r, a, b, base, head);
                 let room = (tw - x0) * 64 - w;
@@ -433,13 +481,29 @@ impl Carta {
                     3 if i + 1 < n && spaces > 0 && room > 0 => (x0, room / spaces),
                     _ => (x0, 0),
                 };
-                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, base, gap, head, page: page as u16, cella: [0, 0] });
+                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, base, gap, head, page: page as u16, cella: [0, 0], voce: 0 });
                 y += lh;
             }
             y += after;
         }
         self.npages = page + 1;
-        self.doc_h = if paged { self.page_top(page + 1) } else { y + mg };
+        // Le note: in fondo alla loro pagina (nel testo che scorre, in fondo a tutto).
+        let alta = self.corpo_nota() * 7 / 5;
+        self.piedi.clear();
+        let mut fin = y + mg;
+        for p in 0..=page {
+            let tot: i32 = sotto.iter().filter(|x| x.0 == p).map(|x| x.2.len() as i32 * alta).sum();
+            let mut y = if paged { self.page_top(p) + ph - mg - tot } else { fin };
+            for (_, n, t) in sotto.iter().filter(|x| x.0 == p || !paged && p == 0) {
+                self.piedi.push((y, *n, t.clone()));
+                y += t.len() as i32 * alta;
+            }
+            if !paged {
+                fin = y + mg;
+                break;
+            }
+        }
+        self.doc_h = if paged { self.page_top(page + 1) } else { fin };
         self.lay = lay;
     }
 
@@ -528,6 +592,10 @@ impl Carta {
         let v = self.view();
         let x = x - self.text_x();
         let vi = self.lay[self.nella_cella(self.vis_at(y - v[1] + self.scroll), x)];
+        // Sul sommario si va al titolo.
+        if vi.voce > 0 && vi.voce <= self.t.lines.len() {
+            return at(vi.voce - 1, 0);
+        }
         at(vi.row, self.col_at(&vi, x))
     }
 
@@ -868,7 +936,28 @@ impl Carta {
             57 => self.chiedi_figura = true,
             100..=113 => self.act_carattere(id),
             130..=133 => self.grafico = Some((id - 130) as u32),
-            120 | 121 => self.scrivi_bordo(Some(id == 121)),
+            120 | 121 => self.scrivi_bordo(id - 120),
+            150 => self.chiedi_link(),
+            151 => self.apri_link = self.link_qui().map(String::from),
+            152 => {
+                self.chiedi_link();
+                self.scrive = None;
+                let (_, a, b) = core::mem::take(&mut self.indirizzo);
+                self.t.restyle(a, b, |p| p.runs.iter_mut().for_each(|x| *x &= !RUN_K));
+            }
+            153 => {
+                self.t.go(self.t.sel().map_or(self.t.cur, |s| s.1), false);
+                if let Some(n) = self.t.side.nuovo_piedino(String::new()) {
+                    self.t.type_str(&format!("{}", rich::segno_piede(n)));
+                    self.scrivi_bordo(bordi::PIEDINO + n as u16);
+                }
+            }
+            154 => {
+                let prima = if self.t.cur.col > 0 { "\n" } else { "" };
+                self.t.type_str(&format!("{prima}{}\n", piedi::SOMMARIO));
+            }
+            140..=142 => (self.t.side.foglio, self.pages, self.t.ver) = (self.t.side.foglio & 4 | (id - 140) as u8, Some(true), self.t.ver + 1),
+            143 => (self.t.side.foglio, self.pages, self.t.ver) = (self.t.side.foglio ^ 4, Some(true), self.t.ver + 1),
             122 => (self.t.side.numeri, self.pages, self.t.ver) = (!self.t.side.numeri, Some(true), self.t.ver + 1),
             58 => self.nuova_tabella(),
             90..=93 => self.act_tabella(id),
@@ -921,7 +1010,7 @@ impl Carta {
         if !extend && self.clic_bordo(y) {
             return;
         }
-        self.bordo = None;
+        self.scrive = None;
         if !extend {
             self.tocca_nota(x, y);
         }
@@ -975,7 +1064,7 @@ impl Carta {
             self.follow();
             return Some(self.t.ver != v);
         }
-        let nel_margine = self.bordo.is_some();
+        let nel_margine = self.scrive.is_some();
         let used = self.press(k);
         if used && !nel_margine {
             self.follow();
@@ -1021,6 +1110,8 @@ impl Carta {
                 'j' => return act(self, 50),
                 'm' if k & K_ALT != 0 => return act(self, note::COMMENTA),
                 'm' => return act(self, 53),
+                'k' => return act(self, 150),
+                'f' if k & K_ALT != 0 => return act(self, 153),
                 'x' if shift => return act(self, 100),
                 '>' | '.' if shift => return act(self, 101),
                 '<' | ',' if shift => return act(self, 102),
@@ -1078,6 +1169,21 @@ impl Carta {
                 }
             }
             _ => {}
+        }
+        // Il sommario è un paragrafo intero: non ci si scrive dentro, e si cancella in un colpo.
+        if doc && self.t.sel().is_none() {
+            let c = self.t.cur;
+            let e = |r: usize| self.t.lines[r] == piedi::SOMMARIO;
+            if b == 8 && (e(c.row) || c.col == 0 && c.row > 0 && e(c.row - 1)) {
+                let r = c.row - !e(c.row) as usize;
+                let a = if r + 1 < self.t.lines.len() { at(r + 1, 0) } else { at(r, 1) };
+                self.t.replace_range(at(r, 0), a, "");
+                return true;
+            }
+            if !ctrl && e(c.row) && char::from_u32(b).is_some_and(|c| !c.is_control()) {
+                self.t.go(at(c.row, 1), false);
+                self.t.type_str("\n");
+            }
         }
         let before = self.t.cur;
         let typed = !ctrl && k & K_ALT == 0 && char::from_u32(b).is_some_and(|c| !c.is_control());

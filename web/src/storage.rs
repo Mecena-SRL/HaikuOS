@@ -1,6 +1,7 @@
 //! Memoria dei siti per origine (schema+host+porta): `localStorage`, Cache API, service worker e cookie, ognuno nel suo
 //! archivio (`vault.rs`). Ogni pagina viva riceve solo il blocco della propria origine, quindi un'altra origine non può
 //! leggerlo; le finestre che tengono una copia di `Storage` vedono gli stessi dati.
+use crate::common::Common;
 use crate::net::{CookieJar, Jar};
 use crate::vault::{num, take_num, take_text, text, Disk, Full, Spot, Vault};
 use alloc::boxed::Box;
@@ -115,16 +116,16 @@ impl Worker {
 }
 
 /// Le chiavi nell'archivio di un sito: `l` + chiave = una voce di `localStorage`; `w` + numero = un worker; `C` + numero +
-/// nome = una cache; `c` + numero della cache + ordine + indirizzo = una sua risposta.
+/// nome = una cache; `c` + numero della cache + ordine + indirizzo = una sua risposta; IndexedDB in `common.rs`.
 const LOCAL: u8 = b'l';
 const WORKER: u8 = b'w';
 const CACHE: u8 = b'C';
 const REPLY: u8 = b'c';
 
-fn key(area: u8, parts: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn key(area: u8, parts: &[&[u8]]) -> Vec<u8> {
     [&[area][..], &parts.concat()].concat()
 }
-fn wide(b: &[u8]) -> u32 {
+pub(crate) fn wide(b: &[u8]) -> u32 {
     b.get(..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -136,8 +137,10 @@ pub struct Origin {
     pub workers: Vec<Worker>,
     /// I worker com'erano nell'archivio: numero, stato, quanti script importati.
     kept: Vec<(u32, u8, usize)>,
-    /// L'ultimo numero dato a un worker, a una cache o a una risposta.
-    last: u32,
+    /// L'ultimo numero dato a un worker, a una cache, a una risposta o a una base di dati.
+    pub last: u32,
+    /// Quello che le pagine aperte si dividono.
+    pub common: Common,
     /// Specchio di `Browser::online`, per `navigator.onLine` dentro i worker.
     pub online: bool,
 }
@@ -153,7 +156,8 @@ impl Origin {
         let workers: Vec<Worker> = vault.under(&[WORKER]).filter_map(|(k, s)| Worker::unpack(wide(&k[1..]), &vault.read(s)?)).collect();
         let replies = vault.under(&[REPLY]).map(|x| wide(x.0.get(5..).unwrap_or(&[])));
         let last = vault.under(&[CACHE]).map(|x| wide(&x.0[1..])).chain(replies).chain(workers.iter().map(|w| w.id)).max().unwrap_or(0);
-        let mut o = Origin { name: name.into(), vault, local: None, workers, kept: Vec::new(), last, online: true };
+        let mut o = Origin { name: name.into(), vault, local: None, workers, kept: Vec::new(), last, common: Common::default(), online: true };
+        o.last = o.bases().map(|b| b.0).fold(last, u32::max);
         o.kept = o.now();
         o
     }
@@ -183,6 +187,7 @@ impl Origin {
         self.local = None;
         self.workers.clear();
         self.kept.clear();
+        self.forget_all();
     }
 
     /// Memoria che serve a `localStorage` se è ancora sul disco.

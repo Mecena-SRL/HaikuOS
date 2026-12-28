@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # I dati dei siti restano dopo lo spegnimento, nella casa cifrata della persona (docs/browser-roadmap.md): una pagina
-# scrive in localStorage e in un cookie, la corrente va via, e al riavvio la stessa pagina dice che cosa ha ritrovato.
+# scrive in localStorage, in un cookie e in IndexedDB, la corrente va via, e al riavvio dice che cosa ha ritrovato.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . scripts/certs.sh
@@ -11,8 +11,14 @@ PAGE = b"""<!doctype html><title>Prova dei siti</title><h1>Prova dei siti</h1><p
 const giro = +localStorage.giro || 0, visto = `giro=${giro} ${document.cookie || "nessun cookie"}`;
 localStorage.giro = giro + 1;
 document.cookie = `accesso=${giro + 1}; max-age=99999`;
-document.querySelector("#p").textContent = visto;
-fetch("/visto?" + encodeURIComponent(visto));
+const r = indexedDB.open("prova");
+r.onupgradeneeded = () => r.result.createObjectStore("s");
+r.onsuccess = () => {
+  const t = r.result.transaction("s", "readwrite"), s = t.objectStore("s");
+  let base;
+  s.get(1).onsuccess = (e) => s.put({ giro: (base = e.target.result?.giro ?? 0) + 1 }, 1);
+  t.oncomplete = () => fetch("/visto?" + encodeURIComponent(document.querySelector("#p").textContent = `${visto} base=${base}`));
+};
 </script>"""
 class Sito(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -33,6 +39,6 @@ avvio 1 sleep:4 "${apri[@]}"
 # la finestra di prima si riapre da sola, una seconda vede gli stessi dati
 avvio 2 "wait:/visto" sleep:4 "${apri[@]}"
 cat build/siti.log
-[ "$(cat build/siti.log)" = "giro=0 nessun cookie
-giro=1 accesso=1
-giro=2 accesso=2" ] && echo "OK dati dei siti e cookie ritrovati dopo il riavvio, uguali in due finestre" || { echo "FALLITO dati dei siti"; exit 1; }
+[ "$(cat build/siti.log)" = "giro=0 nessun cookie base=0
+giro=1 accesso=1 base=1
+giro=2 accesso=2 base=2" ] && echo "OK dati dei siti, basi di dati e cookie ritrovati dopo il riavvio, uguali in due finestre" || { echo "FALLITO dati dei siti"; exit 1; }

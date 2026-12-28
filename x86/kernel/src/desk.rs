@@ -195,6 +195,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
     d.office_store = Some(crate::kfs::carta_write);
+    d.fs.servizio = Some(crate::kfs::SERVIZIO);
     d.seals_store = Some(|v| {
         let ok = crate::kfs::library_write("Seals", v);
         console::puts(if ok { "[versioni] salvate\n" } else { "[avviso] versioni non salvate\n" });
@@ -385,6 +386,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
+        while let Some(e) = crate::usbhid::dito() {
+            last_in = timer::now_us();
+            d.dito(e);
+            moved = true;
+        }
         // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
         if fo.is_none() {
             while let Some(b) = console::serial_read() {
@@ -504,6 +511,17 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Una miniatura per giro, a tastiera e mouse fermi: resta salvata per la prossima volta.
+        if !locked && now > last_in + 500_000 {
+            if let Some((h, voce)) = d.miniatura_passo() {
+                if let Some(size) = crate::kfs::foto_lunga(h).filter(|_| !voce.is_empty()) {
+                    let mut v = Vec::new();
+                    haiku_desk::foto_casa::accoda(&mut v, &crate::kfs::foto_voce(h, size), &voce);
+                    crate::kfs::library_append("Thumbnails", &v, d.fs.da_ridurre.len() % 32 == 0);
+                }
+                moved = true;
+            }
+        }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega
         // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
         if !locked && now > last_tables + 5_000_000 {
@@ -580,14 +598,30 @@ fn load_docs(d: &mut Desk) {
     }
 }
 
-/// Foto dell'utente (`Pictures` della sua casa) in Immagini, con l'EXIF; quelle già presenti per nome restano.
+/// Foto dell'utente (`Pictures` della sua casa) in Immagini; quelle già presenti per nome restano. Restano sul
+/// disco: di quelle già viste si legge solo la miniatura salvata (`haiku_desk::foto_casa`).
 fn load_photos(d: &mut Desk) {
-    for (name, data) in crate::kfs::photo_files() {
+    use haiku_desk::foto_casa;
+    let t0 = timer::now_us();
+    let salvate = crate::kfs::library_read("Thumbnails").unwrap_or_default();
+    let voci = foto_casa::indice(&salvate);
+    let (mut vive, mut n) = (Vec::new(), 0);
+    for (name, h, size) in crate::kfs::photo_files() {
         let dir = d.fs.pictures;
-        if d.fs.lookup(dir, &name).is_none() {
-            let _ = haiku_desk::importa::import_photo(&mut d.fs, dir, &name, &data, 0);
+        if d.fs.lookup(dir, &name).is_some() {
+            continue;
+        }
+        let chiave = crate::kfs::foto_voce(h, size);
+        match voci.get(chiave.as_bytes()) {
+            Some(v) if foto_casa::salvata(&mut d.fs, dir, &name, v, h, size) => foto_casa::accoda(&mut vive, &chiave, v),
+            _ => n += !foto_casa::nuova(&mut d.fs, dir, &name, &crate::kfs::foto_leggi(h, 192 << 10).unwrap_or_default(), h, size) as u32,
         }
     }
+    // Più della metà è di foto tolte o cambiate: si riscrive.
+    if salvate.len() > 2 * vive.len() + (1 << 20) {
+        crate::kfs::library_write("Thumbnails", &vive);
+    }
+    console::puts(&alloc::format!("[foto] {} KB di miniature, {} da fare, {n} non lette, {} ms\n", salvate.len() >> 10, d.fs.da_ridurre.len(), (timer::now_us() - t0) / 1000));
 }
 
 /// File della cache dei disegni (docs/render-cache.md).

@@ -31,31 +31,35 @@ P
 case "$(uname)" in
 Darwin)
   export MACOSX_DEPLOYMENT_TARGET=10.13
-  fai() { # dove; la famiglia sta in FAMIGLIA
-    for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --features fuori --target $t; done
+  # Anche l'elenco, più sotto, usa ciò che è già compilato.
+  export CARGO_BUILD_TARGET=aarch64-apple-darwin
+  for t in $CARGO_BUILD_TARGET x86_64-apple-darwin; do cargo build --release --features fuori --target $t; done
+  n=0
+  metti() { # dove: lo stesso programma ovunque
     lipo -create -output "$1/Contents/MacOS/Diapason" target/{aarch64,x86_64}-apple-darwin/release/libdiapason.dylib
+    # Le viste di clap-wrapper per Audio Unit: due file aperti insieme non devono avere lo stesso nome.
+    n=$((n + 1)) && N=$n perl -pi -e 's/(wrapAsAUV2_cocoaUI_(?:nsview_)?)\d/$1$ENV{N}/g' "$1/Contents/MacOS/Diapason"
     codesign --force --sign - "$1"
   }
   p=$r/Library/Audio/Plug-Ins
   cartella $p/CLAP/Diapason.clap BNDL CLAP ""
-  fai $p/CLAP/Diapason.clap
+  metti $p/CLAP/Diapason.clap
   cartella $p/VST3/Diapason.vst3 BNDL VST3 ""
-  cp $p/CLAP/Diapason.clap/Contents/MacOS/Diapason $p/VST3/Diapason.vst3/Contents/MacOS/
-  codesign --force --sign - $p/VST3/Diapason.vst3
+  metti $p/VST3/Diapason.vst3
   IFS=. read -r a b c <<< "$v"
   for f in Tono Volume Voce Spazio Ordine; do
-    n=0 pezzi=
+    k=0 pezzi=
     while IFS='|' read -r sigla nome; do
       pezzi+="<dict><key>name</key><string>HaikuOS: $nome</string><key>description</key><string>$nome</string>
-<key>factoryFunction</key><string>GetPluginFactoryAUV2_$n</string><key>manufacturer</key><string>HkOS</string>
+<key>factoryFunction</key><string>GetPluginFactoryAUV2_$k</string><key>manufacturer</key><string>HkOS</string>
 <key>subtype</key><string>$sigla</string><key>type</key><string>aufx</string>
 <key>version</key><integer>$((a * 65536 + b * 256 + c))</integer><key>sandboxSafe</key><true/></dict>
 "
-      n=$((n + 1))
+      k=$((k + 1))
     done < <(cargo run -q --release --example elenco -- $f)
     c1="$p/Components/Diapason $f.component"
     cartella "$c1" BNDL "$f" "<key>AudioComponents</key><array>$pezzi</array>"
-    FAMIGLIA=$f fai "$c1"
+    metti "$c1"
   done
   # Un installatore solo: niente cartelle da cercare. Non deve inseguire copie messe altrove.
   pkgbuild --analyze --root $r target/parti.plist

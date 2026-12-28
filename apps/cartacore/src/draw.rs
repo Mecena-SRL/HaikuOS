@@ -34,12 +34,11 @@ impl Carta {
                 }
             }
         }
-        if paged {
-            self.paint_bordi(o, v);
-        }
+        self.paint_bordi(o, v);
         self.prima_delle_note();
         self.paint_text(o, v);
         self.paint_nota(o, v);
+        self.paint_indirizzo(o);
         self.t.paint_bar(o, self.tb_h());
         self.strumenti = o.len();
         self.paint_tools(o);
@@ -57,7 +56,7 @@ impl Carta {
         let k = chars(&self.t.fields[0]);
         let find = self.t.finding() && k > 0;
         let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
-        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota() && self.bordo.is_none()).then(|| self.vis_of(self.t.cur));
+        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota() && self.scrive.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
         (self.scelta, self.t.sbaglio) = (None, None);
@@ -119,6 +118,9 @@ impl Carta {
                     }
                 }
             }
+            if vi.voce > 0 {
+                self.paint_voce(o, &vi, tx, y);
+            }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
             for (j, c) in self.t.lines[vi.row].chars().enumerate().skip(vi.a).take(vi.b - vi.a) {
                 let Some((n, (w, h))) = figure::figura(c).and_then(|n| Some((n, self.misure(n)?))) else { continue };
@@ -161,19 +163,25 @@ impl Carta {
             let k = segno(a);
             let size = self.px(k, vi.base).min(255);
             let mut b = a + 1;
-            let imm = |j: usize| figure::figura(l[j]).is_some();
-            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && imm(b) == imm(a) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+            let imm = |j: usize| figure::figura(l[j]).is_some() || nota_piede(l[j]).is_some();
+            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && imm(b) == imm(a) && nota_piede(l[b]).is_none() && nota_piede(l[a]).is_none() && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
+            if let Some(n) = nota_piede(l[a]) {
+                let n = format!("{}", self.richiamo(n));
+                line(o, tx + self.x_in(vi, a), ty - size / 6, (size * 2 / 3) as u8, ACCENT, 0, u16::MAX, &n);
+            }
             if !imm(a) && (!s.trim().is_empty() || k & (RUN_U | RUN_S) != 0) {
-                let st = (k as u8 & 7) << 2 | [0, 32, 1][Self::faccia(k, vi.head)] | if k & RUN_S != 0 { 64 } else { 0 };
+                let link = k & RUN_K != 0;
+                let st = (k as u8 & 7) << 2 | [0, 32, 1][Self::faccia(k, vi.head)] | if k & RUN_S != 0 { 64 } else { 0 } | (link as u8) << 4;
                 let c = match self.t.side.tinta(k) {
                     _ if qui.contains(&a) => INCHIOSTRO,
                     Some(c) => {
                         tinta(o, c);
                         TINTA
                     }
+                    None if link => ACCENT,
                     None => TEXT,
                 };
                 line(o, tx + self.x_in(vi, a), ty + (vi.size - size) * 97 / 100, size as u8, c, st, u16::MAX, &s);
@@ -186,6 +194,26 @@ impl Carta {
             let n = l[..vi.b].iter().rposition(|&c| c != ' ').map_or(0, |i| i + 1).saturating_sub(vi.a).max(1);
             line(o, tx + vi.x, ty + vi.h, vi.size.min(255) as u8, TEXT3, 0, u16::MAX, &c.repeat(n));
         }
+    }
+
+    /// Una riga del sommario: parole, puntini e pagina.
+    fn paint_voce(&mut self, o: &mut Vec<u8>, vi: &Vis, tx: i32, y: i32) {
+        let ty = y + (vi.h - vi.size * 5 / 4) / 2;
+        let size = vi.size.min(255) as u8;
+        let tw = self.page().0 - 2 * self.page().2;
+        if vi.voce > self.t.lines.len() {
+            return line(o, tx, ty, size, TEXT3, 0, u16::MAX, "Sommario: metti dei titoli nel documento");
+        }
+        let (livello, testo, pagina) = self.voce(vi.voce - 1);
+        let largo = |s: &Self, t: &str| t.chars().map(|c| if s.t.m.cells { s.t.m.adv64 } else { s.cw(c, vi.size, false, 0) }).sum::<i32>() / 64;
+        let (x, n) = ((livello as i32 - 1) * vi.size * 3 / 2, format!("{pagina}"));
+        line(o, tx + x, ty, size, TEXT, 0, u16::MAX, &testo);
+        let (da, a) = (x + largo(self, &testo) + 6, tw - largo(self, &n) - 6);
+        let punto = largo(self, " .").max(1);
+        if a > da {
+            line(o, tx + da, ty, size, TEXT3, 0, u16::MAX, &" .".repeat(((a - da) / punto) as usize));
+        }
+        line(o, tx + tw - largo(self, &n), ty, size, TEXT, 0, u16::MAX, &n);
     }
 
     /// Pulsante piatto della barra, acceso col fondo tenue; `f` disegna il segno.
@@ -349,6 +377,11 @@ impl Carta {
             item(o, 110 + i as u16, on(l == i as u32), "", s);
         }
         o.push(3);
+        for (i, s) in ["Margini normali", "Margini stretti", "Margini larghi"].iter().enumerate() {
+            item(o, 140 + i as u16, on(self.t.side.foglio & 3 == i as u8), "", s);
+        }
+        item(o, 143, on(self.t.side.foglio & 4 != 0), "", "Pagina orizzontale");
+        o.push(3);
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
         item(o, 120, on(!self.t.side.testa.is_empty()), "", "Intestazione");
@@ -356,6 +389,13 @@ impl Carta {
         item(o, 122, on(self.t.side.numeri), "", "Numeri di pagina");
         o.push(3);
         item(o, 57, self.t.m.cells as u8, "", "Immagine…");
+        item(o, 150, 0, "Ctrl K", "Collegamento…");
+        if self.link_qui().is_some() {
+            item(o, 151, 0, "", "Apri collegamento");
+            item(o, 152, 0, "", "Togli collegamento");
+        }
+        item(o, 153, 0, "Ctrl Alt F", "Nota a piè di pagina");
+        item(o, 154, 0, "", "Sommario");
         item(o, 58, table::riga(&self.t.lines[self.t.cur.row]) as u8, "", "Tabella");
         if table::riga(&self.t.lines[self.t.cur.row]) {
             item(o, 90, 0, "", "Riga sotto");

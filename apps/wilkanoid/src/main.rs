@@ -13,6 +13,13 @@ struct W {
 }
 
 impl gioco::Gioco for W {
+    fn barra(&self, d: &mut Cmds) {
+        d.menu(b"Partita");
+        d.item(100, 0, b"Esc", b"Pausa o menu");
+    }
+    fn voce(&mut self, _id: u16) {
+        self.g.input(cmd_for(Event::Esc, 0, 0));
+    }
     fn tasto(&mut self, k: u32) {
         self.g.input(match k {
             K_UP => Cmd::Up,

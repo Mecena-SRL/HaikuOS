@@ -11,6 +11,8 @@ pub struct Immagine {
     pub w: u16,
     pub h: u16,
     pub largo: u16,
+    /// Se è il grafico di una tabella: il tipo e i dati da cui è stato disegnato.
+    pub grafico: Option<(u8, String)>,
 }
 
 pub fn figura(c: char) -> Option<usize> {
@@ -48,10 +50,14 @@ pub(crate) fn scrivi(s: &mut String, i: &Immagine) {
             s.push(B64[(v >> (18 - 6 * k) & 63) as usize] as char);
         }
     }
+    if let Some((t, d)) = &i.grafico {
+        s.push_str(&format!(",{t},"));
+        s.extend(d.chars().map(|c| if c == '\n' { '\u{E402}' } else { c }));
+    }
 }
 
 pub(crate) fn leggi(s: &str) -> Option<Immagine> {
-    let mut p = s.splitn(4, ',');
+    let mut p = s.splitn(6, ',');
     let (w, h, largo) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
     let (mut jpg, mut v, mut n) = (Vec::new(), 0u32, 0);
     for c in p.next()?.bytes() {
@@ -62,7 +68,8 @@ pub(crate) fn leggi(s: &str) -> Option<Immagine> {
             jpg.push((v >> n) as u8);
         }
     }
-    Some(Immagine { jpg, w, h, largo })
+    let grafico = p.next().and_then(|t| t.parse().ok()).zip(p.next()).map(|(t, d)| (t, d.replace('\u{E402}', "\n")));
+    Some(Immagine { jpg, w, h, largo, grafico })
 }
 
 impl Carta {
@@ -82,6 +89,32 @@ impl Carta {
         let prima = if self.t.sel().map_or(self.t.cur.col, |s| s.0.col) > 0 { "\n" } else { "" };
         self.t.type_str(&format!("{prima}{}\n", segno(n)));
         true
+    }
+
+    /// I grafici la cui tabella (quella sopra) ha numeri nuovi: (immagine, tipo, dati). Non mentre ci si scrive.
+    pub fn grafici_da_rifare(&self) -> Vec<(usize, u8, String)> {
+        let mut v = Vec::new();
+        for r in 1..self.t.lines.len() {
+            let Some(n) = self.t.lines[r].chars().next().and_then(figura) else { continue };
+            let Some((tipo, erano)) = self.t.side.figure.get(n).and_then(|i| i.grafico.as_ref()) else { continue };
+            let dentro = self.t.cur.row < r && (self.t.cur.row..r).all(|x| table::riga(&self.t.lines[x]));
+            if !table::riga(&self.t.lines[r - 1]) || dentro {
+                continue;
+            }
+            if let Some(ora) = self.dati(r - 1).filter(|d| d != erano) {
+                v.push((n, *tipo, ora));
+            }
+        }
+        v
+    }
+
+    /// Il grafico `n` ridisegnato.
+    pub fn rifai_grafico(&mut self, n: usize, mut i: Immagine) {
+        if let Some(era) = self.t.side.figure.get_mut(n) {
+            i.largo = era.largo;
+            *era = i;
+            self.t.ver += 1;
+        }
     }
 
     /// Sceglie l'immagine che sta in `p`.
