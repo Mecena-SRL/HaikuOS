@@ -618,7 +618,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                         let m = n * 8 / 100;
                         let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
                         p.shadow(r, r.w * 26 / 100, (n / 28).max(1), n / 56, rgba(0, 55));
-                        p.image(&b, r, r.w * 26 / 100);
+                        // Una sagoma, che non arriva vicino agli angoli, sta su una tessera di carta.
+                        let c = |x: i32, y: i32| b.px[(b.h * y / 100 * b.w + b.w * x / 100) as usize] >> 24 > 200;
+                        let sagoma = [(12, 12), (87, 12), (12, 87), (87, 87)].iter().any(|&(x, y)| !c(x, y));
+                        if sagoma {
+                            p.rrect(r, r.w * 26 / 100, rgb(0xFFFFFF));
+                        }
+                        p.image(&b, if sagoma { r.inset(r.w / 12) } else { r }, if sagoma { 0 } else { r.w * 26 / 100 });
                     }
                     None => {
                         plate(&mut p, n, pigmento(crate::pacchetti::nome(k), dark));

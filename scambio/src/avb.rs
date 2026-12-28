@@ -185,6 +185,18 @@ impl Memoria<'_> {
         };
         self.di(i, b"ATTR").and_then(leggi).unwrap_or_default()
     }
+    /// I segni di un elemento e di quello che ha dentro.
+    fn segni_sotto(&mut self, i: u32, da: i64, v: &mut Vec<u32>, fondo: u8) {
+        let o = self.oggetti[i as usize].clone();
+        self.segni(o.attributi, da, v);
+        if fondo < 16 {
+            for &f in [0x1001, 0xb02, 0xc01, 0xf01, 0x501].iter().filter_map(|p| o.figli.get(p)).flatten().take(1000) {
+                if v.len() < 10_000 {
+                    self.segni_sotto(f, da, v, fondo + 1);
+                }
+            }
+        }
+    }
     /// I segni appesi a un elemento che comincia in `da`.
     fn segni(&mut self, attributi: u32, da: i64, v: &mut Vec<u32>) {
         for (nome, x) in self.attributi(attributi) {
@@ -246,7 +258,7 @@ fn converti(m: &mut Memoria, l: &mut Lettore, i: u32, mobs: &mut Vec<Rc<Oggetto>
         (r > 0 && r < i).then_some(r)
     };
     match &sigla {
-        b"SEQU" | b"SCLP" | b"FILL" | b"TCCP" | b"TRKR" => {
+        b"SEQU" | b"SCLP" | b"FILL" | b"TCCP" | b"TRKR" | b"ECCP" | b"CTRL" | b"PRCL" => {
             let c = comune(&mut f)?;
             let mut o = Oggetto::del(&c);
             if &sigla == b"SEQU" {
@@ -258,7 +270,10 @@ fn converti(m: &mut Memoria, l: &mut Lettore, i: u32, mobs: &mut Vec<Rc<Oggetto>
                     if let Some(r) = prima(m, r) {
                         let q = lunghezza(m, r);
                         lungo = lungo.saturating_add(if m.oggetti[r as usize].classe == 0x17 { -q } else { q });
-                        parti.push(r);
+                        // Avid apre e chiude le sequenze con un vuoto lungo zero.
+                        if q != 0 || m.oggetti[r as usize].classe != 0x09 {
+                            parti.push(r);
+                        }
                     }
                 }
                 o.classe = 0x0f;
@@ -341,14 +356,28 @@ fn converti(m: &mut Memoria, l: &mut Lettore, i: u32, mobs: &mut Vec<Rc<Oggetto>
                         if m.oggetti[p as usize].classe == 0x17 {
                             da = da.saturating_sub(q);
                         }
-                        m.segni(m.oggetti[p as usize].attributi, da, &mut segni);
+                        m.segni_sotto(p, da, &mut segni, 0);
                         if m.oggetti[p as usize].classe != 0x17 {
                             da = da.saturating_add(q);
                         }
                     }
                 }
             }
-            m.segni(c.attributi, 0, &mut segni);
+            // I segni sulle clip del contenitore non hanno un posto nel montaggio: si dice.
+            if tipo != 1 {
+                let mut persi = Vec::new();
+                for &s in &slot {
+                    if let Some(&[r]) = m.oggetti[s as usize].figli.get(&0x4803).map(Vec::as_slice) {
+                        m.segni_sotto(r, 0, &mut persi, 0);
+                    }
+                }
+                if !persi.is_empty() {
+                    l.r.perso("segni scritti su una clip del contenitore", &c.nome);
+                }
+                segni.clear();
+            } else {
+                m.segni(c.attributi, 0, &mut segni);
+            }
             if !segni.is_empty() {
                 let mut fila = Oggetto::nuovo(0x0f);
                 fila.figli.insert(0x1001, segni);
@@ -409,12 +438,25 @@ fn converti(m: &mut Memoria, l: &mut Lettore, i: u32, mobs: &mut Vec<Rc<Oggetto>
                         f.attesi(&[2, 3])?;
                         let (num, den) = (f.s32()?, f.s32()?);
                         let mut valore = alloc::vec![0; 17];
-                        valore.extend((num as i32).to_le_bytes());
+                        // Nel contenitore è uscita su ingresso: si percorre l'inverso.
                         valore.extend((den as i32).to_le_bytes());
+                        valore.extend((num as i32).to_le_bytes());
                         let mut p = Oggetto::nuovo(0);
                         p.proprieta.insert(0x4d01, valore);
                         let p = m.nuovo(p);
                         o.figli.insert(0xb03, alloc::vec![p]);
+                        // Con una lista di parametri la velocità può cambiare nel tempo: si legge solo quella di base.
+                        while f.b.first() == Some(&1) {
+                            f.u8()?;
+                            match f.u8()? {
+                                1 => drop(f.byte(9)?),
+                                2 => {
+                                    l.r.vicino("velocità che può cambiare nel tempo: passa quella di base", &nome);
+                                    f.byte(5)?;
+                                }
+                                _ => break,
+                            }
+                        }
                         nome = alloc::format!("Motion {nome}");
                     }
                     l.operazione(&mut o, &nome);
