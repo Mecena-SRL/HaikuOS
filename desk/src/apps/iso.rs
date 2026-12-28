@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 29] = [
+pub const PROGS: [Prog; 30] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -64,9 +64,12 @@ pub const PROGS: [Prog; 29] = [
     Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    // Le console d'epoca (`apps/console`): si apre con il file del gioco.
+    Prog { title: "Console", w: 720, h: 520, kind: AppKind::Console, vec: true, pix: true },
 ];
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
+pub const CONSOLE: u8 = 29;
 pub const RAPIDA: u8 = 28;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -546,6 +549,11 @@ impl Iso {
                 }
             }
             // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            // `off` 2 riscrive l'inizio (la testa di un 7z, che si sa alla fine).
+            26 if off == 2 => {
+                self.pezzi.get_mut(..d.len() - n)?.copy_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             26 => {
                 if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
                     self.pezzi = alloc::vec::Vec::new();
@@ -703,7 +711,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && self.prog == PROIETTORE {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -821,7 +829,9 @@ impl Iso {
                 return None;
             }
             if op == 41 {
-                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+                let tutti = crate::password_dati::conti();
+                let resto = tutti.as_bytes().get(off as usize..).unwrap_or(&[]);
+                return Some(resto[..resto.len().min(4096)].to_vec());
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
@@ -1736,7 +1746,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 54] = [
+const SEGNI: [Sym; 55] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -1744,7 +1754,7 @@ const SEGNI: [Sym; 54] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down, Sym::Voce,
 ];
 
 /// Il bit del clic col tasto destro, per chi ha un menu senza nome.

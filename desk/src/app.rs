@@ -84,6 +84,8 @@ pub enum AppKind {
     Assistente,
     /// Il DOS in finestra (`apps/dos-finestra`): si apre da un file, fuori da `ALL_APPS`.
     Dos,
+    /// Le console d'epoca (`apps/console`): si apre dal file del gioco, fuori da `ALL_APPS`.
+    Console,
     /// Proiettore (docs/manuali/proiettore.md): i filmati, coi codec di sistema (`apps/proiettore`, solo fuori dal kernel).
     Proiettore,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
@@ -143,6 +145,7 @@ impl AppKind {
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
             AppKind::Dos => "DOS",
+            AppKind::Console => "Console",
             AppKind::Proiettore => "Proiettore",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
@@ -171,6 +174,7 @@ impl AppKind {
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
             AppKind::Dos => AppIcon::Terminal,
+            AppKind::Console => AppIcon::Studio,
             AppKind::Proiettore => AppIcon::Proiettore,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
@@ -203,6 +207,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dos => "dos giochi programmi com exe",
+            AppKind::Console => "console giochi emulatore game boy advance gba",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -242,7 +247,7 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
-            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
+            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac sito siti link web",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
@@ -283,8 +288,10 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Scena
     } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
         AppKind::Dos
+    } else if crate::apps::iso::ready() && crate::exe::is_console(k, name) {
+        AppKind::Console
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && crate::officina::script(name) && crate::officina::pronta()
-        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
+        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name) || crate::officina::elf(k)) {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
@@ -330,7 +337,7 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
         v.push(AppKind::Dos);
     }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
-    if text && crate::officina::pacchetto(name) && v[0] != AppKind::Installer {
+    if (text && crate::officina::pacchetto(name) || matches!(k, Kind::Office(_)) && crate::officina::archivio(name) && crate::officina::pronta()) && v[0] != AppKind::Installer {
         v.push(AppKind::Installer);
     }
     let img = matches!(k, Kind::Image { .. });

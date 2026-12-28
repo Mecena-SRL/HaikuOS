@@ -58,7 +58,7 @@ impl Pc {
     fn free_total(&self) -> u32 {
         (self.hw.ram.len() as u32).saturating_sub(EXT_AT) - self.dpmi.blocks.iter().map(|b| b.1).sum::<u32>()
     }
-    fn take_ext(&mut self, size: u32) -> Option<u32> {
+    pub(crate) fn take_ext(&mut self, size: u32) -> Option<u32> {
         let size = size.checked_add(0xfff)? & !0xfff;
         let (at, free) = self.gap_ext(size.max(0x1000));
         if free < size.max(0x1000) { return None; }
@@ -67,7 +67,7 @@ impl Pc {
         self.hw.ram[at as usize..(at + size) as usize].fill(0);
         Some(at)
     }
-    fn free_ext(&mut self, at: u32) -> bool {
+    pub(crate) fn free_ext(&mut self, at: u32) -> bool {
         let n = self.dpmi.blocks.len();
         self.dpmi.blocks.retain(|b| b.0 != at);
         n != self.dpmi.blocks.len()
@@ -181,20 +181,20 @@ impl Pc {
         let d = &self.hw.ram[self.desc(sel)..][..8];
         u32::from_le_bytes([d[2], d[3], d[4], d[7]])
     }
-    fn set_base(&mut self, sel: u16, v: u32) {
+    pub(crate) fn set_base(&mut self, sel: u16, v: u32) {
         let at = self.desc(sel);
         let b = v.to_le_bytes();
         self.hw.ram[at + 2..at + 5].copy_from_slice(&b[..3]);
         self.hw.ram[at + 7] = b[3];
     }
-    fn set_limit(&mut self, sel: u16, v: u32) {
+    pub(crate) fn set_limit(&mut self, sel: u16, v: u32) {
         let (at, g) = (self.desc(sel), v > 0xf_ffff);
         let v = if g { v >> 12 } else { v };
         self.hw.ram[at..at + 2].copy_from_slice(&(v as u16).to_le_bytes());
         self.hw.ram[at + 6] = self.hw.ram[at + 6] & 0x50 | (v >> 16) as u8 & 15 | (g as u8) << 7;
     }
     /// `n` descrittori liberi di fila: il selettore del primo. Nascono dati a 16 bit, base e limite zero.
-    fn alloc_desc(&mut self, n: u32) -> Option<u16> {
+    pub(crate) fn alloc_desc(&mut self, n: u32) -> Option<u16> {
         let free = |i: u32| self.hw.ram[(LDT_AT + i * 8) as usize + 5] == 0;
         let first = (16..LDT_N.saturating_sub(n)).find(|&i| (i..i + n).all(free))?;
         for i in first..first + n {
@@ -203,7 +203,7 @@ impl Pc {
         }
         Some((first * 8) as u16 | 7)
     }
-    fn new_desc(&mut self, base: u32, limit: u32, access: u8, big: bool) -> u16 {
+    pub(crate) fn new_desc(&mut self, base: u32, limit: u32, access: u8, big: bool) -> u16 {
         let sel = self.alloc_desc(1).unwrap_or(0);
         if sel != 0 {
             let at = self.desc(sel);
@@ -227,6 +227,16 @@ impl Pc {
             if self.cpu.load(&mut self.hw, s, sel).is_err() { let _ = self.cpu.load(&mut self.hw, s, 0); }
         }
     }
+
+    /// Una LDT vuota e il processore in modo protetto (lo usa Windows 3.1).
+    pub(crate) fn open_ldt(&mut self) {
+        self.dpmi = Dpmi { bits: 2, ..Dpmi::default() };
+        self.hw.ram[LDT_AT as usize..(LDT_AT + LDT_N * 8) as usize].fill(0);
+        self.cpu.ldt = (LDT_AT, LDT_N * 8);
+        self.cpu.protected = true;
+    }
+    pub(crate) fn free_desc(&mut self, sel: u16) { let at = self.desc(sel); self.hw.ram[at..at + 8].fill(0); }
+    pub(crate) fn base_of(&self, sel: u16) -> u32 { if self.valid(sel) { self.base(sel) } else { 0 } }
 
     /// Il programma a 16 bit chiede il modo protetto (`CALL FAR` al punto dato da INT 2Fh AX=1687h).
     pub(crate) fn enter_protected(&mut self) {

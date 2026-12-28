@@ -271,6 +271,15 @@ fn app(nr: u64, a: u64, b: u64) -> Option<u64> {
     })
 }
 
+/// 0x13D: stato di rete e VPN come testo in `[a, a+b)`, torna i byte che servono.
+fn stato_rete(a: u64, b: u64) -> u64 {
+    let t = haiku_desk::net::in_testo(&crate::netio::desk_stato(), &crate::netio::desk_fusione(), &crate::nicpci::senza_driver(), crate::vpn::stato());
+    if let Some(m) = scrivibili(a, t.len() as u64).filter(|_| t.len() as u64 <= b) {
+        m.copy_from_slice(t.as_bytes());
+    }
+    t.len() as u64
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -323,6 +332,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             0
         }
         0x134 => porte(a, b),
+        0x13D => stato_rete(a, b),
         0x150..=0x159 => {
             let mut r = None;
             su_pila(|| r = app(nr, a, b));

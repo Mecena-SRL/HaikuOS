@@ -351,6 +351,15 @@ fn programma_di_installazione() {
         assert!(v[0] == apre && v.contains(&anche), "{nome}: {v:?}");
     }
     assert_eq!(haiku_desk::app::app_for_file(&Kind::Office(Vec::new()), "a.jar"), AppKind::Installer);
+    // Un programma Linux sciolto si riconosce dai byte, una libreria no; un archivio può averne dentro uno.
+    let elf = |tipo| {
+        let mut b = [b"\x7fELF\x01\x01\x01", &[0; 93][..]].concat();
+        (b[16], b[18]) = (tipo, 3);
+        Kind::Office(b)
+    };
+    assert_eq!([2, 3].map(|x| haiku_desk::app::app_for_file(&elf(x), "acroread") == AppKind::Installer), [true, false]);
+    let v = haiku_desk::app::apps_for_file(&Kind::Office(Vec::new()), "xmms-1.2.10.tar.gz");
+    assert!(v[0] != AppKind::Installer && v.contains(&AppKind::Installer), "{v:?}");
     for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
         let dl = d.fs.downloads;
         let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);

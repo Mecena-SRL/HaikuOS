@@ -14,13 +14,13 @@ Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA si legg
 
 Per accendere la scheda (`gpudrv/src/nvidia.rs`, `nvidia/`) si legge nouveau, il driver di Linux, allo stesso commit di i915 (più sotto): ogni file porta la licenza MIT, Copyright © 2012-2022 Red Hat Inc. e 2016-2017 NVIDIA CORPORATION. Da `drivers/gpu/drm/nouveau/`:
 
-- `nvkm/falcon/{base,gm200,gp102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
-- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
+- `nvkm/falcon/{base,gm200,gp102,ga100,ga102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
+- `nvkm/subdev/acr/{base,gm200,gp102,gv100,tu102,ga100,ga102,lsfw}.c`, `nvkm/engine/sec2/{gp102,tu102,ga102}.c`, `nvkm/subdev/gsp/{ga100,ga102}.c`, `nvkm/engine/nvdec/ga102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,tu102,ga100,ga102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
 - `nvkm/subdev/bios/{image,pcir,npde,bit,pmu,P0260}.c`, `nvkm/subdev/devinit/gm200.c`, `nvkm/engine/gr/gm107.c`: la ROM della scheda, il programma della ventola, gli sbalzi di corrente.
-- `nvkm/subdev/mmu/vmm{gf100,gp100}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
-- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
+- `nvkm/subdev/mmu/vmm{gf100,gp100,gv100,tu102}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
+- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100,gv100,tu102,ga100,ga102}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108,tu102,ga102}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
 
-Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
+Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`; per le Ampere il commit `8a0a5345705e069e398a79dbcba96c5db54a37f1`), le intestazioni e `kernel_falcon_ga102.c` di `NVIDIA/open-gpu-kernel-modules` (commit `f6913565e860631c94879f463d0f3e0a7e7da9e2`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
 
 Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad` (21/12/2026), tutto MIT e Copyright © 2006-2026 Intel Corporation:
 

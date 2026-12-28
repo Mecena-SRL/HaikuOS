@@ -192,7 +192,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
     let mut last_tables = 0u64;
-    let mut brani = 0;
     accounts_load(&mut d);
     crate::nasd::load();
     apps_load(&mut d);
@@ -223,7 +222,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
     let base = d.fs.len();
-    let samples: Vec<(usize, haiku_desk::fs::Node)> = d.fs.children(d.fs.docs).into_iter().map(|id| (id, d.fs.node(id).clone())).collect();
+    let samples: Vec<(usize, haiku_desk::fs::Node)> = (0..base).filter(|&id| d.fs.exists(id) && d.fs.is_within(id, d.fs.home)).map(|id| (id, d.fs.node(id).clone())).collect();
     // Terminale: pixel solo per gli sfondi delle celle, tasti in attesa, ultima griglia mandata.
     let (mut px, mut keys, mut key_t, mut sent_grid) = (Vec::new(), Vec::new(), 0u64, None::<Celle>);
     if fo.is_none() {
@@ -446,18 +445,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts("\n");
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
-                    for id in (base..d.fs.len()).rev() {
-                        // Le app installate sono di tutti, non della persona.
-                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
-                            d.fs.remove(id);
-                        }
-                    }
-                    for (id, n) in &samples {
-                        if d.fs.exists(*id) {
-                            *d.fs.node_mut(*id) = n.clone();
-                        }
-                    }
-                    d.fs.seals.clear();
+                    d.fs.cambia_persona(base, &samples, |fs, id| haiku_desk::pacchetti::di(fs, id).is_some());
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
@@ -465,10 +453,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         let dir = d.fs.mkdirs(d.fs.music, &cartella, 0);
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
-                    for (nome, h, size) in crate::kfs::film_files() {
-                        let dir = d.fs.movies;
-                        d.fs.add_remote(dir, &nome, Some(h), size, 0);
-                    }
+                    haiku_desk::custodia::carica(&mut d.fs, alloc::boxed::Box::new(crate::kfs::CasaDisco));
                     crate::usbvol::reset(&mut d.fs);
                     crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
@@ -500,7 +485,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             let gen = d.fs.gen;
             let now_min = d.now_min();
             if let Some((name, n)) = i.step(&mut d.fs, now_min) {
-                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini, solo per questa sessione"));
+                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini"));
             }
             if d.fs.gen != gen {
                 d.invalidate();
@@ -541,11 +526,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
         // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
         if !locked && now > last_tables + 5_000_000 {
             last_tables = now;
-            if d.fs.gen != brani {
-                brani = d.fs.gen;
-                crate::kfs::musica_segui(&d.fs);
-                crate::kfs::film_segui(&d.fs);
-            }
             if let Some(t) = d.take_tables_change() {
                 console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
             }
@@ -605,6 +585,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         // Dopo il disegno del blocco e i salvataggi del giro: ciò che cambia la persona è su disco.
         if d.take_sleep() {
+            d.custodisci();
             accounts_save(&mut d);
             server_save(&mut d);
             setup_save();

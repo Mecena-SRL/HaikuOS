@@ -11,7 +11,7 @@ Priorità e lavoro sono stime. Dettagli sui layer: [compat-layer.md](compat-laye
 | 1 | MSIX, APPX (non cifrati) | «Far girare i programmi Windows» | poco per aprirli, di più per le API nuove |
 | 2 | Macchina virtuale: ISO, VMDK, QCOW2, VHDX | thread da aprire | molto |
 | 3 | JAR, Python, BAT/CMD col doppio clic | «Far girare app e comandi Linux» | poco o medio |
-| 4 | ROM di console d'epoca (prima il GBA) | thread da aprire | poco, con emulatori liberi |
+| 4 | ROM di console d'epoca (GBA fatto, [console.md](console.md)) | «Giocare ai giochi delle console d'epoca» | medio: emulatori scritti da noi |
 | 5 | Estensioni CRX, XPI | «Progettare il Browser in ogni forma» | medio |
 | 6 | WebAssembly | «Progettare il Browser in ogni forma» | medio |
 
@@ -21,7 +21,8 @@ Priorità e lavoro sono stime. Dettagli sui layer: [compat-layer.md](compat-laye
 | --- | --- | --- |
 | HPK (nostro) | c'è su x86, manca ARM64 | pacchetti |
 | DEB, RPM, SH, AppImage, Flatpak (64 bit) | c'è | Linux |
-| Linux a 32 bit, altri Unix | da fare | Linux |
+| Linux a 32 bit e d'epoca (`.deb` i386, `.tar.gz`, programmi sciolti), Java, script | c'è | Linux |
+| Altri Unix (FreeBSD, Solaris x86) | da fare | Linux |
 | EXE, MSI, NSIS, Inno, ZIP | c'è a 64 bit; 32 bit e .NET da fare | Windows |
 | DOS, Windows 3.1, 95, 98 | da fare | DOS e vecchi Windows |
 | APP, DMG, PKG Intel | c'è in parte | Mac |

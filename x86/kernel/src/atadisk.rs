@@ -1,7 +1,11 @@
 //! Il disco ATA come dispositivo di Kintsugi, e quando un disco si può formattare. Lo usano i kernel a 64 e 32 bit.
 use crate::ata;
+use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, BS};
 
 const SPB: u64 = (BS / 512) as u64;
@@ -56,7 +60,7 @@ impl BlockDevice for AtaDisk {
 }
 
 /// Un disco è vuoto se le aree delle etichette (inizio e fine) sono tutte a zero.
-pub fn blank(d: &mut dyn BlockDevice) -> bool {
+fn blank(d: &mut dyn BlockDevice) -> bool {
     let n = d.blocks();
     if n < 128 {
         return false;
@@ -70,3 +74,45 @@ pub fn blank(d: &mut dyn BlockDevice) -> bool {
     true
 }
 
+/// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
+pub enum Role {
+    /// Contiene già un pool Kintsugi.
+    Member(Box<dyn BlockDevice>),
+    /// Vuoto: si può formattare.
+    Blank(Box<dyn BlockDevice>),
+    /// Dati sconosciuti: non si tocca.
+    Foreign,
+}
+
+/// Dove sta un dispositivo candidato: disco (indice in `disks`) e partizione (GUID) o disco intero.
+pub type Place = (usize, Option<[u8; 16]>);
+
+/// Esamina un disco: partizioni Kintsugi della GPT, oppure disco intero.
+pub fn classify(idx: usize, name: &str, dev: &part::Shared, out: &mut Vec<(String, Place, Role)>) {
+    let gpt = part::read_gpt(&mut **dev.borrow_mut());
+    if let Some(parts) = gpt {
+        for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.is_kintsugi()) {
+            let Some(mut s) = Slice::new(dev.clone(), p) else { continue };
+            let label = format!("{}p{}", name, i + 1);
+            let place = (idx, Some(p.guid));
+            if part::has_pool(&mut s) {
+                out.push((label, place, Role::Member(Box::new(s))));
+            } else if blank(&mut s) {
+                out.push((label, place, Role::Blank(Box::new(s))));
+            } else {
+                out.push((label, place, Role::Foreign));
+            }
+        }
+        return;
+    }
+    let blocks = dev.borrow().blocks();
+    let mut s = Slice { dev: dev.clone(), start: 0, blocks };
+    let place = (idx, None);
+    if part::has_pool(&mut s) {
+        out.push((String::from(name), place, Role::Member(Box::new(s))));
+    } else if blank(&mut s) {
+        out.push((String::from(name), place, Role::Blank(Box::new(s))));
+    } else {
+        out.push((String::from(name), place, Role::Foreign));
+    }
+}

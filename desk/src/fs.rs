@@ -207,6 +207,9 @@ pub struct Fs {
     pub servizio: Option<crate::servizio::Servizio>,
     /// Le copie che stanno ancora arrivando dal volume: il file c'è già, il contenuto un pezzo per giro.
     pub arrivi: Arrivi,
+    /// La casa su disco (`custodia`), e i byte delle immagini arrivate che aspettano di essere scritte.
+    pub(crate) disco: Option<crate::custodia::Custodia>,
+    pub(crate) originali: BTreeMap<Id, Vec<u8>>,
     /// Copie già fatte in Download dei file del volume: (file, copia).
     copies: BTreeMap<Id, Id>,
 }
@@ -299,7 +302,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), mini_leggi: None, da_ridurre: Vec::new(), persone: Default::default(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), scrivibili: Vec::new(), motivi: BTreeMap::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), mini_leggi: None, da_ridurre: Vec::new(), persone: Default::default(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), scrivibili: Vec::new(), motivi: BTreeMap::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), disco: None, originali: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -496,6 +499,42 @@ impl Fs {
         self.remote.insert(id, h);
     }
 
+    /// `id` sta ancora arrivando.
+    pub(crate) fn in_arrivo(&self, id: Id) -> bool {
+        self.arrivi.fila.contains(&id)
+    }
+
+    /// Dà a `id` il contenuto del nodo `tmp`, appena nato, che se ne va.
+    pub(crate) fn prendi(&mut self, id: Id, tmp: Id) {
+        let size = self.node(tmp).size;
+        let kind = core::mem::replace(&mut self.node_mut(tmp).kind, Kind::Doc);
+        let n = self.node_mut(id);
+        (n.kind, n.size) = (kind, size);
+        let h = self.remote.get(&tmp).copied();
+        match h {
+            Some(h) => self.remote.insert(id, h),
+            None => self.remote.remove(&id),
+        };
+        if let Some(m) = self.meta.remove(&tmp) {
+            self.meta.insert(id, m);
+        }
+        if let Some(o) = self.originali.remove(&tmp) {
+            self.originali.insert(id, o);
+        }
+        self.remove(tmp);
+    }
+
+    /// Rimette un nodo com'era (gli esempi, per chi entra dopo).
+    pub fn rimetti(&mut self, id: Id, n: Node) {
+        self.gen += 1;
+        self.nodes[id] = Some(n);
+    }
+
+    /// Chiude la casa su disco: ciò che si toglie da qui in poi resta sul disco.
+    pub fn lascia_disco(&mut self) {
+        (self.disco, self.originali) = (None, BTreeMap::new());
+    }
+
     /// Il numero del file di `id`.
     pub fn numero(&self, id: Id) -> Option<u64> {
         self.remote.get(&id).copied()
@@ -577,15 +616,7 @@ impl Fs {
             }
         };
         let tmp = tmp.inspect_err(|_| self.remove(id))?;
-        let size = self.node(tmp).size;
-        let kind = core::mem::replace(&mut self.node_mut(tmp).kind, Kind::Doc);
-        let n = self.node_mut(id);
-        (n.kind, n.size) = (kind, size);
-        if let Some(m) = self.meta.remove(&tmp) {
-            self.meta.insert(id, m);
-        }
-        self.remove(tmp);
-        self.remote.remove(&id);
+        self.prendi(id, tmp);
         Ok(())
     }
 
@@ -772,6 +803,21 @@ impl Fs {
                 self.add(docs, &name, kind, size, 0);
             }
         }
+    }
+
+    /// Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da `base` in su, tranne `di_tutti`) e
+    /// i documenti di esempio (`samples`) tornano com'erano: niente passa da una casa all'altra.
+    pub fn cambia_persona(&mut self, base: Id, samples: &[(Id, Node)], di_tutti: impl Fn(&Fs, Id) -> bool) {
+        self.lascia_disco();
+        for id in (base..self.len()).rev() {
+            if self.exists(id) && !di_tutti(self, id) {
+                self.remove(id);
+            }
+        }
+        for (id, n) in samples {
+            self.rimetti(*id, n.clone());
+        }
+        self.seals.clear();
     }
 
     /// Cartella `a/b` sotto `base`, creata dove manca.
@@ -1019,6 +1065,7 @@ impl Fs {
         self.motivi.remove(&id);
         self.annulla_uscita(id);
         self.remote.remove(&id);
+        self.originali.remove(&id);
         self.mini.remove(&id);
         self.persone.da_fare.retain(|&a| a != id);
         self.da_ridurre.retain(|&a| a != id);

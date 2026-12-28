@@ -374,6 +374,8 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-orologio",
  "haiku-testo",
 ]

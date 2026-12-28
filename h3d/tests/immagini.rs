@@ -302,13 +302,40 @@ impl Modello {
         let cambia = cambia.map(|c| { let v = su([0, 1, 2].map(|k| p[k] + c[k])); [0, 1, 2].map(|k| v[k] - qui[k]) });
         (qui, faccia + if self.fila { strato(p[3], self.fette[1] / 6) * 6 } else { 0 }, cambia)
     }
-    /// Quanto è rimpicciolita, dentro ai limiti del lettore e senza.
-    fn lontana(&self, q: &Punto, livello: bool, come: &Lettura, limiti: [f32; 3]) -> [f64; 2] {
+    /// Quanti pixel copre andando a destra, e in giù.
+    fn copre(&self, q: &Punto, come: &Lettura) -> [f64; 2] {
         let (_, _, c) = self.posto(q);
         let lati = self.lati(0).map(|v| if come.pixel { 1.0 } else { v as f64 });
         let quanti = [1, 2, 3, 2][self.forma as usize];
-        let lungo = c.map(|c| (0..quanti).map(|k| (c[k] * lati[k]).powi(2)).sum::<f64>().sqrt());
-        let mut libera = if livello { q.cambia[0][0] as f64 } else { lungo[0].max(lungo[1]).log2() } + q.piu as f64;
+        c.map(|c| (0..quanti).map(|k| (c[k] * lati[k]).powi(2)).sum::<f64>().sqrt())
+    }
+    /// Quanti punti può leggere chi guarda di sbieco.
+    fn tanti(&self, livello: bool, come: &Lettura) -> f64 {
+        let si = !livello && matches!(self.forma, Forma::Piana | Forma::Cubo) && !matches!(self.f.numeri, Uint | Sint);
+        if si { come.tanti.max(1) as f64 } else { 1.0 }
+    }
+    /// I punti di cui si fa la media: di sbieco sono più d'uno. Niente se non è chiaro quanti.
+    fn sbieco(&self, q: &Punto, livello: bool, come: &Lettura) -> Option<Vec<Punto>> {
+        let tanti = self.tanti(livello, come);
+        let [x, y] = self.copre(q, come);
+        let lungo = x.max(y);
+        let quanti = (lungo / x.min(y).max(1.0)).min(tanti) - 0.2;
+        if tanti == 1.0 || quanti < 0.99 {
+            return Some(vec![*q]);
+        }
+        if (quanti - quanti.round()).abs() < 1e-3 || (x - y).abs() < lungo * 1e-3 {
+            return None;
+        }
+        let (n, passo) = (quanti.ceil(), q.cambia[(y > x) as usize]);
+        let coordinate = if self.forma == Forma::Cubo { 3 } else { 2 };
+        let p = |i: f64| core::array::from_fn(|k| if k < coordinate { (q.p[k] as f64 + passo[k] as f64 * (i / (n + 1.0) - 0.5)) as f32 } else { q.p[k] });
+        Some((1..=n as u32).map(|i| Punto { p: p(i as f64), ..*q }).collect())
+    }
+    /// Quanto è rimpicciolita, dentro ai limiti del lettore e senza.
+    fn lontana(&self, q: &Punto, livello: bool, come: &Lettura, limiti: [f32; 3]) -> [f64; 2] {
+        let [x, y] = self.copre(q, come);
+        let lungo = x.min(y).max(x.max(y) / self.tanti(livello, come));
+        let mut libera = if livello { q.cambia[0][0] as f64 } else { lungo.log2() } + q.piu as f64;
         let mut l = libera;
         if come.limiti {
             libera += limiti[0] as f64;
@@ -374,7 +401,7 @@ fn passa(quale: u32, r: f64, d: f64) -> f64 {
 fn letture() {
     let mut s = 0x5151_0101_2323_7777;
     let giri = std::env::var("GIRI").map_or(60, |g| g.parse().unwrap());
-    let (mut visti, mut saltati) = (0, 0);
+    let (mut visti, mut saltati, mut piu_punti) = (0, 0, 0);
     let forme = [Forma::Piana, Forma::Cubo, Forma::Solida, Forma::Riga];
     let bordi = [Bordo::Ripete, Bordo::Specchio, Bordo::Fermo, Bordo::Colore, Bordo::SpecchioFermo];
     for giro in 0..giri {
@@ -393,7 +420,8 @@ fn letture() {
             // Chi conta in pixel non può né ripetere né specchiare.
             bordo = bordo.map(|b| if matches!(b, Bordo::Ripete | Bordo::Specchio) { Bordo::Colore } else { b });
         }
-        let come = Lettura { bordo, sfuma, sfuma_livelli, confronta: Some(casuale(&mut s) % 8), pixel, limiti };
+        let tanti = if !pixel && casuale(&mut s) % 2 == 0 { casuale(&mut s) % 17 } else { 0 };
+        let come = Lettura { bordo, sfuma, sfuma_livelli, confronta: Some(casuale(&mut s) % 8), pixel, limiti, tanti };
         let campo = casuale(&mut s) % 4;
         let da = DESCRITTA + LETTORE;
         let mut mem = m.memoria(&mut s, da);
@@ -420,6 +448,10 @@ fn letture() {
                 let mut cambia = [(); 2].map(|_| [0, 1, 2].map(|k| caso(-1.0, 1.0) * largo / if pixel { 1.0 } else { lati[k.min(1)] }));
                 if livello {
                     cambia[0][0] = caso(-1.0, m.livelli[1] as f32 + 0.5);
+                } else if tanti > 1 {
+                    // Di sbieco: da una parte copre molto più che dall'altra.
+                    let (quale, piu) = (caso(0.0, 2.0) as usize, 2f32.powf(caso(0.0, 8.0)));
+                    cambia[quale] = cambia[quale].map(|v| v * piu);
                 }
                 let sposta = [(); 3].map(|_| if sposta { caso(-8.0, 8.0) as i32 } else { 0 });
                 Punto { p: [p[0], p[1], p[2], p[3]], cambia, piu: caso(-0.5, 0.5), minimo: caso(-2.0, 1.0), r: caso(-0.2, 1.2), sposta }
@@ -467,14 +499,18 @@ fn letture() {
             let primo = f32::from_bits(w[4]) as f64;
             assert!(dubbio || intera || (primo - basso - peso).abs() < 2e-3, "si legge il livello {primo} invece di {}: {}", basso + peso, chi());
             // I pixel che contano, di uno o due livelli.
-            let quali = |l: f64, sfuma: bool| Some(m.quali(l as u32, q, &come, sfuma)?.into_iter().map(|(p, d)| (p, m.pixel(&mem, da, l as u32, d))).collect::<Vec<_>>());
+            let quali = |q: &Punto, l: f64, sfuma: bool| Some(m.quali(l as u32, q, &come, sfuma)?.into_iter().map(|(p, d)| (p, m.pixel(&mem, da, l as u32, d))).collect::<Vec<_>>());
+            let punti = m.sbieco(q, livello, &come);
             let tutti = (|| {
-                let mut v = quali(basso, sfuma)?;
-                if peso > 0.0 {
-                    v.iter_mut().for_each(|v| v.0 *= 1.0 - peso);
-                    v.extend(quali(basso + 1.0, sfuma)?.into_iter().map(|(p, c)| (p * peso, c)));
+                let punti = punti.as_ref()?;
+                piu_punti += (punti.len() > 1) as u32;
+                let mut tutti = Vec::new();
+                for (livello, peso) in [(basso, 1.0 - peso), (basso + 1.0, peso)] {
+                    for q in punti.iter().filter(|_| peso > 0.0) {
+                        tutti.extend(quali(q, livello, sfuma)?.into_iter().map(|(p, c)| (p * peso / punti.len() as f64, c)));
+                    }
                 }
-                Some(v)
+                Some(tutti)
             })();
             let Some(tutti) = tutti.filter(|_| !dubbio) else {
                 saltati += 1;
@@ -497,7 +533,7 @@ fn letture() {
             let ombra: f64 = tutti.iter().map(|(p, c)| p * passa(c)).sum();
             assert!(uguali(&tutti) || (num(6) - ombra).abs() <= 0.004, "ombra {} invece di {ombra}: {}", num(6), chi());
             if matches!(forma, Forma::Piana | Forma::Cubo) && !pixel {
-                let v = quali(0.0, true).unwrap();
+                let v = quali(q, 0.0, true).unwrap();
                 if v.len() < 4 || v.iter().any(|v| v.0 < 1e-3) {
                     continue;
                 }
@@ -509,8 +545,8 @@ fn letture() {
             }
         }
     }
-    println!("{visti} letture, {saltati} saltate");
-    assert!(saltati * 10 < visti);
+    println!("{visti} letture, {saltati} saltate, {piu_punti} di sbieco");
+    assert!(saltati * 10 < visti && piu_punti * 40 > visti);
 }
 
 /// Un pixel per volta: si legge, si scrive, si chiedono le misure. Fuori dall'immagine si legge zero e non si scrive niente.

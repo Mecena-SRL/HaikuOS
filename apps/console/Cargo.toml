@@ -1,0 +1,26 @@
+[package]
+name = "console"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Le console d'epoca in una finestra (app isolata a pixel, `apps/gioco.rs`): si apre il file della cartuccia.
+# Le macchine sono in `apps/retro`. Solo x86-64, si compila con `apps/build.sh`.
+[dependencies]
+retro = { path = "../retro" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 48 MB di heap: una cartuccia arriva a 32 MB.
+default = ["heap-enorme"]
+heap-enorme = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

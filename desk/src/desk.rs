@@ -1351,6 +1351,7 @@ impl Desk {
             // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
             AppKind::Dos => Box::new(apps::iso::Iso::with_file(apps::iso::DOS, file)),
+            AppKind::Console => Box::new(apps::iso::Iso::with_file(apps::iso::CONSOLE, file)),
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
@@ -1540,6 +1541,10 @@ impl Desk {
     fn locale(&mut self, f: Id) -> Option<Id> {
         // Una copia ancora in viaggio si legge subito, se la si apre.
         let _ = self.fs.arriva(f);
+        if let Err(e) = crate::custodia::porta(&mut self.fs, f) {
+            self.notify(AppKind::Files, "File non aperto", &format!("{}: {}", self.fs.node(f).name, e));
+            return None;
+        }
         if !self.fs.is_remote(f) || !self.fs.read_only(f) {
             return Some(f);
         }
@@ -2818,8 +2823,16 @@ impl Desk {
         core::mem::take(&mut self.sleep)
     }
 
+    /// I file di casa cambiati vanno su disco (`custodia`).
+    pub fn custodisci(&mut self) {
+        if let Err(n) = crate::custodia::custodisci(&mut self.fs) {
+            self.notify(AppKind::Files, "File non salvato su disco", &n);
+        }
+    }
+
     pub fn lock(&mut self) {
         self.save_all();
+        self.custodisci();
         self.overlay = Overlay::Lock;
         self.suonava = self.media.playing;
         self.reset_pw = None;
@@ -3204,6 +3217,10 @@ impl Desk {
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
         self.segui_app();
+        // Ogni due secondi: ciò che è cambiato in casa va su disco.
+        if now_ms / 2000 != now_ms.wrapping_sub(dt) / 2000 {
+            self.custodisci();
+        }
         let dur = self.cfg.anim_ms.max(1);
         // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
         let mut busy = self.overlay == Overlay::Lock && self.acc.users().iter().filter(|u| !u.disabled).nth(self.login_sel).is_some_and(|u| self.acc.wait(&u.name, now_ms) > 0);
@@ -6616,6 +6633,7 @@ impl Desk {
             SOSPENDI => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
+                self.custodisci();
                 if let Some(p) = self.power {
                     p(id == 4, &self.tables_text());
                 }
@@ -6952,7 +6970,7 @@ impl Desk {
         if let Some(val) = haiku_calcolatrice::calcola(&q) {
             v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
-        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts]).chain(self.installate()) {
+        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts, AppKind::Installer]).chain(self.installate()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
                 v.push((a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a)));
             }
@@ -9556,6 +9574,7 @@ fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
         AppKind::Dos => "Programmi e giochi del DOS",
+        AppKind::Console => "I giochi delle console d'epoca",
         AppKind::Photos => "Galleria fotografica",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
