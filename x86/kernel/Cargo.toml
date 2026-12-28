@@ -90,6 +90,8 @@ scrivania-fuori = []
 duo-test = []
 # Prova del processo isolato per i driver col dispositivo `edu` di QEMU (`scripts/test-driver.sh`).
 driver-prova = []
+# Macchina virtuale: un Linux dato da `fw_cfg`, fino alla shell (scripts/test-vm.sh).
+vm-prova = []
 # Il driver Broadcom nel processo isolato, con `edu` al posto della scheda (`scripts/test-wl.sh`).
 wl-prova = []
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).

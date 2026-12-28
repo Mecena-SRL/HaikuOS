@@ -15,6 +15,10 @@ libm = "0.2"
 
 [workspace]
 
+# Le prove disegnano la finestra intera centinaia di volte.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true

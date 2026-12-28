@@ -440,7 +440,9 @@ impl Moviola {
         self.rifai |= match self.presa {
             Presa::Testina => 1 << Quale::Visore as u32,
             Presa::Zoom | Presa::Riquadro(_) => 1 << Quale::Tempo as u32 | 1 << Quale::Aspetto as u32,
-            _ => TUTTE,
+            Presa::Giunto(..) | Presa::Ripresa(_) | Presa::Attesa(_) => TUTTE,
+            // Dove si vede il film che cambia: il resto si rifà quando si lascia.
+            _ => [Quale::Tempo, Quale::Visore, Quale::Aspetto, Quale::Verbi, Quale::Stato].iter().fold(0, |b, q| b | 1 << *q as u32),
         };
     }
 

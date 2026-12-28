@@ -110,7 +110,7 @@ pub(crate) fn demux(b: &[u8], free: Free) -> Result<(Vec<Track>, Vec<Packet>, Me
         // pacchetti dopo l'ultima granule (file troncato): tempi in avanti
         let e = s.end.unwrap_or(0);
         stamp(s, i64::MIN, &mut out, free)?;
-        s.end = Some(e);
+        s.t.end = s.end.replace(e).filter(|&x| x == e && s.t.codec == Codec::Opus);
     }
     let tracks = ss.into_iter().filter(|s| s.t.codec != Codec::Unknown || !s.heads.is_empty()).map(|s| s.t).collect();
     Ok((tracks, out, meta))

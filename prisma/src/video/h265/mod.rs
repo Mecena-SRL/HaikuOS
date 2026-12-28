@@ -69,6 +69,8 @@ pub struct H265Decoder {
     scans: Scans,
     prev_hdr: Option<SliceHeader>,
     err: Option<Error>,
+    /// L'ultimo SPS è di un tipo che non sappiamo leggere.
+    alien: bool,
     free: Free,
     /// Pixel che questo pacchetto può ancora far decodificare.
     left: usize,
@@ -97,6 +99,7 @@ impl H265Decoder {
             scans: Scans::new(),
             prev_hdr: None,
             err: None,
+            alien: false,
             free: Free::default(),
             left: 0,
         };
@@ -131,7 +134,9 @@ impl H265Decoder {
         let rbsp = unescape(&nal[2..]);
         match t {
             33 => {
-                if let Ok(s) = Sps::parse(&rbsp) {
+                let s = Sps::parse(&rbsp);
+                self.alien = matches!(s, Err(Error::Unsupported));
+                if let Ok(s) = s {
                     let id = s.id as usize;
                     self.sps[id] = Some(s);
                 }
@@ -475,6 +480,7 @@ impl VideoDecoder for H265Decoder {
         self.finish_picture();
         match (self.out.take(), first.or(self.err.take())) {
             (Some(f), _) => Ok(Some(f)),
+            (None, Some(_)) if self.alien => Err(Error::Unsupported),
             (None, Some(e)) => Err(e),
             (None, None) => Ok(None),
         }
