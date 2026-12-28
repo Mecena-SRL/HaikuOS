@@ -259,6 +259,14 @@ impl Pc {
         self.mouse.moved(dx, dy, buttons);
     }
 
+    /// Il puntatore in punti dello schermo di Windows (640×480) e se il tasto sinistro è giù.
+    pub fn pointer(&mut self, x: i32, y: i32, down: bool) {
+        if self.windows() { self.win_pointer(x, y, down); }
+    }
+
+    /// Sta girando un programma di Windows.
+    pub fn windows(&self) -> bool { self.state == State::Running && !self.win.path_empty() }
+
     /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
     pub fn audio(&mut self) -> Vec<i16> {
         core::mem::take(&mut self.hw.sound.out)
@@ -339,6 +347,7 @@ impl Pc {
                 if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
             }
         }
+        if self.win.dirty { self.compose(); }
         self.state
     }
 
