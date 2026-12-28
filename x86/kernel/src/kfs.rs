@@ -218,8 +218,14 @@ impl BlkDisk {
         if self.dev.borrow().tuning().depth < 2 {
             return 1;
         }
-        let mut left: usize = if crate::mem::big_heap() { 4 << 20 } else { 128 << 10 };
-        len.take_while(|&l| core::mem::replace(&mut left, left.saturating_sub(l)) >= l).count().max(1)
+        let max = if crate::mem::big_heap() { 4 << 20 } else { 128 << 10 };
+        let mut sum = 0usize;
+        len.take_while(|l| {
+            sum += l;
+            sum <= max
+        })
+        .count()
+        .max(1)
     }
 
     /// La tabella dei tratti in coda ai dati (`haiku_blk::batch`).
