@@ -94,6 +94,7 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1); in QEMU trovato anche dietro un ponte PCIe |
 | Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), un dito muove, due scorrono, tocco e clic (`usb/src/trackpad.rs`) |
 | Comportamento come macOS | sui Mac ⌘ fa da Ctrl (⌘C ⌘V ⌘S ⌘W ⌘Q ⌘Tab ⌘Spazio ⌘frecce ⇧⌘3/4/5), ⌥frecce saltano le parole, ⌃↑ e ⌃←/→ (o tre dita) mostrano le finestre e cambiano tavolo, nel Terminale ⌃C interrompe e ⌘C copia (`desk/src/desk/mac.rs`); provato solo nei test |
+| Trackpad | puntatore accelerato; scorrimento a due dita con inerzia, anche di lato (Griglia e programmi Windows); si preme e si trascina anche con un secondo dito; il trascinamento col solo tocco no, come un Mac di serie; provato solo nei test |
 | Luminosità, luce dei tasti | F1/F2 e F5/F6 (`x86/kernel/src/mac.rs`); con un modificatore restano tasti F |
 | Schermo Retina | quello del firmware UEFI, scala intera |
 | Scheda grafica | HD 4000 (10,2) e Iris 5100 (11,1): il driver calcola e copia sullo schermo ([gpu-intel.md](gpu-intel.md)), provato solo su schede finte |

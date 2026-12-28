@@ -232,6 +232,11 @@ impl State {
         if pizzico {
             self.key(0x1D, false);
         }
+        // Di lato è Maiusc e rotella, come su ogni sistema.
+        let lato = r[0] & haiku_usb::trackpad::DI_LATO != 0 && self.wheel;
+        if lato {
+            self.key(0x2A, false);
+        }
         let (dx, dy) = (r[1] as i8, (r[2] as i8).saturating_neg());
         let b0 = 0x08 | r[0] & 7 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
         for b in [b0, dx as u8, dy as u8] {
@@ -243,6 +248,9 @@ impl State {
         }
         if pizzico {
             self.key(0x1D, true);
+        }
+        if lato {
+            self.key(0x2A, true);
         }
     }
 }
@@ -933,6 +941,13 @@ fn poll(s: &mut State) {
         }
     }
     let now = crate::timer::now_us();
+    let mut inerzia = Vec::new();
+    for h in &mut s.hosts {
+        for pad in h.devs.iter_mut().flat_map(|d| d.1.iter_mut()).filter_map(|e| e.pad.as_mut()) {
+            pad.tick(now, |m| inerzia.push(m));
+        }
+    }
+    inerzia.into_iter().for_each(|m| s.mouse(&m));
     for h in &mut s.hosts {
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);

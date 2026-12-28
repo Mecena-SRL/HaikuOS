@@ -844,6 +844,11 @@ impl App for Finestra {
         // Uno scatto è 3 per la scrivania, 120 per Windows.
         self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: d * 40, side: false });
     }
+    fn wheel_x(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        self.muovi(x, y);
+        let (id, x, y) = self.dove;
+        self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: -d * 40, side: true });
+    }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.id == 0 || m.sup || k == Key::F(11) {
             return false;
