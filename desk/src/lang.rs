@@ -1844,6 +1844,7 @@ const EN: &[(&str, &str)] = &[
     ("Solo voce", "Vocals only"),
     ("Somma", "Sum"),
     ("Somma automatica", "AutoSum"),
+    ("Sospendi", "Sleep"),
     ("Sospeso", "Suspended"),
     ("Sospeso quarta", "Suspended fourth"),
     ("Sospeso seconda", "Suspended second"),

@@ -96,6 +96,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Separa dal fascicolo", "Toglie il foglio dal fascicolo e lo rimette da solo", "stacca scheda linguetta separa"),
     ("Sigilla una versione", "Fissa com'è ora il documento: dal glifo si torna a questa versione", "salva versione istantanea save snapshot"),
     ("Somma", "Somma i numeri sopra o a sinistra, come in un foglio di calcolo", "totale automatica sum autosum sigma"),
+    ("Sospendi", "Il computer dorme e riprende da dov'era", "sleep standby dormi"),
     ("Spegni", "Spegne il computer", "arresta shutdown"),
     ("Sposta", "Sposta gli elementi scelti", "muovi trasferisci"),
     ("Sposta nel Cestino", "Mette nel Cestino; si può ripristinare", "elimina cancella butta togli rimuovi delete"),
