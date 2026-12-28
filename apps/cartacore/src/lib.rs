@@ -7,9 +7,11 @@
 extern crate alloc;
 
 mod draw;
+pub mod figure;
 pub mod note;
 mod pdf;
 pub mod rich;
+pub mod table;
 #[cfg(test)]
 mod tests;
 
@@ -78,6 +80,10 @@ struct Vis {
     gap: i32,
     head: bool,
     page: u16,
+    /// Quanto il testo sta più in basso, per le immagini della riga.
+    su: i32,
+    /// La cella di tabella dov'è (x e larghezza); `[0, 0]` fuori.
+    cella: [i32; 2],
 }
 
 pub struct Carta {
@@ -105,6 +111,10 @@ pub struct Carta {
     btns: Vec<([i32; 4], u16)>,
     /// Il testo scelto com'è a video.
     scelta: Option<[i32; 4]>,
+    /// Le immagini a video: numero, posizione nel testo, riquadro; le disegna chi ha i pixel.
+    pub figure: Vec<(usize, Pos, [i32; 4])>,
+    /// «Immagine…» scelta: l'app apre la finestra di File.
+    pub chiedi_figura: bool,
     /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`). `colora_qui`: il
     /// pulsante della barra o il cursore.
     pub colora: Option<[i32; 4]>,
@@ -137,7 +147,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -148,7 +158,7 @@ impl Carta {
     pub fn from_hdoc(s: &str) -> Carta {
         let (l, q) = decode(s);
         let mut c = Carta::new(l, q.tags, q.runs);
-        (c.t.side.colori, c.t.side.note) = (q.colori, q.note);
+        (c.t.side.colori, c.t.side.note, c.t.side.figure) = (q.colori, q.note, q.figure);
         c
     }
 
@@ -169,6 +179,7 @@ impl Carta {
         let mut runs = core::mem::take(&mut q.runs);
         runs.iter_mut().for_each(|r| s.prendi(q, r));
         q.runs = runs;
+        figure::prendi(&mut s.figure, &q.figure, &mut n.t.lines);
         self.t.riprendi(&n.t, None);
     }
 
@@ -192,7 +203,7 @@ impl Carta {
     }
 
     /// Area del documento: x, y, w, h.
-    fn view(&self) -> [i32; 4] {
+    pub fn view(&self) -> [i32; 4] {
         let m = self.t.m;
         let (x, y) = (self.t.sx(), self.tb_h() + self.t.riga_h());
         [x, y, (m.w - x).max(1), (m.h - y - self.t.bar_h()).max(1)]
@@ -257,6 +268,9 @@ impl Carta {
         if self.t.m.cells {
             return self.t.m.adv64;
         }
+        if let Some((w, _)) = figure::figura(c).and_then(|n| self.misure(n)) {
+            return w * 64;
+        }
         let t = &self.adv[serif as usize];
         let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
         base * size / 64 + if bold { size * 64 / 22 } else { 0 }
@@ -277,16 +291,23 @@ impl Carta {
 
     /// Pezzi a capo del paragrafo `r`: prima riga larga `first`, le altre `next` (punti).
     fn wrap(&self, r: usize, first: i32, next: i32, size: i32, head: bool) -> Vec<(usize, usize)> {
-        let ch: Vec<char> = self.t.lines[r].chars().collect();
+        self.wrap_fra(r, 0, usize::MAX, first, next, size, head)
+    }
+
+    /// Come `wrap`, sul solo pezzo `da..fino` del paragrafo (una cella).
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_fra(&self, r: usize, da: usize, fino: usize, first: i32, next: i32, size: i32, head: bool) -> Vec<(usize, usize)> {
+        let mut ch: Vec<char> = self.t.lines[r].chars().collect();
+        ch.truncate(fino);
         let v = Vis { row: r, head, ..Default::default() };
-        let (mut out, mut a, mut w, mut sp, mut i) = (Vec::new(), 0, 0, 0, 0);
+        let (mut out, mut a, mut w, mut sp, mut i) = (Vec::new(), da, 0, da, da);
         while i < ch.len() {
             let c = self.cw(ch[i], size, self.bold(&v, i), head);
             let cap = if out.is_empty() { first } else { next } * 64;
             if w + c > cap && i > a && ch[i] != ' ' {
                 let b = if sp > a { sp } else { i };
                 out.push((a, b));
-                (a, sp) = (b, 0);
+                (a, sp) = (b, b);
                 w = (a..i).map(|j| self.cw(ch[j], size, self.bold(&v, j), head)).sum();
                 continue;
             }
@@ -328,6 +349,21 @@ impl Carta {
                 page += 1;
                 y = self.page_top(page) + mg;
             }
+            if table::riga(&self.t.lines[r]) {
+                let base = Vis { row: r, y, h: lh, size, head, page: page as u16, ..Default::default() };
+                let mut righe = Vec::new();
+                let mut fine = self.impagina_riga(&mut righe, base, tw);
+                // La riga non si spezza fra due pagine.
+                if paged && fine > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
+                    page += 1;
+                    let d = self.page_top(page) + mg - y;
+                    fine += d;
+                    righe.iter_mut().for_each(|v| (v.y, v.page) = (v.y + d, page as u16));
+                }
+                lay.append(&mut righe);
+                y = fine + if self.t.lines.get(r + 1).is_some_and(|l| table::riga(l)) { 0 } else { size / 2 };
+                continue;
+            }
             if y > self.page_top(page) + mg {
                 y += before;
             }
@@ -335,6 +371,10 @@ impl Carta {
             let pieces = self.wrap(r, tw - indent, tw - indent - hang, size, head);
             let n = pieces.len();
             for (i, &(a, b)) in pieces.iter().enumerate() {
+                // Le immagini stanno sulla riga del testo, che si alza per loro.
+                let chars = self.t.lines[r].chars().skip(a).take(b - a);
+                let alta = if cells { 0 } else { chars.filter_map(figure::figura).filter_map(|n| self.misure(n)).map(|m| m.1 + 4).max().unwrap_or(0) };
+                let (su, lh) = ((alta - lh).max(0), lh.max(alta));
                 if paged && y + lh > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
                     page += 1;
                     y = self.page_top(page) + mg;
@@ -348,7 +388,7 @@ impl Carta {
                     3 if i + 1 < n && spaces > 0 && room > 0 => (x0, room / spaces),
                     _ => (x0, 0),
                 };
-                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, size, gap, head, page: page as u16 });
+                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, gap, head, page: page as u16, cella: [0, 0] });
                 y += lh;
             }
             y += after;
@@ -369,8 +409,7 @@ impl Carta {
 
     /// Colonna più vicina a `x` (dal bordo del testo) nella riga a video `v`.
     fn col_at(&self, v: &Vis, x: i32) -> usize {
-        let last = v.b >= chars(&self.t.lines[v.row]);
-        let end = if last || v.b == v.a { v.b } else { v.b - 1 };
+        let end = if self.fine_pezzo(v) || v.b == v.a { v.b } else { v.b - 1 };
         let mut w = v.x * 64;
         for (j, c) in self.t.lines[v.row].chars().enumerate().skip(v.a).take(end - v.a) {
             let d = self.cw(c, v.size, self.bold(v, j), v.head) + if c == ' ' { v.gap } else { 0 };
@@ -385,11 +424,52 @@ impl Carta {
     /// Riga a video della posizione `p`.
     fn vis_of(&self, p: Pos) -> usize {
         let i = self.lay.partition_point(|v| v.row < p.row);
-        let mut j = i;
-        while j + 1 < self.lay.len() && self.lay[j + 1].row == p.row && self.lay[j + 1].a <= p.col {
-            j += 1;
-        }
+        let della = self.lay[i..].iter().enumerate().take_while(|(_, v)| v.row == p.row);
+        let j = i + della.filter(|(_, v)| v.a <= p.col).max_by_key(|(_, v)| v.a).map_or(0, |x| x.0);
         j.min(self.lay.len().saturating_sub(1))
+    }
+
+    /// In una riga di tabella, il pezzo della cella sotto `x` all'altezza di `i`; altrimenti `i`.
+    fn nella_cella(&self, i: usize, x: i32) -> usize {
+        let v = self.lay[i];
+        if v.cella[1] == 0 {
+            return i;
+        }
+        let a = self.lay.partition_point(|u| u.row < v.row);
+        let della = || (a..self.lay.len()).take_while(|&j| self.lay[j].row == v.row);
+        let n = della().map(|j| self.lay[j].cella[0]).max().unwrap_or(0);
+        let c = (x / v.cella[1] * v.cella[1]).clamp(0, n);
+        let in_c = || della().filter(|&j| self.lay[j].cella[0] == c);
+        in_c().take_while(|&j| self.lay[j].y <= v.y).last().or_else(|| in_c().next()).unwrap_or(i)
+    }
+
+    /// La riga a video sopra (`d` < 0) o sotto `i`, restando nella cella o nella colonna di `x`.
+    fn vicina(&self, i: usize, d: i32, x: i32) -> Option<usize> {
+        let v = self.lay[i];
+        let passo = |j: usize| if d < 0 { j.checked_sub(1) } else { Some(j + 1).filter(|&j| j < self.lay.len()) };
+        let mut j = passo(i)?;
+        if v.cella[1] > 0 {
+            // Prima il resto della cella, poi fuori dalla riga di tabella.
+            while self.lay[j].row == v.row {
+                if self.lay[j].cella[0] == v.cella[0] {
+                    return Some(j);
+                }
+                let Some(k) = passo(j) else { return None };
+                j = k;
+            }
+        }
+        let w = self.lay[j];
+        if w.cella[1] == 0 {
+            return Some(j);
+        }
+        let mut j = self.nella_cella(j, x);
+        // Salendo si entra dall'ultima riga della cella.
+        while d < 0 {
+            let c = self.lay[j].cella[0];
+            let Some(k) = (j + 1..self.lay.len()).take_while(|&k| self.lay[k].row == w.row).find(|&k| self.lay[k].cella[0] == c) else { break };
+            j = k;
+        }
+        Some(j)
     }
 
     /// Riga a video all'altezza `y` del documento (la più vicina).
@@ -401,8 +481,9 @@ impl Carta {
     fn hit(&mut self, x: i32, y: i32) -> Pos {
         self.layout();
         let v = self.view();
-        let vi = self.lay[self.vis_at(y - v[1] + self.scroll)];
-        at(vi.row, self.col_at(&vi, x - self.text_x()))
+        let x = x - self.text_x();
+        let vi = self.lay[self.nella_cella(self.vis_at(y - v[1] + self.scroll), x)];
+        at(vi.row, self.col_at(&vi, x))
     }
 
     fn clamp_scroll(&mut self) {
@@ -431,15 +512,15 @@ impl Carta {
         let j = if screen {
             let step = self.view()[3] * 9 / 10;
             self.scroll += d * step;
-            self.vis_at(v.y + d * step)
+            self.nella_cella(self.vis_at(v.y + d * step), x)
         } else {
-            match i as i32 + d {
-                j if j < 0 => return self.t.go(at(0, 0), extend),
-                j if j as usize >= self.lay.len() => {
+            match self.vicina(i, d, x) {
+                Some(j) => j,
+                None if d < 0 => return self.t.go(at(0, 0), extend),
+                None => {
                     let r = self.t.lines.len() - 1;
                     return self.t.go(at(r, chars(&self.t.lines[r])), extend);
                 }
-                j => j as usize,
             }
         };
         let w = self.lay[j];
@@ -673,6 +754,9 @@ impl Carta {
             ALTRI => self.puntini = self.btns.iter().find(|b| b.1 == ALTRI).map(|(r, _)| (r[0], self.tb_h())),
             COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             note::COMMENTA => self.commenta(),
+            57 => self.chiedi_figura = true,
+            58 => self.nuova_tabella(),
+            90..=93 => self.act_tabella(id),
             60 => self.split(PAGE),
             61 => self.split(SECT_NEXT),
             62 => self.split(SECT_CONT),
@@ -792,6 +876,10 @@ impl Carta {
         if core::mem::take(&mut self.popup) && b == 27 {
             return true;
         }
+        let scrive = k & K_ALT == 0 && char::from_u32(b).is_some_and(|c| !c.is_control());
+        if k & K_ALT == 0 && self.tasto_tabella(b, shift, ctrl, scrive) {
+            return true;
+        }
         let ch = char::from_u32(b).unwrap_or('\0').to_ascii_lowercase();
         let act = |s: &mut Self, id: u16| {
             s.act(id);
@@ -830,7 +918,7 @@ impl Carta {
             K_HOME | K_END if doc && !ctrl => {
                 self.layout();
                 let v = self.lay[self.vis_of(self.t.cur)];
-                let last = v.b >= chars(&self.t.lines[v.row]);
+                let last = self.fine_pezzo(&v);
                 let c = if b == K_HOME { v.a } else if last || v.b == v.a { v.b } else { v.b - 1 };
                 self.t.go(at(v.row, c), shift);
                 return true;

@@ -636,7 +636,7 @@ impl<S: Side> Testo<S> {
     /// Parole del testo (contate una volta per versione).
     pub fn words(&mut self) -> usize {
         if self.words.0 != self.ver {
-            self.words = (self.ver, self.lines.iter().map(|l| l.split_whitespace().count()).sum());
+            self.words = (self.ver, self.lines.iter().map(|l| l.split(|c: char| c.is_whitespace() || c == '\u{F100}').filter(|p| !p.is_empty()).count()).sum());
         }
         self.words.1
     }

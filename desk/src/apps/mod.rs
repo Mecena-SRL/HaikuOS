@@ -18,6 +18,8 @@ pub mod finestre;
 pub mod diapason;
 pub mod documents;
 mod elenchi;
+mod tabelle;
+mod figure;
 pub mod editor;
 pub mod fonts;
 pub mod fonts_view;
@@ -40,6 +42,7 @@ pub mod server;
 #[cfg(feature = "disks")]
 pub mod dischi;
 pub mod griglia;
+pub mod griglia_carta;
 pub mod scena;
 pub mod inizio;
 pub mod iso;

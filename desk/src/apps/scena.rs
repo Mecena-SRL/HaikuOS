@@ -22,7 +22,8 @@ use crate::ui;
 use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_cushion::screen::Pick;
-use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_objects, read_pptx_slides, write_pptx_objects, MAX_IMAGES, MAX_SLIDES, SIGILLO};
+use haiku_office::pdf::Foglio;
+use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_objects, read_pptx_slides, read_pptx_transitions, write_pptx_objects, MAX_IMAGES, MAX_SLIDES, SIGILLO};
 
 /// Testo di una diapositiva, titolo, oggetti e note compresi.
 const SLIDE_BYTES: usize = 4096;
@@ -53,6 +54,7 @@ const COPY: u16 = 1314;
 const PASTE: u16 = 1315;
 const ALL: u16 = 1316;
 const PDF: u16 = 1317;
+const PDF_NOTE: u16 = 1346;
 const SHEET: u16 = 1318;
 const COLORE: u16 = 1319;
 const NOTE: u16 = 1320;
@@ -65,6 +67,11 @@ const FRONT: u16 = 1326;
 const BACK: u16 = 1327;
 const PICTURE: u16 = 1328;
 const DUPO: u16 = 1329;
+/// Il passaggio della diapositiva: `PASSA + quale` (`PASSAGGI`), e lo stesso per tutte.
+const PASSA: u16 = 1340;
+const PASSA_TUTTE: u16 = 1344;
+/// Quanto dura un passaggio.
+const PASSA_MS: u32 = 400;
 /// Le forme da inserire: `SHAPE + forma`.
 const SHAPE: u16 = 1330;
 
@@ -123,6 +130,8 @@ struct Slide {
     note: String,
     obj: Vec<Oggetto>,
     commenti: Vec<Tratto>,
+    /// Come ci si arriva in presentazione.
+    passa: u8,
 }
 
 impl Slide {
@@ -196,6 +205,10 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
             s.commenti.push(t);
         }
     }
+    let mut passa = [0; MAX_SLIDES];
+    if read_pptx_transitions(pptx, &mut scratch, &mut passa).is_ok() {
+        v.iter_mut().zip(passa).for_each(|(s, t)| s.passa = t);
+    }
     let mut images = 0;
     for (i, s) in v.iter_mut().enumerate() {
         // Un oggetto che non si legge resta fuori, il testo c'è comunque.
@@ -238,7 +251,8 @@ fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
     let media: usize = objs.iter().flatten().map(|o| o.media.len()).sum();
     let objs: Vec<&[haiku_office::slides::Oggetto]> = objs.iter().map(Vec::as_slice).collect();
     let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; (media + 256 * 1024).min(FILE_BYTES)]);
-    let n = write_pptx_objects(&refs, &note, &objs, tinta, &mut xml, &mut out).ok()?;
+    let passa: Vec<u8> = slides.iter().map(|s| s.passa).collect();
+    let n = write_pptx_objects(&refs, &note, &objs, &passa, tinta, &mut xml, &mut out).ok()?;
     out.truncate(n);
     in_pptx(out, slides.iter().map(|s| &s.commenti[..]))
 }
@@ -268,6 +282,8 @@ struct Show {
     sec: u32,
     /// Si prova con uno schermo solo: la vista di chi presenta sta su questo.
     prova: bool,
+    /// Il passaggio in corso: la diapositiva di prima, quando è cominciato, a che punto è (su 256).
+    da_dove: Option<(usize, u32, i32)>,
 }
 
 /// Quello che si tocca nella vista di chi presenta.
@@ -482,6 +498,8 @@ pub struct Scena {
     guide: (bool, bool),
     /// L'oggetto copiato, e il testo che ha lasciato negli appunti.
     obj_copiato: Option<(Oggetto, String)>,
+    /// PDF chiesto (con le note?): si fa al prossimo disegno.
+    pdf: Option<bool>,
     /// La finestra per scegliere un'immagine, e il suo filo.
     apri: Option<Box<Files>>,
     filo: Option<Rc<RefCell<Filo>>>,
@@ -555,6 +573,7 @@ impl Scena {
             guide: (false, false),
             obj_copiato: None,
             apri: None,
+            pdf: None,
             filo: None,
             inserisci: false,
             sorter: false,
@@ -1004,10 +1023,14 @@ impl Scena {
         let n = self.slides.len();
         self.note_giu = 0;
         let Some(sh) = self.show.as_mut() else { return };
-        sh.screen = 0;
+        (sh.screen, sh.da_dove) = (0, None);
         match (fwd, sh.end) {
             (true, true) => self.stop(cx),
-            (true, false) if self.cur + 1 < n => self.cur += 1,
+            (true, false) if self.cur + 1 < n => {
+                // Si passa solo andando avanti: indietro è un salto, come in Impress.
+                sh.da_dove = (self.slides[self.cur + 1].passa != 0).then_some((self.cur, cx.now_ms, 0));
+                self.cur += 1;
+            }
             (true, false) => sh.end = true,
             (false, true) => sh.end = false,
             (false, false) => self.cur = self.cur.saturating_sub(1),
@@ -1147,15 +1170,28 @@ impl Scena {
         (self.file, self.own, self.dirty) = (Some(f), true, false);
     }
 
-    /// PDF con una pagina per diapositiva: il titolo in grassetto, poi i punti.
-    fn export(&mut self, cx: &mut Ctx) {
-        let pages: Vec<String> = self.slides.iter().enumerate().map(|(i, s)| {
-            let lines = s.body.split('\n').map(|l| if i == 0 || l.is_empty() { format!("\n{l}") } else { format!("\n• {l}") });
-            format!("# {}", s.title) + &lines.collect::<String>()
-        }).collect();
-        let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        let mut out = vec![0; 256 * 1024];
-        let Some(n) = haiku_office::pdf::write_text(&refs, &mut out) else {
+    /// PDF di quel che si vede: ogni diapositiva disegnata com'è, una per pagina; con `note`, su un A4 con
+    /// le parole di chi presenta sotto.
+    fn export(&mut self, cx: &mut Ctx, p: &mut Painter, note: bool) {
+        const W: i32 = 1280;
+        const H: i32 = 720;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let mut disegni = Vec::with_capacity(self.slides.len());
+        for (i, s) in self.slides.iter().enumerate() {
+            let mut q = Painter::new(&mut buf, W, H, W as usize, 256, p.fonts.as_deref_mut());
+            let r = Rect::new(0, 0, W, H);
+            let lines = lay(&mut q, s, r, i == 0);
+            paint_slide(&mut q, s, r, i == 0, self.tinta, &lines, None, &[], 0);
+            drop(q);
+            let img = prisma::Image { w: W as u32, h: H as u32, px: core::mem::take(&mut buf) };
+            let jpeg = prisma::image::jpeg::encode(&img, 88);
+            buf = img.px;
+            let testo = s.obj.iter().fold(s.joined(), |t, o| t + "\n" + &o.testo);
+            disegni.push((jpeg.unwrap_or_default(), testo));
+        }
+        let fogli: Vec<Foglio> = disegni.iter().zip(&self.slides).map(|((jpeg, testo), s)| Foglio { jpeg, w: W as usize, h: H as usize, testo, note: note.then_some(s.note.as_str()) }).collect();
+        let mut out = vec![0; disegni.iter().map(|d| d.0.len() + d.1.len() * 2 + 8192).sum::<usize>() + 4096];
+        let Some(n) = haiku_office::pdf::write_fogli(&fogli, &mut out) else {
             self.note = say("Esportazione non riuscita.", "Export failed.").into();
             return;
         };
@@ -1298,9 +1334,37 @@ impl Scena {
         let Some(sh) = &self.show else { return };
         p.fill(r, if sh.screen == 2 { 0xFFFFFFFF } else { 0xFF000000 });
         if sh.screen == 0 && !sh.end {
-            let (s, cover) = (fit(r, 0), self.cur == 0);
-            let lines = lay(p, &self.slides[self.cur], s, cover);
-            paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None, &[], 0);
+            let s = fit(r, 0);
+            let una = |p: &mut Painter, i: usize, at: Rect| {
+                let lines = lay(p, &self.slides[i], at, i == 0);
+                paint_slide(p, &self.slides[i], at, i == 0, self.tinta, &lines, None, &[], 0);
+            };
+            let Some((prima, _, k)) = sh.da_dove.filter(|d| d.0 < self.slides.len()) else { return una(p, self.cur, s) };
+            let old = p.clip_to(s);
+            match self.slides[self.cur].passa {
+                // La nuova spinge via quella di prima.
+                2 => {
+                    let dx = s.w * (256 - k) / 256;
+                    una(p, prima, s.offset(dx - s.w, 0));
+                    una(p, self.cur, s.offset(dx, 0));
+                }
+                // La nuova si scopre da sinistra.
+                3 => {
+                    una(p, prima, s);
+                    let prima = p.clip_to(Rect::new(s.x, s.y, s.w * k / 256, s.h));
+                    una(p, self.cur, s);
+                    p.restore(prima);
+                }
+                // La nuova affiora sopra quella di prima.
+                _ => {
+                    una(p, prima, s);
+                    let o = p.opacity;
+                    p.opacity = o * k as u32 / 256;
+                    una(p, self.cur, s);
+                    p.opacity = o;
+                }
+            }
+            p.restore(old);
         }
     }
 
@@ -1465,7 +1529,7 @@ impl App for Scena {
     }
 
     fn fuori(&self) -> Option<u32> {
-        self.show.as_ref().map(|s| (self.cur as u32) << 3 | (s.screen as u32) << 1 | s.end as u32)
+        self.show.as_ref().map(|s| (s.da_dove.map_or(0, |d| d.2 as u32)) << 16 | (self.cur as u32) << 3 | (s.screen as u32) << 1 | s.end as u32)
     }
 
     fn disegna_fuori(&self, p: &mut Painter, r: Rect) {
@@ -1476,6 +1540,10 @@ impl App for Scena {
         let th = cx.th;
         self.thumbs.clear();
         self.fix();
+        // Qui e non nel menu: per disegnare le diapositive servono i caratteri.
+        if let Some(note) = self.pdf.take() {
+            self.export(cx, p, note);
+        }
         if self.regia {
             return self.draw_regia(cx, p, r);
         }
@@ -1779,8 +1847,15 @@ impl App for Scena {
             cx.reqs.push(Req::Notify { app: AppKind::Scena, title: say("Presentazione non aperta", "Presentation not opened").into(), body: import_error().into() });
         }
         if let Some(s) = &mut self.show {
+            let mut passando = false;
+            if let Some((i, t0, _)) = s.da_dove {
+                // A tempo: su una macchina lenta salta dei fotogrammi, non rallenta.
+                let k = (cx.now_ms.wrapping_sub(t0).min(PASSA_MS) * 256 / PASSA_MS) as i32;
+                s.da_dove = (k < 256).then_some((i, t0, k));
+                passando = true;
+            }
             let (r, sec) = (s.prova || cx.altro, cx.now_ms.wrapping_sub(s.da) / 1000);
-            let cambia = r != self.regia || r && sec != s.sec;
+            let cambia = passando || r != self.regia || r && sec != s.sec;
             (self.regia, s.sec) = (r, sec);
             return cambia;
         }
@@ -1875,11 +1950,12 @@ impl App for Scena {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let ok = !self.read_failed;
         let (n, c, edit) = (self.slides.len(), self.cur, self.edit.is_some());
+        let passa = self.slides[self.cur].passa;
         let text = ok && (!edit || self.sel().is_some());
         vec![
             (
                 "Archivio",
-                vec![MenuItem::new("Nuova presentazione", "Ctrl N", SHEET).sym(Sym::Plus), MenuItem::new("Esporta come PDF", "", PDF).enabled(ok)],
+                vec![MenuItem::new("Nuova presentazione", "Ctrl N", SHEET).sym(Sym::Plus), MenuItem::new("Esporta come PDF", "", PDF).enabled(ok), MenuItem::new("PDF con le note", "", PDF_NOTE).enabled(ok)],
             ),
             (
                 "Modifica",
@@ -1917,6 +1993,12 @@ impl App for Scena {
                     MenuItem::new("Presenta da qui", "Maiusc F5", HERE).enabled(ok),
                     MenuItem::new("Prova con le note", "Alt F5", PROVA).enabled(ok),
                     MenuItem::sep(),
+                    MenuItem::new("Passaggio: nessuno", "", PASSA).on(passa == 0).enabled(ok),
+                    MenuItem::new("Passaggio: dissolvenza", "", PASSA + 1).on(passa == 1).enabled(ok),
+                    MenuItem::new("Passaggio: spinta", "", PASSA + 2).on(passa == 2).enabled(ok),
+                    MenuItem::new("Passaggio: tendina", "", PASSA + 3).on(passa == 3).enabled(ok),
+                    MenuItem::new("Lo stesso passaggio per tutte", "", PASSA_TUTTE).enabled(ok && n > 1),
+                    MenuItem::sep(),
                     MenuItem::new("Colore della presentazione…", "", COLORE).sym(Sym::Tinta).enabled(ok),
                 ],
             ),
@@ -1945,6 +2027,15 @@ impl App for Scena {
                     o.sposta(24, 24);
                     self.aggiungi(o);
                 }
+            }
+            _ if (PASSA..PASSA_TUTTE).contains(&id) => {
+                self.snap(false);
+                self.slides[self.cur].passa = (id - PASSA) as u8;
+            }
+            PASSA_TUTTE => {
+                self.snap(false);
+                let t = self.slides[self.cur].passa;
+                self.slides.iter_mut().for_each(|s| s.passa = t);
             }
             FRONT => self.ordina(true),
             BACK => self.ordina(false),
@@ -1982,7 +2073,7 @@ impl App for Scena {
                     (self.anchor, self.caret) = (Some(0), self.text(f).len());
                 }
             }
-            PDF => self.export(cx),
+            PDF | PDF_NOTE => self.pdf = Some(id == PDF_NOTE),
             COMMENTA => self.commenta(cx),
             PROSSIMO => self.prossimo(cx),
             RISOLVI => {
@@ -2031,6 +2122,14 @@ mod tests {
         let mut fs = Fs::new();
         let f = fs.add(fs.docs, "Prova.pptx", Kind::Office(bytes), 0, 0);
         assert!(Scena::new(&fs, Some(f)).own);
+    }
+
+    #[test]
+    fn il_passaggio_si_salva_e_torna() {
+        let mut s = Scena::new(&Fs::new(), None);
+        s.slides = vec![Slide::from("Uno"), Slide::from("Due")];
+        s.slides[1].passa = 2;
+        assert!(unpack(&package(&s.slides, SIGILLO).unwrap()).unwrap().0 == s.slides);
     }
 
     #[test]

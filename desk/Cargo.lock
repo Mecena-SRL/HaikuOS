@@ -447,13 +447,31 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
  "haiku-gui",
+ "haiku-ntfs",
+ "haiku-vol",
  "kintsugi",
 ]
 
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-fatfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -513,6 +531,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-testo",
  "haiku-trama",
+]
+
+[[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]
@@ -658,6 +683,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-voce"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-vol"
 version = "0.1.0"
 
 [[package]]
