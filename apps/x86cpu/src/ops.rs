@@ -3,7 +3,7 @@ use crate::*;
 
 /// L'operando di un byte ModR/M: un registro, o un segmento e una posizione.
 #[derive(Clone, Copy)]
-enum Rm { Reg(usize), Mem(usize, u32) }
+pub(crate) enum Rm { Reg(usize), Mem(usize, u32) }
 
 /// L'istruzione che si sta eseguendo: i suoi prefissi.
 struct Ins { size: u32, wide_addr: bool, over: Option<usize>, rep: u8 }
@@ -87,7 +87,7 @@ impl Cpu {
     fn reg(&self, n: usize, size: u32) -> u32 {
         if size == 1 && n >= 4 { self.r[n - 4] >> 8 & 0xff } else { self.r[n] & mask(size) }
     }
-    fn set_reg(&mut self, n: usize, size: u32, v: u32) {
+    pub(crate) fn set_reg(&mut self, n: usize, size: u32, v: u32) {
         let (n, at) = if size == 1 && n >= 4 { (n - 4, 8) } else { (n, 0) };
         let m = mask(size) << at;
         self.r[n] = self.r[n] & !m | v << at & m;
@@ -354,8 +354,12 @@ impl Cpu {
                 let x = self.get(b, Rm::Mem(i.over.unwrap_or(DS), at), 1);
                 self.set_reg(AX, 1, x);
             }
-            // Senza coprocessore, come un 386 senza 387: l'istruzione si legge e non fa niente.
-            0xd8..=0xdf => { self.modrm(b, &i); }
+            0xd8..=0xdf => {
+                // Il byte ModR/M serve anche com'è.
+                let byte = self.read(b, self.seg[CS].base.wrapping_add(self.ip), 1) as u8;
+                let (g, m) = self.modrm(b, &i);
+                self.float(b, op, byte, g, m, v);
+            }
             0xe0..=0xe3 => {
                 let d = sext(self.fetch(b, 1), 1);
                 let a = if i.wide_addr { 4 } else { 2 };
@@ -460,6 +464,57 @@ impl Cpu {
                     self.flag(OF, (r ^ a as u32) & sign(v) != 0);
                     self.szp(r, v);
                     self.put(b, m, v, r);
+                }
+            }
+            // SLDT, STR, VERR, VERW.
+            0x00 => {
+                let (f, m) = self.modrm(b, i);
+                match f {
+                    0 | 1 => self.put(b, m, 2, 0),
+                    4 | 5 => {
+                        let sel = self.get(b, m, 2) as u16;
+                        let ok = self.descriptor(b, sel).is_some_and(|d| {
+                            let a = d[5];
+                            a & 0x90 == 0x90 && if f == 4 { a & 0x0a != 0x08 } else { a & 0x0a == 0x02 }
+                        });
+                        self.flag(ZF, ok);
+                    }
+                    _ => return Err(Stop::Fault(6)),
+                }
+            }
+            // SMSW e la lettura di CR0: si sa solo se è il modo protetto.
+            0x01 => {
+                let (f, m) = self.modrm(b, i);
+                if f != 4 { return Err(Stop::Fault(6)); }
+                self.put(b, m, 2, 0x10 | self.protected as u32);
+            }
+            0x20 => {
+                let (g, m) = self.modrm(b, i);
+                let Rm::Reg(r) = m else { return Err(Stop::Fault(6)) };
+                self.set_reg(r, 4, if g == 0 { 0x10 | self.protected as u32 } else { 0 });
+            }
+            // CPUID: un 486 col coprocessore.
+            0xa2 => {
+                let v = match self.r[AX] {
+                    0 => [1, 0x756e_6547, 0x4965_6e69, 0x6c65_746e],
+                    _ => [0x480, 0, 1, 0],
+                };
+                for (g, x) in [AX, BX, DX, CX].into_iter().zip([v[0], v[1], v[2], v[3]]) { self.r[g] = x; }
+            }
+            // LAR e LSL: diritti e limite di un selettore.
+            0x02 | 0x03 => {
+                let (g, m) = self.modrm(b, i);
+                let sel = self.get(b, m, 2) as u16;
+                let d = self.descriptor(b, sel).filter(|d| d[5] != 0);
+                self.flag(ZF, d.is_some());
+                if let Some(d) = d {
+                    let x = if op == 0x02 {
+                        u32::from_le_bytes([0, d[5], d[6] & 0xf0, 0])
+                    } else {
+                        let l = u32::from_le_bytes([d[0], d[1], d[6] & 15, 0]);
+                        if d[6] & 0x80 != 0 { l << 12 | 0xfff } else { l }
+                    };
+                    self.set_reg(g, v, x & mask(v));
                 }
             }
             0xaf => { let (g, m) = self.modrm(b, i); let x = self.get(b, m, v); let r = self.imul(self.reg(g, v), x, v); self.set_reg(g, v, r); }

@@ -722,6 +722,32 @@ impl Iso {
             let seed = sha2::Sha256::new().chain_update(b"pdf").chain_update(crate::password_dati::random()).chain_update(cx.now_ms.to_le_bytes());
             return Some(seed.finalize().to_vec());
         }
+        if op == 28 && self.prog == PAGINE {
+            // PDF esportato in Word: il testo arriva a pezzi (`off` = quale), `off` = MAX lo chiude.
+            if off != u32::MAX {
+                if off == 0 {
+                    self.pezzi.clear();
+                }
+                let t = d.get(1..)?;
+                if self.pezzi.len() + t.len() > 512 << 10 {
+                    return None;
+                }
+                self.pezzi.extend_from_slice(t);
+                return Some(alloc::vec::Vec::new());
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let text = core::mem::take(&mut self.pezzi);
+            let data = crate::apps::documents::docx(&text)?;
+            let name = &cx.fs.node(f).name;
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |a| a.0);
+            let (docs, size) = (cx.fs.docs, data.len() as u64);
+            let n = cx.fs.free_name(docs, &alloc::format!("{stem}.docx"));
+            if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+                return None;
+            }
+            cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+            return Some(alloc::vec::Vec::new());
+        }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
             // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.

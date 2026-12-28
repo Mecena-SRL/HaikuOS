@@ -1,5 +1,6 @@
 //! Il servizio IA: il motore `ia/` in un processo suo, che vede solo il modello e la sua memoria.
-//! Il kernel lo chiama e lui torna (`abi.rs`); ciò che sta nelle variabili statiche resta.
+//! Il kernel lo chiama e lui torna (`abi.rs`); ciò che sta nelle variabili statiche resta. A ogni passo il kernel
+//! può farlo entrare anche su altri core (`AIUTA`), che si dividono i conti.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -8,7 +9,8 @@ use alloc::boxed::Box;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::ptr::addr_of_mut;
-use haiku_ia::{chat::Da, gguf::Gguf, Chat, Model, Solo, Tokenizer};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use haiku_ia::{chat::Da, gguf::Gguf, Chat, Model, Team, Tokenizer};
 use haiku_memcore::heap::Heap;
 
 #[path = "../abi.rs"]
@@ -17,14 +19,24 @@ mod abi;
 static mut H: Heap = Heap::new();
 static mut CHAT: Option<Chat<'static, 'static>> = None;
 
-// Un thread solo.
+// Più core: lo mette in fila un lucchetto.
+static LUCCHETTO: AtomicBool = AtomicBool::new(false);
+fn solo_io<T>(f: impl FnOnce(&mut Heap) -> T) -> T {
+    while LUCCHETTO.swap(true, SeqCst) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: il lucchetto è nostro.
+    let t = f(unsafe { &mut *addr_of_mut!(H) });
+    LUCCHETTO.store(false, SeqCst);
+    t
+}
 struct A;
 unsafe impl GlobalAlloc for A {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        (*addr_of_mut!(H)).alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
+        solo_io(|h| h.alloc(l.size(), l.align())).map_or(core::ptr::null_mut(), |a| a as *mut u8)
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        (*addr_of_mut!(H)).dealloc(p as usize, l.size())
+        solo_io(|h| h.dealloc(p as usize, l.size()))
     }
 }
 #[global_allocator]
@@ -33,6 +45,48 @@ static GLOBAL: A = A;
 fn ritorna(esito: u64) -> ! {
     // SAFETY: la trappola verso il kernel, da cui non si torna.
     unsafe { asm!("int 0x80", in("rax") abi::RITORNA, in("rdi") esito, in("rsi") 0, options(noreturn)) }
+}
+
+// La squadra. `PROSSIMO` = lavoro << 32 | indice: chi prende un indice con lo scambio sa di quale lavoro è, e
+// chi lo dà non cambia `LAVORO` finché non sono tutti `FATTI`.
+static PROSSIMO: AtomicU64 = AtomicU64::new(0);
+static QUANTI: AtomicUsize = AtomicUsize::new(0);
+static FATTI: AtomicUsize = AtomicUsize::new(0);
+static LAVORO: AtomicUsize = AtomicUsize::new(0);
+/// Ultimo passo concluso.
+static FINITO: AtomicU64 = AtomicU64::new(0);
+
+/// Prende un indice del lavoro in corso, se ce n'è, e lo fa.
+fn uno() -> bool {
+    let w = PROSSIMO.load(SeqCst);
+    let i = w as u32 as usize;
+    if i >= QUANTI.load(SeqCst) || PROSSIMO.compare_exchange(w, w + 1, SeqCst, SeqCst).is_err() {
+        return false;
+    }
+    // SAFETY: `each` non torna (e la chiusura resta viva) finché questo indice non è contato in `FATTI`.
+    let f = unsafe { *(LAVORO.load(SeqCst) as *const &(dyn Fn(usize) + Sync)) };
+    f(i);
+    FATTI.fetch_add(1, SeqCst);
+    true
+}
+
+struct Squadra(usize);
+impl Team for Squadra {
+    fn cores(&self) -> usize {
+        self.0
+    }
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        QUANTI.store(0, SeqCst);
+        PROSSIMO.store(((PROSSIMO.load(SeqCst) >> 32) + 1) << 32, SeqCst);
+        FATTI.store(0, SeqCst);
+        LAVORO.store(&f as *const _ as usize, SeqCst);
+        QUANTI.store(n, SeqCst);
+        while uno() {}
+        while FATTI.load(SeqCst) < n {
+            core::hint::spin_loop();
+        }
+        QUANTI.store(0, SeqCst);
+    }
 }
 
 fn prepara(r: &abi::Richiesta) -> Option<Chat<'static, 'static>> {
@@ -52,7 +106,15 @@ fn prepara(r: &abi::Richiesta) -> Option<Chat<'static, 'static>> {
 
 #[no_mangle]
 pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
-    // SAFETY: un thread solo, una chiamata alla volta.
+    if r.op == abi::AIUTA {
+        while FINITO.load(SeqCst) < r.giro {
+            if !uno() {
+                core::hint::spin_loop();
+            }
+        }
+        ritorna(abi::FINE)
+    }
+    // SAFETY: gli aiutanti non toccano la conversazione: la usa una chiamata alla volta.
     let chat = unsafe { &mut *addr_of_mut!(CHAT) };
     let esito = match r.op {
         abi::PREPARA => {
@@ -66,7 +128,7 @@ pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
         abi::PASSO => match chat {
             Some(c) => {
                 let mut n = 0;
-                let fine = c.passo(&Solo, &mut |s| {
+                let fine = c.passo(&Squadra(1 + r.aiutanti as usize), &mut |s| {
                     // Un passo scrive un token: sta sempre nel buffer.
                     let fit = s.len().min(abi::TESTO - n);
                     r.testo[n..n + fit].copy_from_slice(&s.as_bytes()[..fit]);
@@ -79,10 +141,12 @@ pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
         },
         _ => abi::ROTTO,
     };
+    FINITO.store(r.giro, SeqCst);
     ritorna(esito)
 }
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
+    FINITO.store(u64::MAX, SeqCst);
     ritorna(abi::ROTTO)
 }
