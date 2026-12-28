@@ -1,12 +1,13 @@
 # Sorgenti Mesa consultati
 
-Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA Maxwell/Pascal si legge il compilatore di Mesa (richiesta di Ivan, 12/12/2026: "tutta la parte mesa, le istruzioni"). Il codice di HaikuOS è riscritto in Rust; da Mesa si prendono codifiche e sequenze, citando il file d'origine.
+Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA si legge il compilatore di Mesa (richiesta di Ivan, 12/12/2026: "tutta la parte mesa, le istruzioni"). Il codice di HaikuOS è riscritto in Rust; da Mesa si prendono codifiche e sequenze, citando il file d'origine.
 
 - Origine: pacchetto sorgente Ubuntu `mesa` versione `25.2.8-0ubuntu0.24.04.5` (`apt-get source --download-only mesa`), SHA-256 di `mesa_25.2.8.orig.tar.xz` `097842f3e49d996868b38688db87b006f7d4541e93ce86d2f341d8b3e7be7c93`, uguale a quello del `.dsc`. Nessun file del pacchetto è nel repo.
 - `src/nouveau/compiler/nak/sm50.rs`, `calc_instr_deps.rs`, `legalize.rs` (NAK, Copyright © 2022-2023 Collabora, Ltd., MIT): codifiche delle istruzioni, attese e barriere, salti strutturati per SM < 70.
 - `src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp` (Copyright 2014 Red Hat Inc., MIT): codici operativi confrontati con NAK; `lib/gm107.asm`: routine vere, per le attese.
 - envytools `envydis/gm107.c` (MIT, commit `f102b82381f3f11cee113d16374c87091db039d9`): tavole delle istruzioni, lette come testo per confrontare ogni parola che il traduttore scrive.
 - `src/nouveau/compiler/nak/qmd.rs` (© 2024 Collabora, MIT) e `src/gallium/drivers/nouveau/nvc0/nve4_compute.c` (MIT): campi del QMD per Pascal e sequenza del lancio; `nvc0/drf.h` e `qmd.h` per la prova in C.
+- Per Turing e Ampere, da `mesa/mesa` commit `e6c6daaa`: `src/nouveau/compiler/nak/{sm70_encode,sm75_instr_latencies,sm80_instr_latencies,qmd,from_nir}.rs` (NAK, © 2022-2025 Collabora e Red Hat, MIT): codifiche a 128 bit, tempi, incontri, descrittore; `src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gv100.cpp` (© 2020 Red Hat, MIT), per confronto; `src/nouveau/headers/nvidia/classes/{clc3c0qmd,clc6c0qmd}.h` (NVIDIA, MIT): bit dei QMD V02_02 e V03_00.
 - `src/nouveau/headers/nvidia/classes/clc0c0.h`, `clc0c0qmd.h` e `clb1c0.h`, `clb1c0qmd.h` (© 2016 NVIDIA, MIT): metodi di `PASCAL_COMPUTE_A` (uguali in `_B`) e `MAXWELL_COMPUTE_B`, bit del QMD V02_01 e V01_07.
 - `src/nouveau/vulkan/nvk_cmd_dispatch.c`, `nvk_queue.c`, `nvk_device.c` (MIT): stato iniziale di calcolo e misura della memoria locale.
 - `src/compiler/nir/nir_lower_idiv.c` (Copyright © 2015 Red Hat, MIT): divisione intera con reciproco in virgola mobile.
