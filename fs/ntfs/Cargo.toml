@@ -1,0 +1,14 @@
+[package]
+name = "haiku-ntfs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# NTFS per i volumi di Windows (docs/filesystems.md): no_std, vede solo il suo volume.
+[dependencies]
+haiku-vol = { path = "../vol" }
+
+[dev-dependencies]
+haiku-vol = { path = "../vol", features = ["test"] }
+
+[workspace]

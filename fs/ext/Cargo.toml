@@ -1,0 +1,14 @@
+[package]
+name = "haiku-ext"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# ext2/3/4 (docs/filesystems.md): no_std + alloc, vede solo il suo volume.
+[dependencies]
+haiku-vol = { path = "../vol" }
+
+[dev-dependencies]
+haiku-vol = { path = "../vol", features = ["test"] }
+
+[workspace]
