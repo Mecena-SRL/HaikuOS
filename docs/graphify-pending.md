@@ -756,5 +756,6 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
 - 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
+- Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/user.rs` (app in ring 3), `elfload` (`parse_app`, DT_REL), `apps/bin/ciao-i686.elf`.
 - 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.
 - 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
