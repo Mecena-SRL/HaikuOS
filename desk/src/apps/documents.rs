@@ -28,6 +28,16 @@ use haiku_office::rich::{read_comments, read_docx_notes, read_odt_notes, write_c
 use haiku_office::zip;
 use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIGA};
 
+/// Un docx di solo testo, un paragrafo per riga (i PDF esportati da Anteprima).
+pub(crate) fn docx(text: &[u8]) -> Option<Vec<u8>> {
+    let tags = vec![0u8; 1 + text.iter().filter(|&&b| b == b'\n').count()];
+    let cap = text.len() * 8 + tags.len() * 256 + 16 * 1024;
+    let (mut xml, mut z) = (vec![0u8; cap], vec![0u8; cap]);
+    let n = write_docx_notes(text, &tags, &[], &[], &Comments::default(), &mut xml, &mut z).ok()?;
+    z.truncate(n);
+    Some(z)
+}
+
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     let (righe, segni) = carattere::segnate(&c.t.lines, &c.t.side.runs);

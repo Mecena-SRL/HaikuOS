@@ -8,9 +8,8 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let mut pc = dos::Pc::new();
     if let Ok(v) = std::env::var("VELOCITA") { pc.speed = v.parse().unwrap(); }
-    for f in std::fs::read_dir(&a[0]).unwrap().flatten().filter(|f| f.path().is_file()) {
-        pc.add(&f.file_name().to_string_lossy(), std::fs::read(f.path()).unwrap());
-    }
+    carica(&mut pc, std::path::Path::new(&a[0]), "");
+    pc.extended(std::env::var("ESTESA").map_or(4, |v| v.parse().unwrap()) << 20);
     pc.start(&a[1], "").unwrap();
     let (mut shot, mut sound) = (0, Vec::new());
     let hex = |s: &str| u8::from_str_radix(s, 16).unwrap();
@@ -36,5 +35,15 @@ fn main() {
             }
         }
     }
+    let at = pc.cpu.seg[x86cpu::CS].base + pc.cpu.ip;
+    let code: Vec<u8> = pc.hw.ram.get(at as usize..at as usize + 8).map_or(Vec::new(), |c| c.to_vec());
+    println!("{}\ncodice a {at:x}: {code:02x?} {:x?}", pc.text().trim_end(), pc.state);
     println!("suono: {} campioni, picco {}", sound.len(), sound.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+}
+
+fn carica(pc: &mut dos::Pc, dir: &std::path::Path, prefisso: &str) {
+    for f in std::fs::read_dir(dir).unwrap().flatten() {
+        let nome = format!("{prefisso}{}", f.file_name().to_string_lossy());
+        if f.path().is_dir() { carica(pc, &f.path(), &format!("{nome}/")) } else { pc.add(&nome, std::fs::read(f.path()).unwrap()) }
+    }
 }

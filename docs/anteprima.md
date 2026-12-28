@@ -51,6 +51,9 @@ di altri formati (scansioni in bianco e nero, PNG) restano come sono.
 gli altri lettori). Il numero casuale lo dà il sistema (`File` op 27). Ctrl Z torna a prima finché la finestra è
 aperta. Un PDF protetto non si modifica e la password non si toglie da qui.
 
+**Esporta in Word** (menu): il testo di tutte le pagine diventa «nome.docx» in Documenti (`File` op 28), un
+paragrafo per riga. Impaginazione, caratteri e figure non passano; le scansioni non hanno testo.
+
 **Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
 Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
