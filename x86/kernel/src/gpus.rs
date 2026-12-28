@@ -22,11 +22,11 @@ use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer, unimem};
+use crate::{blkdev, fb, mem, nvgpu, pci, timer, unimem};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
-/// Una linea per lo schermo, due per i lavori del sistema, una per l'altro schermo e una per chi dipinge (`pittore`), poi una per scheda.
+/// Una linea per lo schermo, due per i lavori del sistema, una per l'altro schermo e una per chi dipinge (`hdraw::Pittore`), poi una per scheda.
 const SHOW: u8 = 0;
 const WORK: u8 = 1;
 const WORK2: u8 = 2;
@@ -330,12 +330,12 @@ pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
 
 /// Un programma compilato per il processore e i suoi core.
 pub fn compile(code: Code<'_>) -> Option<Box<Run>> {
-    let p = simd::Prog::new(code)?;
+    let p = haiku_gpu::jit::Prog::new(code, &crate::smp::Squadra)?;
     Some(Box::new(move |params: &[u32], bufs: &[&[AtomicU32]], first, threads| p.run(params, bufs, first, threads)))
 }
 
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati
-/// (`simd`) sui core liberi, e tutte imparano lo sfondo.
+/// (`jit::Prog`) sui core liberi, e tutte imparano lo sfondo.
 pub fn start(cores: u32) {
     // La RAM sua serve solo alla prova: i dati li vede dove sono.
     let cpu = Soft::<256, 128>::new("processore", vec![0; 1024].leak(), &mut [], &LINES, timer::now_ns);
