@@ -56,6 +56,12 @@ pub struct Vt {
     /// Frecce «da programma» (`ESC O A`) e incolla fra parentesi.
     app_keys: bool,
     paste: bool,
+    /// Il programma vuole il mouse (1000 clic, 1002 anche trascinando, 1003 sempre) e come scriverlo (1006).
+    pub mouse: u16,
+    sgr: bool,
+    /// Senza a capo da solo (`?7l`) e scrittura che sposta il resto (`4h`).
+    nowrap: bool,
+    insert: bool,
     /// Caratteri a linee (G0, G1) e quale dei due è in uso.
     lines: [bool; 2],
     shift: bool,
@@ -72,7 +78,7 @@ pub struct Vt {
 impl Vt {
     pub fn new(cols: usize, rows: usize) -> Vt {
         let (cols, rows) = (cols.max(2), rows.max(2));
-        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, gone: Vec::new(), reply: Vec::new() }
+        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, mouse: 0, sgr: false, nowrap: false, insert: false, lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, gone: Vec::new(), reply: Vec::new() }
     }
 
     /// Schermo a parte: la storia sopra non c'entra.
@@ -195,9 +201,20 @@ impl Vt {
             self.down();
         }
         let c = if self.lines[self.shift as usize] { linea(c) } else { c };
-        self.grid[self.y][self.x] = (c, self.pen);
+        // Ideogrammi ed emoji valgono due colonne, come li contano i programmi: la seconda resta vuota.
+        let wide = matches!(c, '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FF60}' | '\u{1F300}'..='\u{1F64F}' | '\u{1F900}'..='\u{1F9FF}' | '\u{20000}'..='\u{3FFFD}');
+        if wide && self.x + 1 == self.cols && !self.nowrap {
+            (self.x, self.wrap) = (0, false);
+            self.down();
+        }
+        for c in [Some(c), wide.then_some(' ')].into_iter().flatten() {
+            if self.insert {
+                self.grid[self.y][self.x..].rotate_right(1);
+            }
+            self.grid[self.y][self.x] = (c, self.pen);
+            if self.x + 1 < self.cols { self.x += 1 } else { self.wrap = !self.nowrap }
+        }
         self.used = self.used.max(self.y + 1);
-        if self.x + 1 < self.cols { self.x += 1 } else { self.wrap = true }
     }
 
     fn blank(&self) -> Vec<Cell> {
@@ -295,6 +312,9 @@ impl Vt {
         if mark != 0 {
             return;
         }
+        if matches!(c, b'h' | b'l') && p(0) == 4 {
+            self.insert = c == b'h';
+        }
         // Tutto quello che sposta il cursore annulla l'a capo in sospeso.
         if !matches!(c, b'm' | b'n' | b'h' | b'l') {
             self.wrap = false;
@@ -379,7 +399,10 @@ impl Vt {
     fn mode(&mut self, m: usize, on: bool) {
         match m {
             1 => self.app_keys = on,
+            7 => self.nowrap = !on,
             25 => self.cursor = on,
+            1000 | 1002 | 1003 => self.mouse = if on { m as u16 } else { 0 },
+            1006 => self.sgr = on,
             2004 => self.paste = on,
             47 | 1047 | 1049 if on && self.other.is_none() => {
                 let g = core::mem::replace(&mut self.grid, alloc::vec![alloc::vec![VUOTA; self.cols]; self.rows]);
@@ -483,6 +506,21 @@ impl Vt {
             _ => return None,
         };
         Some(s.into_bytes())
+    }
+
+    /// Il mouse come lo aspetta il programma, se l'ha chiesto. `b`: 0 sinistro, 32 trascinato, 64 e 65
+    /// rotella in su e in giù.
+    pub fn click(&self, b: u8, col: usize, row: usize, press: bool) -> Option<Vec<u8>> {
+        if self.mouse == 0 || (b == 32 && self.mouse < 1002) {
+            return None;
+        }
+        let (x, y) = (col.min(self.cols - 1) + 1, row.min(self.rows - 1) + 1);
+        Some(if self.sgr {
+            alloc::format!("\x1b[<{b};{x};{y}{}", if press { 'M' } else { 'm' }).into_bytes()
+        } else {
+            let b = if press { b } else { 3 };
+            alloc::vec![27, b'[', b'M', 32 + b, (32 + x.min(223)) as u8, (32 + y.min(223)) as u8]
+        })
     }
 
     /// Testo incollato: gli a capo sono Invio; il programma sa che non è scritto a mano, se lo chiede.
@@ -591,6 +629,19 @@ mod tests {
         v.feed(b"\x1b[?1049l");
         assert_eq!((text(&v)[0].as_str(), v.y, v.alone()), ("$ vim", 1, false));
         assert!(v.gone.is_empty());
+    }
+
+    #[test]
+    fn mouse_inserimento_e_larghi() {
+        let mut v = Vt::new(6, 3);
+        assert_eq!(v.click(0, 0, 0, true), None);
+        v.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(v.click(0, 2, 1, true).unwrap(), b"\x1b[<0;3;2M");
+        assert_eq!(v.click(32, 2, 1, true), None);
+        v.feed(b"\x1b[?1002h\x1b[?1006l");
+        assert_eq!(v.click(32, 0, 0, true).unwrap(), b"\x1b[M@!!");
+        v.feed(b"ac\x1b[1;2H\x1b[4hb\x1b[4l\r\n\x1b[?7labcdefgh\x1b[?7h\r\n\xe4\xb8\xadx");
+        assert_eq!(text(&v), ["abc", "abcdeh", "\u{4e2d} x"]);
     }
 
     #[test]

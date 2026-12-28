@@ -2539,6 +2539,21 @@ impl Sh {
     }
 
     /// Completa la riga: il comando alla prima parola, poi i percorsi. Più scelte: l'elenco.
+    /// Il file `w` scritto in un comando, da dove si è.
+    pub fn file_at(&self, fs: &Fs, w: &str) -> Option<Id> {
+        let (dir, p) = match w.strip_prefix("~/") {
+            Some(p) => (fs.home, p),
+            None => (self.cwd, w),
+        };
+        fs.resolve(dir, p)
+    }
+
+    /// Come si scrive `f` in un comando: il nome se sta qui, se no tutta la via; fra apici se serve.
+    pub fn name_for(&self, fs: &Fs, f: Id) -> String {
+        let s = if fs.node(f).parent == self.cwd { fs.node(f).name.clone() } else { fs.path(f) };
+        if s.chars().all(|c| c.is_alphanumeric() || "-_./~".contains(c)) { s + " " } else { format!("'{}' ", s.replace('\'', "'\\''")) }
+    }
+
     pub fn complete(&self, fs: &Fs, line: &str) -> Result<String, Vec<String>> {
         let (head, last) = line.rfind([' ', '|', ';', '&', '>', '<']).map_or(("", line), |i| line.split_at(i + 1));
         let (dir, pre) = last.rfind('/').map_or(("", last), |i| last.split_at(i + 1));

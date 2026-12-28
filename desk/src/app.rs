@@ -607,6 +607,8 @@ pub struct Ctx<'a> {
     pub clip: &'a mut String,
     /// È aperto un menu a lista.
     pub menu: bool,
+    /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
+    pub ctrl: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
