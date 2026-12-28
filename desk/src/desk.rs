@@ -1339,6 +1339,7 @@ impl Desk {
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Ottone => Box::new(apps::iso::Iso::with_file(20, None)),
             AppKind::Kart => Box::new(apps::iso::Iso::with_file(21, None)),
+            AppKind::Flipper => Box::new(apps::iso::Iso::with_file(23, None)),
             AppKind::Avventura => Box::new(apps::iso::Iso::with_file(22, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
@@ -1420,7 +1421,9 @@ impl Desk {
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
         if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
-            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
+            // Immagini e PDF sono due programmi: ognuno ha la sua finestra.
+            let prog = apps::iso::preview_for(&self.fs, file);
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso() && apps::iso::preview_for(&self.fs, w.file) == prog) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
                 self.focus_id(id);
@@ -9395,6 +9398,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Ottone => "Salti, monete e bandiera",
         AppKind::Kart => "Corsa su tre circuiti",
         AppKind::Avventura => "Mappe e sfide tra creature",
+        AppKind::Flipper => "Il tavolo con la leva e le palette",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
         AppKind::Fonts => "Anteprima dei caratteri",

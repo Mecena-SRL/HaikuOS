@@ -1,0 +1,18 @@
+[package]
+name = "wl"
+version = "0.1.0"
+edition = "2021"
+
+# Il driver Wi-Fi chiuso di Broadcom in un processo isolato (docs/driver-chiusi.md).
+[dependencies]
+haiku-elfload = { path = "../../elfload" }
+haiku-memcore = { path = "../../memcore" }
+haiku-wlhost = { path = "../../wlhost" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true

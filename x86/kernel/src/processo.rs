@@ -21,8 +21,8 @@ pub struct Processo {
 }
 
 impl Processo {
-    /// `finestra`: (fisico, byte) a `FINESTRA`, scrivibile; `registri`: (fisico, byte) da `REGISTRI`.
-    pub fn carica(quale: usize, elf: &[u8], finestra: (u64, usize), registri: &[(u64, usize)]) -> Option<Processo> {
+    /// `finestra`: (fisico, byte) a `FINESTRA`, scrivibile; `altre`: parti in più, come in `big_space`; `registri`: (fisico, byte) da `REGISTRI`.
+    pub fn carica(quale: usize, elf: &[u8], finestra: (u64, usize), altre: &[(usize, u64, usize, bool)], registri: &[(u64, usize)]) -> Option<Processo> {
         let img = parse64(elf, 62).ok()?;
         if !img.pie {
             return None;
@@ -69,7 +69,8 @@ impl Processo {
         if entry >= code as u64 {
             return None;
         }
-        let parti = [(0, mem as u64, code, false), (code, mem as u64 + code as u64, total - code, true), (FINESTRA, finestra.0, finestra.1, true)];
+        let mut parti = alloc::vec![(0, mem as u64, code, false), (code, mem as u64 + code as u64, total - code, true), (FINESTRA, finestra.0, finestra.1, true)];
+        parti.extend_from_slice(altre);
         let cr3 = paging::big_space(quale, &parti, REGISTRI, registri).ok()?;
         // Alla funzione d'ingresso lo stack arriva come dopo una `call`.
         Some(Processo { cr3, entry: base + entry, rsp: base + total as u64 - 8, mem: mem as usize, total })

@@ -617,6 +617,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- 2026-12-28 Lanterna, OpenGL 2.1 con Zink sopra il nostro Vulkan (docs/grafica-3d.md, «OpenGL»): `h3d` `Linea` (gradini, sfumate, tratteggi: programma `strada`), `Miscela::Bit`, `Modo::passi` (profondità a 16 e 24 bit), `Foglio` e `Tela::lati` (immagini di misure diverse); `hvk/icd` `Veste` (stati coi comandi, `VK_EXT_extended_dynamic_state` 1-3), dynamic rendering, imageless framebuffer, Vulkan 1.1; `hgpu/src/shape.rs` `Near::Vector` (un vettore sta in un blocco).
 - Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
 - 2026-12-28 App Archivi (docs/archivi.md): `apps/archivi` (isolata, usa `arc/`), File op 17-21 in `desk/src/apps/iso.rs`, passaggio di file interi in `x86/kernel/src/user.rs`, `MAX_SPACE` 64 MB (`mk/src/userland.rs`).
@@ -674,12 +675,17 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 2026-12-28 Suono dei monitor in HDMI e DisplayPort: `gpudrv/src/sound.rs` (EDID → ELD), `gpudrv/src/{nvidia,intel}/sound.rs`, `gpudrv/src/intel/aux.rs` (canale di servizio, usato anche da `screen.rs`), `haudio/src/eld.rs` e `Screen` in `hda.rs`; chiamati da `nvgpu.rs` e `igpu.rs`.
 - 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
 - 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
+- 28/12 Anteprima: pagine (`pdfcore/src/pages.rs`, `compose`), op 18 per scrivere i PDF, immagini e PDF in finestre distinte (`desk.rs`).
 - 28/12: `apps/avventura` (nuova): `games/rpg` come app in finestra con `apps/gioco.rs` (salvataggio della posizione e della squadra), in «Giochi».
 - 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
 2026-12-28 ISO: microcodice non più doppio in inst.tgz (installer lo scrive dalla memoria); `limite` in mkiso.sh, workflow iso.yml sulle PR.
+- apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
+- 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).

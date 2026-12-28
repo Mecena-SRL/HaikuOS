@@ -7,7 +7,7 @@ use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_gpu::hal::Error;
-use haiku_gpudrv::nvidia::{knows, Card, Nvidia, Regs};
+use haiku_gpudrv::nvidia::{knows, sound, Card, Nvidia, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::gpus::{self, Kern};
@@ -73,8 +73,12 @@ pub fn boot0(d: pci::Dev) -> u32 {
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x10de, "nvidia", |d, name| {
-        let (Some(regs), true) = (regs(d), knows(name)) else { return Err(Error::Unsupported) };
-        let ram = pci::bar(d, 1);
+        let (regs, ram) = (regs(d).ok_or(Error::Unsupported)?, pci::bar(d, 1));
+        // I monitor suonano anche con schede che non calcolano.
+        sound(&Kern, &mut Mmio { regs, ram, page: 0 });
+        if !knows(name) {
+            return Err(Error::Unsupported);
+        }
         let firmware = |file: &str| fwbox::get(fwbox::NVIDIA, file).map_err(|e| kprintln!(&format!("[nvidia] firmware {e}"))).ok();
         let card = Card { name, screen: gpus::screen(ram), firmware: &firmware };
         Ok(Box::new(Nvidia::new(Kern, Mmio { regs, ram, page: 0 }, &gpus::LINES, card)?))

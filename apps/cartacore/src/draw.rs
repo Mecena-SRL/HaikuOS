@@ -174,7 +174,11 @@ impl Carta {
             }
             if !imm(a) && (!s.trim().is_empty() || k & (RUN_U | RUN_S) != 0) {
                 let link = k & RUN_K != 0;
-                let st = (k as u8 & 7) << 2 | [0, 32, 1][Self::faccia(k, vi.head)] | if k & RUN_S != 0 { 64 } else { 0 } | (link as u8) << 4;
+                let faccia = self.faccia(k, vi.head);
+                if faccia > 2 {
+                    o.extend_from_slice(&[26, (faccia - 3) as u8]);
+                }
+                let st = (k as u8 & 7) << 2 | [0, 32, 1].get(faccia).copied().unwrap_or(0) | if k & RUN_S != 0 { 64 } else { 0 } | (link as u8) << 4;
                 let c = match self.t.side.tinta(k) {
                     _ if qui.contains(&a) => INCHIOSTRO,
                     Some(c) => {
@@ -370,11 +374,14 @@ impl Carta {
         item(o, 102, 0, "Ctrl Maiusc ,", "Rimpicciolisci il testo");
         item(o, 103, on(k & RUN_G == 0), "", "Grandezza normale");
         for (i, s) in ["Carattere normale", "Senza grazie", "Con le grazie", "Spaziatura fissa"].iter().enumerate() {
-            item(o, 104 + i as u16, on((k & RUN_F) >> 17 == i as u32), "", s);
+            item(o, 104 + i as u16, on((k & RUN_F) >> 17 == i as Segno && k & RUN_T == 0), "", s);
+        }
+        for (i, s) in self.famiglie.iter().enumerate() {
+            item(o, 180 + i as u16, on(self.t.side.tipo_di(k) == Some(s)), "", s);
         }
         let l = self.t.side.runs[self.t.cur.row].first().map_or(0, |&k| (k & RUN_L) >> 23);
         for (i, s) in ["Interlinea singola", "Interlinea 1,15", "Interlinea 1,5", "Interlinea doppia"].iter().enumerate() {
-            item(o, 110 + i as u16, on(l == i as u32), "", s);
+            item(o, 110 + i as u16, on(l == i as Segno), "", s);
         }
         o.push(3);
         for (i, s) in ["Margini normali", "Margini stretti", "Margini larghi"].iter().enumerate() {
