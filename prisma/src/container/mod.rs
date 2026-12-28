@@ -16,6 +16,7 @@ pub mod avi;
 pub mod ivf;
 pub mod mkv;
 pub mod mp4;
+pub mod mxf;
 pub(crate) mod nal;
 pub mod ogg;
 pub mod ts;
@@ -43,6 +44,8 @@ pub enum Codec {
     /// Video non compresso: il formato dei pixel sta in `Track::tag` (es. "I420", "BGR\x18").
     Raw,
     Theora,
+    /// DNxHD/DNxHR (VC-3): per ora si scrive soltanto.
+    Dnx,
     Aac,
     Mp3,
     Mp2,

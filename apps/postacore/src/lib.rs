@@ -96,6 +96,8 @@ enum Hit {
     Salva(usize),
 }
 
+const TESTI_SALVATI: usize = 512 << 10;
+
 pub struct Posta {
     pub msgs: Vec<Msg>,
     pub folder: u8,
@@ -250,9 +252,16 @@ impl Posta {
     pub fn save(&self) -> String {
         let pulito = |s: &str| s.replace(['\x1e', '\x1f'], " ");
         let c = self.cartelle_fisse.iter().chain(&self.cartelle).map(|c| format!("C\x1f{}\x1f{}\x1f{}\x1e", pulito(&c.server), pulito(&c.nome), c.uso as u8));
+        // I testi: solo i più recenti fino a mezzo MB (gli altri si riscaricano aprendoli); le cose
+        // scritte qui restano sempre.
+        let mut per_data: Vec<(u32, usize)> = self.msgs.iter().filter(|m| m.uid > 0).map(|m| (m.t, m.body.len())).collect();
+        per_data.sort_unstable_by(|a, b| b.cmp(a));
+        let mut spazio = TESTI_SALVATI;
+        let soglia = per_data.iter().find(|x| spazio.checked_sub(x.1).map(|r| spazio = r).is_none()).map_or(0, |x| x.0 + 1);
         let m = self.msgs.iter().map(|m| {
+            let tieni = m.uid == 0 || m.t >= soglia;
             let att: Vec<String> = m.att.iter().map(|a| format!("{}:{}", pulito(&a.0).replace('|', " "), a.1)).collect();
-            format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(&m.body), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, m.pronto as u8, att.join("|"))
+            format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(if tieni { &m.body } else { "" }), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, (m.pronto && tieni) as u8, att.join("|"))
         });
         c.chain(m).collect()
     }
@@ -307,7 +316,8 @@ impl Posta {
 
     /// Restano messaggi più vecchi da scaricare nella cartella?
     pub(crate) fn altri(&self) -> bool {
-        self.totale.iter().any(|t| t.0 == self.folder && t.1 > PAGINA.saturating_mul(self.pagine as u32))
+        // Non oltre 2000 per cartella: i più vecchi si trovano con la ricerca.
+        self.pagine < 10 && self.totale.iter().any(|t| t.0 == self.folder && t.1 > PAGINA.saturating_mul(self.pagine as u32))
     }
 
     /// Una colonna sola: elenco e messaggio sono due pagine.

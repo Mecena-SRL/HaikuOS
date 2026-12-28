@@ -359,6 +359,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -401,6 +402,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
 
@@ -675,6 +677,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-strumenti"
 version = "0.1.0"
 dependencies = [
@@ -729,6 +735,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-voce"
 version = "0.1.0"
+dependencies = [
+ "haiku-sistema",
+]
 
 [[package]]
 name = "haiku-vol"

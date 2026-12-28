@@ -702,6 +702,16 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if matches!(op, 60 | 61) {
+            // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
+            // 61 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
+            let mia = self.info().kind == AppKind::Contacts;
+            if op == 60 {
+                return (mia || self.permessi().0 & haiku_caps::Caps::CONTACTS.bits() != 0).then(|| crate::rubrica_dati::read(off as usize, 4096));
+            }
+            let pezzo = d.get(1 + *d.first()? as usize..)?;
+            return (mia && crate::rubrica_dati::write(off as usize, pezzo)).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 40 | 41) {
             // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
             if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
@@ -713,7 +723,7 @@ impl Iso {
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
         }
-        if op == 42 {
+        if op == 43 {
             // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
             if self.info().kind != AppKind::Mail || off > 32 << 20 {
                 return None;
