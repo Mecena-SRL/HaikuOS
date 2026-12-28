@@ -22,7 +22,7 @@ struct Coll { fams: Vec<(Vec<u16>, Vec<Style>)> }
 struct Fam { coll: Ref<Coll>, i: usize }
 struct List { fam: Ref<Fam>, order: Vec<usize> }
 struct Font { fam: Ref<Fam>, i: usize }
-struct Face { data: Arc<Data>, sims: u32 }
+pub struct Face { data: Arc<Data>, sims: u32 }
 struct Names(Vec<u16>);
 struct Look { mask: Mask, hard: bool }
 struct Params { gamma: f32, contrast: f32, level: f32, geometry: u32, mode: u32 }
@@ -30,9 +30,9 @@ struct Stream(Vec<u8>);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Point(f32, f32);
+pub struct Point(pub f32, pub f32);
 #[repr(C)]
-struct Run { face: *mut Com<Face>, em: f32, n: u32, ids: *const u16, adv: *const f32, off: *const Point, turned: i32, level: u32 }
+pub struct Run { face: *mut Com<Face>, em: f32, n: u32, ids: *const u16, adv: *const f32, off: *const Point, turned: i32, level: u32 }
 
 
 const FACTORY: [Id; 3] = [(0xb859ee5a, 0x48), (0x30572f99, 0x6a), (0x0439fc60, 0xec)];
@@ -172,11 +172,16 @@ unsafe fn places(f: &Data, em: f32, n: u32, ids: *const u16, adv: *const f32, of
         (g, at)
     }).collect()
 }
-unsafe fn paint(r: *const Run, zoom: f32, m: *const Matrix, hard: bool, x: f32, y: f32, o: *mut *mut Com<Look>) -> u32 {
+/// I punti di grigio di una fila di disegni che parte da (`x`, `y`).
+pub unsafe fn ink(r: *const Run, zoom: f32, m: &Matrix, x: f32, y: f32) -> Mask {
     let (r, f) = (&*r, &(*(*r).face).it);
     let mut run = places(&f.data, r.em, r.n, r.ids, r.adv, r.off, r.level & 1 != 0);
     run.iter_mut().for_each(|g| g.1 = ((g.1 .0 + x) * zoom, (g.1 .1 + y) * zoom));
-    let mut mask = f.data.ink(&run, r.em * zoom, f.sims, if m.is_null() { &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0] } else { &*m });
+    f.data.ink(&run, r.em * zoom, f.sims, m)
+}
+pub const STILL: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+unsafe fn paint(r: *const Run, zoom: f32, m: *const Matrix, hard: bool, x: f32, y: f32, o: *mut *mut Com<Look>) -> u32 {
+    let mut mask = ink(r, zoom, m.as_ref().unwrap_or(&STILL), x, y);
     if hard { mask.a.iter_mut().for_each(|a| *a = if *a > 127 { 255 } else { 0 }); }
     Ref::new(&LOOK_T, &[(0x7d97dbf7, 0x18)], Look { mask, hard }).give(o)
 }

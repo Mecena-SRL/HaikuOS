@@ -52,7 +52,7 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
-    Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Ottone", w: 640, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
     Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
     Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
@@ -1246,6 +1246,12 @@ impl App for Iso {
                 }
                 _ => {}
             }
+        }
+        // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
+        if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
+            let riga = cx.clip.lines().next().unwrap_or("").replace('\t', " ");
+            riga.chars().filter(|c| !c.is_control()).take(500).for_each(|c| self.send(c as u32));
+            return true;
         }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();

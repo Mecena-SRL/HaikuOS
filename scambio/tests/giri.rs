@@ -1,6 +1,6 @@
 //! Andata e ritorno in ogni formato, coi file fatti da altri programmi (tests/campioni) e con file rovinati.
 use haiku_moviola::film::{Film, Passaggio, Pezzo, Ripresa, Segno, Serie, Titolo, Traccia};
-use haiku_moviola::{Cadenza, SECONDO};
+use haiku_moviola::Cadenza;
 use haiku_scambio::{leggi, scrivi, Formato};
 
 const MONTAGGI: [(Formato, &str); 4] = [(Formato::Edl, "edl"), (Formato::Xmeml, "xml"), (Formato::Fcpxml, "fcpxml"), (Formato::Otio, "otio")];
@@ -89,7 +89,7 @@ fn prova(c: Cadenza, df: bool) -> Film {
 }
 
 fn giro(f: &Film, fo: Formato, est: &str, fps: Cadenza) -> (Film, Vec<u8>) {
-    let (byte, _) = scrivi(f, serie(f), fo);
+    let (byte, _) = scrivi(f, serie(f), fo).unwrap();
     let l = leggi(&format!("giro.{est}"), &byte, Some(fps)).unwrap_or_else(|e| panic!("{fo:?}: {e:?}\n{}", String::from_utf8_lossy(&byte)));
     assert_eq!(l.formato, fo);
     (l.film, byte)
@@ -126,7 +126,15 @@ fn campioni() -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<_> = std::fs::read_dir(d)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+        .map(|p| {
+            let (nome, byte) = (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap());
+            match nome.strip_suffix(".gz") {
+                // Gli AAF stanno compressi; `gzip -n` ha una testa di 10 byte.
+                Some(n) => (n.into(), miniz_oxide::inflate::decompress_to_vec(&byte[10..byte.len() - 8]).unwrap()),
+                None => (nome, byte),
+            }
+        })
+        .filter(|x| !x.0.ends_with(".md"))
         .collect();
     v.sort();
     v
@@ -139,7 +147,10 @@ fn file_di_altri() {
         let l = leggi(&nome, &byte, None).unwrap_or_else(|e| panic!("{nome}: {e:?}"));
         let c = l.film.get::<Serie>(serie(&l.film)).unwrap().fps;
         let Some((_, est)) = MONTAGGI.iter().find(|x| x.0 == l.formato) else {
-            let (b, _) = scrivi(&l.film, serie(&l.film), l.formato);
+            let (b, _) = match scrivi(&l.film, serie(&l.film), l.formato) {
+                Some(x) => x,
+                None => continue,
+            };
             let g = leggi(&nome, &b, None).unwrap().film;
             assert_eq!(g.tutti::<Ripresa>().count(), l.film.tutti::<Ripresa>().count(), "{nome}");
             continue;
@@ -161,8 +172,10 @@ fn file_rovinati() {
         (x % n.max(1) as u64) as usize
     };
     for (nome, byte) in campioni() {
-        let byte = &byte[..byte.len().min(8000)];
-        for _ in 0..600 {
+        // L'indice di un AAF sta in fondo: si tiene intero.
+        let aaf = nome.ends_with(".aaf");
+        let byte = &byte[..byte.len().min(if aaf { usize::MAX } else { 8000 })];
+        for _ in 0..if aaf { 60 } else { 600 } {
             let mut b = byte[..caso(byte.len()) + 1].to_vec();
             if caso(2) == 0 {
                 b = byte.to_vec();
@@ -186,7 +199,6 @@ fn file_rovinati() {
             }
         }
     }
-    let _ = SECONDO;
 }
 
 /// Da un programma a un altro: la prima traccia video e il suo suono arrivano al fotogramma.
@@ -204,3 +216,26 @@ fn da_un_formato_all_altro() {
         }
     }
 }
+
+/// Gli AAF di Avid: i conti tornano con quelli di OpenTimelineIO (specie, inizio e durata in fotogrammi).
+#[test]
+fn aaf_di_avid() {
+    for (nome, atteso) in ATTESI {
+        let (_, byte) = campioni().into_iter().find(|x| x.0 == nome).unwrap();
+        let l = leggi(nome, &byte, None).unwrap();
+        let f = &l.film;
+        let c = f.get::<Serie>(serie(f)).unwrap().fps;
+        let mut v = Vec::new();
+        for (tid, t) in f.tracce(serie(f)) {
+            v.extend(f.fila(tid).iter().map(|(_, p)| format!("{}{}+{}", t.specie, c.a(c.posa(p.a)), c.a(c.posa(p.lungo)))));
+        }
+        v.sort();
+        assert_eq!(v.join(" "), atteso, "{nome}");
+    }
+}
+const ATTESI: [(&str, &str); 4] = [
+    ("2997fps-DFTC.aaf", "a0+2989 a0+2989 a0+2989 a0+2989 a0+2989 a0+2989 v0+2989"),
+    ("trims.aaf", "a0+720 a0+720 a1079+400 a1079+400 a1479+559 a1479+559 a2146+651 a2146+651 a720+359 a720+359 v0+720 v1079+400 v1479+559 v2146+651 v720+359"),
+    ("transitions.aaf", "a0+117 a0+117 a117+77 a117+77 a247+144 a247+144 a391+130 a391+130 v0+117 v117+77 v247+144 v391+130"),
+    ("utf8.aaf", "a0+10 v0+10"),
+];

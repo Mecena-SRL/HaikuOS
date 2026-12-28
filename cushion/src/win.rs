@@ -76,6 +76,8 @@ const HOLES: usize = 1 << 19;
 const ENDED: usize = 1 << 12;
 /// Un indirizzo del web da aprire.
 const LINK: u64 = 2048;
+/// Un PDF stampato, col suo nome: di più non lo apre nemmeno Anteprima.
+const PRINT: u64 = 16 << 20;
 /// Byte di un passaggio, e di tutti.
 const STUB: u64 = 64;
 const STUBS: u64 = 4096 * STUB;
@@ -808,6 +810,14 @@ impl Session {
                         return Ok(0);
                     }
                     self.screen.link = Some(s);
+                    return Ok(1);
+                }
+                // Quello che ha stampato: il nome, un a capo, il PDF.
+                if a[1] == 19 {
+                    let mut v = if a[3] > PRINT || self.screen.print.is_some() { Vec::new() } else { self.m(t)?.get(a[2], a[3])? };
+                    let Some(at) = v.iter().position(|&c| c == 10) else { return Ok(0) };
+                    let pdf = v.split_off(at + 1);
+                    self.screen.print = Some((String::from_utf8_lossy(&v[..at]).into_owned(), pdf));
                     return Ok(1);
                 }
                 // Un titolo, le voci di un menu, o che file vuole.

@@ -81,6 +81,10 @@ pixel sa quanta strada c'è prima di lui. Quanta parte del pixel copre una linea
 lasciano quattro parole ogni 64 indici: quali la fanno ricominciare, da dove parte quella aperta e quante figure ci sono prima. Così ogni vertice sa
 da solo di che striscia è, da che parte gira e il numero della sua figura. Dove si ricomincia non c'è nessuna figura, e il programma dell'app non parte.
 
+**Vertici salvati.** Un disegno può lasciare in memoria ciò che il suo programma ha contato per ogni vertice: così un'app fa muovere polvere e stoffe
+alla scheda, e poi le disegna. Un filo solo (`figure`) guarda quante figure stanno ancora nelle memorie date dall'app e porta avanti il conto; poi ogni
+vertice sa da sé dove va il suo. Una figura che non ci sta tutta non si salva, e la posizione è quella detta dal programma, prima della vista.
+
 **Bordi lisci.** Un pixel può avere 2, 4 o 8 campioni, negli stessi posti su ogni scheda. Ognuno ha la sua immagine, una dopo l'altra: i conti di un
 campione restano una somma, a vettori. Ogni campione prova da sé profondità e stampo, coi lati esatti anche fuori dal centro. Il colore si calcola
 **una volta per triangolo** e va ai campioni che copre; una volta per campione solo se il programma lo chiede. Se i campioni di un pixel vedono tutti lo
@@ -148,7 +152,8 @@ SPIR-V è la forma in cui arrivano tutti i programmi grafici (anche quelli di Di
 3. `traduci.rs` percorre l'albero due volte. La prima volta guarda: che variabili cambia ogni ramo, che valori servono fuori da dove nascono,
    che cosa bisogna contare anche per i due pixel accanto (le derivate). La seconda scrive. Le variabili di SPIR-V non diventano mai memoria:
    di ognuna si segue il registro in cui sta adesso, e se ne fa una `Var` solo dove si incontrano due strade che la lasciano diversa. Così
-   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato.
+   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato. La nostra lingua apre al massimo 16 rami uno dentro
+   l'altro: più in fondo si fanno tutte e due le strade, e vale ciò che scrive quella giusta.
 4. `traduci/conti.rs` ha le istruzioni, `matematica.rs` la libreria di GLSL, `programma.rs` ciò che entra ed esce, `calcolo.rs` i programmi di
    calcolo.
 
@@ -168,7 +173,8 @@ parole che descrivono l'immagine e a quelle del lettore: il formato, se il progr
 leggono passano da uno all'altro. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
 I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza spezzare triangoli.
 
-**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`). Un array si tiene nei registri: leggerlo con un indice che si sa solo
+mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
 
 ### La libreria
 
@@ -188,7 +194,8 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
   che una pipeline dice si può cambiare coi comandi (`VK_EXT_extended_dynamic_state` 1, 2 e 3). Ciò che entra nei programmi (che linea, che mescolanza,
   quanti campioni) è una `Veste`: di ognuna i programmi si fanno la prima volta che un disegno la vuole, e restano alla pipeline.
 - `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
-  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola. Ciò che si
+  disegna a condizione (`Passo::Se`) guarda la parola dell'app quando tocca a lui, non quando lo si registra.
 - `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
   (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
   cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo. Con X11 nessuno aspetta
@@ -200,7 +207,8 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
 Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
 caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
 `hvk/prove/disegni.py` (disegni a caso: programmi, vertici, figure, linee, mescolanze, profondità, stampo, tagli, conti, disegni letti dalla memoria,
-immagini di misure diverse, stati detti dalla pipeline o coi comandi; `LISCI=1`: tutti con 4 campioni). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+immagini di misure diverse, stati detti dalla pipeline o coi comandi; `LISCI=1`: tutti con 4 campioni) e `hvk/prove/salvate.py` (vertici salvati e
+disegni a condizione, a caso: 5.000 scene uguali, parola per parola). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 
@@ -230,16 +238,23 @@ OpenCL 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
 
 ### OpenGL
 
-Lo fa **Zink**, di Mesa, coi pacchetti di Ubuntu: traduce OpenGL in Vulkan, e sotto trova noi. Oggi dà **OpenGL 2.1 e OpenGL ES 2**. Per provarlo:
+Lo fa **Zink**, di Mesa, coi pacchetti di Ubuntu: traduce OpenGL in Vulkan, e sotto trova noi. Oggi c'è tutto **OpenGL 3.1 e OpenGL ES 3.0**; Zink ne
+annuncia già 3.2 e 3.1, ma i programmi di geometria mancano. Per provarlo:
 `VK_DRIVER_FILES=manifesto.json MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_ALWAYS_SOFTWARE=1 es2gears_x11` (la terza perché siamo un processore: se no Zink
-ci scarta). Si misura con **piglit**, le prove di Mesa, stesso Zink sopra di noi e sopra lavapipe. Del gruppo 1.0 e 1.1 ne passano 274 da noi e 257 da
-lavapipe; dei programmi (GLSL 1.10 e 1.20) 3.139 su 3.144, da noi e da lui. Delle altre 7.500 ciò che OpenGL 2.1 sa fare torna; 5.150 si
-saltano, perché vogliono OpenGL 3 o più. Va lanciato con `MESA_SHADER_CACHE_DISABLE=true`: con la memoria dei programmi piena una prova
-fa cadere Mesa stessa.
+ci scarta). Va lanciato con `MESA_SHADER_CACHE_DISABLE=true`: con la memoria dei programmi piena una prova fa cadere Mesa stessa. Si misura con
+**piglit**, le prove di Mesa, stesso Zink sopra di noi e sopra lavapipe (che ha già OpenGL 4.5). Quante ne passano:
+
+| Prove | Noi | Lavapipe |
+|---|---|---|
+| OpenGL 1.0 e 1.1 | 274 | 257 |
+| tutte le altre (`quick_gl`, 7.515) | 5.974 | 6.187 |
+| programmi, GLSL 1.10 e 1.20 (3.144) | 3.139 | 3.139 |
+| programmi più nuovi, senza tassellazione e numeri a 64 bit (`quick_shader`, 10.665) | 3.069 | 10.103 |
+
+Dei programmi più nuovi 5.900 si saltano, perché vogliono OpenGL 3.3 o più, e quasi 1.700 vogliono i programmi di geometria.
 
 | Per avere | Mancano |
 |---|---|
-| OpenGL 3.0, ES 3.0 | vertici scritti in memoria (`transform_feedback`), disegni a condizione |
 | OpenGL 3.2 | programmi di geometria: danno anche i lati nascosti dei poligoni di OpenGL 1 |
 | OpenGL 3.3 | due colori da mescolare insieme (`dualSrcBlend`) |
 | OpenGL 4.0 | tassellazione |
@@ -250,7 +265,7 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
-3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Sopra, OpenGL 2.1 con Zink: **fatto**. Poi OpenGL 3 e 4.
+3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Sopra, OpenGL 3.1 con Zink: **fatto**. Poi OpenGL 3.3 e 4.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 
