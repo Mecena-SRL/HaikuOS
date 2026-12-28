@@ -214,7 +214,8 @@ sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostr
 ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
-- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. La memoria piccola (fino a 1 KB, `apps/hcrt/src/heap.rs`)
+  e i cambi di alfabeto li fa `hcrt`: avviandosi WinMerge e WinRAR si fermano da noi un decimo di prima. L'ora viene dal contatore della CPU, coi numeri che
   `Win::tick` lascia nella pagina che Windows mostra a tutti.
 - **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
   com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
