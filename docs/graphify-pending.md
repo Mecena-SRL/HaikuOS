@@ -18,6 +18,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Conferma amministratore (passo 4 utenti): `accounts/src/users.rs` (`confirm_admin`, `CONFIRM_MS`), `desk/src/desk.rs` (`Overlay::Admin`, `admin_ok`, `admin_key`, `paint_admin`), `x86/kernel/src/desk.rs` (F7).
 - Avvio verificato: `x86/scripts/mkiso.sh` (firma GPG, `grub-mkrescue -k`, moduli nel nucleo), `x86/scripts/grub.cfg` (seriale), `x86/scripts/test-verified-boot.sh`, `docs/iso.md`.
 - Spegnimento ACPI: `x86/kernel/src/acpi.rs` (`table`, `poweroff`, `reboot`; `iommu.rs` usa `acpi::table`), `desk/src/desk.rs` (`power`, voci 4/5 del menu), feature `prova-spegni`, `x86/scripts/test-poweroff.sh`.
+- PCIe e DMA esterno: crate `pcie/`, `discovery/src/acpi.rs`, `x86/kernel/src/pcie.rs` (`init`, `poll`), `iommu.rs` (`covers`, `deny_buses`, `grant`, `revoke`), `mk` `Kind::Bus`, feature `pcie-test`, `x86/scripts/test-pcie.sh`, `docs/thunderbolt-usb4.md`.
 - RSDP da UEFI: `x86/boot/loader.asm` (tag Multiboot2 14/15 → 0x640 'RSDP', copia a 0x648), `x86/kernel/src/acpi.rs` (`table`).
 - Lingue: `desk/src/lang.rs` (`Lang`, `set`, `get`, `tr`, tabella `EN`), `tr` in `MenuItem::new`, `AppKind::name`, `app_menus`, `settings.rs` (riga Lingua, id 94/95), `HAIKU_LANG=en` in `desk/examples/preview.rs`.
 - Tasti alle app isolate: `mk/src/sandbox.rs` (`Call::Input`, `Reply::Key`, trait `Keys`, `input_with`), `mk/src/userland.rs` (`KeyQueue`, `Monolith::keys`), `mk/tests/app_input.rs`.
@@ -298,6 +299,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-21 Tavola 15 «Elenchi e menu» rifatta dalle foto del sistema vero (barra laterale, tasto destro, isola dell'app, sottomenu «Apri con», voci spente; regole: forma, posti fissi, tasti senza +, il ☰). Nome nell'intestazione delle tavole a 13. Proposta delle barre personalizzabili in design/banco/barre.html.
 - Ramo claude/project-thread-5wm0r0: `print/`, `ptp/`, `uac/`, `touch/`, `adb/`, `gblink/` (crate puri per classi di periferiche), `docs/peripheral-classes.md`.
 - Ramo claude/project-thread-5wm0r0, stampa: `desk/src/stampa.rs`, `desk/src/desk/stampa.rs`, `x86/kernel/src/usbprint.rs`, `x86/scripts/test-stampa.sh`.
+- Ramo claude/project-thread-5wm0r0, tocco: `desk/src/desk/dita.rs`, `x86/kernel/src/usbtouch.rs`, `x86/scripts/test-tocco.sh`.
 - 2026-12-22 Fotocamere USB: `ptp/src/client.rs` (client PTP/MTP in sola lettura), `x86/kernel/src/usbptp.rs` (foto in Immagini, anche a macchina accesa), `x86/scripts/test-ptp.sh`.
 - 2026-12-21 Browser JS più forte: window = oggetto globale, var sollevati, DOM e finestra più completi (dom_prelude.js), timer con id e orologio virtuale, script aggiunti dalla pagina (in linea/esterni con load/error), defer, XHR con eventi; prove web/tests/js_siti.rs, esempio web/examples/sito.rs.
 - 2026-12-21 Browser: rotate/scale/skew/matrix, transform-origin, proprietà rotate/scale, filter (blur, grayscale, sepia, invert, brightness, contrast, saturate) come livelli `Item::Layer` disegnati a parte (nero+bianco per l'alfa) e posati con la matrice; animazioni che girano (rotelline); border-radius in percentuale; bordi arrotondati di colore diverso per lato; testo diretto nei flex non va più a capo per arrotondamento. Prove web/tests/layout_flow.rs, apps/browser/tests/layer.rs.
@@ -646,10 +648,14 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
+
+- Musica: playlist e coda (`apps/musica/src/liste.rs`), M3U (`File` op 23 e 24 in `desk/src/apps/iso.rs`), `.m3u` → Musica in `app_for_file`.
 - 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
 - Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
 - 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
+- 2026-12-28 Diapason e MIDI: `suite/src/diapason/scambio.rs` (`Song::midi`, `Song::da_midi`), `haudio::smf::tracks`, `Mix::Note`, `.mid` in Apri con (docs/diapason.md §12).
 - 2026-12-28 Haiku Studio in finestra segue il tema: `studio/src/theme.rs` (`imposta`, `tinta`), applicata in `studio/src/art.rs::Px`; `apps/studio` riceve `SYS_TEMA`.
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.

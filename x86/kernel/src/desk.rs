@@ -226,6 +226,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::kfs::library_write("Tables", t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
+    d.can_sleep = crate::acpi::can_suspend().is_some();
+    let mut coperchio = None;
     d.set_wall_gen(Some(crate::gpus::wallpaper));
     if let Some(f) = fo {
         // SAFETY: il buffer di lavoro esiste per tutta la vita del kernel.
@@ -384,6 +386,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
+        while let Some(e) = crate::usbhid::dito() {
+            last_in = timer::now_us();
+            d.dito(e);
+            moved = true;
+        }
         // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
         if fo.is_none() {
             while let Some(b) = console::serial_read() {
@@ -437,6 +445,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
             last_sec = t.sec;
             crate::mac::lid();
+            // Chiuso adesso (non: trovato chiuso): si dorme.
+            let aperto = crate::battery::lid_open();
+            if d.can_sleep && core::mem::replace(&mut coperchio, aperto) == Some(true) && aperto == Some(false) {
+                d.ask_sleep();
+            }
             d.set_time(t);
         }
         let dirty = d.tick((now / 1000) as u32);
@@ -579,6 +592,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
                 console::puts("\n");
             }
+        }
+        // Dopo il disegno del blocco e i salvataggi del giro: ciò che cambia la persona è su disco.
+        if d.take_sleep() {
+            accounts_save(&mut d);
+            server_save(&mut d);
+            setup_save();
+            crate::kfs::library_write("Tables", d.tables_text().as_bytes());
+            console::puts("[alim] sospensione\n");
+            if crate::acpi::suspend() {
+                console::puts("[alim] risveglio\n");
+            } else {
+                d.notify(haiku_desk::app::AppKind::Settings, "Sospensione non riuscita", "Il computer è rimasto acceso.");
+            }
+            d.invalidate();
+            moved = true;
         }
     }
 }

@@ -278,11 +278,12 @@ impl Diapason {
     pub fn new(fs: &Fs, file: Option<Id>) -> Diapason {
         let letto = file.and_then(|f| match &fs.node(f).kind {
             Kind::Text(t) => Song::from_text(t).ok(),
+            Kind::Audio { dati, .. } => Song::da_midi(dati),
             _ => None,
         });
-        let nome = file.filter(|_| letto.is_some()).map_or_else(|| "Brano".into(), |f| String::from(fs.node(f).name.trim_end_matches(".diapason")));
-        // Un file che non si legge non si tocca: si apre un brano nuovo, col file lasciato dov'è.
-        let file = file.filter(|_| letto.is_some());
+        let nome = file.filter(|_| letto.is_some()).map_or_else(|| "Brano".into(), |f| String::from(fs.node(f).name.trim_end_matches(".diapason").trim_end_matches(".mid")));
+        // Un file che non si legge non si tocca, e nemmeno le note di altri: si apre un brano nuovo, col file dov'è.
+        let file = file.filter(|&f| letto.is_some() && matches!(fs.node(f).kind, Kind::Text(_)));
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,

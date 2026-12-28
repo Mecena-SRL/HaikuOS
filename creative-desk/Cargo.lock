@@ -24,6 +24,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -110,6 +116,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hid"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-md"
 version = "0.1.0"
 
@@ -119,6 +129,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-phonecore"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-serial"
 version = "0.1.0"
 
 [[package]]
@@ -146,6 +160,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-usb"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-serial",
+]
+
+[[package]]
+name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
+ "haiku-virtio",
+]
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -170,6 +212,9 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "compcol",
+]
 
 [[package]]
 name = "libc"
@@ -210,6 +255,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 

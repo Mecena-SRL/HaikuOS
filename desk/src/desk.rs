@@ -558,6 +558,8 @@ pub struct Desk {
     /// Le attività lunghe viste, quando si è guardato e il bordo destro della loro isola.
     /// La fascia di stampa aperta e le stampe in coda (`desk/stampa.rs`).
     proposta: Option<stampa::Proposta>,
+    /// Il gesto in corso sullo schermo a tocco (`desk/dita.rs`).
+    dita: dita::Dita,
     stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
@@ -617,6 +619,9 @@ pub struct Desk {
     /// Spegnimento (`false`) e riavvio (`true`) dal kernel, coi tavoli da scrivere prima.
     /// `None`: voci del menu spente.
     pub power: Option<fn(bool, &str)>,
+    /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
+    pub can_sleep: bool,
+    sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
@@ -809,6 +814,7 @@ mod prova;
 mod rapida;
 mod spiega;
 mod stampa;
+mod dita;
 mod comandi;
 mod posto;
 mod schede;
@@ -935,6 +941,7 @@ impl Desk {
             nude: Default::default(),
             stato_lungo: false,
             proposta: None,
+            dita: Default::default(),
             stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
@@ -970,6 +977,8 @@ impl Desk {
             login_sel: 0,
             home: None,
             power: None,
+            can_sleep: false,
+            sleep: false,
             battery: None,
             reset_pw: None,
             recovery: String::new(),
@@ -1325,7 +1334,7 @@ impl Desk {
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
-            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::con(fs, file)),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(5, file)),
@@ -1974,6 +1983,7 @@ impl Desk {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
         v.push(MenuItem::sep());
+        v.push(MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep));
         v.push(MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()));
         v.push(MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()));
         self.open_context(v, self.w / 2 - 140, self.h / 4, None);
@@ -2735,6 +2745,20 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// «Sospendi» e coperchio chiuso: si salva e si blocca subito, poi il kernel prende la richiesta
+    /// quando tutto è su disco. Se lo schermo non tornasse, non si perde niente.
+    pub fn ask_sleep(&mut self) {
+        if self.can_sleep {
+            self.lock();
+            self.sleep = true;
+        }
+    }
+
+    /// La richiesta di sospensione, una volta sola.
+    pub fn take_sleep(&mut self) -> bool {
+        core::mem::take(&mut self.sleep)
+    }
+
     pub fn lock(&mut self) {
         self.save_all();
         self.overlay = Overlay::Lock;
@@ -3278,6 +3302,7 @@ impl Desk {
         }
         self.process_reqs();
         self.stampa_tick();
+        self.dita_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;
@@ -5817,6 +5842,7 @@ impl Desk {
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
+                MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -6447,6 +6473,7 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 | 6 => self.lock(),
+            45 => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
@@ -7538,6 +7565,7 @@ impl Desk {
         self.vetro_pronto();
         let piena = self.pagina_piena();
         let (w, h) = (self.w, self.h);
+        self.fonts.carica(&self.fs);
         // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
         let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
         let mut p = Painter::su(su, self.dw, self.dh, self.scale, Some(&mut fonts));
