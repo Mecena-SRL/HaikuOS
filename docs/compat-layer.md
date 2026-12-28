@@ -483,7 +483,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | **GrandPerspective 3.8.3**, più recente | funziona | funziona |
 | **XLD 20261212** (dal suo `.dmg`: app vera degli audiofili): da WAV a FLAC e AIFF (campioni identici), MP3, Ogg Vorbis; AAC e ALAC no (li fa CoreAudio) | funziona | funziona (WAV in FLAC) |
 | **DB Browser for SQLite 3.13.1** (dal suo `.dmg`, 45 MB: Qt 5.15), in italiano: apre un database, mostra e cambia le tabelle, salva nel file della persona; il diario di SQLite (`-journal`) resta nella sandbox | funziona | funziona |
-| **VLC 3.0.24** (dal suo `.dmg`, 63 MB: app scritta per il Mac), in italiano: suona, mostra i film con titolo e sottotitoli, schermo intero, elenco di riproduzione | funziona | KERNEL |
+| **VLC 3.0.24** (dal suo `.dmg`, 63 MB: app scritta per il Mac), in italiano: suona, mostra i film con titolo e sottotitoli, schermo intero, elenco di riproduzione | funziona | funziona, anche con quattro core: installato dal suo `.dmg`, film visto fino in fondo in finestra e a schermo intero; a volte il suono ha piccoli vuoti (l'emulatore è lento) |
 | **qBittorrent 4.6.3** (dal suo `.dmg`, 42 MB: Qt 6.4), in italiano: finestra, menu, Preferenze; scaricare un torrent non provato | funziona | funziona |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
