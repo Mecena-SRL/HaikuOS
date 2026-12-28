@@ -155,6 +155,11 @@ class Imap(Capo):
                 else:
                     parola = pezzi(arg)[-1]
 
+                if arg.upper().startswith("HEADER "):
+                    mid = pezzi(arg)[-1]
+                    self.dì("* SEARCH " + " ".join(str(m[0]) for m in posta[scelta] if (email.message_from_bytes(m[2])["Message-ID"] or "").strip() == mid), ok)
+                    continue
+
                 def testo(m):
                     e = email.message_from_bytes(m[2], policy=email.policy.default)
                     corpo = e.get_body(("plain", "html"))

@@ -30,6 +30,8 @@ pub trait Gioco {
         0
     }
     fn presi(&mut self, _byte: usize) {}
+    /// Un giro qualunque, con la porta dei file a disposizione: per chi salva più di quanto sta in `salva`.
+    fn giro(&mut self, _ms: u32, _cmds: &mut [u8], _reply: &mut [u8; 16]) {}
     /// Un tasto (`kit::K_*` o un carattere).
     fn tasto(&mut self, k: u32);
     /// Un tasto tornato su, per chi vuole sapere cosa è tenuto.
@@ -206,6 +208,7 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                 }
             }
         }
+        g.giro(ms(), &mut m.cmds, &mut m.reply);
         let (w, h) = size;
         if w > 0 {
             let buf = &mut surf[back];

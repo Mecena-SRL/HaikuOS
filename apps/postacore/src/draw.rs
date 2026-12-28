@@ -181,7 +181,7 @@ impl Posta {
         y += fs * 3;
         let (pi, ps) = Conto::consigliati(f[0].trim());
         let punti = "•".repeat(f[1].chars().count().min(64));
-        for (k, (nome, testo, aiuto)) in [("Indirizzo", f[0].as_str(), "nome@esempio.it"), ("Password", punti.as_str(), "o password per le app"), ("Server IMAP", f[2].as_str(), pi.as_str()), ("Server SMTP", f[3].as_str(), ps.as_str())].into_iter().enumerate() {
+        for (k, (nome, testo, aiuto)) in [("Indirizzo", f[0].as_str(), "nome@esempio.it"), ("Password", punti.as_str(), "o password per le app"), ("Server IMAP", f[2].as_str(), pi.as_str()), ("Server SMTP", f[3].as_str(), ps.as_str()), ("Firma", f[4].as_str(), "facoltativa")].into_iter().enumerate() {
             label(o, x, y, 0, self.small(), TEXT2, 0, nome);
             y += fs * 3 / 2;
             let fr = [x, y, w, fh];

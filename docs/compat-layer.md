@@ -214,7 +214,8 @@ sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostr
 ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
-- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. La memoria piccola (fino a 1 KB, `apps/hcrt/src/heap.rs`)
+  e i cambi di alfabeto li fa `hcrt`: avviandosi WinMerge e WinRAR si fermano da noi un decimo di prima. L'ora viene dal contatore della CPU, coi numeri che
   `Win::tick` lascia nella pagina che Windows mostra a tutti.
 - **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
   com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
@@ -581,10 +582,12 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   DOS Defender vuole il joystick; i programmi DJGPP (FancyMines, Bolitaire) vogliono il DPMI.
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
+- **Fatto:** la memoria estesa (XMS e DPMI 0.9, `dpmi.rs`, 16 MB nella finestra), il coprocessore (64 bit) e il video
+  VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
-  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt
+  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
   premuti da soli, mouse, joystick.
-- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
+- **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata
 

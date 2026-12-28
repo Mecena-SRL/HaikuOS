@@ -26,6 +26,7 @@ pub mod vie;
 pub mod vpn;
 pub mod wifi;
 pub mod bluetooth;
+mod pari;
 pub mod porte;
 pub mod riserva;
 pub mod vt;
