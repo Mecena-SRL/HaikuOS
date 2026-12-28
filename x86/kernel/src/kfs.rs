@@ -1638,6 +1638,11 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
     })?
 }
 
+/// Un file di sistema (`/sistema/…`), in sola lettura: la maniglia vale per `SERVIZIO`. Le app non ci arrivano.
+pub fn sistema_apri(path: &str) -> Option<u64> {
+    files(|f, p, ds| f.open(p, ds, path, Mode::Read).ok().map(|h| h as u64))?
+}
+
 /// Le versioni di un documento rimaste nelle copie automatiche (minuti dal 1/1/2026, contenuto): al massimo 12 e
 /// 8 MB in tutto.
 pub fn carta_copies(name: &str) -> Vec<(u32, Vec<u8>)> {

@@ -651,8 +651,9 @@ static DRIVER_TICKS: AtomicU32 = AtomicU32::new(0);
 static mut DRIVER_STACK: KStack = KStack([0; KSTACK]);
 static mut DRIVER_ESITO: u64 = 0;
 
-/// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro 1 s.
-pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64) -> Option<u64> {
+/// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro `ms`.
+/// Lo usa anche il servizio IA.
+pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
     // SAFETY: lo stack è solo suo, e un driver non ne chiama un altro.
     unsafe {
         let top = addr_of!(DRIVER_STACK) as u64 + KSTACK as u64;
@@ -665,7 +666,7 @@ pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64) -> Option<u64> {
             asm!("mov cr3, {}", in(reg) cr3, options(nostack));
             0
         };
-        DRIVER_TICKS.store(1000, Ordering::Relaxed);
+        DRIVER_TICKS.store(ms, Ordering::Relaxed);
         IN_DRIVER.store(true, Ordering::Relaxed);
         let r = user_enter(rip, rsp, arg, top, 0x202);
         IN_DRIVER.store(false, Ordering::Relaxed);

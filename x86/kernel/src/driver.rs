@@ -129,7 +129,7 @@ pub fn chiama(op: u64, arg: u64) -> Option<u64> {
     let dst = dr.p.bytes(at, size)?.as_ptr() as *mut u8;
     // SAFETY: memoria del processo, fermo.
     unsafe { core::ptr::copy_nonoverlapping((&dr.info as *const Concessione).cast::<u8>(), dst, size as usize) };
-    let esito = user::run_driver(dr.p.cr3, dr.p.entry, at - 8, at);
+    let esito = user::run_driver(dr.p.cr3, dr.p.entry, at - 8, at, 1000);
     if esito.is_none() {
         let d = dr.d;
         pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) & !4);
