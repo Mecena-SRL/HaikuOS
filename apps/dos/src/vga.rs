@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 static FONT: &[u8; 4096] = include_bytes!("font.bin"); // CP437 8×16, da JetBrains Mono (OFL)
 
 /// I 16 colori di sempre, in sestine di bit (0-63).
-const BASE: [[u8; 3]; 16] = [
+pub(crate) const BASE: [[u8; 3]; 16] = [
     [0, 0, 0], [0, 0, 42], [0, 42, 0], [0, 42, 42], [42, 0, 0], [42, 0, 42], [42, 21, 0], [42, 42, 42],
     [21, 21, 21], [21, 21, 63], [21, 63, 21], [21, 63, 63], [63, 21, 21], [63, 21, 63], [63, 63, 21], [63, 63, 63],
 ];
