@@ -2,7 +2,6 @@
 
 pub use super::color::{color_text, parse_color, Color};
 use super::syntax::{Cv, Tok};
-use alloc::format;
 use core::fmt::Write;
 use alloc::string::String;
 use alloc::vec::Vec;
