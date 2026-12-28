@@ -779,3 +779,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12 Anteprima: Doc::shrink in apps/pdfcore (edit.rs, pages.rs), voce «Riduci il peso» in apps/pagine.
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
 - 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.
+- 28/12 Anteprima: Doc::protect (apps/pdfcore crypt.rs, pages.rs), File op 27 in desk iso.rs, voce «Proteggi con password» in apps/pagine.
