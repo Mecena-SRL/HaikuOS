@@ -38,6 +38,8 @@ pub struct App {
     /// Programma che parte, e quelli che il Terminale trova per nome (percorsi, da `usr/bin`).
     pub entry: String,
     pub commands: Vec<String>,
+    /// L'app è questo sito: chi parte lo apre, e basta.
+    pub site: Option<String>,
     /// Si legge a pezzi (`SuDisco`): non sta mai tutta in memoria.
     pub a_pezzi: bool,
 }
@@ -281,7 +283,7 @@ fn app_di(p: &Package, m: &Manifest) -> App {
 
 fn del_manifest(m: &Manifest, dev: [u8; 32]) -> App {
     let commands = m.commands().map(String::from).collect();
-    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, a_pezzi: false }
+    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, site: m.site.map(Into::into), a_pezzi: false }
 }
 
 /// Com'è un'app dal suo capo; l'icona, se c'è, si legge con `leggi`.
