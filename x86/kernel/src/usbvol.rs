@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use haiku_desk::fs::{mins_of, Fs, Id};
-use haiku_fatfs::{parts, volumes, Blocks, Date, Disk, Entry, Error, Volume};
+use haiku_fatfs::{parts, read_from, volumes, Blocks, Date, Disk, Entry, Error, Volume};
 use haiku_vol::Fs as Vfs;
 
 /// Voci mostrate al massimo per chiavetta, e cartelle una dentro l'altra.
@@ -122,9 +122,11 @@ struct State {
     /// I file mostrati, con il numero del loro disco: il posto è il numero che la scrivania dà a
     /// `fetch`. Quelli di una chiavetta staccata diventano `None`; i posti non si riusano.
     files: Vec<Option<(u32, At)>>,
+    /// Dove sta su disco l'ultimo file FAT letto a pezzi (numero, tratti).
+    map: (u64, Vec<(u64, u64)>),
 }
 
-static mut STATE: State = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new() };
+static mut STATE: State = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()) };
 
 fn state() -> &'static mut State {
     // SAFETY: solo il ciclo della scrivania (core 0) arriva qui, e nessuno tiene il riferimento
@@ -170,6 +172,30 @@ impl At {
     }
 }
 
+/// I byte da `at` del file `h`: su FAT la catena dei cluster si percorre una volta sola.
+fn fetch_at(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+    let s = state();
+    let (id, f) = s.files.get(h as usize).and_then(|f| f.as_ref()).ok_or("La chiavetta non c'è più")?;
+    let u = s.usbs.iter_mut().find(|u| u.disk.blocks.id == *id).ok_or("La chiavetta non c'è più")?;
+    match f {
+        At::Fat(v, e) => {
+            let err = |e| match e {
+                Error::Io => "La chiavetta non risponde",
+                _ => "File rovinato",
+            };
+            if s.map.0 != h {
+                s.map = (h, v.map(&mut u.disk, e).map_err(err)?);
+            }
+            read_from(&mut u.disk, &s.map.1, at, out).map_err(err)
+        }
+        At::Path(k, path, _) => match u.others[*k].read(path, at, out) {
+            Ok(n) if n == out.len() => Ok(()),
+            Err(haiku_vol::Error::Io) => Err("La chiavetta non risponde"),
+            _ => Err("File rovinato"),
+        },
+    }
+}
+
 fn load(h: u64) -> Result<Vec<u8>, &'static str> {
     let s = state();
     let (id, f) = s.files.get(h as usize).and_then(|f| f.as_ref()).ok_or("La chiavetta non c'è più")?;
@@ -209,8 +235,9 @@ fn load(h: u64) -> Result<Vec<u8>, &'static str> {
 
 /// Un'altra persona alla scrivania (i nodi di prima sono già stati tolti): si ricomincia.
 pub fn reset(fs: &mut Fs) {
-    *state() = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new() };
+    *state() = State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()) };
     fs.fetch = Some(fetch);
+    fs.fetch_at = Some(fetch_at);
 }
 
 /// Un passo per giro: una chiavetta staccata o nuova, le sue partizioni, o una cartella. Rende il

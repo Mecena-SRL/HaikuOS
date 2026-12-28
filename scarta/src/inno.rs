@@ -122,7 +122,7 @@ fn leggi(b: &[u8], max: usize) -> Option<Esito<Voce>> {
         let o = match c.first()? {
             0x5D => lzma::apri(c, resta),
             0x78 => web::inflate::zlib_decompress(c, resta).ok(),
-            0..=40 => lzma::apri2(c, resta),
+            0..=40 => lzma::apri2(&c[1..], resta),
             _ => return Some(Err("È compresso in un modo che HaikuOS non conosce.")),
         };
         let Some(o) = o else { return Some(Err(TROPPO)) };
