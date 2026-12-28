@@ -310,6 +310,8 @@ pub const LUCE: u16 = 3022;
 const AL_BUIO: [(AppKind, bool); 1] = [(AppKind::Camera, true)];
 const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
+/// 45 è già «Versioni…» (`fogli::VERSIONI`).
+pub const SOSPENDI: u16 = 937;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
@@ -1335,6 +1337,10 @@ impl Desk {
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
+            AppKind::Ottone => Box::new(apps::iso::Iso::with_file(20, None)),
+            AppKind::Kart => Box::new(apps::iso::Iso::with_file(21, None)),
+            AppKind::Flipper => Box::new(apps::iso::Iso::with_file(23, None)),
+            AppKind::Avventura => Box::new(apps::iso::Iso::with_file(22, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::con(fs, file)),
@@ -1415,7 +1421,9 @@ impl Desk {
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
         if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
-            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
+            // Immagini e PDF sono due programmi: ognuno ha la sua finestra.
+            let prog = apps::iso::preview_for(&self.fs, file);
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso() && apps::iso::preview_for(&self.fs, w.file) == prog) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
                 self.focus_id(id);
@@ -1986,7 +1994,7 @@ impl Desk {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
         v.push(MenuItem::sep());
-        v.push(MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep));
+        v.push(MenuItem::new("Sospendi", "", SOSPENDI).sym(Sym::Moon).enabled(self.can_sleep));
         v.push(MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()));
         v.push(MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()));
         self.open_context(v, self.w / 2 - 140, self.h / 4, None);
@@ -2268,6 +2276,7 @@ impl Desk {
             // Il posto fra le schede sta nei bit 21-28.
             let ord = if w.stack == 0 { 0 } else { self.wins.iter().filter(|x| x.stack == w.stack && x.ord < w.ord).count().min(255) as u32 };
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | (w.stack & 0xF_FFFF) << 1 | ord << 21 | if w.fissa { FISSA_BIT as u32 } else { 0 }, path);
+            t += &self.divisa_testo(w);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
@@ -2319,6 +2328,7 @@ impl Desk {
         self.space = 0;
         self.load_used(None);
         let mut back = 0;
+        let mut ultimo = None;
         let wk = self.work();
         for l in text.lines() {
             if let Some(r) = l.strip_prefix("tavoli ") {
@@ -2375,7 +2385,10 @@ impl Desk {
                 if let (Some(&k), Some(t), Some(s)) = (it.next().and_then(|k| ALL_APPS.get(k.parse::<usize>().ok()?)), it.next().and_then(|t| t.parse().ok()), it.next()) {
                     self.alarms.push((k, t, s.into()));
                 }
+            } else if let Some(r) = l.strip_prefix("diviso ") {
+                ultimo.take().into_iter().for_each(|id| self.divisa_leggi(id, r));
             } else if let Some(r) = l.strip_prefix("foglio ") {
+                ultimo = None;
                 let mut it = r.splitn(8, ' ');
                 let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
                 let (Some(path), &[sp, k, x, y, w, h, min]) = (it.next(), &v[..]) else { continue };
@@ -2402,6 +2415,7 @@ impl Desk {
                     }
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
+                    ultimo = Some(id);
                 }
             }
         }
@@ -3810,7 +3824,8 @@ impl Desk {
                     self.release(self.mx, self.my);
                 }
             }
-            Event::Wheel(d) => self.wheel(if self.cfg.naturale { -d * 3 } else { d * 3 }),
+            // Con Ctrl la rotella ingrandisce: il verso non si gira.
+            Event::Wheel(d) => self.wheel(if self.cfg.naturale && !self.mods.ctrl { -d * 3 } else { d * 3 }),
         }
     }
 
@@ -5851,7 +5866,7 @@ impl Desk {
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
-                MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep),
+                MenuItem::new("Sospendi", "", SOSPENDI).sym(Sym::Moon).enabled(self.can_sleep),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -6482,7 +6497,7 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 | 6 => self.lock(),
-            45 => self.ask_sleep(),
+            SOSPENDI => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
@@ -9380,6 +9395,10 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Chess => "Contro la macchina o in due",
         AppKind::Cards => "Scopa, Scopone, Briscola e Asso piglia tutto",
         AppKind::Wilkanoid => "Palla, racchetta e mattoni",
+        AppKind::Ottone => "Salti, monete e bandiera",
+        AppKind::Kart => "Corsa su tre circuiti",
+        AppKind::Avventura => "Mappe e sfide tra creature",
+        AppKind::Flipper => "Il tavolo con la leva e le palette",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
         AppKind::Fonts => "Anteprima dei caratteri",

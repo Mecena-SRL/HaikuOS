@@ -714,11 +714,11 @@ impl Fs {
     pub fn documento(&mut self, name: String, data: Vec<u8>) {
         let size = data.len() as u64;
         let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
-        let kind = if testo {
-            let Ok(text) = String::from_utf8(data) else { return };
-            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
-        } else {
-            Kind::Office(data)
+        // Un testo che non è UTF-8 (un'altra codifica) resta a byte: non sparisce.
+        let kind = match testo.then(|| String::from_utf8(data.clone())) {
+            Some(Ok(text)) if name.ends_with(".hdoc") => Kind::Rich(text),
+            Some(Ok(text)) => Kind::Text(text),
+            _ => Kind::Office(data),
         };
         let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
         let docs = self.mkdirs(self.docs, &folders, 0);

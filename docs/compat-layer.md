@@ -103,8 +103,9 @@ limite di memoria conta una volta sola le pagine in comune fra i processi (`Sess
 girano nessuno tocca tabelle, file o memoria, quindi il resto del cuscinetto non ha serrature. Chi si è fermato fuori turno tiene da parte il
 motivo coi suoi registri; se nel frattempo i registri cambiano (un segnale) si butta, e l'istruzione si ferma di nuovo da sola. I core sono
 quelli della squadra del sistema (`smp::POOL`); la CPU ci entra dalla stessa finestra, con dati e stack uno per core (`kpti::entry`). Prova:
-`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: pista
-pronta in meno di 3 minuti invece di quasi 5. I core lavorano per il gioco tre quarti del tempo.
+`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: un
+disegno ogni 10 secondi invece di 26, pista pronta in meno di 3 minuti invece di 4. I core lavorano per il gioco tre quarti del tempo. Per
+giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore è finto e disegna tutto lui.
 
 **Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
 i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
@@ -289,6 +290,12 @@ sempre in un foglio**, rimpicciolita se non ci sta (`Window::full`). A chi chied
 disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il 3D vero aspetta il Vulkan del motore grafico.
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
+
+**Trascinare** (`apps/huser/src/drag.rs`). La scrivania sa quali finestre prendono file (`Window::drops`); quando la persona ne lascia lì,
+li dà al programma come se li avesse scelti in «Apri» (`App::molla`, `Event::Drop`), e niente altro. Il programma li riceve con
+`WM_DROPFILES` o con `IDropTarget`: a questo si chiede per due secondi se li vuole, perché Chrome lo domanda a un altro processo. Si
+possono copiare o usare dove sono, mai spostare. `DoDragDrop` porta quello che vuole il programma da una parte all'altra delle **sue**
+finestre: fuori non esce niente. Mancano: trascinare da un programma alla scrivania, l'immagine sotto il puntatore.
 
 **I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
 temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).

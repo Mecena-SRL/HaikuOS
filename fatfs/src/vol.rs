@@ -50,8 +50,9 @@ pub fn read_from<B: Blocks>(d: &mut Disk<B>, map: &[(u64, u64)], mut at: u64, ou
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub kind: Kind,
-    /// Byte del volume.
+    /// Byte del volume, e dove comincia sul disco.
     pub bytes: u64,
+    pub start: u64,
     /// Inizio della FAT e dell'area dei cluster, in byte dall'inizio del disco.
     pub(crate) fat: u64,
     pub(crate) heap: u64,
@@ -291,6 +292,7 @@ fn fat(b: &[u8], base: u64) -> Result<Volume, Error> {
         return Err(Error::Corrupt);
     }
     Ok(Volume {
+        start: base,
         kind,
         bytes: total * bps,
         fat: base + (reserved + active * fat_len) * bps,
@@ -314,6 +316,7 @@ fn exfat(b: &[u8], base: u64) -> Result<Volume, Error> {
         return Err(Error::Corrupt);
     }
     Ok(Volume {
+        start: base,
         kind: Kind::ExFat,
         bytes,
         fat: base + (fat_at << bits),
