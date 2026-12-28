@@ -737,3 +737,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
