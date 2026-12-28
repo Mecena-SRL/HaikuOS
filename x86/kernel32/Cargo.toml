@@ -13,3 +13,7 @@ codegen-units = 1
 
 [profile.dev]
 panic = "abort"
+
+[dependencies]
+haiku-memcore = { path = "../../memcore" }
+haiku-mk = { path = "../../mk" }

@@ -59,6 +59,7 @@ icon = "icona.png"             # quadrata, 16-512 punti; senza, una tessera con 
 origin = "linux"               # haiku (se manca), linux, windows, android, mac
 window = "760x560"             # finestra all'apertura
 commands = "htop"              # app Linux: programmi che il Terminale trova per nome
+site = "https://…/"           # l'app è questo sito: `entry` è chi lo apre (oggi Edge, con `--app=`)
 ```
 
 Ogni permesso fuori da `FREE` (schermo, tastiera) si chiede alla persona e sta in `/Library/Permissions`
