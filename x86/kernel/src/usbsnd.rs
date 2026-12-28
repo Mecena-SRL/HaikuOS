@@ -29,7 +29,8 @@ struct Link {
     host: usize,
     /// Falso quando il dispositivo viene staccato.
     here: Arc<AtomicBool>,
-    d: Dev,
+    /// Di una webcam è in comune con la Fotocamera (`uvc.rs`).
+    d: Arc<Dev>,
     high: bool,
     door: usize,
     ir: u32,
@@ -38,8 +39,8 @@ struct Link {
     /// Dati delle richieste.
     buf: Dma,
     lines: Vec<Line>,
-    /// EP0 si è fermato su una richiesta rifiutata, e quella dopo aspetta.
-    stuck: bool,
+    /// Il posto dopo l'ultima richiesta. Se la rifiutano, quella dopo aspetta (`mend`).
+    after: u64,
     held: Option<(Setup, [u8; 8])>,
 }
 
@@ -66,7 +67,7 @@ impl Host for Link {
             if !s.is_in() {
                 hc.ctrl_buf_mut(n).copy_from_slice(&data[..n]);
             }
-            let got = hc.control(&mut self.d, s.request_type, s.request, s.value, s.index, s.length)?.min(n);
+            let got = hc.control(&self.d, s.request_type, s.request, s.value, s.index, s.length)?.min(n);
             if s.is_in() {
                 data[..got].copy_from_slice(hc.ctrl_buf(got));
             }
@@ -77,12 +78,12 @@ impl Host for Link {
     fn ask(&mut self, s: Setup, data: &[u8]) {
         let mut b = [0; 8];
         b[..data.len()].copy_from_slice(data);
-        if self.stuck {
+        if self.d.broken.load(Relaxed) != 0 {
             self.held = Some((s, b));
             return;
         }
         self.buf.bytes()[..8].copy_from_slice(&b);
-        self.d.request(s.to_bytes(), self.buf.phys, self.ir);
+        self.after = self.d.request(s.to_bytes(), self.buf.phys, self.ir).1;
         self.ring(1);
     }
 
@@ -102,7 +103,7 @@ impl Host for Link {
             eps.push((p.ep, kind + 4 * input as u32, p.max as u32, every, ring.base() as u64));
             new.push(Line { ep: p.ep, iso: kind == 1, dci: dci(p.ep), max: (p.max as u32 & 0x7FF).max(1), ring, _mem: mem, tags: Box::new([(0, 0); RING]) });
         }
-        let ok = crate::usbhid::hc(self.host, |hc| hc.endpoints(&mut self.d, &eps, drop)).unwrap_or(false);
+        let ok = crate::usbhid::hc(self.host, |hc| hc.endpoints(&self.d, &eps, drop)).unwrap_or(false);
         self.lines.retain(|l| !drop.contains(&l.ep));
         if ok {
             self.lines.extend(new);
@@ -142,7 +143,9 @@ impl Host for Link {
                 continue;
             }
             if e.ep() == 1 {
-                self.stuck = !ok;
+                if !ok {
+                    self.d.broken.store(self.after, Relaxed);
+                }
                 return Some(Done { ep: 0, tag: 0, len: 0, ok });
             }
             let Some(l) = self.lines.iter().find(|l| l.dci == e.ep()) else { continue };
@@ -165,12 +168,11 @@ impl Host for Link {
     }
 
     fn mend(&mut self) {
-        if self.stuck {
-            crate::usbhid::hc(self.host, |hc| hc.revive(&mut self.d));
-            self.stuck = false;
-            if let Some((s, b)) = self.held.take() {
-                self.ask(s, &b[..s.length as usize]);
-            }
+        if self.d.broken.load(Relaxed) != 0 {
+            crate::usbhid::hc(self.host, |hc| hc.mend(&self.d));
+        }
+        if let Some((s, b)) = self.held.take() {
+            self.ask(s, &b[..s.length as usize]);
         }
     }
 }
@@ -178,8 +180,9 @@ impl Host for Link {
 impl Drop for Link {
     /// Il controller smette di scrivere nella memoria della scheda prima che torni libera.
     fn drop(&mut self) {
+        let eps: Vec<u8> = self.lines.iter().map(|l| l.ep).collect();
         crate::usbhid::hc(self.host, |hc| {
-            hc.free_slot(self.d.slot);
+            hc.leave(&self.d, &eps);
             hc.end_lane(self.ir);
         });
     }
@@ -209,13 +212,13 @@ fn name(l: &mut Link) -> String {
 }
 
 /// Dispositivo già configurato sul controller `host`: diventa una scheda del motore.
-pub fn start(host: usize, d: Dev, cfg: &[u8], here: Arc<AtomicBool>) {
+pub fn start(host: usize, d: Arc<Dev>, cfg: &[u8], here: Arc<AtomicBool>) {
     let Some((mem, buf)) = Dma::new(3).zip(Dma::new(0)) else { return };
     let Some(Some((ir, events, door))) = crate::usbhid::hc(host, |hc: &mut Hc| hc.lane(&mem).map(|(n, e)| (n, e, hc.doorbell(d.slot)))) else {
-        crate::usbhid::hc(host, |hc| hc.disable(d));
+        crate::usbhid::hc(host, |hc| hc.leave(&d, &[]));
         return kprintln!("[avviso] audio USB: il controller non ha un anello di eventi libero");
     };
-    let mut l = Link { host, here, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), stuck: false, held: None };
+    let mut l = Link { host, here, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), after: 0, held: None };
     let name = name(&mut l);
     match Usb::new(Box::new(l), cfg, name) {
         Ok(u) => snd::add(Box::new(u)),

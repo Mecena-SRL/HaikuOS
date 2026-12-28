@@ -6,6 +6,7 @@ edition = "2021"
 # La scrivania come programma a sé, fuori dal kernel (docs/scrivania-fuori.md).
 [dependencies]
 haiku-desk = { path = "../../desk" }
+web = { path = "../../web" }
 haiku-memcore = { path = "../../memcore" }
 
 [workspace]

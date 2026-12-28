@@ -39,7 +39,7 @@ fn aspetta(c: &mut Cliente, f: &mut Tcp) -> Result<Risposta, Errore> {
 
 #[test]
 fn scoperta_e_scritture() {
-    let mut srv = Command::new("python3").args(["-I", "../../tools/dav-prova.py"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut srv = Command::new("python3").args(["-I", "../../tools/dav-prova.py"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut porta = String::new();
     BufReader::new(srv.stdout.take().unwrap()).read_line(&mut porta).unwrap();
     let base = Url::leggi(&format!("http://127.0.0.1:{}", porta.trim())).unwrap();

@@ -63,6 +63,47 @@ pub fn parse_bday(s: &str) -> u32 {
     }
 }
 
+impl Contact {
+    /// Il biglietto vCard 3.0 di una persona.
+    pub fn card(&self) -> String {
+        let c = self;
+        let mut o = String::new();
+        let mut put = |k: &str, v: &str| {
+            if !v.is_empty() {
+                o.push_str(&format!("{k}:{v}\r\n"));
+            }
+        };
+        put("BEGIN", "VCARD");
+        put("VERSION", "3.0");
+        put("FN", &esc(&c.name));
+        // N: cognome;nome (l'ultima parola è il cognome).
+        let (family, given) = c.split();
+        put("N", &format!("{};{};;;", esc(family), esc(given)));
+        put("ORG", &esc(&c.org));
+        let con = |k: &str, v: &str| format!("{k}{}", ["", ";TYPE=CELL", ";TYPE=HOME", ";TYPE=WORK"][c.kind(v) as usize % 4]);
+        c.phones.iter().for_each(|p| put(&con("TEL", p), p));
+        c.emails.iter().for_each(|e| put(&con("EMAIL", e), e));
+        if !c.addr.is_empty() {
+            put("ADR", &format!(";;{};;;;", esc(&c.addr)));
+        }
+        if c.bday != 0 {
+            let (y, md) = (c.bday / 10000, c.bday % 10000);
+            put("BDAY", &if y == 0 { format!("--{md:04}") } else { format!("{y:04}-{:02}-{:02}", md / 100, md % 100) });
+        }
+        put("URL", &esc(&c.web));
+        put("NOTE", &esc(&c.note));
+        let cats: Vec<String> = c.fav.then(|| "Preferiti".into()).into_iter().chain(c.groups.iter().map(|g| esc(g))).collect();
+        put("CATEGORIES", &cats.join(","));
+        c.rest.iter().for_each(|r| {
+            if let Some((k, v)) = r.split_once(':') {
+                put(k, v)
+            }
+        });
+        put("END", "VCARD");
+        o
+    }
+}
+
 /// Riga da ridare com'è. Le foto ancora no: l'app non ha memoria per tenerle tutte.
 fn keep(c: &mut Contact, l: &str) {
     let foto = ["PHOTO", "LOGO", "SOUND"].iter().any(|k| l.get(..k.len()).is_some_and(|x| x.eq_ignore_ascii_case(k)));
@@ -74,42 +115,7 @@ fn keep(c: &mut Contact, l: &str) {
 impl Book {
     /// Tutta la rubrica in vCard 3.0, un biglietto per contatto.
     pub fn to_vcard(&self) -> String {
-        let mut o = String::new();
-        let mut put = |k: &str, v: &str| {
-            if !v.is_empty() {
-                o.push_str(&format!("{k}:{v}\r\n"));
-            }
-        };
-        for c in self.all() {
-            put("BEGIN", "VCARD");
-            put("VERSION", "3.0");
-            put("FN", &esc(&c.name));
-            // N: cognome;nome (l'ultima parola è il cognome).
-            let (family, given) = c.split();
-            put("N", &format!("{};{};;;", esc(family), esc(given)));
-            put("ORG", &esc(&c.org));
-            let con = |k: &str, v: &str| format!("{k}{}", ["", ";TYPE=CELL", ";TYPE=HOME", ";TYPE=WORK"][c.kind(v) as usize % 4]);
-            c.phones.iter().for_each(|p| put(&con("TEL", p), p));
-            c.emails.iter().for_each(|e| put(&con("EMAIL", e), e));
-            if !c.addr.is_empty() {
-                put("ADR", &format!(";;{};;;;", esc(&c.addr)));
-            }
-            if c.bday != 0 {
-                let (y, md) = (c.bday / 10000, c.bday % 10000);
-                put("BDAY", &if y == 0 { format!("--{md:04}") } else { format!("{y:04}-{:02}-{:02}", md / 100, md % 100) });
-            }
-            put("URL", &esc(&c.web));
-            put("NOTE", &esc(&c.note));
-            let cats: Vec<String> = c.fav.then(|| "Preferiti".into()).into_iter().chain(c.groups.iter().map(|g| esc(g))).collect();
-            put("CATEGORIES", &cats.join(","));
-            c.rest.iter().for_each(|r| {
-                if let Some((k, v)) = r.split_once(':') {
-                    put(k, v)
-                }
-            });
-            put("END", "VCARD");
-        }
-        o
+        self.all().iter().map(Contact::card).collect()
     }
 
     /// Aggiunge i biglietti di un testo vCard: (aggiunti, già presenti). Un contatto col nome di
@@ -192,7 +198,7 @@ impl Book {
                         }
                     }
                 }
-                "VERSION" | "PRODID" | "FN" => {}
+                "VERSION" | "PRODID" => {}
                 _ => keep(x, l),
             }
         }

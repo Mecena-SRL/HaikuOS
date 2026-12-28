@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Server CalDAV/CardDAV finto per le prove (utente «prova», password «pw»), solo in locale.
-Uso: dav-prova.py [porta [--tls certificato chiave]]; scrive la porta su stdout. Dati inventati, in memoria."""
+"""Server CalDAV/CardDAV finto per le prove (utente «prova» o «prova@dominio», password «pw»), solo in locale.
+Uso: dav-prova.py [porta] [--tls cert chiave]; scrive la porta su stdout. Dati inventati, in memoria."""
 import base64, hashlib, re, ssl, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -68,10 +68,13 @@ class H(BaseHTTPRequestHandler):
         del FILE[self.path]
         self.manda(204)
 
-s = HTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 0), H)
-if "--tls" in sys.argv:
-    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    c.load_cert_chain(*sys.argv[sys.argv.index("--tls") + 1:][:2])
-    s.socket = c.wrap_socket(s.socket, server_side=True)
+arg = sys.argv[1:]
+s = HTTPServer(("127.0.0.1", int(arg[0]) if arg else 0), H)
+if "--tls" in arg:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*arg[arg.index("--tls") + 1:][:2])
+    s.socket = ctx.wrap_socket(s.socket, server_side=True)
 print(s.server_port, flush=True)
+if "--log" in arg:
+    H.log_message = lambda self, f, *a: print(self.command, self.path, a[1] if len(a) > 1 else "", flush=True)
 s.serve_forever()

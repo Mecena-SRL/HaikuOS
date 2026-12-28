@@ -543,13 +543,15 @@ impl Messaggi {
         let addr = self.alts.iter().find(|a| a.1 == addr).map_or(addr, |a| a.0.clone());
         if let Some(rest) = text.strip_prefix(ATAG) {
             // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
-            let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
+            let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()).or_else(|| self.fellow(&addr));
             return name.is_some_and(|n| self.receive_att(&addr, &n, rest));
         }
         if let Some(rest) = text.strip_prefix(atti::MTAG).filter(|r| !r.starts_with('m')) {
             return self.event(&addr, rest);
         }
-        let Some(name) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()) else {
+        let known = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
+        // Chi è con me in un gruppo non è uno sconosciuto, per quello che scrive lì.
+        let Some(name) = known.or_else(|| self.fellow(&addr).filter(|_| text.starts_with(GTAG))) else {
             // Sconosciuto: una richiesta, non una conversazione (niente spam, scegli tu).
             if !self.requests.iter().any(|r| r.0 == addr) {
                 self.requests.push((addr, text));
@@ -565,6 +567,11 @@ impl Messaggi {
             self.safety_of(id);
         }
         true
+    }
+
+    /// Il nome di chi sta con me in un gruppo anche se non ci scriviamo a tu per tu.
+    fn fellow(&self, addr: &str) -> Option<String> {
+        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| format!("Trama {}", &addr[..8.min(addr.len())]))
     }
 
     /// Spedisce un file nella conversazione aperta (solo Trama, da persona a persona): parte a pezzi,
@@ -708,6 +715,13 @@ impl Messaggi {
         }
         let c = self.add(Chan::Trama, name, &alloc::format!("g:{id}"));
         self.chat_mut(c)?.members = members.iter().map(|m| String::from(*m)).collect();
+        // Ognuno riceve le prechiavi degli altri, così può scrivere anche a chi non conosce.
+        for m in members {
+            let keys: Vec<String> = members.iter().filter(|o| *o != m).filter_map(|o| self.vault.as_ref()?.invite_of(o)).collect();
+            if !keys.is_empty() {
+                self.wire_to(m, &format!("{}B{}", groups::KTAG, keys.join(" ")));
+            }
+        }
         self.open(c);
         Some(c)
     }
@@ -728,7 +742,7 @@ impl Messaggi {
         let refs: Vec<&str> = peers.iter().map(String::as_str).collect();
         if peers.len() < 2 {
             self.note = "Per un gruppo servono almeno due persone".into();
-        } else if self.new_group(&names.join(", "), &refs).is_none() {
+        } else if self.new_group(&format!("Gruppo di {}", peers.len() + 1), &refs).is_none() {
             self.note = "Gruppo non creato: servono conversazioni Trama".into();
         }
     }
@@ -798,6 +812,10 @@ impl Messaggi {
             Some(i) => i,
             None => self.add(Chan::Trama, name, &addr),
         };
+        // Gli do anche la mia prechiave: in un gruppo la passa a chi non mi conosce.
+        if let Some(mine) = self.invite() {
+            self.wire_to(&addr, &alloc::format!("{}B{mine}", groups::KTAG));
+        }
         self.open(id);
         true
     }
@@ -992,11 +1010,12 @@ impl Messaggi {
             let code = code.to_string_();
             self.find.clear();
             self.join(&code, "");
-        } else if !p.is_empty() {
+        } else if p.bytes().any(|b| b.is_ascii_digit()) && p.bytes().all(|b| b.is_ascii_digit() || b"+ -()*#".contains(&b)) {
             self.find.clear();
             self.go(&p);
         } else {
-            (self.finding, self.page, self.note) = (true, false, "Scrivi il nome o il numero e premi Invio".into());
+            // Una parola qualsiasi non è un destinatario: diventava un SMS a «sono carla».
+            (self.finding, self.page, self.note) = (true, false, "Scrivi un numero o incolla un invito e premi Invio".into());
         }
     }
 

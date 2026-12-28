@@ -613,6 +613,8 @@ dependencies = [
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-phonecore",
  "haiku-testo",
 ]

@@ -1,6 +1,9 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
+use alloc::boxed::Box;
+use core::arch::asm;
 use haiku_desk::servizio::Modo;
+use web::http::Stream;
 use haiku_desk::suono::{Cosa, Voce};
 use crate::kfs::SERVIZIO;
 
@@ -143,6 +146,56 @@ fn scegli(a: u64, b: u64) {
     (crate::snd::PORTS.scegli)(b >> 32 != 0, s.as_ref());
 }
 
+/// Le connessioni aperte dal processo. La rete resta nel kernel finché non è un servizio a sé.
+static mut RETE: [Option<Box<dyn Stream>>; 16] = [const { None }; 16];
+
+/// TCP e TLS vogliono più pila dei 16 KB di una trappola: se la prestano da qui.
+#[repr(align(16))]
+struct Pila([u8; 256 << 10]);
+static mut PILA: Pila = Pila([0; 256 << 10]);
+
+fn su_pila<F: FnMut()>(mut f: F) {
+    extern "C" fn salta<F: FnMut()>(f: &mut F) {
+        f()
+    }
+    // SAFETY: un thread solo e nessuna chiamata dentro l'altra; `r12` si salva per la chiamata.
+    unsafe {
+        let top = core::ptr::addr_of!(PILA) as u64 + size_of::<Pila>() as u64;
+        // Interrupt accesi, come nella scrivania interna: la rete conta sul timer e sulle schede.
+        asm!("mov r12, rsp", "mov rsp, {top}", "sti", "call {f}", "cli", "mov rsp, r12",
+            top = in(reg) top, f = sym salta::<F>, in("rdi") &mut f, out("r12") _, clobber_abi("C"));
+    }
+}
+
+/// 0x138 apri(«chi\thost\tporta\ttls»), 0x139 scrivi e 0x13A leggi (maniglia | byte << 32, indirizzo),
+/// 0x13B chiudi, 0x13C è HTTP/2?
+fn rete(nr: u64, a: u64, b: u64) -> Option<u64> {
+    // SAFETY: un thread solo.
+    let flussi = unsafe { &mut *core::ptr::addr_of_mut!(RETE) };
+    if nr == 0x138 {
+        let i = flussi.iter().position(Option::is_none)?;
+        let mut c = core::str::from_utf8(bytes(a, b.min(512))?).ok()?.split('\t');
+        let (chi, host, porta, tls) = (c.next()?, c.next()?, c.next()?.parse().ok()?, c.next()? == "1");
+        flussi[i] = Some(crate::netio::desk_connect(chi, host, porta, tls).ok()?);
+        return Some(i as u64);
+    }
+    let posto = flussi.get_mut((a & 0xffff_ffff) as usize)?;
+    let s = posto.as_mut()?;
+    match nr {
+        0x139 => s.write_all(bytes(b, a >> 32)?).ok().map(|()| 0),
+        0x13A => {
+            let m = bytes(b, a >> 32)?;
+            // SAFETY: memoria del processo, fermo in questa chiamata; nessun altro la guarda.
+            s.read(unsafe { core::slice::from_raw_parts_mut(m.as_ptr() as *mut u8, m.len()) }).ok().map(|n| n as u64)
+        }
+        0x13B => {
+            *posto = None;
+            Some(0)
+        }
+        _ => Some(u64::from(s.alpn() == Some(b"h2"))),
+    }
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -193,6 +246,11 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             0
         }
         0x134 => porte(a, b),
+        0x138..=0x13C => {
+            let mut r = None;
+            su_pila(|| r = rete(nr, a, b));
+            r.unwrap_or(u64::MAX)
+        }
         0x135 => {
             scegli(a, b);
             0
