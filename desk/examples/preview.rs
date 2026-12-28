@@ -3255,7 +3255,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -3326,6 +3326,15 @@ fn main() {
             }
             dclick(&mut d, id, haiku_desk::apps::dischi::NAMES);
             shot(&mut d, &dir, "dischi_nomi");
+            dclick(&mut d, id, haiku_desk::apps::dischi::D_NO);
+            warm(&mut d);
+            d.key(Key::Up, Mods::NONE);
+            warm(&mut d);
+            d.key(Key::End, Mods::NONE);
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_copie_volume");
+            dclick(&mut d, id, haiku_desk::apps::dischi::COPIES);
+            shot(&mut d, &dir, "dischi_copie");
         }
         if want("dischi_protezione") {
             // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.
@@ -4519,7 +4528,7 @@ fn main() {
         static RADIO: Radio = Radio {
             stato: || {
                 let f = FASE.load(Relaxed);
-                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Pad rosso", Cosa::Gamepad, false, None, false), d1(9, "BT-2041", Cosa::Ignoto, false, None, false), d1(8, "Bilancia", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
                 let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
                 (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
@@ -4528,8 +4537,8 @@ fn main() {
             cerca: || {},
             abbina: |_| {},
             rispondi: |_| {},
+            collega: |_, _| {},
             dimentica: |_| {},
-            collega: |_| {},
             tasto: || None,
             chiavi: || vec![],
             cambiate: || false,

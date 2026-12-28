@@ -38,6 +38,11 @@ const GTAG: char = '\u{2}';
 const ATAG: char = '\u{3}';
 /// Byte per pezzo (ogni pezzo è una busta: il relay ne tiene 16 KB) e tetto di un allegato.
 const CHUNK: usize = 4096;
+
+/// Il numero del messaggio di un allegato: quello del file, senza il gruppo.
+fn att_id(fid: &str) -> u64 {
+    u64::from_str_radix(fid.split('.').next().unwrap_or(""), 16).unwrap_or(0)
+}
 pub const MAX_ATT: usize = 512 * 1024;
 
 /// Come viaggia una conversazione: cifrata con Trama o come SMS dell'operatore.
@@ -235,6 +240,8 @@ pub struct Messaggi {
     pub slots: Vec<(u32, [i32; 4])>,
     /// Allegati a metà: (persona, id, nome, pezzi).
     parts: Vec<(String, String, String, Vec<Option<Vec<u8>>>)>,
+    /// Pezzi degli allegati spediti, per il rinvio finché l'altro non conferma.
+    att_out: Vec<(u64, Vec<String>)>,
     /// Mostra la prima richiesta al posto della conversazione.
     pub req_open: bool,
     pub rows: Vec<usize>,
@@ -337,6 +344,7 @@ impl Messaggi {
             have: Vec::new(),
             slots: Vec::new(),
             parts: Vec::new(),
+            att_out: Vec::new(),
             req_open: false,
             rows: Vec::new(),
             next: 1,
@@ -587,12 +595,13 @@ impl Messaggi {
             None => fid,
         };
         let total = data.len().div_ceil(CHUNK);
-        let mut wires = Vec::new();
+        let mid = att_id(&fid);
+        let (mut wires, mut bodies) = (Vec::new(), Vec::new());
         for (i, part) in data.chunks(CHUNK).enumerate() {
             let body = format!("{ATAG}{fid}{ATAG}{i}{ATAG}{total}{ATAG}{}{ATAG}{}", name.replace(ATAG, " "), cifra::hex(part));
             let sealed: Option<Vec<(String, String)>> = to.iter().map(|t| self.vault.as_mut().and_then(|v| v.seal(t, &body)).map(|w| (t.clone(), w))).collect();
             match sealed {
-                Some(w) => wires.extend(w),
+                Some(w) => (wires.extend(w), bodies.push(body)).1,
                 None => {
                     self.note = "Trama: mancano le chiavi, allegato non spedito".into();
                     return false;
@@ -601,8 +610,14 @@ impl Messaggi {
         }
         let (label, now, key) = (att_label(name, data.len()), self.now, att_key(name, data.len()));
         if let Some(c) = self.chat_mut(id) {
-            c.msgs.push(Msg { mine: true, text: label, t: now, seen: false, att: key, ..Msg::default() });
+            // Il primo rinvio aspetta: l'altro ritira le buste un po' alla volta.
+            c.msgs.push(Msg { mine: true, text: label, t: now, att: key, id: mid, wait: to.clone(), next: now + 5 + total as u32 / 8, tries: 1, ..Msg::default() });
         }
+        // In memoria per il rinvio (le ultime 4); dopo un riavvio resta «…».
+        if self.att_out.len() >= 4 {
+            self.att_out.remove(0);
+        }
+        self.att_out.push((mid, bodies));
         for (t, w) in wires {
             self.out.push((chan, t, w));
         }
@@ -637,6 +652,7 @@ impl Messaggi {
         }
         let (_, fid, name, chunks) = self.parts.remove(k);
         let data: Vec<u8> = chunks.into_iter().flatten().flatten().collect();
+        let mid = att_id(&fid);
         let label = att_label(&name, data.len());
         // Nel gruppo se chi manda ne fa parte, se no nella chat con lui.
         let group = fid.split_once('.').and_then(|(_, g)| self.chats.iter().find(|c| c.peer.strip_prefix("g:") == Some(g) && c.members.iter().any(|m| m == from)));
@@ -644,11 +660,18 @@ impl Messaggi {
             Some(c) => (c.peer.clone(), c.name.clone(), format!("{from_name}: {label}")),
             None => (from.into(), String::from(from_name), label),
         };
-        self.receive(Chan::Trama, &to, &title, &label);
-        if let Some(m) = self.chats.iter_mut().find(|c| c.peer == to).and_then(|c| c.msgs.last_mut()) {
-            m.att = att_key(&name, data.len());
+        // Un rinvio di un file già arrivato si conferma soltanto.
+        if !self.chats.iter().any(|c| c.peer == to && c.msgs.iter().any(|m| !m.mine && m.id == mid)) {
+            self.receive(Chan::Trama, &to, &title, &label);
+            if let Some(m) = self.chats.iter_mut().find(|c| c.peer == to).and_then(|c| c.msgs.last_mut()) {
+                (m.att, m.id, m.by) = (att_key(&name, data.len()), mid, from.into());
+            }
+            self.inbox.push((name, data));
         }
-        self.inbox.push((name, data));
+        self.event_to(from, 'd', mid, "");
+        if self.page && self.cur().is_some_and(|c| c.peer == to) {
+            self.mark_read();
+        }
         true
     }
 

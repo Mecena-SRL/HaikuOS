@@ -193,7 +193,7 @@ Da fare: relay come servizio vero (client in Messaggi + kernel), modo Fantasma a
 Tavole «verifica» e «chiave cambiata» rifatte nel nuovo stile (2ª edizione): `design/screens/messaggi-sicuri/13-verifica-nuova.png` (giorno e sera, colore e cielo della persona).
 
 ### 11.x Relay che ricorda e Fantasma anche in ritiro (20/12)
-- Il relay salva le cassette (`Relay::to_bytes/load`, `/Library/MessagesRelayData`, ogni 60 s se cambiate, max 4 MB) e frena il traffico per indirizzo sorgente (240 datagrammi/minuto).
+- Il relay salva le cassette (`Relay::to_bytes/load`, `/Library/MessagesRelayData`, ogni 60 s se cambiate, max 4 MB) e frena il traffico per indirizzo sorgente (2400 datagrammi/minuto: una foto ne fa decine).
 - Con Fantasma acceso anche il ritiro (`G`/`H`) e le scritture di gruppo passano da 3 nodi: ogni nodo ricorda per 60 s da chi ha ricevuto la cella (`fantasma::Node`, segnaposto di 8 byte) e la risposta del relay torna per la stessa strada (`'r'`+segnaposto+datagramma). `examples/nodo.rs` aggiunge un ritardo casuale 0–1,5 s a ogni passaggio.
 
 ### 11.z Carte e adesivi dal menu (20/12)
@@ -203,6 +203,9 @@ Menu «Carte e adesivi»: tre carte (luogo, evento, auguri) preparano il campo c
 
 ### 11.w Miniature dopo il riavvio (20/12)
 Le ultime 12 miniature (≤170 px, JPEG q70) si salvano in righe `T` in coda a `/Library/Messages` e tornano al riavvio.
+
+### 11.w Prova fra più HaikuOS avviati (28/12)
+`x86/scripts/duo.py` accende più HaikuOS in QEMU (kernel con la feature `duo-test`) col relay sull'host: identità e invito arrivano da fw_cfg, i comandi sono tasti e mouse, le righe salvate escono sulla seriale. Visto funzionare fra due macchine: invito incollato, richiesta accettata, risposta, `✓✓`, consegna a destinatario spento, rete caduta e tornata, foto da Foto («Manda a…»). La prova ha trovato e fatto correggere: ora sbagliata verso il relay, rete ferma a schermo fermo, «Manda a…» introvabile nella Foto isolata, seconda finestra di Messaggi, foto perse per code troppo piccole (socket 16 posti, Messaggi 64 datagrammi). Gli allegati ora hanno conferma e rinvio come i messaggi (i pezzi restano in memoria: dopo un riavvio di chi manda non ripartono).
 
 ### 11.v Impostazioni «Messaggi» (20/12)
 Oltre all'intervallo delle finestre: interruttore Modo Fantasma (id 621), relay in uso, numero di nodi e dispositivi collegati.
@@ -217,4 +220,4 @@ Sfondo spento di default; niente coda quadrata sulle bolle con bordo; orari oltr
 Menu «Copia il mio invito Trama» e «Invita con un SMS»; un invito incollato in Cerca (o toccato quando arriva) apre la conversazione cifrata. «Nuovo gruppo» sceglie le persone dall'elenco; «/nome …» rinomina (nel gruppo il nome e i membri seguono il messaggio di chi ne fa parte), «Esci dal gruppo» avvisa gli altri, i file mandati in un gruppo arrivano nel gruppo. I messaggi arrivano e avvisano anche con la finestra chiusa (se Messaggi è già stato aperto una volta).
 
 ### 11.r Consegna e azioni sul messaggio (28/12)
-Ogni messaggio Trama ha un numero. Chi riceve conferma la consegna (`✓`) e, se le conferme di lettura sono accese (menu), la lettura (`✓✓`). Senza conferma il messaggio riparte dopo 1, 5, 30, 120 minuti e poi ogni 6 ore, per 14 giorni, anche dopo un riavvio (`…` = non ancora consegnato): così non si perde se il relay è spento o i suoi datagrammi si perdono. Un tocco sul messaggio (o Alt+freccia) apre le azioni: reazioni (a parole, finché il sistema non ha le emoji), Rispondi, Copia, Inoltra, Modifica, Elimina per tutti, Elimina per me. Limiti: modifiche, cancellazioni e reazioni non si rimandano se la busta si perde; chi ha un programma modificato può ignorare una cancellazione; nei gruppi da 8 membri in su e sugli allegati non ci sono né conferme né azioni condivise.
+Ogni messaggio Trama ha un numero. Chi riceve conferma la consegna (`✓`) e, se le conferme di lettura sono accese (menu), la lettura (`✓✓`). Senza conferma il messaggio riparte dopo 1, 5, 30, 120 minuti e poi ogni 6 ore, per 14 giorni, anche dopo un riavvio (`…` = non ancora consegnato): così non si perde se il relay è spento o i suoi datagrammi si perdono. Un tocco sul messaggio (o Alt+freccia) apre le azioni: reazioni (a parole, finché il sistema non ha le emoji), Rispondi, Copia, Inoltra, Modifica, Elimina per tutti, Elimina per me. Limiti: modifiche, cancellazioni e reazioni non si rimandano se la busta si perde; chi ha un programma modificato può ignorare una cancellazione; nei gruppi da 8 membri in su non ci sono né conferme né azioni condivise.

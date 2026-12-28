@@ -1,5 +1,6 @@
-//! Bluetooth classico: cuffie e casse. Un collegamento porta canali L2CAP; su questi il nostro cartellino (SDP), il
-//! suono (A2DP: AVDTP su due canali, comandi e pacchetti) e i tasti col volume (AVRCP). A ciò che l'altro chiede si
+//! Bluetooth classico: cuffie e casse, tastiere, mouse e gamepad. Un collegamento porta canali L2CAP; su questi i
+//! cartellini (SDP), il suono (A2DP: AVDTP su due canali, comandi e pacchetti), i tasti col volume (AVRCP) e i
+//! rapporti degli ingressi (HID, comandi e rapporti). A ciò che l'altro chiede si
 //! risponde subito (`Link::hear`); ciò che vogliamo noi è la procedura `Link::play`, che si legge dall'alto in
 //! basso. I pacchetti del suono li fa e li manda chi ha `Sound`: di qui non passano. Il microfono è in `voice.rs`.
 //!
@@ -9,12 +10,15 @@ use core::convert::Infallible;
 use core::future::{poll_fn, Future};
 use core::pin::pin;
 
-use crate::host::{Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
-use crate::op;
+use crate::host::{kind_of, Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
+use crate::input::Map;
 use crate::voice::{record, Phone, RFCOMM};
+use crate::{op, sdp};
 
 const SIGNAL: u16 = 1;
 pub(crate) const SDP: u16 = 1;
+const CONTROL: u16 = 0x11;
+const REPORTS: u16 = 0x13;
 const AVCTP: u16 = 0x17;
 const AVDTP: u16 = 0x19;
 /// Il messaggio più lungo che prendiamo su un canale.
@@ -25,6 +29,7 @@ pub(crate) const POLITE_MS: u64 = 2_000;
 const HUSH_MS: u64 = 20;
 const REFUSED: Why = "ha rifiutato il suono";
 const NOT_SOUND: Why = "non ha un'uscita per la musica";
+const UNKNOWN: Why = "non sappiamo ancora usarlo";
 
 /// Dove mandare il suono, e com'è fatto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +91,9 @@ pub(crate) struct Classic {
     cid: u16,
     id: u8,
     label: u8,
+    /// Che cosa sembra; e quanti codici di fabbrica si sono provati.
+    pub what: What,
+    pins: u8,
     /// Chiave, schermo dell'altro (3: niente), esito della prova delle chiavi, byte della chiave di cifratura.
     pub key: Option<[u8; 16]>,
     pub io: u8,
@@ -184,6 +192,8 @@ impl Shared {
                         SDP => n < 4,
                         AVCTP | RFCOMM => n == 0,
                         AVDTP => n == 0 || n == 1 && c.stream.is_some_and(|s| s.open),
+                        // Un ingresso, o chi ancora non si sa.
+                        CONTROL | REPORTS => n == 0 && c.what != What::Sound,
                         _ => false,
                     };
                     if !ok {
@@ -307,6 +317,16 @@ impl Shared {
                 None
             }
             SDP => card(m, mtu),
+            // Prima che la cifratura sia accesa non si ascolta nessuno.
+            REPORTS if self.crypt == Some(0) && m.first() == Some(&0xA1) => {
+                let (id, r) = match self.inputs.maps.first().map(Map::numbered) {
+                    None => return,
+                    Some(true) => (m.get(1).copied().unwrap_or(0), m.get(2..).unwrap_or(&[])),
+                    Some(false) => (0, &m[1..]),
+                };
+                self.inputs.read(0, id, r, &mut self.input);
+                None
+            }
             RFCOMM => {
                 self.serial(mine, m);
                 None
@@ -534,7 +554,7 @@ fn list(m: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// Risponde a una domanda sul cartellino.
-fn card(m: &[u8], mtu: usize) -> Option<Vec<u8>> {
+pub(crate) fn card(m: &[u8], mtu: usize) -> Option<Vec<u8>> {
     let (&[pdu, t0, t1, ..], p) = (m, m.get(5..)?) else { return None };
     let reply = |pdu: u8, d: Vec<u8>| Some([&[pdu, t0, t1][..], &(d.len() as u16).to_be_bytes(), &d].concat());
     let answer = (|| {
@@ -609,6 +629,16 @@ impl Link {
         }
         self.secure(handle, new, ours).await?;
         self.b.borrow_mut().admit();
+        let what = self.b.borrow().classic.what;
+        // Le cuffie si riconoscono da lontano; degli altri si chiede. Chi si conosce si sa già.
+        let map = match &known {
+            Some(b) => b.map.clone(),
+            None if what == What::Sound => Vec::new(),
+            None => self.services().await?,
+        };
+        if let Some(m) = Map::new(&map) {
+            return self.hid(m, map, name, new, ours).await;
+        }
         let (mut music, mut voice) = (pin!(self.music(known, name, ours)), pin!(self.voice(handle)));
         poll_fn(|cx| {
             _ = voice.as_mut().poll(cx);
@@ -628,13 +658,77 @@ impl Link {
                 // I tasti: di solito li apre lui.
                 b.classic.dial = Some(b.now + POLITE_MS);
                 if let Some(k) = b.classic.key.filter(|_| new && ours) {
-                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), k)), Some(Step::Done));
+                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), What::Sound, k, Vec::new())), Some(Step::Done));
                 }
             }
             self.serve().await?;
             self.b.borrow_mut().ready = None;
             ours = false;
         }
+    }
+
+    /// Un ingresso: i suoi due canali, poi i rapporti arrivano da soli (`Shared::channel`); qui restano le luci.
+    async fn hid(&self, m: Map, map: Vec<u8>, name: String, new: bool, ours: bool) -> Result<Infallible, Why> {
+        let what = kind_of(core::slice::from_ref(&m)).ok_or(UNKNOWN)?;
+        self.b.borrow_mut().inputs.maps = vec![m];
+        for psm in [CONTROL, REPORTS] {
+            // Chi ha chiamato apre lui, di solito; se ha già cominciato lo si lascia finire.
+            let has = |b: &mut Shared| b.classic.chans.iter().any(|c| c.psm == psm).then_some(());
+            if self.wait(if ours { 0 } else { POLITE_MS }, has).await.is_some() {
+                self.wait(REPLY_MS, |b| b.classic.open(psm, 0).map(|_| ())).await.ok_or(SILENT)?;
+            } else {
+                self.channel(psm).await?;
+            }
+        }
+        {
+            let b = &mut *self.b.borrow_mut();
+            b.ready = Some(what);
+            if new {
+                let k = b.classic.key.ok_or("non sa ricordare l'abbinamento")?;
+                (b.bond, b.step) = (Some(Bond::classic(self.addr, name, what, k, map)), Some(Step::Done));
+            }
+        }
+        let mut lit = 0;
+        loop {
+            let on = self.wait(u64::MAX / 2, |b| if b.classic.open(REPORTS, 0).is_none() { Some(None) } else { (b.leds != lit).then_some(Some(b.leds)) }).await;
+            lit = on.flatten().ok_or(LOST)?;
+            let b = &mut *self.b.borrow_mut();
+            if let (Some((id, r)), Some(his)) = (b.inputs.maps[0].leds(lit), b.classic.open(REPORTS, 0).map(|c| c.his)) {
+                b.out.push_back((his, [&[0xA2, id][..1 + (id != 0) as usize], &r].concat()));
+            }
+        }
+    }
+
+    /// Che cosa offre: il descrittore HID, vuoto se suona e basta.
+    async fn services(&self) -> Result<Vec<u8>, Why> {
+        let mine = self.channel(SDP).await?;
+        let hid = self.query(1, mine, sdp::HID, &[sdp::DESCRIPTORS]).await?;
+        let map = sdp::descriptor(&hid).filter(|d| Map::new(d).is_some()).unwrap_or(&[]).to_vec();
+        let sink = map.is_empty() && sdp::attribute(&self.query(100, mine, sdp::SINK, &[1]).await?, 1).is_some();
+        self.b.borrow_mut().hang(mine);
+        if map.is_empty() && !sink { Err(UNKNOWN) } else { Ok(map) }
+    }
+
+    /// Gli attributi `ids` del servizio `uuid`, a pezzi quanti ne servono.
+    async fn query(&self, first: u16, mine: u16, uuid: u16, ids: &[u16]) -> Result<Vec<u8>, Why> {
+        let (mut all, mut more) = (Vec::new(), Vec::new());
+        for tid in first..first + 64 {
+            {
+                let b = &mut *self.b.borrow_mut();
+                let his = b.classic.chan(mine).map(|c| c.his).ok_or(LOST)?;
+                b.classic.phone.card = None;
+                b.out.push_back((his, sdp::ask(tid, uuid, ids, &more)));
+            }
+            let m = self.wait(REPLY_MS, |b| b.classic.chan(mine).map_or(Some(Err(LOST)), |_| None).or_else(|| b.classic.phone.card.take().map(Ok))).await.ok_or(SILENT)??;
+            // Un errore vale come «non ce l'ho».
+            let Some((p, c)) = sdp::part(tid, &m) else { return Ok(Vec::new()) };
+            all.extend_from_slice(p);
+            if c.is_empty() || all.len() > 16_384 {
+                break;
+            }
+            more = c.to_vec();
+        }
+        Ok(all)
     }
 
     /// Suona e si ferma quando serve, finché il flusso c'è.
@@ -686,21 +780,27 @@ impl Link {
     async fn secure(&self, handle: u16, new: bool, ours: bool) -> Result<(), Why> {
         let [h0, h1] = handle.to_le_bytes();
         let ask = |op, p: Vec<u8>| self.b.borrow_mut().classic.asks.push((op, p));
-        // Chi ci chiama di solito fa da sé.
-        let done = !ours && self.wait(POLITE_MS, |b| b.crypt.filter(|c| *c == 0)).await.is_some();
+        // Cuffie e casse che chiamano di solito fanno da sé; una tastiera aspetta noi.
+        let done = !ours && self.b.borrow().classic.what == What::Sound && self.wait(POLITE_MS, |b| b.crypt.filter(|c| *c == 0)).await.is_some();
         if !done {
-            self.b.borrow_mut().classic.auth = Some(WAIT);
-            ask(op::AUTHENTICATE, vec![h0, h1]);
             let status = loop {
-                let r = self.wait(PERSON_MS, |b| b.classic.auth.filter(|a| *a != WAIT).map(Ok).or_else(|| b.answer.take().map(Err))).await;
-                match r.ok_or(SILENT)? {
-                    Ok(s) => break s,
-                    Err(yes) => {
-                        if yes {
-                            self.step(Step::Working);
+                self.b.borrow_mut().classic.auth = Some(WAIT);
+                ask(op::AUTHENTICATE, vec![h0, h1]);
+                let status = loop {
+                    let r = self.wait(PERSON_MS, |b| b.classic.auth.filter(|a| *a != WAIT).map(Ok).or_else(|| b.answer.take().map(Err))).await;
+                    match r.ok_or(SILENT)? {
+                        Ok(s) => break s,
+                        Err(yes) => {
+                            if yes {
+                                self.step(Step::Working);
+                            }
+                            ask(if yes { op::CONFIRM } else { op::CONFIRM_NONE }, self.addr.to_vec());
                         }
-                        ask(if yes { op::CONFIRM } else { op::CONFIRM_NONE }, self.addr.to_vec());
                     }
+                };
+                // Il primo codice di fabbrica non era il suo: si prova l'altro.
+                if status != 5 || self.b.borrow().classic.pins != 1 {
+                    break status;
                 }
             };
             match status {
@@ -823,7 +923,7 @@ fn caps_has(mut p: &[u8], what: u8) -> bool {
 
 /// Le domande delle chiavi, che arrivano dal controller: il comando con cui si risponde. `bond` è la chiave che si
 /// sa, `pairing` se è il momento di farne una.
-pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16]>, pairing: bool, b: Option<&mut Shared>) -> Option<(u16, Vec<u8>)> {
+pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16]>, pairing: bool, b: Option<&mut Shared>, rnd: fn() -> [u8; 32]) -> Option<(u16, Vec<u8>)> {
     let with = |op: u16, more: &[u8]| Some((op, [&addr[..], more].concat()));
     let num = || Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?));
     match code {
@@ -831,8 +931,17 @@ pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16
             Some(k) => with(op::LINK_KEY_REPLY, &k),
             None => with(op::LINK_KEY_NONE, &[]),
         },
-        // Cuffie di prima del 2007: il codice è sempre quello.
-        0x16 if pairing => with(op::PIN_REPLY, &[&[4][..], b"0000", &[0; 12]].concat()),
+        // Quelli di prima del 2007 vogliono un codice: una tastiera lo scrive, gli altri ne hanno uno di fabbrica.
+        0x16 if pairing => {
+            let b = b?;
+            if matches!(b.classic.what, What::Keyboard | What::Input) {
+                let n = (u64::from_le_bytes(core::array::from_fn(|i| rnd()[i])) % 1_000_000) as u32;
+                b.step = Some(Step::Type(n));
+                return with(op::PIN_REPLY, &[&[6][..], alloc::format!("{n:06}").as_bytes(), &[0; 10]].concat());
+            }
+            b.classic.pins += 1;
+            with(op::PIN_REPLY, &[&[4][..], if b.classic.pins % 2 == 1 { b"0000" } else { b"1234" }, &[0; 12]].concat())
+        }
         0x16 => with(op::PIN_NONE, &[]),
         // Schermo e sì o no; niente fuori banda; ricordare, controllando se si può.
         0x31 if pairing => with(op::IO_REPLY, &[1, 0, 5]),
@@ -848,9 +957,9 @@ pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16
                 0x33 if b.classic.io == 3 => return with(op::CONFIRM, &[]),
                 0x33 => {
                     b.answer = None;
-                    b.step = num().map(Step::Compare);
+                    b.step = num().map(|n| Step::Compare(n % 1_000_000));
                 }
-                0x3B => b.step = num().map(Step::Type),
+                0x3B => b.step = num().map(|n| Step::Type(n % 1_000_000)),
                 _ => {}
             }
             None

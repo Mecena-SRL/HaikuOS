@@ -176,6 +176,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
+    haiku_desk::adb::set_ganci(crate::usbadb::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -185,6 +186,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     // Dati leggibili anche tornando all'altra copia del sistema.
     crate::kfs::set_zstd(crate::update::zstd_ok());
+    crate::kfs::set_registro(crate::update::registro_ok());
     haiku_desk::wifi::set(&crate::ar9271::HOOKS);
     haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
@@ -196,6 +198,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     d.office_store = Some(crate::kfs::carta_write);
     d.fs.servizio = Some(crate::kfs::SERVIZIO);
+    d.copie_disco = Some(crate::kfs::carta_copies);
     d.seals_store = Some(|v| {
         let ok = crate::kfs::library_write("Seals", v);
         console::puts(if ok { "[versioni] salvate\n" } else { "[avviso] versioni non salvate\n" });
@@ -222,7 +225,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
@@ -388,6 +391,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        while let Some(u) = crate::usbhid::media() {
+            last_in = timer::now_us();
+            d.tasto_media(u);
+            moved = true;
+        }
+        crate::btusb::leds((dec.maiusc_fisse() as u8) << 1);
         // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
         while let Some(e) = crate::usbhid::dito() {
             last_in = timer::now_us();
@@ -484,6 +493,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
                     crate::usbvol::reset(&mut d.fs);
+                    crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
                     d.siti = crate::kfs::siti();
@@ -494,6 +504,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
         }
+        // La rete di Messaggi va anche a scrivania ferma.
+        crate::trama_net::tick();
         // Chiavette USB collegate o staccate: un passo per giro, a scrivania aperta.
         if !locked {
             let (gen, now_min) = (d.fs.gen, d.now_min());
@@ -575,7 +587,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
-            crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
             if let Some(v) = crate::system::files() {
@@ -745,6 +756,15 @@ fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
     haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
     haiku_desk::password_dati::set_random(crate::rng::bytes32());
+    // Prova a più macchine (`scripts/duo.py`): identità, appunti e relay li dà QEMU.
+    #[cfg(feature = "duo-test")]
+    for (nome, dati) in crate::fwcfg::file("duo-") {
+        match nome.as_str() {
+            "seme" => haiku_desk::messaggi_dati::set_random(core::array::from_fn(|i| dati[i % dati.len()])),
+            _ => d.clip = String::from_utf8_lossy(&dati).into_owned(),
+        }
+        haiku_desk::messaggi_dati::set_relay([10, 0, 2, 2], 4651);
+    }
     if !crate::kfs::ready() {
         return;
     }
@@ -857,6 +877,12 @@ fn setup_save() {
     }
     if let Some(t) = haiku_desk::messaggi_dati::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
+        #[cfg(feature = "duo-test")]
+        for r in t.lines().filter(|l| l.starts_with("M\t") || l.starts_with("C\t") || l.starts_with("X\t")) {
+            console::puts("[duo] ");
+            console::puts(r);
+            console::puts("\n");
+        }
         console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });
     }
 }

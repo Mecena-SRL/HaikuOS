@@ -14,6 +14,9 @@ pub enum Cosa {
     Ingresso,
     /// Cuffie, casse, l'auto.
     Suono,
+    Gamepad,
+    /// Non dice che cos'è: si scopre abbinandolo.
+    Ignoto,
     /// Non lo sappiamo ancora usare.
     Altro,
 }
@@ -25,6 +28,8 @@ impl Cosa {
             Cosa::Mouse => "Mouse",
             Cosa::Ingresso => "Tastiera o mouse",
             Cosa::Suono => "Cuffie o casse",
+            Cosa::Gamepad => "Gamepad",
+            Cosa::Ignoto => "Tipo da scoprire",
             Cosa::Altro => "Non ancora supportato",
         }
     }
@@ -125,9 +130,9 @@ pub struct Radio {
     pub abbina: fn(&Id),
     /// Sì o no al numero; `false` negli altri momenti annulla, o toglie l'esito.
     pub rispondi: fn(bool),
+    /// Collega adesso un abbinato, o lo scollega finché non lo si richiede.
+    pub collega: fn(&Id, bool),
     pub dimentica: fn(&Id),
-    /// Va a cercare un abbinato: per le cuffie già accese, che non chiamano da sole.
-    pub collega: fn(&Id),
     /// I tasti premuti sulle cuffie, uno alla volta.
     pub tasto: fn() -> Option<Tasto>,
     /// Le chiavi degli abbinati, una riga l'uno, e se sono cambiate dall'ultima domanda.
@@ -217,15 +222,15 @@ pub fn rispondi(si: bool) {
     con(|r| (r.rispondi)(si));
 }
 
+pub fn collega(id: &Id, si: bool) {
+    con(|r| (r.collega)(id, si));
+}
+
 /// Anche da spento: la chiave si butta comunque.
 pub fn dimentica(id: &Id) {
     if let Some(r) = store().radio {
         (r.dimentica)(id);
     }
-}
-
-pub fn collega(id: &Id) {
-    con(|r| (r.collega)(id));
 }
 
 pub fn tasto() -> Option<Tasto> {
@@ -277,8 +282,8 @@ mod tests {
             cerca: || fatto("cerca".into()),
             abbina: |_| fatto("abbina".into()),
             rispondi: |s| fatto(format!("rispondi {s}")),
+            collega: |_, si| fatto(format!("collega {si}")),
             dimentica: |_| fatto("dimentica".into()),
-            collega: |_| fatto("collega".into()),
             tasto: || None,
             chiavi: || FATTI.with_borrow(|f| f.1.clone()),
             cambiate: || false,
@@ -290,11 +295,12 @@ mod tests {
         set(&RADIO);
         load("haikubt1\t0\nuna\ndue\tcon tab\n");
         assert_eq!((fatti().as_str(), take_change()), ("", None));
+        collega(&[0; 6], false);
         accendi(false);
         accendi(false);
         cerca();
         dimentica(&[0; 6]);
-        assert_eq!((fatti().as_str(), take_change().as_deref()), ("accendi false,dimentica", Some("haikubt1\t1\nuna\ndue\tcon tab\n")));
+        assert_eq!((fatti().as_str(), take_change().as_deref()), ("collega false,accendi false,dimentica", Some("haikubt1\t1\nuna\ndue\tcon tab\n")));
         // L'uso in aereo spegne senza cambiare la scelta; acceso a mano, finisce.
         accendi(true);
         crate::wifi::in_aereo(true);

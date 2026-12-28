@@ -3,6 +3,7 @@
 //! caricare `mdat`: il cursore avanza traccia per traccia nell'ordine dei byte.
 //! Scrittura "faststart": `moov` prima di `mdat`, co64 se serve, ctts ed edit list
 //! quando i tempi lo richiedono. Non gestiti: MP4 frammentati (`moof`), più `stsd` per traccia.
+use crate::timecode::Timecode;
 use super::*;
 use alloc::vec;
 
@@ -550,11 +551,17 @@ fn runs<T: PartialEq + Copy>(xs: impl Iterator<Item = T>) -> Vec<(u32, T)> {
 
 /// MP4 faststart (moov prima di mdat). I pacchetti di ogni traccia in ordine di decodifica.
 pub fn mux(tracks: &[Track], packets: &[Packet], meta: &Meta) -> Result<Vec<u8>> {
-    mux_with(tracks, packets, meta, false)
+    mux_with(tracks, packets, meta, false, None)
+}
+
+/// MOV di QuickTime, con la traccia timecode se `time` c'è: è ciò che chiedono i montaggi e chi fa il suono.
+pub fn mov(tracks: &[Track], packets: &[Packet], meta: &Meta, time: Option<Timecode>) -> Result<Vec<u8>> {
+    mux_with(tracks, packets, meta, false, Some(time))
 }
 
 /// `co64`: offset a 64 bit anche se non servono (per le prove).
-pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: bool) -> Result<Vec<u8>> {
+pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: bool, mov: Option<Option<Timecode>>) -> Result<Vec<u8>> {
+    let time = mov.flatten().filter(|_| tracks.iter().any(|t| t.video));
     const MOVIE: u32 = 1000;
     let order = interleave(tracks, packets)?;
     let n = tracks.len();
@@ -574,6 +581,9 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
         mine[k].push(p);
         (pos, last) = (pos + p.data.len() as u64, k);
     }
+    // il numero del primo fotogramma sta in coda ai dati, quattro byte
+    let tail = if time.is_some() { 4 } else { 0 };
+    let pos = pos + tail;
     let big = co64 || pos + 1024 * 1024 > u32::MAX as u64;
     let mdat_head = if pos + 8 > u32::MAX as u64 { 16 } else { 8 };
     // gli id originali se validi (non nulli e distinti), altrimenti 1, 2, ...
@@ -668,7 +678,17 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
             th.extend(u32s(&MATRIX));
             th.extend(u32s(&[t.w << 16, t.h << 16]));
             let tkhd = full(b"tkhd", 1, 3, &[&th]);
-            traks.extend(bx(b"trak", &[&tkhd, &edts, &mdia]));
+            let tref = match time {
+                Some(_) if t.video => bx(b"tref", &[&bx(b"tmcd", &[&(ids.iter().max().unwrap_or(&0) + 1).to_be_bytes()])]),
+                _ => vec![],
+            };
+            traks.extend(bx(b"trak", &[&tkhd, &tref, &edts, &mdia]));
+        }
+        let mut next = ids.iter().max().unwrap_or(&0) + 1;
+        if let Some(t) = time {
+            let dur = durs.iter().copied().max().unwrap_or(0) as u64;
+            traks.extend(timecode_trak(t, next, dur, base + pos - tail, big));
+            next += 1;
         }
         let mut mv = vec![0; 16];
         mv.extend(MOVIE.to_be_bytes());
@@ -678,7 +698,7 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
         mv.extend([0; 10]);
         mv.extend(u32s(&MATRIX));
         mv.extend([0; 24]);
-        mv.extend((ids.iter().max().unwrap_or(&0) + 1).to_be_bytes());
+        mv.extend(next.to_be_bytes());
         let mut udta = vec![];
         if !meta.is_empty() {
             let mut il = Vec::new();
@@ -692,7 +712,10 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
         }
         Ok(bx(b"moov", &[&full(b"mvhd", 1, 0, &[&mv]), &traks, &udta]))
     };
-    let ftyp = bx(b"ftyp", &[b"isom", &0x200u32.to_be_bytes(), b"isomiso2mp41"]);
+    let ftyp = match mov {
+        Some(_) => bx(b"ftyp", &[b"qt  ", &0x200u32.to_be_bytes(), b"qt  "]),
+        None => bx(b"ftyp", &[b"isom", &0x200u32.to_be_bytes(), b"isomiso2mp41"]),
+    };
     let size = build(0, &mut durs)?.len() as u64;
     let moov = build(ftyp.len() as u64 + size + mdat_head, &mut durs)?;
     let mut v = Vec::with_capacity(ftyp.len() + moov.len() + mdat_head as usize + pos as usize);
@@ -709,5 +732,33 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
     for &i in &order {
         v.extend(&packets[i].data);
     }
+    if let Some(t) = time {
+        v.extend(t.frame.to_be_bytes());
+    }
     Ok(v)
+}
+
+/// La traccia `tmcd` di QuickTime: un solo campione, il numero del primo fotogramma, lungo quanto il filmato.
+fn timecode_trak(t: Timecode, id: u32, dur: u64, at: u64, big: bool) -> Vec<u8> {
+    let (num, den) = t.rate;
+    // timecode su 24 ore, drop se serve
+    let flags = 2 | t.drop as u32;
+    let entry = bx(b"tmcd", &[&[0; 6], &1u16.to_be_bytes(), &[0; 4], &flags.to_be_bytes(), &num.to_be_bytes(), &den.to_be_bytes(), &[t.base() as u8, 0]]);
+    let span = (dur * num as u64 / 1000).min(u32::MAX as u64) as u32;
+    let offs = if big { full(b"co64", 0, 0, &[&u32s(&[1]), &at.to_be_bytes()]) } else { full(b"stco", 0, 0, &[&u32s(&[1, at as u32])]) };
+    let stbl = bx(b"stbl", &[&full(b"stsd", 0, 0, &[&1u32.to_be_bytes(), &entry]), &full(b"stts", 0, 0, &[&u32s(&[1, 1, span])]), &full(b"stsc", 0, 0, &[&u32s(&[1, 1, 1, 1])]), &full(b"stsz", 0, 0, &[&u32s(&[4, 1])]), &offs]);
+    let dinf = bx(b"dinf", &[&full(b"dref", 0, 0, &[&1u32.to_be_bytes(), &full(b"url ", 0, 1, &[])])]);
+    let tcmi = full(b"tcmi", 0, 0, &[&[0; 4], &12u16.to_be_bytes(), &[0, 0], &[0xFF; 6], &[0; 6], b"\x07Prisma\0"]);
+    let gmhd = bx(b"gmhd", &[&full(b"gmin", 0, 0, &[&[0, 0x40, 0x80, 0, 0x80, 0, 0x80, 0, 0, 0, 0, 0]]), &bx(b"tmcd", &[&tcmi])]);
+    let minf = bx(b"minf", &[&gmhd, &dinf, &stbl]);
+    let mdhd = full(b"mdhd", 1, 0, &[&[0; 16], &num.to_be_bytes(), &(span as u64).to_be_bytes(), &[0x55, 0xC4, 0, 0]]);
+    let hdlr = full(b"hdlr", 0, 0, &[&[0; 4], b"tmcd", &[0; 12], b"TimeCodeHandler\0"]);
+    let mdia = bx(b"mdia", &[&mdhd, &hdlr, &minf]);
+    let mut th = vec![0; 16];
+    th.extend(u32s(&[id, 0]));
+    th.extend(dur.to_be_bytes());
+    th.extend([0; 16]);
+    th.extend(u32s(&MATRIX));
+    th.extend([0; 8]);
+    bx(b"trak", &[&full(b"tkhd", 1, 3, &[&th]), &mdia])
 }

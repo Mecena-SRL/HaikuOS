@@ -418,14 +418,14 @@ pub fn allinea(buona: &mut dyn Carta, copia: &mut dyn Carta) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::film::{Pezzo, Serie, Traccia};
 
     /// Numeri a caso, sempre gli stessi.
-    struct Dado(u64);
+    pub struct Dado(pub u64);
     impl Dado {
-        fn tira(&mut self, n: u64) -> u64 {
+        pub fn tira(&mut self, n: u64) -> u64 {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;

@@ -53,17 +53,17 @@ ok "slot B rotto: si torna ad A" '[ "$(env slot)" = a ] && [ "$(env boot)" = a ]
 ok "slot B rotto: il kernel se ne accorge e avvisa" 'grep -qa "non è partita" build/slots.log && [ -z "$(env tried)" ]'
 # B senza `formato.txt` fa da sistema vecchio: A non deve scrivere nulla che B non legga. OLD_KERNEL (firmato
 # accanto, .sig) mette in B un kernel vecchio vero, e il ritorno si prova fino in fondo.
-ok "installato: A dice cosa legge" '[ "$(mtype -i "${L}p3" ::/boot/formato.txt 2>/dev/null)" = "" ] && sudo mtype -i "${L}p2" ::/boot/formato.txt | grep -q 1'
+ok "installato: A dice cosa legge" '[ "$(mtype -i "${L}p3" ::/boot/formato.txt 2>/dev/null)" = "" ] && sudo mtype -i "${L}p2" ::/boot/formato.txt | grep -q 2'
 arm "${OLD_KERNEL:-build/esp/boot/kernel.bin}" ""
-boot 150 "compressione "
-ok "B vecchia dopo un aggiornamento: A scrive come prima" 'grep -qa "compressione LZ" build/slots.log'
+boot 150 "registro dei salvataggi "
+ok "B vecchia dopo un aggiornamento: A scrive come prima" 'grep -qa "compressione LZ" build/slots.log && grep -qa "registro dei salvataggi spento" build/slots.log'
 arm "${OLD_KERNEL:-build/esp/boot/kernel.bin}"
 boot 150 "confermata dopo un avvio sano"
 ok "ritorno al sistema vecchio: monta i dati" '[ "$(env boot)" = b ] && grep -qa "pool di sistema.*montato" build/slots.log && ! grep -qa "\[errore\] Kintsugi" build/slots.log'
 mcopy -o -i "${L}p3" build/esp/boot/formato.txt ::/boot/; sync
 arm build/esp/boot/kernel.bin
-boot 150 "compressione "
-ok "due copie nuove: scrittura Zstd accesa" 'grep -qa "compressione Zstd" build/slots.log'
+boot 150 "registro dei salvataggi "
+ok "due copie nuove: Zstd e registro accesi" 'grep -qa "compressione Zstd" build/slots.log && grep -qa "registro dei salvataggi acceso" build/slots.log'
 arm build/esp/boot/kernel.bin
 boot 150 "confermata dopo un avvio sano"
 ok "slot B buono: avviato" '[ "$(env boot)" = b ] && grep -qa "HaikuOS 0.1" build/slots.log'
