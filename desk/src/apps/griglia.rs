@@ -20,7 +20,8 @@ use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_griglia::file::{self, fits_csv};
 use haiku_griglia::formula::{self, cell_name, col_name, translate, Dir, Tok, FUNCS};
-use haiku_griglia::{numfmt, Align, Book, Cell, Extra, Filtro, Fmt, Grafico, Regola, REGOLE, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
+use crate::apps::griglia_carta::faccia;
+use haiku_griglia::{font_id, numfmt, Align, Book, Cell, Extra, Filtro, Fmt, Grafico, Regola, REGOLE, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
 
 /// Area: prima riga, prima colonna, ultima riga, ultima colonna.
 type Area = (u32, u16, u32, u16);
@@ -103,6 +104,8 @@ const UNISCI: u16 = 1287;
 const F_MENU: u16 = 1288;
 const F_TUTTI: u16 = 1289;
 const F_VAL: u16 = 1400;
+/// «Carattere normale», poi uno per ogni carattere installato (al più 20).
+const CARATTERE: u16 = 1500;
 /// Le evidenziazioni, nell'ordine di `REGOLE`, poi toglierle e il tasto della barra.
 const E_REGOLA: u16 = 1290;
 const E_VIA: u16 = 1296;
@@ -191,6 +194,8 @@ pub struct Griglia {
     /// La colonna del filtro di cui si è aperto il menu, e i suoi valori.
     fcol: u16,
     fvalori: Vec<String>,
+    /// I caratteri installati, per il menu Carattere.
+    famiglie: Vec<String>,
     /// La colonna da stringere al contenuto, al prossimo disegno.
     stringi: Option<u16>,
     /// Celle appena scritte o formattate: le loro colonne, se hanno la misura normale, si allargano ai numeri.
@@ -320,9 +325,7 @@ fn apri(name: &str, data: &[u8]) -> Option<Book> {
             }
         }
         // I commenti letti non sono un gesto da annullare.
-        let v = b.version;
-        b = Book::with(b.sheets);
-        b.version = v;
+        b = b.senza_storia();
     }
     Some(b)
 }
@@ -439,6 +442,7 @@ impl Griglia {
             stringi: None,
             fcol: 0,
             fvalori: Vec::new(),
+            famiglie: Vec::new(),
             allarga: None,
             edit: None,
             errore: None,
@@ -1498,9 +1502,8 @@ impl App for Griglia {
             }
         }
         // Il modello è il punto di partenza: non si annulla.
-        let v = self.book.version;
-        self.book = Book::with(core::mem::take(&mut self.book.sheets));
-        self.book.version = v.wrapping_add(1);
+        self.book = core::mem::take(&mut self.book).senza_storia();
+        self.book.version = self.book.version.wrapping_add(1);
     }
 
     /// Le prime celle: le parole a sinistra, i numeri a destra, la prima riga in testa.
@@ -1535,6 +1538,9 @@ impl App for Griglia {
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        if let Some(f) = p.fonts.as_ref().filter(|f| !f.famiglie().iter().take(20).map(|f| &f.nome).eq(&self.famiglie)) {
+            self.famiglie = f.famiglie().iter().take(20).map(|f| f.nome.clone()).collect();
+        }
         let th = *cx.th;
         let (fs, small) = (th.fs, th.fs_small);
         self.book.now = numfmt::serial(2026, 1, 1) + cx.now_min as f64 / 1440.0;
@@ -1604,7 +1610,10 @@ impl App for Griglia {
         }
         if let Some(c) = self.stringi.take() {
             let used = self.book.sheets[self.s].used().0.min(2000);
-            let w = (0..=used).map(|row| p.width_raw(fs, &self.book.shown(self.s, row, c, it()), Face::Ui, if self.book.style(self.s, row, c).bold { Weight::Bold } else { Weight::Regular })).max().unwrap_or(0);
+            let w = (0..=used).map(|row| {
+                let st = self.book.style(self.s, row, c);
+                p.width_raw(fs, &self.book.shown(self.s, row, c, it()), faccia(p, &self.book, st), if st.bold { Weight::Bold } else { Weight::Regular })
+            }).max().unwrap_or(0);
             let w = (w > 0).then(|| ((w + 12).max(fs * 2) as u32 * LARGA / cw as u32).min(60_000) as u16);
             self.book.width(self.s, c, w);
             self.done();
@@ -1617,8 +1626,9 @@ impl App for Griglia {
                 let mut most = 0;
                 for row in r0..=r1.min(used.0).min(r0.saturating_add(2000)) {
                     if matches!(self.book.value(self.s, row, c), Value::Num(_)) {
-                        let wt = if self.book.style(self.s, row, c).bold { Weight::Bold } else { Weight::Regular };
-                        most = most.max(p.width_raw(fs, &self.book.shown(self.s, row, c, it()), Face::Ui, wt));
+                        let st = self.book.style(self.s, row, c);
+                        let wt = if st.bold { Weight::Bold } else { Weight::Regular };
+                        most = most.max(p.width_raw(fs, &self.book.shown(self.s, row, c, it()), faccia(p, &self.book, st), wt));
                     }
                 }
                 let w = ((most + 12) as u32 * LARGA / cw as u32).min(40 * 256) as u16;
@@ -1676,8 +1686,9 @@ impl App for Griglia {
                 } else { th.text };
                 let wt = if st.bold { Weight::Bold } else { Weight::Regular };
                 let y = ty(c, fs);
+                let face = faccia(p, &self.book, st);
                 p.slant = if st.italic { 200 } else { 0 };
-                let tw = p.width_raw(fs, &s, Face::Ui, wt);
+                let tw = p.width_raw(fs, &s, face, wt);
                 let align = match st.align { Align::Auto => match how { 0 => Align::Left, 3 => Align::Center, _ => Align::Right }, a => a };
                 // Il testo passa sulle celle vuote a destra, come in Calc.
                 let mut room = w;
@@ -1694,17 +1705,17 @@ impl App for Griglia {
                     if let (Value::Num(v), Formato::General) = (self.book.value(self.s, row, col), st.fmt.kind) {
                         for d in (0..8).rev() {
                             s = numfmt::format(v, Fmt::new(Formato::Number, d, false), it());
-                            tw = p.width_raw(fs, &s, Face::Ui, wt);
+                            tw = p.width_raw(fs, &s, face, wt);
                             if tw <= w - 8 { break; }
                         }
                     }
                     if tw > w - 8 {
                         s = String::from("###");
-                        tw = p.width_raw(fs, &s, Face::Ui, wt);
+                        tw = p.width_raw(fs, &s, face, wt);
                     }
                 }
                 let tx = match align { Align::Center => c.x + ((w - tw) / 2).max(2), Align::Right => c.r() - 5 - tw.min(w - 8), _ => c.x + 4 };
-                p.fit_raw(tx, y, fs, &s, ink, if align == Align::Left { room - 8 } else { w - 6 }, Face::Ui, wt);
+                p.fit_raw(tx, y, fs, &s, ink, if align == Align::Left { room - 8 } else { w - 6 }, face, wt);
                 p.slant = 0;
                 if st.underline { p.fill(Rect::new(tx, y + fs * 5 / 4, tw.min(room - 8), 1), ink); }
                 if how == 2 { crate::ui::onda(p, tx, y + fs * 5 / 4 + 1, tw.min(w - 8), th.red); }
@@ -2271,7 +2282,7 @@ impl App for Griglia {
         let ok = !self.import_failed;
         let st = self.book.style(self.s, self.cur.0, self.cur.1);
         let frozen = self.book.sheets[self.s].freeze != (0, 0);
-        vec![
+        let mut menus = vec![
             (
                 "Archivio",
                 vec![
@@ -2361,7 +2372,14 @@ impl App for Griglia {
                     MenuItem::new("Precedente", "Maiusc F3", PREV).enabled(self.find.is_some()),
                 ],
             ),
-        ]
+        ];
+        if !self.famiglie.is_empty() {
+            let suo = self.book.font_name(st.font);
+            let mut v = vec![MenuItem::new("Carattere normale", "", CARATTERE).on(suo.is_none()).enabled(ok), MenuItem::sep()];
+            v.extend(self.famiglie.iter().enumerate().map(|(i, n)| MenuItem::vera(n.clone(), CARATTERE + 1 + i as u16).on(suo == Some(n)).enabled(ok)));
+            menus.insert(3, ("Carattere", v));
+        }
+        menus
     }
 
     fn suggeriti(&self) -> Option<Suggeriti> {
@@ -2444,6 +2462,10 @@ impl App for Griglia {
                 self.lascia_nota();
                 self.book.set_note(self.s, r, c, Vec::new());
                 self.done();
+            }
+            CARATTERE..=1520 => {
+                let k = (id - CARATTERE).checked_sub(1).and_then(|i| self.famiglie.get(i as usize)).map_or(0, |n| font_id(&mut self.book.fonts, n));
+                self.stile(|s| s.font = k);
             }
             BOLD => self.stile(|s| s.bold = !st.bold),
             ITALIC => self.stile(|s| s.italic = !st.italic),

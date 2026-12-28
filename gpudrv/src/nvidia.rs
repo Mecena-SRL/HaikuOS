@@ -14,6 +14,7 @@ mod chip;
 mod falcon;
 mod pages;
 mod rom;
+mod sound;
 
 use core::fmt::Arguments;
 use core::mem::take;
@@ -30,6 +31,8 @@ use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE,
 use chip::{Hw, Unit, TURN};
 use falcon::{Desk, Files, ROOM};
 use pages::{Pages, BIG, BLOCK, CODE, DOOR, HELPER, OWN, REACH, SIGNED, SPARE, STACKS, WINDOW};
+
+pub use sound::sound;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 
@@ -78,7 +81,7 @@ pub struct Card<'f> {
     pub name: &'static str,
     /// Lo schermo acceso dal firmware, se passa da questa scheda.
     pub screen: Option<Frame>,
-    /// I firmware di NVIDIA, per nome («gp102/acr/bl.bin»).
+    /// I firmware di NVIDIA, per nome («gp106/acr/bl.bin»): ogni chip ha i suoi in una cartella.
     pub firmware: &'f dyn Fn(&str) -> Option<&'static [u8]>,
 }
 
@@ -93,15 +96,10 @@ impl Pen<Prog> for Sheet<'_> {
         let k = &p.k;
         let threads = u32::try_from(threads).map_err(|_| Error::NoSpace)?;
         // Il descrittore e gli argomenti cominciano a multipli di 256 byte.
-        let (w, at) = self.state(64 + ((k.words + 1 + 3 * k.bufs) as usize).next_multiple_of(64))?;
-        let (head, args_at) = w.split_at_mut(64);
-        head.copy_from_slice(&k.launch(p.at as u32, at + 256, threads.div_ceil(k.width)));
-        let (words, table) = args_at.split_at_mut(k.words as usize);
-        words.iter_mut().zip(args).for_each(|(w, v)| *w = *v);
-        table[0] = threads;
-        for (w, b) in table[1..].chunks_exact_mut(3).zip(bufs) {
-            w.copy_from_slice(&nv::buffer(b.va, b.len as u32));
-        }
+        let (w, at) = self.state(64 + k.size().next_multiple_of(64))?;
+        let (head, table) = w.split_at_mut(64);
+        head.copy_from_slice(&k.launch(p.at, at + 256, threads.div_ceil(k.width)));
+        k.args(table, args, threads, bufs.iter().map(|b| (b.va, b.len as u32)));
         self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, 0x2bc, 1), 3])
     }
 
@@ -119,18 +117,16 @@ impl Pen<Prog> for Sheet<'_> {
     }
 }
 
-/// I chip di questo driver, col nome nel catalogo: le misure del motore di calcolo, e le cartelle di ciò
-/// che nei firmware cambia (l'ACR, chi avvia FECS e GPCCS, i loro due programmi, dati e firme, registri di
-/// partenza). Vengono dai collegamenti di `WHENCE`; di due file uguali ce n'è uno solo.
-const CHIPS: [(&str, Chip, [&str; 6]); 8] = [
-    ("GM200", GM200, ["gm200"; 6]),
-    ("GM204", GM200, ["gm200", "gm200", "gm200", "gm200", "gm204", "gm200"]),
-    ("GM206", GM200, ["gm206", "gm200", "gm200", "gm200", "gm206", "gm200"]),
-    ("GP102", GP102, ["gp102", "gm200", "gp102", "gp102", "gp102", "gp102"]),
-    ("GP104", GP104, ["gp102", "gm200", "gp104", "gp102", "gp104", "gp102"]),
-    ("GP106", GP104, ["gp102", "gm200", "gp102", "gp102", "gp106", "gp102"]),
-    ("GP107", GP107, ["gp102", "gp107", "gp107", "gp107", "gp107", "gp107"]),
-    ("GP108", GP107, ["gp102", "gp107", "gp108", "gp108", "gp108", "gp107"]),
+/// I chip di questo driver, col nome nel catalogo, e le misure del loro motore di calcolo.
+const CHIPS: [(&str, Chip); 8] = [
+    ("GM200", GM200),
+    ("GM204", GM200),
+    ("GM206", GM200),
+    ("GP102", GP102),
+    ("GP104", GP104),
+    ("GP106", GP104),
+    ("GP107", GP107),
+    ("GP108", GP107),
 ];
 
 /// È una scheda di questo driver?
@@ -166,7 +162,7 @@ pub struct Compute<H: Host, R: Regs> {
 impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
     /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
-        let &(_, chip, dirs) = CHIPS.iter().find(|c| c.0 == card.name).ok_or(Error::Unsupported)?;
+        let chip = CHIPS.iter().find(|c| c.0 == card.name).ok_or(Error::Unsupported)?.1;
         let old = chip.maxwell;
         let mut hw = Hw { host, io, old, size: 0, main: Unit::default(), aim: !0 };
         let shown = card.screen.map_or((0, 0), |f| (f.at, f.at + f.pitch as u64 * f.h as u64));
@@ -179,7 +175,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
             return Err(Error::Unsupported);
         };
         hw.main = main;
-        let files = Files::read(card.firmware, old, dirs).map_err(|name| {
+        let files = Files::read(card.firmware, old, card.name).map_err(|name| {
             hw.io.note(format_args!("firmware mancante o rovinato: {name}"));
             Error::Unsupported
         })?;

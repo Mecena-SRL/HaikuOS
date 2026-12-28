@@ -3,7 +3,11 @@
 use crate::sheet::{ceil, meet};
 use haiku_gui::layout::Rect;
 use web::font::{Face, Family, Glyph};
-use web::layout::TextMeasure;
+use web::layout::{Late, TextMeasure};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire}};
 use web::mem::Meter;
 use web::raster::{Mask, Raster};
 
@@ -68,6 +72,27 @@ impl TextMeasure for Faces {
     fn families(&self) -> &'static [Family] {
         self.0
     }
+    fn late(&self) -> Option<Late> {
+        Some(cjk)
+    }
+}
+
+/// Cinese, giapponese, coreano (WenQuanYi Micro Hei, Apache 2.0): l'sfnt di `fonts/CJK/Cjk.woff2`, scompattato
+/// al primo ideogramma e una volta sola per tutto il sistema (pagine e scrivania).
+pub fn cjk() -> Option<&'static [u8]> {
+    static SFNT: AtomicPtr<Vec<u8>> = AtomicPtr::new(null_mut());
+    let mut p = SFNT.load(Acquire);
+    if p.is_null() {
+        let file = include_bytes!("../../../fonts/CJK/Cjk.woff2");
+        p = Box::into_raw(Box::new(web::font::sfnt(file, 16 << 20).unwrap_or_default()));
+        if let Err(primo) = SFNT.compare_exchange(null_mut(), p, AcqRel, Acquire) {
+            // Sicuro: questo non è mai uscito di qui.
+            drop(unsafe { Box::from_raw(p) });
+            p = primo;
+        }
+    }
+    // Sicuro: una volta messo non si toglie né si cambia più.
+    unsafe { &*p }.first().map(|_| unsafe { &*p }.as_slice())
 }
 
 /// Maschera di un segno a `px` pixel per em con la penna spostata di `dx` px, solo per la parte in `seen`; `(0, 0)` è la

@@ -78,7 +78,7 @@ pub fn fw_module() -> Option<&'static [u8]> {
 }
 
 /// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 88 MB e lascia a 0x6A0
-/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
+/// 'UCOD', indirizzo e byte. Dopo `init_phys` resta solo sulla chiavetta live, per l'installazione.
 const UC_BASE: usize = 0x0580_0000;
 const UC_MAX: usize = 0x0080_0000;
 
@@ -87,7 +87,8 @@ pub fn ucode_module() -> Option<&'static [u8]> {
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x6A8);
     let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
-    // SAFETY: zona in identità verificata in RAM. Si legge solo prima di `init_phys`, che la dà all'allocatore.
+    // SAFETY: zona in identità verificata in RAM. Dopo `init_phys` si legge solo
+    // se `live()`: altrimenti le sue pagine sono dell'allocatore.
     ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
 }
 
@@ -132,8 +133,10 @@ pub fn live() -> bool {
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
+    // Sulla chiavetta live il microcodice resta: l'installer lo scrive sul disco.
+    let ucode = ucode_module().filter(|_| live()).map_or((0, 0), |m| (UC_BASE, UC_BASE + m.len()));
     // Buchi in ordine di indirizzo.
-    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
+    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), ucode, unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);

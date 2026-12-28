@@ -48,6 +48,7 @@ fn prodotto_come_i_pesi_aperti() {
 
 #[test]
 fn file_rotto() {
+    assert!(haiku_ia::volti::Volti::new(b"non un modello").is_none());
     assert!(Gguf::parse(b"GGUF").is_none());
     assert!(Gguf::parse(&[0x47, 0x47, 0x55, 0x46, 3, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0]).is_none());
 }

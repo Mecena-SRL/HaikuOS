@@ -116,7 +116,7 @@ pub fn famiglie() -> Vec<Scaffale> {
         s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina]),
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
-    v[3].voci.push(Voce::Cartella("Giochi".into(), vec![Studio, Chess, Cards, Wilkanoid, Ottone, Kart, Avventura, Flipper]));
+    v[3].voci.push(Voce::Cartella("Giochi".into(), vec![Studio, Chess, Cards, Wilkanoid, Ottone, Kart, Avventura, Flipper, Taverna, Impero]));
     v
 }
 

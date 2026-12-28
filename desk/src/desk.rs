@@ -427,7 +427,7 @@ pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -1340,6 +1340,8 @@ impl Desk {
             AppKind::Ottone => Box::new(apps::iso::Iso::with_file(20, None)),
             AppKind::Kart => Box::new(apps::iso::Iso::with_file(21, None)),
             AppKind::Flipper => Box::new(apps::iso::Iso::with_file(23, None)),
+            AppKind::Taverna => Box::new(apps::iso::Iso::with_file(24, None)),
+            AppKind::Impero => Box::new(apps::iso::Iso::with_file(25, None)),
             AppKind::Avventura => Box::new(apps::iso::Iso::with_file(22, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
@@ -2653,6 +2655,9 @@ impl Desk {
 
     /// Passa dal Cestino, così valgono gli stessi divieti (file di sistema, app).
     fn elimina(&mut self, f: Id) -> bool {
+        if self.fs.exists(f) && self.fs.si_scrive(f) {
+            return self.fs.togli(f).map_err(|e| self.notify(AppKind::Files, "Non eliminato", e)).is_ok();
+        }
         let via = self.fs.exists(f) && (self.fs.nel_cestino(f) || self.fs.trash_it(f).is_ok()) && self.fs.bloccato(f).is_none();
         if via {
             self.fs.remove(f);
@@ -7491,8 +7496,8 @@ impl Desk {
         n
     }
 
-    /// Una foto di casa nuova per volta: la miniatura, il numero del file e la voce da salvare.
-    pub fn miniatura_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+    /// Una foto di casa nuova per volta: la miniatura e la voce da salvare (`foto_casa::miniatura`).
+    pub fn miniatura_passo(&mut self) -> Option<(usize, u64, Vec<u8>, Vec<u8>)> {
         if self.fs.da_ridurre.is_empty() {
             return None;
         }
@@ -7500,7 +7505,7 @@ impl Desk {
         let r = crate::foto_casa::miniatura(&mut self.fs);
         self.thumbs.dimentica(id);
         self.invalidate();
-        r.or(Some((0, Vec::new())))
+        r.or(Some((0, 0, Vec::new(), Vec::new())))
     }
 
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
@@ -9398,6 +9403,8 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Ottone => "Salti, monete e bandiera",
         AppKind::Kart => "Corsa su tre circuiti",
         AppKind::Avventura => "Mappe e sfide tra creature",
+        AppKind::Impero => "Fai crescere la tua città",
+        AppKind::Taverna => "Carte da taverna contro il computer",
         AppKind::Flipper => "Il tavolo con la leva e le palette",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",

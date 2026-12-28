@@ -289,7 +289,7 @@ pub fn impacca<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], dati: Vec<(
 pub fn da_mac(a: mac::Aperto) -> Result<Pacco<'static>, String> {
     let p = mac::app::programma(a)?;
     let file = p.roba.into_iter().map(|(q, c)| match c {
-        Cosa::File { byte, esegue } => (q, byte.into(), if esegue { haiku_pkg::EXEC } else { 0 }),
+        Cosa::File { byte, segni } => (q, byte.into(), segni),
         Cosa::Link(a) => (q, a.into_bytes().into(), haiku_pkg::LINK),
     }).collect();
     let nome = Some(senza_numeri(&p.nome)).filter(|n| !n.is_empty() && n.len() <= 64).unwrap_or_else(|| p.prog.rsplit('/').next().unwrap_or("programma").into());
@@ -299,7 +299,7 @@ pub fn da_mac(a: mac::Aperto) -> Result<Pacco<'static>, String> {
 pub fn mac_solo(file: &str, b: &[u8]) -> mac::Aperto {
     let (nome, v) = dal_nome(&format!("{file}.mac"));
     let nome = if nome.is_empty() { "programma".into() } else { nome };
-    mac::Aperto { versione: v.map(|n| format!("{n}")).join("."), roba: Vec::from([(format!("usr/local/bin/{nome}"), Cosa::File { byte: b.into(), esegue: true })]), nome }
+    mac::Aperto { versione: v.map(|n| format!("{n}")).join("."), roba: Vec::from([(format!("usr/local/bin/{nome}"), Cosa::File { byte: b.into(), segni: haiku_pkg::EXEC })]), nome }
 }
 
 /// Mette insieme il pacchetto: `file` coi percorsi e i segni che avrà.

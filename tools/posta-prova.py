@@ -189,6 +189,7 @@ class Smtp(Capo):
                 while (r := self.rfile.readline()) not in (b".\r\n", b""):
                     righe.append(r[1:] if r.startswith(b".") else r)
                 metti("INBOX", b"".join(righe))
+                print("consegnato", file=sys.stderr, flush=True)
                 self.dì("250 preso")
             elif cmd == "QUIT":
                 return self.dì("221 ciao")

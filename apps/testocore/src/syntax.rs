@@ -1,5 +1,6 @@
-//! Colori del codice, riga per riga (niente stato fra le righe): commenti, stringhe, numeri,
-//! parole chiave; in Markdown i titoli e il `codice`, nelle configurazioni chiavi e sezioni.
+//! Colori del codice, riga per riga: commenti, stringhe, numeri, parole chiave; in Markdown i titoli e il
+//! `codice`, nelle configurazioni chiavi e sezioni, in HTML e XML i nomi dei tag. Fra una riga e l'altra passa
+//! solo lo stato (`Aperto`): un commento a blocco o una stringa su tre virgolette ancora aperti.
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,6 +15,19 @@ pub enum Lang {
     /// TOML, INI, YAML.
     Conf,
     Json,
+    /// HTML, XML, SVG.
+    Web,
+    Css,
+}
+
+/// Che cosa resta aperto alla fine di una riga.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Aperto {
+    #[default]
+    No,
+    Commento,
+    /// Stringa Python fra tre virgolette, del segno dato.
+    Tre(char),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,6 +78,10 @@ impl Lang {
             Lang::Conf
         } else if is("json") {
             Lang::Json
+        } else if is("html htm xhtml xml svg") {
+            Lang::Web
+        } else if is("css") {
+            Lang::Css
         } else if is("md markdown") {
             Lang::Markdown
         } else {
@@ -80,6 +98,8 @@ impl Lang {
             Lang::Shell => "Shell",
             Lang::Conf => "Configurazione",
             Lang::Json => "JSON",
+            Lang::Web => "HTML o XML",
+            Lang::Css => "CSS",
         }
     }
     /// Inizio dei commenti di riga.
@@ -151,14 +171,73 @@ fn ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Le coppie che aprono e chiudono un commento su più righe.
+fn blocco(lang: Lang) -> Option<(&'static str, &'static str)> {
+    match lang {
+        Lang::Rust | Lang::C | Lang::Css => Some(("/*", "*/")),
+        Lang::Web => Some(("<!--", "-->")),
+        _ => None,
+    }
+}
+
+/// Il primo carattere dopo `fine`, cercando da `i`.
+fn dopo(c: &[char], i: usize, fine: &str) -> Option<usize> {
+    let f: Vec<char> = fine.chars().collect();
+    (i..c.len()).find(|&j| c[j..].starts_with(&f)).map(|j| j + f.len())
+}
+
 /// Pezzi colorati della riga `l`: (inizio, fine, tinta) in caratteri, in ordine e senza
-/// sovrapposizioni; il resto è testo semplice.
-pub fn spans(lang: Lang, l: &str) -> Vec<(usize, usize, Tint)> {
+/// sovrapposizioni; il resto è testo semplice. `aperto` è quel che viene dalle righe sopra, e ne esce com'è in fondo.
+pub fn spans(lang: Lang, l: &str, aperto: &mut Aperto) -> Vec<(usize, usize, Tint)> {
     let c: Vec<char> = l.chars().collect();
     let n = c.len();
     let mut v = Vec::new();
+    // Il pezzo cominciato sopra: fin dove arriva.
+    let mut da = 0;
+    if *aperto != Aperto::No {
+        let (fine, t) = match *aperto {
+            Aperto::Tre(q) => (if q == '"' { "\"\"\"" } else { "'''" }, Tint::Str),
+            _ => (blocco(lang).map_or("*/", |b| b.1), Tint::Comment),
+        };
+        let e = dopo(&c, 0, fine);
+        v.push((0, e.unwrap_or(n), t));
+        match e {
+            Some(e) => (da, *aperto) = (e, Aperto::No),
+            None => return v,
+        }
+    }
     match lang {
         Lang::Plain => {}
+        Lang::Web => {
+            let mut i = da;
+            let mut tag = false;
+            while i < n {
+                if c[i..].starts_with(&['<', '!', '-', '-']) {
+                    let e = dopo(&c, i + 4, "-->");
+                    v.push((i, e.unwrap_or(n), Tint::Comment));
+                    if e.is_none() {
+                        *aperto = Aperto::Commento;
+                    }
+                    i = e.unwrap_or(n);
+                } else if c[i] == '<' {
+                    let mut j = i + 1;
+                    while j < n && (ident(c[j]) || "/!?-:".contains(c[j])) {
+                        j += 1;
+                    }
+                    v.push((i, j, Tint::Key));
+                    (i, tag) = (j, true);
+                } else if tag && (c[i] == '"' || c[i] == '\'') {
+                    let e = dopo(&c, i + 1, if c[i] == '"' { "\"" } else { "'" }).unwrap_or(n);
+                    v.push((i, e, Tint::Str));
+                    i = e;
+                } else if c[i] == '>' && tag {
+                    v.push((i, i + 1, Tint::Key));
+                    (i, tag) = (i + 1, false);
+                } else {
+                    i += 1;
+                }
+            }
+        }
         Lang::Markdown => {
             if c.first() == Some(&'#') {
                 v.push((0, n, Tint::Head));
@@ -190,10 +269,19 @@ pub fn spans(lang: Lang, l: &str) -> Vec<(usize, usize, Tint)> {
                 }
             }
             let (cm, kw) = (lang.comment().map(|s| s.chars().collect::<Vec<_>>()), lang.words());
-            let mut i = v.last().map_or(0, |s| s.1);
+            let mut i = v.last().map_or(da, |s| s.1);
             while i < n {
                 let ch = c[i];
-                if cm.as_ref().is_some_and(|p| c[i..].starts_with(p)) {
+                let tre = lang == Lang::Python && (ch == '"' || ch == '\'') && c.get(i + 1) == Some(&ch) && c.get(i + 2) == Some(&ch);
+                if tre || blocco(lang).is_some_and(|b| c[i..].starts_with(&['/', '*']) && b.0 == "/*") {
+                    let (fine, resta, t) = if tre { (if ch == '"' { "\"\"\"" } else { "'''" }, Aperto::Tre(ch), Tint::Str) } else { ("*/", Aperto::Commento, Tint::Comment) };
+                    let e = dopo(&c, i + if tre { 3 } else { 2 }, fine);
+                    v.push((i, e.unwrap_or(n), t));
+                    if e.is_none() {
+                        *aperto = resta;
+                    }
+                    i = e.unwrap_or(n);
+                } else if cm.as_ref().is_some_and(|p| c[i..].starts_with(p)) {
                     v.push((i, n, Tint::Comment));
                     break;
                 }

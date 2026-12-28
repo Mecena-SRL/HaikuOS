@@ -1,0 +1,27 @@
+# Posta
+
+Riferimento: KMail; guardati anche Mail del Mac e Thunderbird. App isolata (`apps/posta`), cuore `apps/postacore`.
+
+## Come è fatta
+- Protocolli senza rete propria nel cuore: `imap.rs`, `smtp.rs`, `mime.rs`; `sync.rs` allinea la casella.
+- Rete: l'app chiede al sistema due connessioni (`File` op 30-34, permesso `NET`); il TLS sta nel kernel (`x86/kernel/src/flussi.rs`), coi certificati del sistema.
+- Account (`apps/accountcore`): nel cassetto cifrato delle password, voce «Accesso» coi server nelle note (op 40-41). Calendario e Contatti useranno lo stesso.
+- Senza rete: ogni messaggio ricorda com'è sul server, le differenze partono al ritorno.
+- Messaggi non fidati: l'HTML diventa testo (niente script, niente immagini da fuori), l'indirizzo dei collegamenti resta scritto.
+
+## C'è
+Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · SMTP cifrato o STARTTLS · cartelle del server · 200 messaggi per cartella e «Carica altri» · testi dei 40 più recenti in anticipo · letto, importante, sposta, cestino, Annulla · invio e copia in Inviata · nomi degli allegati · discussioni, cerca (sui messaggi scaricati), bozze locali · salva gli allegati in Download · avviso di posta nuova ad app aperta.
+
+## Manca
+Aggiungere allegati · controllare che gli allegati salvati restino dopo il riavvio · cerca sul server (il cuore la sa già fare) · bozze sul server · Cc e Ccn in scrittura · firma · IDLE (ora si guarda ogni minuto) · più account · accesso OAuth · avvisi ad app chiusa · rete su ARM64 · aprire una connessione ferma la scrivania per un attimo (DNS, TCP, TLS).
+
+## Scelto di non fare
+HTML impaginato e immagini remote · POP3 · IMAP senza cifratura.
+
+## Accesso ai fornitori (verificato il 28/12/2026)
+- Gmail, iCloud, Yahoo: funziona una «password per le app» (Gmail vuole la verifica in due passaggi). Niente da registrare.
+- Outlook.com e Microsoft 365: solo OAuth. Serve registrare l'app in Microsoft Entra (scope `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`); col codice da digitare su un altro dispositivo non serve un browser dentro l'app.
+- OAuth di Google per tutti richiede la verifica dell'app (ambito riservato): non ora.
+
+## Prove
+`cargo test` in `apps/postacore` (contro `tools/posta-prova.py`) · `x86/scripts/test-posta.sh` (nel sistema avviato, server di prova sull'host).

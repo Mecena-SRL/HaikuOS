@@ -22,7 +22,7 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -78,6 +78,7 @@ mod nasd;
 mod hnet;
 mod tlsio;
 mod netio;
+mod flussi;
 mod paging;
 mod apic;
 mod fpu;
@@ -99,7 +100,6 @@ mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
-#[cfg(feature = "iommu")]
 mod iommu;
 
 use core::arch::asm;
