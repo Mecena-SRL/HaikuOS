@@ -1300,6 +1300,22 @@ fn in_casa(rel: &str) -> String {
     resto.map_or_else(|| base.clone(), |r| format!("{base}/{r}"))
 }
 
+/// Un intervallo di un file di casa lasciato sul disco (`Casa`).
+pub fn casa_pezzo(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+    if h & (DI_FOTO | DI_SEGUI) != DI_SEGUI {
+        let b = casa_leggi(h)?;
+        out.copy_from_slice(b.get(at as usize..at as usize + out.len()).ok_or("File rovinato")?);
+        return Ok(());
+    }
+    let path = st().segui.get((h & !(DI_CASA | DI_SEGUI)) as usize).ok_or("Il disco non risponde")?.clone();
+    let s = st();
+    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
+    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
+    let d = p.read(s.fs, ino, at, out.len()).map_err(|_| "Il disco non risponde")?;
+    out.copy_from_slice(d.get(..out.len()).ok_or("File rovinato")?);
+    Ok(())
+}
+
 /// Il file di casa numero `h`, intero, se in memoria c'è posto.
 pub fn casa_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     if h & DI_FOTO != 0 {

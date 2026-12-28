@@ -285,6 +285,9 @@ impl At {
 
 /// I byte da `at` del file `h`: su FAT la catena dei cluster si percorre una volta sola.
 fn fetch_at(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+    if h & crate::kfs::DI_CASA != 0 {
+        return crate::kfs::casa_pezzo(h, at, out);
+    }
     let s = state();
     let (id, f) = s.files.get(h as usize).and_then(|f| f.as_ref()).ok_or("La chiavetta non c'è più")?;
     let u = s.usbs.iter_mut().find(|u| u.disk.blocks.id == *id).ok_or("La chiavetta non c'è più")?;
