@@ -243,7 +243,7 @@ fn main_come_nouveau() {
     let others = OTHERS.iter().flat_map(|(c, l)| l.iter().map(|l| (*c, l.0, l.1, l.2)));
     for (chip, tpc, n, h) in MAIN.iter().map(|m| (GP104, m.0, m.1, m.2)).chain(others) {
         let mut b = Rec(String::new(), 0);
-        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), core::iter::empty(), method.into_iter()).unwrap();
+        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), core::iter::empty(), core::iter::empty(), method.into_iter()).unwrap();
         assert_eq!((b.1, fnv(&b.0)), (n, h), "{tpc:?}\n{}", b.0);
     }
 }

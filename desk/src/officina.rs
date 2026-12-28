@@ -3,7 +3,7 @@
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::app::estensione;
-use crate::fs::{Fs, Id};
+use crate::fs::{Fs, Id, Kind};
 use crate::linux::{hooks, Root, Run, CASA};
 use crate::pacchetti::{self, Op};
 use alloc::format;
@@ -185,6 +185,16 @@ pub fn pacchetto(nome: &str) -> bool {
 /// di qualcos'altro: lì vale il contrario.
 pub fn script(nome: &str) -> bool {
     matches!(estensione(nome).as_str(), "sh" | "py" | "pyw" | "pl" | "rb" | "tcl")
+}
+
+/// Un programma Linux sciolto, dai byte: a 32 o 64 bit, da far partire (non una libreria, né un pezzo da unire).
+pub fn elf(k: &Kind) -> bool {
+    matches!(k, Kind::Office(b) if b.starts_with(b"\x7fELF") && b.len() > 64 && (b[16] == 2 || b[16] == 3 && b.windows(9).take(4096).any(|w| w == b"/ld-linux")) && matches!(b[18], 3 | 62))
+}
+
+/// Un archivio in cui può esserci un programma Linux, come si davano prima dei pacchetti.
+pub fn archivio(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "tgz" | "txz" | "tar") || nome.to_ascii_lowercase().contains(".tar.")
 }
 
 /// L'officina c'è, e un disco per le app anche.

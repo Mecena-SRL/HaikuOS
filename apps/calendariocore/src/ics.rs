@@ -334,7 +334,7 @@ impl Cal {
     /// Il calendario dell'app, con calendari, server e cose da mandare.
     pub fn save(&self) -> String {
         let mut o = Self::begin();
-        for b in &self.books {
+        for b in self.books.iter().filter(|b| !b.birthdays()) {
             let f = [&b.name, &b.url, &b.ctag, &b.account].map(|s| s.replace(['\t', '\n', '\r'], " ")).join("\t");
             put(&mut o, &format!("X-HAIKU-BOOK:{f}\t{}", b.hidden as u8));
         }
@@ -345,7 +345,7 @@ impl Cal {
             put(&mut o, &format!("X-HAIKU-GONE:{url}\t{href}\t{etag}"));
         }
         self.zones_of(&mut o, self.evs.iter());
-        for e in &self.evs {
+        for e in self.evs.iter().filter(|e| !self.books.get(e.cal as usize).is_some_and(Book::birthdays)) {
             self.component(&mut o, e, true);
         }
         put(&mut o, "END:VCALENDAR");

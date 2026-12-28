@@ -17,7 +17,7 @@ indirizzo() { echo $((16#$(nm "$ELF" | awk -v s="$1" '$3 == s {print $1}'))); }
 truncate -s $(($(indirizzo __pak) - 0x100000)) build/kernel.nudo
 python3 -c 'import sys,struct; p=open(sys.argv[1],"rb").read(); sys.stdout.buffer.write(p+struct.pack("<I4s",len(p),b"PAKT"))' build/sistema.pak > build/kernel.coda
 cat build/kernel.nudo build/kernel.coda > build/kernel.bin
-# Dopo l'avvio il pacco sta sopra lo stack, sotto il loader (76 MB).
-[ $(($(indirizzo __stack_top) + $(stat -c %s build/sistema.pak))) -le $((0x4c00000 - 4096)) ] \
-    || { echo "kernel e pacco superano i 76 MB"; exit 1; }
+# Dopo l'avvio il pacco sta sopra lo stack, sotto il loader (68 MB).
+[ $(($(indirizzo __stack_top) + $(stat -c %s build/sistema.pak))) -le $((0x4400000 - 4096)) ] \
+    || { echo "kernel e pacco superano i 68 MB"; exit 1; }
 python3 scripts/mkimage.py build/stage1.bin build/stage2.bin build/kernel.bin build/haikuos.img

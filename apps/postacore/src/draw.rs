@@ -70,6 +70,14 @@ impl Posta {
             let row = l.voce(o, (s, 0), self.nome_cartella(k), &u, (k == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k)));
         }
+        let qui = self.conto.as_ref().map_or("", |c| c.indirizzo.as_str());
+        if self.conti.iter().any(|c| c.indirizzo != qui) {
+            l.occhiello("Altri account");
+            for (k, c) in self.conti.iter().enumerate().filter(|c| c.1.indirizzo != qui) {
+                let row = l.voce(o, (S_VASSOIO, 0), &c.indirizzo, "", 0);
+                self.hits.push((row, Hit::Account(k)));
+            }
+        }
         self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
@@ -345,6 +353,9 @@ impl Posta {
                 item(o, 40 + k as u16, (k == self.folder) as u8 * 2, &tasto, self.nome_cartella(k));
             }
             item(o, 17, 0, "", if self.conto.is_some() { "Account…" } else { "Aggiungi account" });
+            if self.conto.is_some() {
+                item(o, 35, 0, "", "Un altro account…");
+            }
             o.push(3);
             item(o, 20, 0, "Ctrl F", "Cerca nei messaggi");
             item(o, 16, (!self.msgs.iter().any(|m| m.folder == CESTINO)) as u8, "", "Svuota il cestino");
