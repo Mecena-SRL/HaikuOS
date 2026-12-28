@@ -122,7 +122,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Macchina | Oggi | Cosa serve |
 |---|---|---|
 | PC Intel/AMD a 64 bit | ISO BIOS e UEFI; prove QEMU tutte verdi | i driver mancanti qui sotto, prova su hardware vero |
-| PC Intel/AMD a 32 bit | stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2: scrivania con tastiera e mouse PS/2, app in sandbox (prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | disco e installazione, rete, audio, USB, più core |
+| PC Intel/AMD a 32 bit | stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2: scrivania con tastiera e mouse PS/2, app in sandbox, documenti salvati su disco IDE (prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | installazione, dischi AHCI/NVMe/USB, rete, audio, USB, più core |
 | MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, gesti, Touch Bar; audio scritto, da provare ([audio-t2.md](audio-t2.md)) |
 | MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | AIC e FIQ, seriale Apple, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
 | Nexus 7 2013 | kernel ARMv7 da fastboot: prove scritte sullo schermo e un disegno fatto dalla GPU ([nexus7.md](nexus7.md)); provato solo su un tablet finto | eMMC, tocco, gli altri tre core, Wi-Fi, suono |
