@@ -32,6 +32,16 @@ fn no_net() -> HttpError {
 /// se cambia la rete predefinita, le connessioni aperte non si spostano.
 struct KStream(usize, Handle);
 
+/// Sul socket c'è qualcosa da leggere: byte, o la fine.
+pub fn readable(n: usize, h: Handle) -> bool {
+    nic::with(n, |i| {
+        i.link.poll(clock());
+        let s = i.link.tcp(h);
+        s.can_recv() || !s.may_recv()
+    })
+    .unwrap_or(true)
+}
+
 impl Stream for KStream {
     fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
         let (n, h) = (self.0, self.1);
@@ -42,6 +52,9 @@ impl Stream for KStream {
         let (n, h) = (self.0, self.1);
         crate::ar9271::settle(n);
         nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
+    }
+    fn ready(&mut self) -> bool {
+        readable(self.0, self.1)
     }
 }
 
@@ -64,7 +77,7 @@ pub fn desk_connect(chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<d
         DESK_PORT = if DESK_PORT >= 48999 { 40000 } else { DESK_PORT + 1 };
         DESK_PORT
     };
-    KConnector { next_port: p - 1, class: Class::Normal, prefer: prefer(chi) }.connect(host, port, tls)
+    KConnector { next_port: p - 1, class: Class::Normal, prefer: prefer(chi), plain: false }.connect(host, port, tls)
 }
 
 /// Preferenza di rete dell'app `chi` (Impostazioni › Rete › Rete per app).
@@ -137,6 +150,8 @@ struct KConnector {
     class: Class,
     /// Preferenza dell'app.
     prefer: Prefer,
+    /// Solo HTTP/1.1: chi scarica file enormi legge la risposta da sé, un po' alla volta.
+    plain: bool,
 }
 
 /// Vantaggio di IPv6 prima di provare anche IPv4 (RFC 8305 consiglia 250 ms).
@@ -174,7 +189,7 @@ impl KConnector {
         let local = self.next_port;
         let h = nic::with(n, |i| race(&mut i.link, v6, v4, port, local)).ok_or_else(no_net)?.map_err(err)?;
         if tls {
-            let t = crate::tlsio::wrap(host, n, h)?;
+            let t = if self.plain { crate::tlsio::wrap_plain(host, n, h)? } else { crate::tlsio::wrap(host, n, h)? };
             nic::flow_open(n);
             return Ok(t);
         }
@@ -231,7 +246,17 @@ pub fn client() -> Client<impl Connector> {
 }
 
 pub fn connector() -> impl Connector {
-    KConnector { next_port: 50152, class: Class::Bulk, prefer: prefer(haiku_desk::vie::AGGIORNAMENTI) }
+    KConnector { next_port: 50152, class: Class::Bulk, prefer: prefer(haiku_desk::vie::AGGIORNAMENTI), plain: false }
+}
+
+/// Per i download enormi dell'app `chi`, sempre in secondo piano.
+pub fn files(chi: &str) -> impl Connector {
+    // SAFETY: un solo core, chiamata solo dal ciclo della scrivania.
+    let p = unsafe {
+        DESK_PORT = if DESK_PORT >= 48990 { 40000 } else { DESK_PORT + 8 };
+        DESK_PORT - 8
+    };
+    KConnector { next_port: p, class: Class::Bulk, prefer: prefer(chi), plain: true }
 }
 
 /// Nomi già risolti, tutte e due le famiglie: (nome, AAAA?, indirizzo, scadenza in ms). Con il
@@ -546,7 +571,7 @@ pub fn update_test(base: &str) {
         puts("[avviso] aggiornamento: nessuna chiave di rilascio, aggiornamenti disattivati\n");
         return;
     };
-    let mut client = Client::new(KConnector { next_port: 49152, class: Class::Bulk, prefer: Prefer::Any });
+    let mut client = Client::new(KConnector { next_port: 49152, class: Class::Bulk, prefer: Prefer::Any, plain: false });
     let m = format!("{base}/manifest.txt");
     let i = format!("{base}/haiku.img");
     match fetch(&mut client, &m, &i, &key, 0) {
@@ -563,7 +588,7 @@ pub fn update_test(base: &str) {
 
 /// Prova: un server con certificato di una CA non fidata deve essere rifiutato.
 pub fn tls_reject_test(url: &str) {
-    let mut client = Client::new(KConnector { next_port: 60000, class: Class::Normal, prefer: Prefer::Any });
+    let mut client = Client::new(KConnector { next_port: 60000, class: Class::Normal, prefer: Prefer::Any, plain: false });
     let Ok(u) = web::url::Url::parse(url) else { return };
     match client.get(&u) {
         Err(HttpError::Certificate(_)) => puts("[ok] tls: certificato non fidato rifiutato\n"),

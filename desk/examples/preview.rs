@@ -3365,6 +3365,39 @@ fn main() {
             shot(&mut d, &dir, "dischi_giu");
         }
     }
+    if want("assistente") {
+        use haiku_desk::modelli::{self, Battuta, Fai, File, Motore, Stato};
+        struct Finto(std::sync::atomic::AtomicU8);
+        impl Motore for Finto {
+            fn giro(&self) -> u32 {
+                self.0.load(std::sync::atomic::Ordering::Relaxed) as u32
+            }
+            fn stato(&self) -> Stato {
+                let s = Stato { liberi: 412_000_000_000, file: vec![File { nome: "Modello-prova-3B.Q4_K_M.gguf".into(), byte: 1_929_000_000, intero: true }, File { nome: "Altro-1B.gguf".into(), byte: 321_000_000, intero: false }], ..Stato::default() };
+                match self.giro() {
+                    0 => Stato { scarica: Some(("Altro-1B.gguf".into(), 321_000_000, 808_000_000)), ..s },
+                    1 => Stato { carica: Some(("Modello-prova-3B.Q4_K_M.gguf".into(), 6, 10)), ..s },
+                    _ => Stato { aperto: Some("Modello-prova-3B.Q4_K_M.gguf".into()), parla: true, scritte: 40, ritmo: 183, scheda: true, ..s },
+                }
+            }
+            fn battute(&self) -> &[Battuta] {
+                static B: std::sync::OnceLock<Vec<Battuta>> = std::sync::OnceLock::new();
+                B.get_or_init(|| {
+                    [(true, "Come si fa il pane in casa?"), (false, "Servono quattro cose: farina, acqua, lievito e sale.\n\n1. Mescola 500 g di farina con 320 g d'acqua e il lievito.\n2. Aggiungi 10 g di sale e impasta per dieci minuti.\n3. Lascia lievitare finché raddoppia.\n4. Cuoci a 230 gradi per mezz'ora."), (true, "E se ho solo farina integrale?"), (false, "Va bene lo stesso: beve di più, quindi aggiungi circa 40 g")].map(|(mia, t)| Battuta { mia, testo: t.into() }).to_vec()
+                })
+            }
+            fn fai(&self, _: Fai) {}
+        }
+        static FINTO: Finto = Finto(std::sync::atomic::AtomicU8::new(0));
+        static M: &dyn Motore = &FINTO;
+        modelli::set_motore(&M);
+        for (k, nome) in ["assistente_elenco", "assistente_carica", "assistente"].into_iter().enumerate() {
+            FINTO.0.store(k as u8, std::sync::atomic::Ordering::Relaxed);
+            let mut d = new(10);
+            d.open(AppKind::Assistente, None);
+            shot(&mut d, &dir, nome);
+        }
+    }
     if want("dizionario") {
         let mut d = new(10);
         let id = d.open(AppKind::Dictionary, None);

@@ -110,6 +110,57 @@ fn once(s: &mut Share, g: &mut dyn Gpu, l: &Launch<'_>, p: Point) -> Result<(), 
     Ok(())
 }
 
+/// Molti lanci, uno dopo l'altro senza aspettarsi, sugli stessi dati `x` appena scritti dalla CPU. Torna
+/// quando sono finiti tutti; con un errore niente vale, ma nessuna scheda sta più lavorando.
+pub fn run_all(x: Tile, runs: &[Launch<'_>]) -> Result<(), Error> {
+    let s = shop();
+    s.settle();
+    let (card, share) = (s.card, &mut s.share);
+    let r = on(card, |g| {
+        let end = timer::now_us() + LIMIT_US;
+        // `f` finché c'è qualcuno da aspettare.
+        let wait = |g: &mut dyn Gpu, f: &mut dyn FnMut(&mut dyn Gpu) -> Result<bool, Error>| loop {
+            match f(g) {
+                Ok(true) => break Ok(()),
+                Ok(false) | Err(Error::Busy) => g.poll()?,
+                Err(e) => break Err(e),
+            }
+            if timer::now_us() > end {
+                break Err(Error::Busy);
+            }
+            core::hint::spin_loop();
+        };
+        wait(g, &mut |g| share.changed(g, &mut Zone, &LINES, x).map(|_| true))?;
+        let mut last = None;
+        let r = runs.iter().try_for_each(|l| {
+            let p = LINES.next(SHARE);
+            wait(g, &mut |g| match share.run(g, &mut Zone, &LINES, l, p) {
+                // Senza RAM da fermare si aspetta che i lanci di prima rendano la loro.
+                Err(Error::NoSpace) if !share.idle() => Ok(false),
+                r => r.map(|_| true),
+            })?;
+            last = Some(p);
+            Ok(())
+        });
+        let done = last.map_or(Ok(()), |p| wait(g, &mut |_| Ok(LINES.reached(p))));
+        share.collect(g, &mut Zone, &LINES);
+        r.and(done)
+    });
+    if r == Err(Error::Lost) {
+        on(card, |g| share.forget(g, &mut Zone));
+    }
+    r
+}
+
+/// Le pagine `t` tornano al sistema: le schede se ne dimenticano.
+pub fn release(t: Tile) {
+    let s = shop();
+    if on(s.card, |g| s.share.release(g, &mut Zone, &LINES, t)).is_err() {
+        // Una scheda ferma le usa ancora: via tutte le copie.
+        on(s.card, |g| s.share.forget(g, &mut Zone));
+    }
+}
+
 /// Oltre il limite dei driver, che di una scheda ferma se ne accorgono prima e la staccano dalla RAM. Chi
 /// arriva qui potrebbe ancora scriverci: le sue pagine restano ferme finché non finisce.
 const LIMIT_US: u64 = 20_000_000;

@@ -6,6 +6,8 @@
 
 extern crate alloc;
 
+pub mod pezzi;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use ed25519_compact::{PublicKey, Signature};

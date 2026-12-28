@@ -1345,6 +1345,7 @@ impl Desk {
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
+            AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
             AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
             // Solo fuori dal kernel: senza, gli archivi li estrae la scrivania.
             AppKind::Archivi => Box::new(apps::iso::Iso::with_file(apps::iso::ARCHIVI, file)),
@@ -9359,6 +9360,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
+        AppKind::Assistente => "Domande a un modello che gira qui",
         AppKind::Diapason => "Scrivere, registrare e mixare musica",
         AppKind::Archivi => "Aprire e creare archivi compressi",
         AppKind::Installer => "Installa e apre le app scaricate",

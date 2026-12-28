@@ -51,6 +51,8 @@ pub enum AppIcon {
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
     Archivi,
+    /// Assistente (una bolla con una scintilla, su salvia).
+    Assistente,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -552,6 +554,12 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 }
                 shape(&mut p, r, &[Seg::M(31.5, 44.0), Seg::C(31.5, 70.0, 68.5, 70.0, 68.5, 44.0), Seg::L(59.5, 44.0), Seg::C(59.5, 58.0, 40.5, 58.0, 40.5, 44.0), Seg::Z], white);
                 ln(&mut p, r, 50, 62, 50, 82, 9, white);
+            }
+            AppIcon::Assistente => {
+                let r = plate(&mut p, n, SALVIA);
+                rr(&mut p, r, 18, 22, 64, 48, 14, white);
+                shape(&mut p, r, &[Seg::M(30.0, 66.0), Seg::L(30.0, 82.0), Seg::L(48.0, 66.0), Seg::Z], white);
+                shape(&mut p, r, &[Seg::M(50.0, 29.0), Seg::C(51.5, 41.0, 55.0, 44.5, 67.0, 46.0), Seg::C(55.0, 47.5, 51.5, 51.0, 50.0, 63.0), Seg::C(48.5, 51.0, 45.0, 47.5, 33.0, 46.0), Seg::C(45.0, 44.5, 48.5, 41.0, 50.0, 29.0), Seg::Z], rgb(SALVIA));
             }
             AppIcon::Documents => {
                 let r = plate(&mut p, n, SABBIA);

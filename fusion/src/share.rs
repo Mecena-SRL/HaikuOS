@@ -8,6 +8,8 @@
 //!   allora il tratto non passa più dal bus, e le sue pagine possono lasciare la RAM.
 //! - Chi scalda di più prende il posto di chi è chiaramente più freddo, mai a parità: un giro che passa
 //!   su tutto un modello tiene fissa la parte che ci sta, invece di rincorrersi.
+//! - Ciò che cambia di continuo (i numeri in ingresso a ogni passo) si legge dalla RAM: una copia usata una
+//!   volta sola non fa risparmiare niente, e toglierebbe il posto a chi resta.
 //! - Al primo uso il calore viene da ciò che si è imparato nelle esecuzioni di prima
 //!   (`Pages::learned`): le parti giuste salgono subito.
 //!
@@ -25,6 +27,8 @@ pub const PAGE: u64 = 4096;
 /// Calore di un uso, e usi tra un dimezzamento e l'altro per ogni tratto conosciuto.
 const USE: u32 = 16;
 const ROUNDS: usize = 8;
+/// Letture di fila senza che i dati cambino, prima di farne una copia.
+const CALM: u8 = 4;
 
 /// La memoria dei programmi, tenuta dal monolite.
 pub trait Pages {
@@ -94,6 +98,8 @@ pub struct Stats {
 #[derive(Default)]
 struct State {
     heat: u32,
+    /// Letture ancora da aspettare prima di farne una copia: zero finché nessuno l'ha cambiato.
+    calm: u8,
     /// La RAM ferma vista dalla scheda, e quanti lavori in volo la usano.
     view: Option<Mem>,
     users: u32,
@@ -188,7 +194,9 @@ impl Share {
         if self.tiles.iter().any(|(o, s)| s.users > 0 && o.overlaps(t)) {
             return Err(Error::Busy);
         }
-        self.drop_copies(gpu, lines, t)
+        self.drop_copies(gpu, lines, t)?;
+        self.tiles.iter_mut().filter(|(o, _)| o.overlaps(t)).for_each(|(_, s)| s.calm = CALM);
+        Ok(())
     }
 
     /// Le pagine tornano al sistema: di questi tratti non resta niente. Come `changed`.
@@ -287,7 +295,7 @@ impl Share {
         let made = uniq.iter().try_for_each(|&t| {
             let write = writes(t);
             let s = self.tiles.get(&t).ok_or(Error::Handle)?;
-            let (heat, copy, old) = (s.heat, s.copy, s.view);
+            let (heat, copy, old, calm) = (s.heat, s.copy, s.view, s.calm == 0);
             if let Some(m) = copy {
                 mems.insert(t, m);
                 return Ok(());
@@ -304,7 +312,7 @@ impl Share {
             (s.view, s.users) = (Some(view), s.users + 1);
             views.push(t);
             mems.insert(t, view);
-            if !write && self.admit(gpu, lines, t.bytes(), heat, &uniq) {
+            if !write && calm && self.admit(gpu, lines, t.bytes(), heat, &uniq) {
                 // Senza posto davvero (memoria a pezzi, altri che la usano) si legge dalla RAM.
                 if let Ok(m) = gpu.alloc(t.bytes(), Heap::Local) {
                     let whole = |mem| Span { mem, off: 0, len: t.bytes() };
@@ -344,6 +352,7 @@ impl Share {
             pages.used(t.at, t.pages);
             let Some(s) = self.tiles.get_mut(&t) else { continue };
             s.wrote |= writes(t);
+            s.calm = if writes(t) { CALM } else { s.calm.saturating_sub(1) };
             if s.copy.is_some() {
                 s.last = Some(signal);
             }

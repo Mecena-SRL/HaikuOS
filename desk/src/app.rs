@@ -74,12 +74,14 @@ pub enum AppKind {
     Chess,
     Cards,
     Wilkanoid,
+    /// Assistente (docs/modelli-linguistici.md): si parla con un modello che gira qui.
+    Assistente,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 34] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid];
+pub const ALL_APPS: [AppKind; 35] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Assistente];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -123,6 +125,7 @@ impl AppKind {
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
+            AppKind::Assistente => "Assistente",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -148,6 +151,7 @@ impl AppKind {
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
+            AppKind::Assistente => AppIcon::Assistente,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -213,6 +217,7 @@ impl AppKind {
             AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
+            AppKind::Assistente => "assistente intelligenza artificiale modello linguistico chat domande chiedi llm ai",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
             AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",

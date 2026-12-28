@@ -469,6 +469,10 @@ pub trait Stream {
     fn alpn(&self) -> Option<&[u8]> {
         None
     }
+    /// Vero se `read` avrebbe subito qualcosa da dire (byte, chiusura o errore). Chi non lo sa dice di sì.
+    fn ready(&mut self) -> bool {
+        true
+    }
 }
 
 static TRACE: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());

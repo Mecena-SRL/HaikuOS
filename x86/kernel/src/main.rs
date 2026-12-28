@@ -40,6 +40,7 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod fusione;
+mod mente;
 mod gpus;
 mod vgpu;
 mod igpu;
@@ -462,6 +463,8 @@ pub extern "C" fn kmain() -> ! {
     if mem::big_heap() {
         gpus::start(cores);
         fusione::selftest(cores);
+        #[cfg(feature = "prova-llm")]
+        mente::selftest();
     }
     // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {

@@ -1040,6 +1040,64 @@ pub fn app_read(id: &str, cestino: bool, at: u64, n: usize) -> Option<Vec<u8>> {
     p.read(s.fs, ino, at, n).ok()
 }
 
+/// I modelli linguistici (`mente.rs`): file grandi, gli stessi per tutti, letti e scritti a tratti.
+pub mod modelli {
+    use super::*;
+    pub use kintsugi::Ino;
+
+    const DIR: &str = "/Library/Models";
+
+    fn file(nome: &str) -> String {
+        format!("{DIR}/{nome}")
+    }
+    /// Nome e grandezza di ogni file.
+    pub fn list() -> Vec<(String, u64)> {
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return Vec::new() };
+        let v = p.readdir(s.fs, DIR).unwrap_or_default();
+        v.into_iter().filter_map(|e| Some((e.name.clone(), p.lookup(s.fs, &file(&e.name)).and_then(|i| p.stat(s.fs, i)).ok()?.size))).collect()
+    }
+    /// Il file e quanto è lungo; `crea`: vuoto, se manca.
+    pub fn open(nome: &str, crea: bool) -> Option<(Ino, u64)> {
+        let s = st();
+        let p = s.pool.as_mut()?;
+        let ino = match p.lookup(s.fs, &file(nome)) {
+            Err(Error::NotFound) if crea => {
+                p.mkdir_all(s.fs, DIR).ok()?;
+                p.create(s.fs, &file(nome)).ok()?
+            }
+            i => i.ok()?,
+        };
+        Some((ino, p.stat(s.fs, ino).ok()?.size))
+    }
+    /// Riempie `out`; falso se il file finisce prima.
+    pub fn read(ino: Ino, at: u64, out: &mut [u8]) -> bool {
+        let s = st();
+        let Some(v) = s.pool.as_mut().and_then(|p| p.read(s.fs, ino, at, out.len()).ok()) else { return false };
+        v.len() == out.len() && {
+            out.copy_from_slice(&v);
+            true
+        }
+    }
+    pub fn write(ino: Ino, at: u64, data: &[u8]) -> bool {
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return false };
+        p.write(s.fs, ino, at, data).is_ok_and(|n| n == data.len()) && p.sync().is_ok()
+    }
+    pub fn rename(da: &str, a: &str) -> bool {
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return false };
+        p.rename(s.fs, &file(da), &file(a)).and_then(|_| p.sync()).is_ok()
+    }
+    pub fn unlink(nome: &str) -> bool {
+        super::unlink(&file(nome))
+    }
+    /// Byte liberi.
+    pub fn free() -> u64 {
+        st().pool.as_ref().map_or(0, |p| p.space().0)
+    }
+}
+
 /// Gli strumenti registrati di Diapason: un file solo, lo stesso per tutti.
 pub static SUONI: suoni::Disco = suoni::Disco { lungo: suoni_lungo, leggi: suoni_leggi, scrivi: suoni_scrivi };
 

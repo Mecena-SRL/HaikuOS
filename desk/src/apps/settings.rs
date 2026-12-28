@@ -333,7 +333,7 @@ fn vpn_file(fs: &crate::fs::Fs) -> Vec<crate::fs::Id> {
 fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'static str)> {
     use crate::{pacchetti, vie};
     let net = haiku_caps::Caps::NET.bits();
-    let mut v = vec![(vie::BROWSER, vie::BROWSER.into(), "Pagine e file scaricati"), (vie::AGGIORNAMENTI, vie::AGGIORNAMENTI.into(), "Scarica le versioni nuove")];
+    let mut v = vec![(vie::BROWSER, vie::BROWSER.into(), "Pagine e file scaricati"), (vie::AGGIORNAMENTI, vie::AGGIORNAMENTI.into(), "Scarica le versioni nuove"), (vie::ASSISTENTE, vie::ASSISTENTE.into(), "Scarica i modelli")];
     if cfg.pw_online {
         v.push((vie::PASSWORD, vie::PASSWORD.into(), "Controllo in rete"));
     }

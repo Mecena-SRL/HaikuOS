@@ -31,6 +31,7 @@ pub mod pacchetti;
 pub mod paint;
 pub mod perms;
 pub mod player;
+pub mod modelli;
 pub mod messaggi_dati;
 pub mod password_dati;
 pub mod setup;

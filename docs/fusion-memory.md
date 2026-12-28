@@ -122,7 +122,7 @@ Il kernel non tocca mai un disco che non sia stato marcato apposta: `python3 x86
 - **A tratti.** Un lavoro lavora su tratti, cioè gruppi di pagine (qualche riga di una matrice). Chi lo scrive divide il lavoro; il sistema pensa a dove stanno i dati.
 - **Pagine ferme.** Per la durata del lavoro il tratto sale in RAM e non si muove (`Engine::pin`): la scheda lo legge e lo scrive lì, senza copie. Al massimo un quarto della RAM insieme. Finito il lavoro le pagine possono tornare compresse o su disco.
 - **Sparse in RAM, di seguito per chi le usa.** La CPU le vede in fila; alle schede si dà l'elenco delle pagine, anche oltre 4 GB.
-- **Copie nella scheda.** Se la scheda ha memoria propria, ciò che si legge resta lì finché c'è posto (tre quarti della memoria), e le pagine corrispondenti lasciano la RAM per prime. Chi è chiaramente più caldo prende il posto di chi è più freddo. A parità nessuno si muove: un modello più grande della scheda ne tiene fissa una parte.
+- **Copie nella scheda.** Se la scheda ha memoria propria, ciò che si legge resta lì finché c'è posto (tre quarti della memoria), e le pagine corrispondenti lasciano la RAM per prime. Chi è chiaramente più caldo prende il posto di chi è più freddo. A parità nessuno si muove: un modello più grande della scheda ne tiene fissa una parte. Ciò che è appena cambiato (i numeri in ingresso a ogni passo) si copia solo dopo quattro letture senza altre scritture, così non scaccia i pesi.
 - **Il dato buono è sempre quello del sistema.** Quando un tratto si scrive, le copie si buttano. Se la scheda si ferma, o il PC va in sospensione, non si perde niente e il lavoro si rifà.
 - **Si impara.** Per ogni ottavo della memoria di un programma si ricorda quanto lo usano le schede (`Profile::gpu`, salvato con gli altri). Alla volta dopo le parti giuste salgono al primo uso. I profili già salvati si leggono ancora.
 
@@ -143,7 +143,7 @@ Con una scheda che ha memoria propria lavora solo quella. Senza, lavorano insiem
 ### Limiti
 
 - **Mai provato su una scheda vera.** In QEMU c'è la GPU virtuale. Con 128 MB di RAM il kernel non accende le schede.
-- **Nessun programma lo usa ancora.** C'è il conto che serve (`kernels::matvec8`) e la memoria; mancano un modo per chiederlo da un'app e chi esegue un modello.
-- Un lavoro alla volta: `fusione::run` aspetta la fine, al massimo venti secondi; poi risponde `Busy` e quelle pagine restano ferme finché la scheda non finisce. Il tratto dopo si potrebbe portare su intanto.
+- **Lo usa un solo programma:** l'app Assistente coi modelli linguistici ([modelli-linguistici.md](modelli-linguistici.md)). Le app in ring 3 non hanno ancora un modo per chiederlo.
+- `fusione::run_all` manda più tratti insieme, ma aspetta la fine, al massimo venti secondi; poi risponde `Busy` e quelle pagine restano ferme finché la scheda non finisce. Il tratto dopo si potrebbe portare su intanto.
 - Da disco si legge una pagina alla volta: per pesi di molti GB servono letture grandi.
 - Con l'IOMMU accesa (oggi spenta) le schede vedono solo i primi 4 GB: il resto lo fa il processore.

@@ -1,0 +1,19 @@
+[package]
+name = "haiku-llm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Modelli linguistici in HaikuOS: file GGUF, token, conti a 4 e 8 bit su processore e schede. no_std."
+
+# Crate puro: workspace proprio, test sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+haiku-gpu = { path = "../hgpu" }
+libm = "0.2"
+
+[dev-dependencies]
+haiku-fusion = { path = "../fusion" }
+
+[profile.release]
+debug = 1

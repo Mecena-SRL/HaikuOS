@@ -257,6 +257,13 @@ pub fn alive() -> bool {
     any
 }
 
+/// C'è una scheda vera che calcola bene, oltre al processore.
+pub fn real() -> bool {
+    let g = gpus();
+    let n = g.team.cards().enumerate().filter(|(k, c)| g.good.devices >> k & 1 != 0 && c.2).count();
+    n > 1
+}
+
 /// Tutte le schede che calcolano bene, come una sola.
 pub fn all<R>(f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
     f(&mut gpus().team)

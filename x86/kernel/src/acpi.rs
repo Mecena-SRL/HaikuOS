@@ -149,6 +149,7 @@ pub fn suspend() -> bool {
         crate::cpumk::resume();
         return false;
     }
+    crate::mente::sleep();
     crate::fusione::sleep();
     if !crate::unimem::sleep() {
         crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");

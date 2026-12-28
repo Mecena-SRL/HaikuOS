@@ -178,6 +178,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
+    crate::mente::start();
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
     haiku_desk::sysinfo::set_disco(crate::kfs::disco);
     if let Some(f) = fo {
@@ -307,6 +308,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         crate::nasd::poll();
         crate::cpumk::organize();
+        // Un modello che pensa lavora qui, tra un fotogramma e l'altro.
+        let pensa = crate::mente::tick();
         crate::snd::poll();
         crate::snd::volume(d.media.volume);
         let ora = (haiku_desk::net::giro(), crate::nic::all().len());
@@ -419,8 +422,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
             // Il tempo che avanza è dei programmi che hanno ancora da fare; ogni 2 ms si rilegge l'input.
             if !d.avanza((next - now).min(2_000) * 1000) {
                 crate::unimem::idle();
-                // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
-                crate::apic::idle();
+                // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input. Non se un
+                // modello sta pensando.
+                if !pensa {
+                    crate::apic::idle();
+                }
             }
             continue;
         }
@@ -470,6 +476,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     }
                     crate::usbvol::reset(&mut d.fs);
                     foto = Some(crate::usbptp::Import::new());
+                    crate::mente::altra_persona();
                     who = name;
                     d.siti = crate::kfs::siti();
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.

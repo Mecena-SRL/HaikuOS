@@ -33,14 +33,21 @@ impl TimeProvider for RtcTime {
     }
 }
 
-static mut CONFIG: Option<Arc<ClientConfig>> = None;
-static mut CONFIG_DOT: Option<Arc<ClientConfig>> = None;
+/// Che cosa si parla sopra TLS.
+#[derive(Clone, Copy)]
+pub enum Alpn {
+    Web,
+    /// Solo HTTP/1.1.
+    Plain,
+    /// DNS su TLS (RFC 7858), mai h2 verso un resolver.
+    Dot,
+}
+static mut CONFIG: [Option<Arc<ClientConfig>>; 3] = [const { None }; 3];
 
 /// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`), ALPN h2 e http/1.1.
-/// `web = false` (DNS su TLS): ALPN «dot» (RFC 7858), mai h2 verso un resolver.
-fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
+fn config(alpn: Alpn) -> Result<Arc<ClientConfig>, HttpError> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
-    let slot = unsafe { &mut *if web { core::ptr::addr_of_mut!(CONFIG) } else { core::ptr::addr_of_mut!(CONFIG_DOT) } };
+    let slot = unsafe { &mut (*core::ptr::addr_of_mut!(CONFIG))[alpn as usize] };
     if let Some(c) = slot {
         return Ok(c.clone());
     }
@@ -56,7 +63,11 @@ fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     // ALPN: HTTP/2 se il sito lo offre (web::h2), altrimenti HTTP/1.1.
-    c.alpn_protocols = if web { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"dot".to_vec()] };
+    c.alpn_protocols = match alpn {
+        Alpn::Web => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        Alpn::Plain => vec![b"http/1.1".to_vec()],
+        Alpn::Dot => vec![b"dot".to_vec()],
+    };
     let c = Arc::new(c);
     *slot = Some(c.clone());
     Ok(c)
@@ -128,9 +139,9 @@ pub struct TlsStream {
 
 impl TlsStream {
     /// Handshake sopra un socket TCP già connesso sulla scheda `idx`.
-    pub fn open(host: &str, idx: usize, h: Handle, web: bool, wait: i64) -> Result<TlsStream, HttpError> {
+    pub fn open(host: &str, idx: usize, h: Handle, alpn: Alpn, wait: i64) -> Result<TlsStream, HttpError> {
         let conn = match ServerName::try_from(String::from(host)) {
-            Ok(name) => config(web).and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
+            Ok(name) => config(alpn).and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
             Err(_) => Err(HttpError::Certificate(String::from("nome host non valido"))),
         };
         let conn = match conn {
@@ -235,6 +246,10 @@ impl Stream for TlsStream {
         }
         Ok(n)
     }
+    fn ready(&mut self) -> bool {
+        // Un pezzo di record già arrivato non basta: serve ancora la rete, ma il resto è per strada.
+        !self.plain.is_empty() || self.closed || crate::netio::readable(self.io.idx, self.io.h)
+    }
     fn alpn(&self) -> Option<&[u8]> {
         self.conn.alpn_protocol()
     }
@@ -250,17 +265,22 @@ impl Drop for TlsStream {
 
 /// Per `netio`: avvolge un socket TCP aperto in una connessione TLS verificata.
 pub fn wrap(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h, true, TIMEOUT_MS)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, Alpn::Web, TIMEOUT_MS)?))
+}
+
+/// Come `wrap`, solo HTTP/1.1.
+pub fn wrap_plain(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
+    Ok(Box::new(TlsStream::open(host, idx, h, Alpn::Plain, TIMEOUT_MS)?))
 }
 
 /// Come `wrap` per il DNS su HTTPS: un server che tace si lascia dopo `DNS_WAIT_MS`, non dopo 15 s.
 pub fn wrap_doh(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h, true, DNS_WAIT_MS)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, Alpn::Web, DNS_WAIT_MS)?))
 }
 
 /// Come `wrap`, per il DNS su TLS (porta 853).
 pub fn wrap_dot(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h, false, DNS_WAIT_MS)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, Alpn::Dot, DNS_WAIT_MS)?))
 }
 
 /// Identità TLS del NAS: il seme resta nel pool (creato al primo uso), il certificato è

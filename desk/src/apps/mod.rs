@@ -1,6 +1,7 @@
 //! App di sistema della scrivania.
 pub mod about;
 pub mod appunti;
+pub mod assistente;
 pub mod gestionale;
 pub mod calendar;
 mod caselle;

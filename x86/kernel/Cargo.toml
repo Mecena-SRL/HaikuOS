@@ -32,6 +32,7 @@ web = { path = "../../web" }
 haiku-messaggi = { path = "../../apps/messaggicore" }
 haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
+haiku-llm = { path = "../../llm" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
 haiku-scarta = { path = "../../scarta" }
@@ -97,6 +98,8 @@ prova-nmi = []
 prova-spectre = []
 # Prova del microcodice: percorso intero anche in QEMU, che poi non cambia revisione (scripts/test-microcodice.sh).
 prova-microcodice = []
+# Prova dei modelli linguistici: un modellino vero all'avvio, e uno scaricato dall'host (scripts/test-llm.sh).
+prova-llm = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).

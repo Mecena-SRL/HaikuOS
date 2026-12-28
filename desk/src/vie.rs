@@ -8,6 +8,7 @@ use core::ptr::addr_of_mut;
 /// Nomi delle voci di sistema (le app installate usano la loro chiave dei permessi).
 pub const BROWSER: &str = "Browser";
 pub const AGGIORNAMENTI: &str = "Aggiornamenti di sistema";
+pub const ASSISTENTE: &str = "Assistente";
 pub const PASSWORD: &str = "Password trapelate";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -799,6 +799,7 @@ dependencies = [
  "haiku-gui",
  "haiku-hnet",
  "haiku-linuxfs",
+ "haiku-llm",
  "haiku-macfs",
  "haiku-memcore",
  "haiku-messaggi",
@@ -851,6 +852,14 @@ name = "haiku-linuxfs"
 version = "0.1.0"
 dependencies = [
  "haiku-vol",
+]
+
+[[package]]
+name = "haiku-llm"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
 ]
 
 [[package]]
