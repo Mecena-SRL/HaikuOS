@@ -728,3 +728,4 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+- prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
