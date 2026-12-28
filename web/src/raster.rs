@@ -56,6 +56,8 @@ pub struct Raster {
     w: i32,
     h: i32,
     acc: Vec<i32>,
+    /// Righe e caselle che i lati possono ancora attraversare: finite quelle non si versa più niente.
+    pub left: i64,
 }
 
 const FULL: u32 = 1 << 17;
@@ -68,7 +70,7 @@ fn fix(v: f32) -> i32 {
 
 impl Raster {
     pub fn new(w: usize, h: usize) -> Raster {
-        Raster { w: w as i32, h: h as i32, acc: vec![0; w * h] }
+        Raster { w: w as i32, h: h as i32, acc: vec![0; w * h], left: i64::MAX }
     }
 
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -111,6 +113,10 @@ impl Raster {
         let end = b.1.min(self.h << 8);
         let mut y = a.1.max(0);
         if y >= end {
+            return;
+        }
+        self.left -= (20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w)) as i64;
+        if self.left < 0 {
             return;
         }
         // Ascissa con 16 bit in più, per non perdere la pendenza.
@@ -292,11 +298,13 @@ impl Ramp {
             lut.push(v(3) << 24 | v(0) << 16 | v(1) << 8 | v(2));
         }
         let fix = (n - 1) as f32 / len * 65536.0;
+        // Fin dove i conti sui pixel non traboccano.
+        let int = |v: f32| v.clamp(-1e12, 1e12) as i64;
         let how = match kind {
-            Kind::Line => Along::Line(((inv[4] - first) * fix) as i64, (inv[0] * fix) as i64, (inv[2] * fix) as i64),
+            Kind::Line => Along::Line(int((inv[4] - first) * fix), int(inv[0] * fix), int(inv[2] * fix)),
             Kind::Ring((0.0, 0.0)) => {
-                let big = |v: f32| (v * 16_777_216.0) as i64;
-                Along::Ring { u: [big(inv[4]), big(inv[0]), big(inv[2])], v: [big(inv[5]), big(inv[1]), big(inv[3])], k: (fix / 256.0) as i64, t: (-first * fix) as i64 }
+                let big = |v: f32| int(v * 16_777_216.0);
+                Along::Ring { u: [big(inv[4]), big(inv[0]), big(inv[2])], v: [big(inv[5]), big(inv[1]), big(inv[3])], k: (fix / 256.0).min(1e9) as i64, t: int(-first * fix) }
             }
             Kind::Ring(f) => {
                 // Il fuoco sta sempre dentro il cerchio.
@@ -315,7 +323,7 @@ impl Ramp {
         let i = match &self.how {
             Along::Line(t, dx, dy) => t + i * dx + j * dy,
             Along::Ring { u, v, k, t } => {
-                let c = |a: &[i64; 3]| ((a[0] + i * a[1] + j * a[2]) >> 8).clamp(-(1 << 31), 1 << 31);
+                let c = |a: &[i64; 3]| ((a[0] + i * a[1] + j * a[2]) >> 8).clamp(-(1 << 30), 1 << 30);
                 let (u, v) = (c(u), c(v));
                 t + (((u * u + v * v) as u64).isqrt() as i64 * k >> 8)
             }
@@ -331,7 +339,7 @@ impl Ramp {
                 ((if a < 0.0 { a + 1.0 } else { a } - t) * k) as i64
             }
         };
-        let (i, n) = ((i + 32768) >> 16, self.lut.len() as i64 - 1);
+        let (i, n) = (i.saturating_add(32768) >> 16, self.lut.len() as i64 - 1);
         self.lut[match self.spread {
             0 => i.clamp(0, n),
             1 => i.rem_euclid(n),
@@ -354,7 +362,7 @@ impl Ramp {
 pub fn blur_px(px: &mut [u32], w: usize, h: usize, (x, y): (f32, f32)) {
     let mut tmp = vec![0u32; w.max(h)];
     for (sigma, lines, len, next, step) in [(x, h, w, w, 1), (y, w, h, 1, w)] {
-        let d = (sigma * 1.88 + 0.5) as usize;
+        let d = (sigma * 1.88 + 0.5).min(1e6) as usize;
         if d < 2 || len == 0 {
             continue;
         }
@@ -419,7 +427,7 @@ impl<'a> Sampler<'a> {
     /// `m` porta i pixel di `px` (largo `w`) in quelli di chi legge.
     pub fn new(px: &'a [u32], w: usize, m: &M, tile: bool) -> Option<Sampler<'a>> {
         let i = invert(m)?;
-        let fix = |v: f32| (v * 65536.0) as i64;
+        let fix = |v: f32| (v * 65536.0).clamp(-1e12, 1e12) as i64;
         // Dal centro del pixel d'arrivo agli angoli fra i pixel di partenza.
         let o = put(&i, (0.5, 0.5));
         Some(Sampler { px, size: (w as i64, (px.len() / w.max(1)) as i64), o: (fix(o.0) - 32768, fix(o.1) - 32768), dx: (fix(i[0]), fix(i[1])), dy: (fix(i[2]), fix(i[3])), tile })

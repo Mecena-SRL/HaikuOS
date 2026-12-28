@@ -543,7 +543,7 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
                     ls.push((w, MUTED, fs));
                 }
                 for e in nl::EXAMPLES.iter().step_by(3) {
-                    ls.push((format!("· {e}"), 0xC4C8D2, small));
+                    ls.push((format!("· {e}"), SOFT, small));
                 }
             } else if let Some(&p) = entries(a).get(a.sel - 1) {
                 let pr = &PROCS[p];
@@ -554,7 +554,7 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
                 ls.push((String::new(), TEXT, fs));
                 ls.push(("Domande:".into(), DIM, small));
                 for q in pr.asks {
-                    ls.push((format!("· {}", q.label), 0xC4C8D2, small));
+                    ls.push((format!("· {}", q.label), SOFT, small));
                 }
             }
         }

@@ -238,10 +238,10 @@ pub struct PaintStruct {
 }
 
 w! {
-    fn GetDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
-    fn GetWindowDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
+    fn GetDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
+    fn GetWindowDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
     fn GetDCEx(h: Hwnd, rgn: usize, f: u32) -> usize {
-        if h == 0 {
+        if wnd::bare(h) == 0 {
             return dc::CreateCompatibleDC(0);
         }
         let only = if f & 0xC0 == 0x80 { st(|s| s.region(rgn).cloned()) } else { None };
@@ -465,7 +465,7 @@ fn scroll(s: &mut State, h: Hwnd, r: Rect, clip: Rect, dx: i32, dy: i32, flags: 
     if let Some(w) = s.wnds.get_mut(t) {
         if let Some(f) = &w.surf {
             let f = f.surf();
-            let p = crate::draw::Pen { s: f, clip: &good, rop: 13, org: (0, 0) };
+            let p = crate::draw::Pen { s: f, clip: &good, rop: 13, org: (0, 0), keep: false };
             blit(&p, to, f, from, false, Mix::Rop(0xCC, &Ink::None));
         }
         w.dirty = w.dirty.or(&good.bounds());

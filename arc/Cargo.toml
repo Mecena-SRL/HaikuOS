@@ -1,0 +1,16 @@
+[package]
+name = "haiku-arc"
+version = "0.1.0"
+edition = "2021"
+description = "Archivi: ZIP, RAR, 7z, tar e il formato Origami; lettura a voci, scrittura, password (no_std + alloc)"
+
+[dependencies]
+# Gli algoritmi di compressione (MIT, no_std): qui stanno solo i contenitori.
+compcol = { version = "0.8.3", default-features = false, features = ["alloc", "checksum", "deflate", "deflate64", "bzip2", "gzip", "lzma", "lzma2", "xz", "zstd", "ppmd", "bcj", "bcj2", "delta", "rar1", "rar2", "rar3", "rar5"] }
+# Argon2id, XChaCha20 e BLAKE3 di Kintsugi: stesso motore per il formato nativo.
+kintsugi = { path = "../kintsugi" }
+# I metodi che ZIP, 7z e RAR impongono per le password (RustCrypto).
+aes = "0.8"
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+hmac = "0.12"

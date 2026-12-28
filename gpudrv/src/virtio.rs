@@ -773,4 +773,9 @@ impl<H: Host, L: Link> Gpu for VirtioGpu<'_, H, L> {
         }
         Ok(())
     }
+
+    /// Dopo S3 l'host ha scordato memorie, programmi e contesto. Spenta, lascia lo schermo alla parte VGA.
+    fn wake(&mut self) -> Result<(), Error> {
+        Err(self.stop())
+    }
 }

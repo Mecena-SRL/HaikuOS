@@ -12,6 +12,7 @@ pub mod adblock;
 pub mod brotli;
 pub mod browser;
 pub mod charset;
+pub mod common;
 pub mod css;
 pub mod dom;
 pub mod field;
@@ -33,6 +34,7 @@ pub mod storage;
 pub mod svg;
 pub mod sw;
 pub mod url;
+pub mod vault;
 pub mod video;
 
 use alloc::rc::Rc;
@@ -89,7 +91,7 @@ pub fn render(
         let mut styles = engine.compute(doc, state, None);
         engine.pseudos(doc, state, &mut styles, None);
         let mut sizes = alloc::collections::BTreeMap::new();
-        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport, focus: state.focus }, again.then_some(&mut sizes));
+        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport, focus: state.focus, limit: Default::default() }, again.then_some(&mut sizes));
         if !again || sizes == engine.containers {
             return page;
         }

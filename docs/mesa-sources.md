@@ -23,15 +23,18 @@ Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede T
 
 Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad` (21/12/2026), tutto MIT e Copyright © 2006-2026 Intel Corporation:
 
-- `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole della generazione 9.
+- `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole di ogni generazione; `elk/tests/gen{7,7.5}/`: istruzioni di confronto per la 7ª.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
 
 - `intel_uncore.c`, `gt/intel_reset.c`, `gt/intel_workarounds.c`, `gt/intel_sseu.c`, `gt/intel_mocs.c`, `gt/intel_rps.c`, `gt/intel_gt_clock_utils.c`: sveglia, riavvio, correzioni, fusibili, cache, frequenza, orologio.
 - `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
+- `display/intel_pps.c`, `intel_dp_aux.c`, `intel_dp_link_training.c`, `intel_ddi.c`, `intel_ddi_buf_trans.c`, `g4x_dp.c`, `intel_dp.c`: corrente del pannello, canale di servizio, addestramento, uscite (`intel/screen.rs`).
+- `display/intel_display.c`, `intel_display_power.c`, `intel_display_power_well.c`, `intel_cdclk.c`, `intel_pch_refclk.c`, `intel_backlight.c`, `hsw_ips.c`, `i9xx_plane.c`: ordine di accensione, orologi, luce, immagine.
+- `gt/intel_ring_submission.c`, `gt/gen6_engine_cs.c`, `gt/gen7_renderclear.c`, `intel_clock_gating.c`: tutto ciò che è solo della 7ª.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
 Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:
@@ -47,10 +50,11 @@ Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di V
 
 Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver di Linux, allo stesso commit di i915: anche qui ogni file porta la licenza MIT, Copyright © 2008-2024 Advanced Micro Devices, Inc. Da `drivers/gpu/drm/amd/`:
 
-- `amdgpu/psp_v11_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
-- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
-- `amdgpu/gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v10.c`, `nvd.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
-- `amdgpu/nv.c`, `nbio_v2_3.c`, `nbio_v7_2.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
+- `amdgpu/psp_v3_1.c`, `psp_v10_0.c`, `psp_v11_0.c`, `psp_v12_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
+- `pm/powerplay/smumgr/{smu7,iceland,tonga,fiji,polaris10,vegam}_smumgr.c`, `pm/powerplay/inc/smu_ucode_xfer_vi.h`, `smu7*.h`, `amdgpu/amdgpu_cgs.c`: prima delle Vega, chi governa la corrente, come si avvia e come carica gli altri firmware.
+- `amdgpu/gmc_v6_0.c`, `gmc_v7_0.c`, `gmc_v8_0.c`, `gmc_v9_0.c`, `gmc_v10_0.c`, `gfxhub_v1_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
+- `amdgpu/gfx_v6_0.c`, `gfx_v7_0.c`, `gfx_v8_0.c`, `gfx_v9_0.c`, `gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v7.c`, `amdgpu_amdkfd_gfx_v8.c`, `amdgpu_amdkfd_gfx_v9.c`, `amdgpu_amdkfd_gfx_v10.c`, `sid.h`, `cikd.h`, `vid.h`, `soc15d.h`, `nvd.h`, `include/cik_structs.h`, `include/vi_structs.h`, `include/v9_structs.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
+- `amdgpu/si.c`, `cik.c`, `vi.c`, `soc15.c`, `nv.c`, `nbio_v2_3.c`, `nbio_v6_1.c`, `nbio_v7_0.c`, `nbio_v7_2.c`, `nbio_v7_4.c`, `hdp_v4_0.c`, `hdp_v5_0.c`, `pm/powerplay/smumgr/smu10_smumgr.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
 
 L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
 

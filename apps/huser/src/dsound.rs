@@ -30,12 +30,6 @@ struct Buffer { table: &'static Table<24>, note: &'static Table<4>, refs: Atomic
 unsafe fn first(g: *const Guid) -> u32 { (g as *const u32).read_unaligned() }
 unsafe fn set<T>(p: *mut T, v: T) { if !p.is_null() { p.write_unaligned(v); } }
 
-macro_rules! table {
-    ($($f:ident)*) => { Table([$($f as *const ()),*]) };
-}
-macro_rules! com {
-    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),*) -> $r:ty $b:block)*) => { $($(#[$m])* unsafe extern "system" fn $n($($a: $t),*) -> $r $b)* };
-}
 
 static DEVICE_TABLE: Table<12> = table!(dev_ask dev_add dev_release dev_buffer dev_caps dev_twin dev_level fine fine_out dev_say fine_out dev_true);
 static BUFFER_TABLE: Table<24> = table!(buf_ask buf_add buf_release buf_caps buf_where buf_form buf_volume buf_pan buf_rate buf_state fine_3 buf_lock buf_play buf_go

@@ -188,6 +188,12 @@ c! {
     fn _wfopen(p: *const u16, m: *const u16) -> *mut File { open(p, &narrow(units(m))) }
     fn fopen(p: *const u8, m: *const u8) -> *mut File { open(wide(bytes(p)).as_ptr(), bytes(m)) }
     fn _fsopen(p: *const u8, m: *const u8, _sh: i32) -> *mut File { fopen(p, m) }
+    fn _get_stream_buffer_pointers(f: *mut File, b: *mut *mut *mut u8, p: *mut *mut *mut u8, n: *mut *mut i32) -> i32 {
+        if !b.is_null() { *b = &raw mut (*f).base; }
+        if !p.is_null() { *p = &raw mut (*f).ptr; }
+        if !n.is_null() { *n = &raw mut (*f).cnt; }
+        0
+    }
     fn _wfsopen(p: *const u16, m: *const u16, _sh: i32) -> *mut File { _wfopen(p, m) }
     fn fopen_s(f: *mut *mut File, p: *const u8, m: *const u8) -> i32 { *f = fopen(p, m); if (*f).is_null() { thread().errno } else { 0 } }
     fn _wfopen_s(f: *mut *mut File, p: *const u16, m: *const u16) -> i32 { *f = _wfopen(p, m); if (*f).is_null() { thread().errno } else { 0 } }
@@ -253,6 +259,13 @@ c! {
         });
         c & 255
     }
+    fn ungetwc(c: u16, f: *mut File) -> u16 {
+        if c == 0xFFFF { return c; }
+        narrow(&[c]).iter().rev().for_each(|&b| { ungetc(b as i32, f); });
+        c
+    }
+    fn _getmaxstdio() -> i32 { 512 }
+    fn _setmaxstdio(n: i32) -> i32 { n }
     fn putc(c: i32, f: *mut File) -> i32 { if with!(f, f.put(&(c as u8), 1)) { c & 255 } else { -1 } }
     fn fputc(c: i32, f: *mut File) -> i32 { putc(c, f) }
     fn _fputc_nolock(c: i32, f: *mut File) -> i32 { putc(c, f) }
@@ -332,6 +345,9 @@ c! {
         let s = alloc::format!("C:\\tmp\\t{:x}.{:x}\0", GetTickCount64(), N.fetch_add(1, Ordering::Relaxed));
         string::strcpy(if b.is_null() { (&raw mut NAME).cast() } else { b }, s.as_ptr())
     }
+    /// Un nome nuovo nella cartella dei file provvisori, che lo dica o no chi chiama.
+    fn _tempnam(_dir: *const u8, _pre: *const u8) -> *mut u8 { give(bytes(tmpnam(core::ptr::null_mut())).iter().chain(&[0]).copied().collect::<Vec<u8>>().as_slice()) }
+    fn _wtempnam(_dir: *const u16, _pre: *const u16) -> *mut u16 { give(&wide(bytes(tmpnam(core::ptr::null_mut())))) }
     fn tmpfile() -> *mut File { fopen(tmpnam(core::ptr::null_mut()), c"w+b".as_ptr().cast()) }
     fn tmpfile_s(f: *mut *mut File) -> i32 { *f = tmpfile(); (*f).is_null() as i32 }
 }

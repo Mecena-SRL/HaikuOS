@@ -194,6 +194,12 @@ fixed! {
     kCFAllocatorNull NOTHING NSObject Alloc([1; 9]); kCFAllocatorUseContext CONTEXT NSObject Alloc([0; 9]);
     kCFNumberPositiveInfinity INF NSNumber Real(f64::INFINITY, 6); kCFNumberNegativeInfinity MINUS_INF NSNumber Real(f64::NEG_INFINITY, 6); kCFNumberNaN NAN NSNumber Real(f64::NAN, 6);
 }
+/// L'elenco e il dizionario vuoti che i programmi scrivono come `@[]` e `@{}`: il nome è l'oggetto stesso. Li riempie `voids`, all'avvio.
+static mut NO_LIST: Obj = Obj { front: front(objc::EVER), class: &raw const found::NSMutableArray.class, body: Null };
+static mut NO_DICT: Obj = Obj { front: front(objc::EVER), class: &raw const found::NSMutableDictionary.class, body: Null };
+export!("__NSArray0__struct" => unsafe { &raw const NO_LIST.class });
+export!("__NSDictionary0__struct" => unsafe { &raw const NO_DICT.class });
+pub unsafe fn voids() { NO_LIST.body = List(Vec::new(), usual()); NO_DICT.body = Dict(Map::new(usual(), usual())); }
 data! { kCFAllocatorDefault: usize = 0; kCFCoreFoundationVersionNumber: f64 = 4000.0; kCFAbsoluteTimeIntervalSince1970: f64 = SINCE_1970; kCFAbsoluteTimeIntervalSince1904: f64 = 3_061_152_000.0; }
 /// Nomi che i programmi usano come chiavi: conta che siano sempre gli stessi, e per alcuni che cosa dicono.
 macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &$crate::cf::Fixed = &$crate::cf::Fixed { class: $crate::cf::CLASS, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
@@ -544,6 +550,9 @@ unsafe extern "C" fn append_format(r: Ref, o: Ref, f: Ref, va: fmt::Va) { CFStri
 c! {
     fn SCDynamicStoreCopyProxies(_s: Ref) -> Ref { made(Dict(Map::new(usual(), usual()))) }
     fn SCDynamicStoreCopyProxiesWithOptions(_s: Ref, _o: Ref) -> Ref { SCDynamicStoreCopyProxies(0) }
+    // Chi vuole sapere quando la rete cambia si registra, e non lo chiama nessuno.
+    fn SCDynamicStoreCreate(_a: usize, _n: Ref, _f: usize, _c: usize) -> Ref { made(Dict(Map::new(usual(), usual()))) } fn SCDynamicStoreCopyValue(_s: Ref, _k: Ref) -> Ref { 0 } fn SCDynamicStoreSetNotificationKeys(_s: Ref, _k: Ref, _p: Ref) -> u8 { 1 } fn SCDynamicStoreSetDispatchQueue(_s: Ref, _q: Ref) -> u8 { 1 } fn SCDynamicStoreCreateRunLoopSource(_a: usize, _s: Ref, _o: isize) -> Ref { 0 }
+    fn SCDynamicStoreKeyCreateNetworkInterfaceEntity(_a: usize, d: Ref, i: Ref, e: Ref) -> Ref { new(&[&string(d), "/Network/Interface/", &string(i), "/", &string(e)].concat()) }
 }
 names! {
     kSCPropNetProxiesExceptionsList "ExceptionsList"; kSCPropNetProxiesExcludeSimpleHostnames "ExcludeSimpleHostnames"; kSCPropNetProxiesFTPEnable "FTPEnable"; kSCPropNetProxiesFTPPort "FTPPort"; kSCPropNetProxiesFTPProxy "FTPProxy";

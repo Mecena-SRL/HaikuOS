@@ -170,4 +170,4 @@ def schede(vuole=(), estensioni=()):
     i = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=vk.VkApplicationInfo(apiVersion=1 << 22 | 1 << 12)))
     n = C.c_uint32(8); f = (C.c_void_p * 8)(); vk.vkEnumeratePhysicalDevices(i, n, f)
     r = [Scheda(f[k], vuole, estensioni) for k in range(n.value)]
-    return sorted(r, key=lambda s: s.nome == 'HaikuOS')
+    return sorted(r, key=lambda s: s.nome == 'Lanterna')

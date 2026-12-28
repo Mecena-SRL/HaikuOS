@@ -25,7 +25,26 @@ impl Kind {
 }
 
 /// Byte di una cartella al massimo: 65536 voci FAT; exFAT ne ammette di più, qui no.
-const DIR_MAX: u64 = 2 << 20;
+pub(crate) const DIR_MAX: u64 = 2 << 20;
+
+/// Riempie `out` dal byte `at` del file mappato da `Volume::map`; oltre i byte scritti vale zero.
+pub fn read_from<B: Blocks>(d: &mut Disk<B>, map: &[(u64, u64)], mut at: u64, out: &mut [u8]) -> Result<(), Error> {
+    let mut fatti = 0;
+    for &(off, len) in map {
+        if at >= len {
+            at -= len;
+            continue;
+        }
+        let n = (len - at).min((out.len() - fatti) as u64) as usize;
+        d.read_at(off + at, &mut out[fatti..fatti + n])?;
+        (fatti, at) = (fatti + n, 0);
+        if fatti == out.len() {
+            break;
+        }
+    }
+    out[fatti..].fill(0);
+    Ok(())
+}
 
 /// Un volume riconosciuto. Non tiene il disco: lo si passa a ogni lettura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +52,13 @@ pub struct Volume {
     pub kind: Kind,
     /// Byte del volume.
     pub bytes: u64,
-    /// Inizio del volume, della FAT e dell'area dei cluster, in byte dall'inizio del disco.
-    pub(crate) base: u64,
+    /// Primo byte del volume sul disco.
+    pub start: u64,
+    /// Inizio della FAT e dell'area dei cluster, in byte dall'inizio del disco.
     pub(crate) fat: u64,
     pub(crate) heap: u64,
     pub(crate) cluster: u64,
     pub(crate) clusters: u32,
-    /// Byte di una FAT, e copie da tenere uguali a partire da `fat`.
-    pub(crate) fat_len: u64,
-    pub(crate) copies: u64,
-    /// FAT32: posizione del settore FSInfo (0 = non c'è).
-    pub(crate) info: u64,
     pub(crate) root: Root,
 }
 
@@ -55,6 +70,11 @@ pub(crate) enum Root {
 }
 
 impl Volume {
+    /// Quanti cluster ha: `Vol` tiene la loro tabella in memoria.
+    pub fn clusters(&self) -> u32 {
+        self.clusters
+    }
+
     /// Legge il settore di avvio del volume che sta in `len` byte da `base`.
     pub fn mount<B: Blocks>(d: &mut Disk<B>, base: u64, len: u64) -> Result<Volume, Error> {
         let mut b = [0u8; 512];
@@ -62,10 +82,15 @@ impl Volume {
             return Err(Error::Format);
         }
         d.read_at(base, &mut b)?;
+        Volume::parse(&b, base, len)
+    }
+
+    /// La geometria dal settore di avvio `b`.
+    pub(crate) fn parse(b: &[u8; 512], base: u64, len: u64) -> Result<Volume, Error> {
         if b[510..] != [0x55, 0xAA] {
             return Err(Error::Format);
         }
-        let v = if &b[3..11] == b"EXFAT   " { exfat(&b, base)? } else { fat(&b, base)? };
+        let v = if &b[3..11] == b"EXFAT   " { exfat(b, base)? } else { fat(b, base)? };
         // La FAT copre tutti i cluster, e l'ultimo cluster sta nella partizione.
         let end = v.heap - base + v.clusters as u64 * v.cluster;
         if end > len || end > v.bytes {
@@ -74,18 +99,13 @@ impl Volume {
         Ok(v)
     }
 
-    /// Quanti cluster ha: `writable` tiene un bit per ognuno.
-    pub fn clusters(&self) -> u32 {
-        self.clusters
-    }
-
     /// La cartella principale.
     pub fn root(&self) -> Entry {
         let first = match self.root {
             Root::Cluster(c) => c,
             Root::Fixed(..) => 0,
         };
-        Entry { name: String::new(), is_dir: true, hidden: false, size: 0, modified: None, first, contiguous: false, valid: 0 }
+        Entry { name: String::new(), is_dir: true, hidden: false, size: 0, modified: None, first, contiguous: false, valid: 0, slot: (0, 0) }
     }
 
     /// Etichetta del volume, se c'è (sta nella cartella principale).
@@ -112,17 +132,23 @@ impl Volume {
             return Err(Error::TooBig);
         }
         let mut out = alloc::vec![0u8; e.size as usize];
-        let valid = e.valid.min(e.size) as usize;
-        let mut at = 0usize;
-        for (off, len) in self.runs(d, e, valid as u64)? {
-            let n = (len.min((valid - at) as u64)) as usize;
-            d.read_at(off, &mut out[at..at + n])?;
-            at += n;
-        }
+        let map = self.map(d, e)?;
+        read_from(d, &map, 0, &mut out)?;
         Ok(out)
     }
 
-    pub(crate) fn at(&self, c: u32) -> Result<u64, Error> {
+    /// Dove stanno su disco i byte scritti di `e`, per leggerlo a pezzi con `read_from` senza rifare la catena.
+    pub fn map<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<(u64, u64)>, Error> {
+        let mut valid = e.valid.min(e.size);
+        let mut map = self.runs(d, e, valid)?;
+        for r in &mut map {
+            r.1 = r.1.min(valid);
+            valid -= r.1;
+        }
+        Ok(map)
+    }
+
+    fn at(&self, c: u32) -> Result<u64, Error> {
         if c < 2 || c - 2 >= self.clusters {
             return Err(Error::Corrupt);
         }
@@ -182,7 +208,7 @@ impl Volume {
         Ok(out)
     }
 
-    pub(crate) fn push(&self, out: &mut Vec<(u64, u64)>, c: u32) -> Result<(), Error> {
+    fn push(&self, out: &mut Vec<(u64, u64)>, c: u32) -> Result<(), Error> {
         let at = self.at(c)?;
         match out.last_mut() {
             Some((a, l)) if *a + *l == at => *l += self.cluster,
@@ -193,12 +219,7 @@ impl Volume {
 
     /// I byte di una cartella. La lunghezza la dice la catena (exFAT: anche la voce).
     fn dir_bytes<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<u8>, Error> {
-        self.dir_runs(d, e).and_then(|r| gather(d, &r))
-    }
-
-    /// Dove sta una cartella sul disco: tratti (posizione, byte) in ordine.
-    pub(crate) fn dir_runs<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<(u64, u64)>, Error> {
-        Ok(match self.root {
+        let runs = match self.root {
             Root::Fixed(at, len) if e.first == 0 => alloc::vec![(at, len)],
             _ if e.contiguous => {
                 if e.size > DIR_MAX {
@@ -220,44 +241,15 @@ impl Volume {
                 }
                 out
             }
-        })
-    }
-
-    /// Tutti i cluster di `e`, fino alla fine della catena (che può essere più lunga del file).
-    pub(crate) fn chain<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<u32>, Error> {
-        let mut out = Vec::new();
-        if e.first == 0 {
-            return Ok(out);
+        };
+        let mut raw = Vec::new();
+        for (off, len) in runs {
+            let k = raw.len();
+            raw.resize(k + len as usize, 0);
+            d.read_at(off, &mut raw[k..])?;
         }
-        self.at(e.first)?;
-        if e.contiguous {
-            let n = u32::try_from(e.size.div_ceil(self.cluster).max(1)).map_err(|_| Error::Corrupt)?;
-            let last = e.first.checked_add(n - 1).ok_or(Error::Corrupt)?;
-            self.at(last)?;
-            return Ok((e.first..=last).collect());
-        }
-        let mut c = e.first;
-        out.push(c);
-        while let Some(x) = self.next(d, c)? {
-            if out.len() >= self.clusters as usize {
-                return Err(Error::Corrupt); // catena ad anello
-            }
-            out.push(x);
-            c = x;
-        }
-        Ok(out)
+        Ok(raw)
     }
-}
-
-/// I byte di una fila di tratti.
-pub(crate) fn gather<B: Blocks>(d: &mut Disk<B>, runs: &[(u64, u64)]) -> Result<Vec<u8>, Error> {
-    let mut raw = Vec::new();
-    for &(off, len) in runs {
-        let k = raw.len();
-        raw.resize(k + len as usize, 0);
-        d.read_at(off, &mut raw[k..])?;
-    }
-    Ok(raw)
 }
 
 fn fat(b: &[u8], base: u64) -> Result<Volume, Error> {
@@ -306,14 +298,8 @@ fn fat(b: &[u8], base: u64) -> Result<Volume, Error> {
         return Err(Error::Corrupt);
     }
     Ok(Volume {
+        start: base,
         kind,
-        base,
-        fat_len: fat_len * bps,
-        copies: if fat32 && flags & 0x80 != 0 { 1 } else { fats },
-        info: match le16(b, 48) as u64 {
-            s if fat32 && s > 0 && s < reserved => base + s * bps,
-            _ => 0,
-        },
         bytes: total * bps,
         fat: base + (reserved + active * fat_len) * bps,
         heap: base + data * bps,
@@ -336,11 +322,8 @@ fn exfat(b: &[u8], base: u64) -> Result<Volume, Error> {
         return Err(Error::Corrupt);
     }
     Ok(Volume {
+        start: base,
         kind: Kind::ExFat,
-        base,
-        fat_len: fat_len << bits,
-        copies: 1,
-        info: 0,
         bytes,
         fat: base + (fat_at << bits),
         heap: base + (heap << bits),

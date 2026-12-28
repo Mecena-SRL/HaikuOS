@@ -26,6 +26,8 @@ unsafe fn named(name: &'static str, c: u32, a: f64) -> Ref {
     o
 }
 unsafe fn col<'a>(o: Ref) -> &'a mut Tint { static mut NONE: Tint = Tint { model: 1, v: Vec::new(), name: None, tile: 0, cg: 0 }; inside(o, &NSColor).unwrap_or(&mut *&raw mut NONE) }
+/// È uno dei colori di sistema.
+pub unsafe fn is_named(o: Ref) -> bool { col(o).name.is_some() }
 /// `CGColor` di un colore; vive quanto lui.
 pub unsafe fn cg(o: Ref) -> Ref { if o == 0 { return 0; } if inside::<quartz::Color>(o, &CGColor).is_some() { return o; } let c = col(o); if c.cg == 0 { c.cg = color(c.model, &c.v); } c.cg }
 pub unsafe fn rgba(o: Ref) -> [f64; 4] { shade(cg(o)) }
@@ -49,7 +51,7 @@ class! { NSColor: NSObject, 1 dies quartz::gone::<Tint>;
     + "colorWithCalibratedWhite:alpha:"(_c, w: f64, a: f64) -> Ref { tint(0, &[w, a]) } + "colorWithDeviceWhite:alpha:"(_c, w: f64, a: f64) -> Ref { tint(0, &[w, a]) } + "colorWithWhite:alpha:"(_c, w: f64, a: f64) -> Ref { tint(0, &[w, a]) } + "colorWithGenericGamma22White:alpha:"(_c, w: f64, a: f64) -> Ref { tint(0, &[w, a]) } + "colorWithDeviceCyan:magenta:yellow:black:alpha:"(_c, c: f64, m: f64, y: f64, k: f64, a: f64) -> Ref { tint(2, &[c, m, y, k, a]) }
     + "colorWithCalibratedHue:saturation:brightness:alpha:"(_c, h: f64, s: f64, b: f64, a: f64) -> Ref { let v = from_hsb(h, s, b); tint(1, &[v[0], v[1], v[2], a]) } + "colorWithDeviceHue:saturation:brightness:alpha:"(_c, h: f64, s: f64, b: f64, a: f64) -> Ref { let v = from_hsb(h, s, b); tint(1, &[v[0], v[1], v[2], a]) } + "colorWithHue:saturation:brightness:alpha:"(_c, h: f64, s: f64, b: f64, a: f64) -> Ref { let v = from_hsb(h, s, b); tint(1, &[v[0], v[1], v[2], a]) }
     + "colorWithCGColor:"(_c, c: Ref) -> Ref { if c == 0 { return 0; } tint(1, &shade(c)) } + "colorWithColorSpace:components:count:"(_c, s: Ref, v: *const f64, n: isize) -> Ref { tint(field(s, 1) as i32, core::slice::from_raw_parts(v, n.max(0) as usize)) } + "colorWithPatternImage:"(_c, i: Ref) -> Ref { auto(thing(&NSColor, Tint { model: 6, tile: objc_retain(i), v: [0.5, 0.5, 0.5, 1.0].to_vec(), ..Tint::default() })) }
-    + "colorWithCatalogName:colorName:"(_c, _l: Ref, _n: Ref) -> Ref { 0 } + "colorNamed:"(_c, _n: Ref) -> Ref { 0 } + "colorNamed:bundle:"(_c, _n: Ref, _b: Ref) -> Ref { 0 } + "colorForControlTint:"(_c, _t: usize) -> Ref { send!(&raw const NSColor as Ref, "controlAccentColor") } + "currentControlTint"(_c) -> usize { 1 } + "ignoresAlpha"(_c) -> bool { false } + "setIgnoresAlpha:"(_c, _i: bool) {}
+    + "colorWithCatalogName:colorName:"(_c, _l: Ref, _n: Ref) -> Ref { 0 } + "colorNamed:"(_c, n: Ref) -> Ref { assets::color(&string(n)).map_or(0, |c| knobs::tint(c)) } + "colorNamed:bundle:"(c, n: Ref, _b: Ref) -> Ref { send!(c, "colorNamed:", n) } + "colorForControlTint:"(_c, _t: usize) -> Ref { send!(&raw const NSColor as Ref, "controlAccentColor") } + "currentControlTint"(_c) -> usize { 1 } + "ignoresAlpha"(_c) -> bool { false } + "setIgnoresAlpha:"(_c, _i: bool) {}
     + "controlAlternatingRowBackgroundColors"(_c) -> Ref { listing([named("textBackgroundColor", 0xFFFFFF, 1.0), named("carta", 0xFFFCF7, 1.0)]) } + "alternatingContentBackgroundColors"(_c) -> Ref { listing([named("textBackgroundColor", 0xFFFFFF, 1.0), named("carta", 0xFFFCF7, 1.0)]) }
     - "redComponent"(o) -> f64 { rgba(o)[0] } - "greenComponent"(o) -> f64 { rgba(o)[1] } - "blueComponent"(o) -> f64 { rgba(o)[2] } - "alphaComponent"(o) -> f64 { rgba(o)[3] } - "whiteComponent"(o) -> f64 { col(turned(o, 0)).v[0] } - "hueComponent"(o) -> f64 { to_hsb(rgba(o))[0] } - "saturationComponent"(o) -> f64 { to_hsb(rgba(o))[1] } - "brightnessComponent"(o) -> f64 { to_hsb(rgba(o))[2] } - "numberOfComponents"(o) -> isize { col(o).v.len() as isize }
     - "getRed:green:blue:alpha:"(o, r: Out, g: Out, b: Out, a: Out) { out(&rgba(o), &[r, g, b, a]) } - "getWhite:alpha:"(o, w: Out, a: Out) { out(&col(turned(o, 0)).v, &[w, a]) } - "getHue:saturation:brightness:alpha:"(o, h: Out, s: Out, b: Out, a: Out) { out(&to_hsb(rgba(o)), &[h, s, b, a]) } - "getCyan:magenta:yellow:black:alpha:"(o, c: Out, m: Out, y: Out, k: Out, a: Out) { out(&col(turned(o, 2)).v, &[c, m, y, k, a]) } - "getComponents:"(o, p: Out) { let v = &col(o).v; core::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()) }
@@ -91,7 +93,7 @@ class! { NSGraphicsContext: NSObject, 3 dies gone3;
 unsafe extern "C" fn gone3(o: Ref) { objc_release(field(o, 1)); objc_release(field(o, 3)); }
 /// Disegna dentro `c` finché dura `f`.
 pub unsafe fn on(c: Ref, flip: bool, f: impl FnOnce()) { let was = objc_retain(NOW); let g = send!(&raw const NSGraphicsContext as Ref, "graphicsContextWithCGContext:flipped:", c, flip); objc_storeStrong(&raw mut NOW, g); f(); objc_storeStrong(&raw mut NOW, was); objc_release(was); }
-unsafe fn flipped() -> bool { NOW != 0 && field(NOW, 2) != 0 }
+pub unsafe fn flipped() -> bool { NOW != 0 && field(NOW, 2) != 0 }
 /// `NSCompositingOperation` coi numeri di `CGBlendMode`.
 fn mode(k: usize) -> i32 { match k { 0 => 16, 1 => 17, 2 => 0, 3 => 18, 4 => 19, 5 => 20, 6 => 21, 7 => 22, 8 => 23, 9 => 24, 10 => 25, 11 => 26, 13 => 27, 14..=28 => k as i32 - 13, _ => 0 } }
 /// Una riga di testo coll'angolo in `p`.
@@ -188,6 +190,19 @@ unsafe fn add_rep(o: Ref, g: Ref) { let r = rep(g); pic(o).reps.push(r); let k =
 /// Legge un file d'immagine: per ora PNG, ICNS e BMP (gli altri: `None`).
 pub unsafe fn decode(b: &[u8]) -> Option<Ref> { let (w, h, v) = shots::read(b)?; Some(picture(w, h, v)) }
 unsafe fn load(o: Ref, b: &[u8]) -> Ref { match decode(b) { Some(g) => { add_rep(o, g); objc_release(g); o } None => { objc_release(o); 0 } } }
+/// Un simbolo di sistema chiesto per nome. Se non lo conosciamo: un tondo quando `any`, che il programma ci conta, se no niente.
+unsafe fn symbol(n: &str, any: bool) -> Ref {
+    let ring: &[i16] = &[1, 12, 384, 256, 367, 320, 320, 367, 256, 384, 192, 367, 145, 320, 128, 256, 145, 192, 192, 145, 256, 128, 320, 145, 367, 192];
+    let Some(d) = band::sign(n).or(if any { Some(ring) } else { None }) else { return 0 };
+    let key = alloc::format!("segno {n}");
+    if let Some(e) = (*&raw const IMAGES).iter().find(|e| e.0 == key) { return e.1; }
+    let (o, g) = (notes::new(&NSImage), band::stamp(d, 72));
+    (pic(o).size, pic(o).template, pic(o).name) = (Size { w: 18.0, h: 18.0 }, true, cf::new(n));
+    add_rep(o, g);
+    objc_release(g);
+    (*&raw mut IMAGES).push((key, o));
+    o
+}
 static mut IMAGES: Vec<(String, Ref)> = Vec::new();
 class! { NSImage: NSObject, 1 dies gone_pic;
     + "imageNamed:"(_c, n: Ref) -> Ref {
@@ -197,11 +212,23 @@ class! { NSImage: NSObject, 1 dies gone_pic;
         let find = |t: &str| ["png", "icns", "tiff", "jpg", "bmp"].iter().find_map(|x| { let r = send!(p, "pathForResource:ofType:", words(t), words(x)); (r != 0).then(|| string(r)) });
         // L'icona del programma sta nel suo `Info.plist`.
         let f = if t == "NSApplicationIcon" { let i = send!(p, "objectForInfoDictionaryKey:", words("CFBundleIconFile")); if i == 0 { None } else { find(string(i).trim_end_matches(".icns")) } } else { find(&t).or_else(|| find(found::cut_ext(&t).0)) };
+        if f.is_none() {
+            if let Some((g, k, mask)) = assets::image(&t) {
+                let o = notes::new(&NSImage);
+                pic(o).size = Size { w: quartz::CGImageGetWidth(g) as f64 / k, h: quartz::CGImageGetHeight(g) as f64 / k };
+                (pic(o).name, pic(o).template) = (objc_retain(n), mask || t.ends_with("Template"));
+                add_rep(o, g);
+                objc_release(g);
+                (*&raw mut IMAGES).push((t, o));
+                return o;
+            }
+            if t.starts_with("NS") { return symbol(&t, false); }
+        }
         let o = match f.and_then(|f| folder::slurp(&f).ok()) { Some(b) => load(notes::new(&NSImage), &b), None => 0 };
         if o != 0 { pic(o).name = objc_retain(n); pic(o).template = t.ends_with("Template"); (*&raw mut IMAGES).push((t, o)); }
         o
     }
-    + "imageWithSize:flipped:drawingHandler:"(_c, s: Size, f: bool, b: usize) -> Ref { let o = auto(notes::new(&NSImage)); let p = pic(o); (p.size, p.flip, p.draw) = (s, f, block::_Block_copy(b as *mut _) as usize); o } + "imageWithSystemSymbolName:accessibilityDescription:"(_c, _n: Ref, _d: Ref) -> Ref { 0 } + "imageTypes"(_c) -> Ref { listing([words("public.png"), words("com.apple.icns"), words("com.microsoft.bmp")]) } + "imageFileTypes"(_c) -> Ref { listing([words("png"), words("icns"), words("bmp")]) } + "imageUnfilteredTypes"(c) -> Ref { send!(c, "imageTypes") } + "canInitWithPasteboard:"(_c, _p: Ref) -> bool { false }
+    + "imageWithSize:flipped:drawingHandler:"(_c, s: Size, f: bool, b: usize) -> Ref { let o = auto(notes::new(&NSImage)); let p = pic(o); (p.size, p.flip, p.draw) = (s, f, block::_Block_copy(b as *mut _) as usize); o } + "imageWithSystemSymbolName:accessibilityDescription:"(_c, n: Ref, _d: Ref) -> Ref { symbol(&string(n), true) } + "imageWithSystemSymbolName:variableValue:accessibilityDescription:"(_c, n: Ref, _v: f64, _d: Ref) -> Ref { symbol(&string(n), true) } + "imageWithSymbolName:bundle:variableValue:"(_c, n: Ref, _b: Ref, _v: f64) -> Ref { symbol(&string(n), true) } - "imageWithSymbolConfiguration:"(o, _k: Ref) -> Ref { o } + "imageTypes"(_c) -> Ref { listing([words("public.png"), words("com.apple.icns"), words("com.microsoft.bmp")]) } + "imageFileTypes"(_c) -> Ref { listing([words("png"), words("icns"), words("bmp")]) } + "imageUnfilteredTypes"(c) -> Ref { send!(c, "imageTypes") } + "canInitWithPasteboard:"(_c, _p: Ref) -> bool { false }
     - "init"(o) -> Ref { pic(o); o } - "initWithSize:"(o, s: Size) -> Ref { pic(o).size = s; o } - "initWithCGImage:size:"(o, g: Ref, s: Size) -> Ref { pic(o).size = s; if g != 0 { add_rep(o, g); } o } - "initWithData:"(o, d: Ref) -> Ref { load(o, data(d)) } - "initWithContentsOfFile:"(o, p: Ref) -> Ref { match folder::slurp(&string(p)) { Ok(b) => load(o, &b), Err(_) => { objc_release(o); 0 } } } - "initByReferencingFile:"(o, p: Ref) -> Ref { send!(o, "initWithContentsOfFile:", p) } - "initWithContentsOfURL:"(o, u: Ref) -> Ref { send!(o, "initWithContentsOfFile:", send!(u, "path")) } - "initWithPasteboard:"(o, _p: Ref) -> Ref { objc_release(o); 0 }
     - "size"(o) -> Size { pic(o).size } - "setSize:"(o, s: Size) { pic(o).size = s } - "isTemplate"(o) -> bool { pic(o).template } - "setTemplate:"(o, t: bool) { pic(o).template = t } - "name"(o) -> Ref { pic(o).name } - "setName:"(o, n: Ref) -> bool { objc_storeStrong(&mut pic(o).name, n); if n != 0 { (*&raw mut IMAGES).push((string(n), objc_retain(o))); } true } - "representations"(o) -> Ref { listing(pic(o).reps.iter().copied()) } - "addRepresentation:"(o, r: Ref) { pic(o).reps.push(objc_retain(r)); if pic(o).size.w == 0.0 { pic(o).size = send!(r, "size" => Size); } } - "addRepresentations:"(o, l: Ref) { for r in things(l) { send!(o, "addRepresentation:", r => ()) } } - "removeRepresentation:"(o, r: Ref) { if let Some(i) = pic(o).reps.iter().position(|x| *x == r) { objc_release(pic(o).reps.remove(i)); } } - "bestRepresentationForRect:context:hints:"(o, _r: Rect, _c: Ref, _h: Ref) -> Ref { bits(o); pic(o).reps.last().copied().unwrap_or(0) }
     - "isValid"(o) -> bool { bits(o) != 0 || pic(o).size.w > 0.0 } - "isFlipped"(o) -> bool { pic(o).flip } - "setFlipped:"(o, f: bool) { pic(o).flip = f } - "setCacheMode:"(_o, _m: usize) {} - "setScalesWhenResized:"(_o, _m: bool) {} - "setMatchesOnMultipleResolution:"(_o, _m: bool) {} - "setAccessibilityDescription:"(_o, _d: Ref) {} - "accessibilityDescription"(_o) -> Ref { 0 } - "recache"(_o) {} - "alignmentRect"(o) -> Rect { let s = pic(o).size; rect(0.0, 0.0, s.w, s.h) } - "setAlignmentRect:"(_o, _r: Rect) {} - "capInsets"(_o) -> [f64; 4] { [0.0; 4] } - "delegate"(_o) -> Ref { 0 } - "setDelegate:"(_o, _d: Ref) {}
@@ -224,7 +251,8 @@ unsafe fn draw(o: Ref, r: Rect, from: Rect, k: usize, a: f64, flip: bool) {
     c.image(r, i, f, flip);
     c.back();
 }
-/// Un `NSBitmapImageRep`: l'immagine, o la tela se il programma ci scrive.
+/// Un `NSBitmapImageRep`: l'immagine (1), o la tela (2) se il programma ci scrive. L'immagine si rifà
+/// dalla tela solo se i punti sono cambiati (3, la loro impronta): chi disegna può farlo a pezzi, mentre già si vede.
 unsafe fn rep(g: Ref) -> Ref { let o = notes::new(&NSBitmapImageRep); keep(o, 1, g); o }
 unsafe fn rep_canvas(o: Ref) -> Ref { if field(o, 2) == 0 { let g = field(o, 1); let (w, h) = (quartz::CGImageGetWidth(g), quartz::CGImageGetHeight(g)); let c = sheet(core::ptr::null_mut(), w.max(1), h.max(1)); quartz::CGContextDrawImage(c, rect(0.0, 0.0, w as f64, h as f64), g); coll::write(o, 2, c); } field(o, 2) }
 unsafe extern "C" fn die2(o: Ref) { objc_release(field(o, 1)); objc_release(field(o, 2)); }
@@ -233,9 +261,9 @@ class! { NSBitmapImageRep: NSImageRep, 0;
     + "imageRepWithData:"(c, d: Ref) -> Ref { auto(send!(send!(c, "alloc"), "initWithData:", d)) } + "imageRepsWithData:"(c, d: Ref) -> Ref { let r = send!(c, "imageRepWithData:", d); if r == 0 { listing([]) } else { listing([r]) } } + "representationOfImageRepsInArray:usingType:properties:"(_c, l: Ref, _t: usize, _p: Ref) -> Ref { things(l).first().map_or(0, |r| auto(made(Data(shots::png(send!(*r, "CGImage")))))) }
     - "initWithData:"(o, d: Ref) -> Ref { match decode(data(d)) { Some(g) => { coll::write(o, 1, g); o } None => { objc_release(o); 0 } } } - "initWithCGImage:"(o, g: Ref) -> Ref { keep(o, 1, g); o } - "initWithFocusedViewRect:"(o, r: Rect) -> Ref { let g = quartz::CGBitmapContextCreateImage(here()); let k = quartz::CGImageCreateWithImageInRect(g, r); objc_release(g); coll::write(o, 1, k); o }
     // Una tela di punti RGBA in fila, come quasi tutti la chiedono; altre forme no.
-    - "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"(o, p: *const *mut u8, w: isize, h: isize, b: isize, n: isize, a: bool, planar: bool, _s: Ref, row: isize, _x: isize) -> Ref { if planar || w <= 0 || h <= 0 || b != 8 { objc_release(o); return 0; } let at = if p.is_null() { core::ptr::null_mut() } else { *p }; let c = quartz::CGBitmapContextCreate(at, w as usize, h as usize, 8, if row > 0 { row as usize } else { (w * n) as usize }, quartz::space(if n < 3 { 0 } else { 1 }), a as u32); if c == 0 { objc_release(o); return 0; } coll::write(o, 2, c); o }
-    - "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:"(o, p: *const *mut u8, w: isize, h: isize, b: isize, n: isize, a: bool, planar: bool, _s: Ref, f: usize, row: isize, _x: isize) -> Ref { if planar || w <= 0 || h <= 0 || b != 8 { objc_release(o); return 0; } let at = if p.is_null() { core::ptr::null_mut() } else { *p }; let k = if !a { 0 } else { match f & 3 { 0 => 1, 1 => 2, 2 => 3, _ => 4 } }; let c = quartz::CGBitmapContextCreate(at, w as usize, h as usize, 8, if row > 0 { row as usize } else { (w * n) as usize }, quartz::space(if n < 3 { 0 } else { 1 }), k); if c == 0 { objc_release(o); return 0; } coll::write(o, 2, c); o }
-    - "CGImage"(o) -> Ref { if field(o, 2) != 0 { let g = quartz::CGBitmapContextCreateImage(field(o, 2)); objc_release(field(o, 1)); coll::write(o, 1, g); } field(o, 1) } - "bitmapData"(o) -> *mut u8 { quartz::CGBitmapContextGetData(rep_canvas(o)) } - "bytesPerRow"(o) -> isize { quartz::CGBitmapContextGetBytesPerRow(rep_canvas(o)) as isize } - "bitsPerPixel"(o) -> isize { quartz::CGBitmapContextGetBitsPerPixel(rep_canvas(o)) as isize } - "samplesPerPixel"(o) -> isize { quartz::CGBitmapContextGetBitsPerPixel(rep_canvas(o)) as isize / 8 } - "bitmapFormat"(_o) -> usize { 0 } - "isPlanar"(_o) -> bool { false }
+    - "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"(o, p: *const *mut u8, w: isize, h: isize, b: isize, n: isize, a: bool, planar: bool, _s: Ref, row: isize, x: isize) -> Ref { if planar || w <= 0 || h <= 0 || b != 8 { objc_release(o); return 0; } let at = if p.is_null() { core::ptr::null_mut() } else { *p }; let c = quartz::CGBitmapContextCreate(at, w as usize, h as usize, 8, if row > 0 { row as usize } else { (w * n.max(x / 8)) as usize }, quartz::space(if n < 3 { 0 } else { 1 }), if a { 1 } else if x > n * 8 { 5 } else { 0 }); if c == 0 { objc_release(o); return 0; } coll::write(o, 2, c); o }
+    - "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:"(o, p: *const *mut u8, w: isize, h: isize, b: isize, n: isize, a: bool, planar: bool, _s: Ref, f: usize, row: isize, x: isize) -> Ref { if planar || w <= 0 || h <= 0 || b != 8 { objc_release(o); return 0; } let at = if p.is_null() { core::ptr::null_mut() } else { *p }; let k = if !a { if x <= n * 8 { 0 } else { 5 + (f & 1) as u32 } } else { match f & 3 { 0 => 1, 1 => 2, 2 => 3, _ => 4 } }; let c = quartz::CGBitmapContextCreate(at, w as usize, h as usize, 8, if row > 0 { row as usize } else { (w * n.max(x / 8)) as usize }, quartz::space(if n < 3 { 0 } else { 1 }), k); if c == 0 { objc_release(o); return 0; } coll::write(o, 2, c); o }
+    - "CGImage"(o) -> Ref { if let Some(c) = ctx(field(o, 2)) { let k = c.mark(); if field(o, 1) == 0 || k != field(o, 3) { objc_release(field(o, 1)); coll::write(o, 1, c.picture()); coll::write(o, 3, k); } } field(o, 1) } - "bitmapData"(o) -> *mut u8 { quartz::CGBitmapContextGetData(rep_canvas(o)) } - "bytesPerRow"(o) -> isize { quartz::CGBitmapContextGetBytesPerRow(rep_canvas(o)) as isize } - "bitsPerPixel"(o) -> isize { quartz::CGBitmapContextGetBitsPerPixel(rep_canvas(o)) as isize } - "samplesPerPixel"(o) -> isize { quartz::CGBitmapContextGetBitsPerPixel(rep_canvas(o)) as isize / 8 } - "bitmapFormat"(_o) -> usize { 0 } - "isPlanar"(_o) -> bool { false }
     - "colorAtX:y:"(o, x: isize, y: isize) -> Ref { let g = send!(o, "CGImage"); match quartz::image(g) { Some(i) if x >= 0 && y >= 0 && (x as usize) < i.w && (y as usize) < i.h => { let c = i.dots()[y as usize * i.w + x as usize]; let a = (c >> 24) as f64; let f = |s: u32| if a == 0.0 { 0.0 } else { (c >> s & 255) as f64 / a }; tint(1, &[f(16), f(8), f(0), a / 255.0]) } _ => 0 } }
     - "representationUsingType:properties:"(o, _t: usize, _p: Ref) -> Ref { auto(made(Data(shots::png(send!(o, "CGImage"))))) } - "TIFFRepresentation"(o) -> Ref { auto(made(Data(shots::png(send!(o, "CGImage"))))) } - "setProperty:withValue:"(_o, _k: Ref, _v: Ref) {}
 }

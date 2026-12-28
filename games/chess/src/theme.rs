@@ -34,3 +34,27 @@ pub const LEGAL: (u32, u8) = (T0, 70);
 pub const CHECK: u32 = T2;
 pub const HINT: (u32, u8) = (T2, 215);
 pub const CURSOR: (u32, u8) = (T0, 200);
+
+/// Fondo, pannello e inchiostro attorno alla scacchiera: in finestra li dà il sistema.
+#[derive(Clone, Copy)]
+pub struct Tinte {
+    pub fondo: u32,
+    pub carta: u32,
+    pub rialzo: u32,
+    pub inchiostro: u32,
+    pub accento: u32,
+}
+
+impl Default for Tinte {
+    fn default() -> Tinte {
+        Tinte { fondo: BG, carta: PANEL, rialzo: PANEL_ALT, inchiostro: TEXT, accento: ACCENT }
+    }
+}
+
+impl Tinte {
+    /// «Carta e luce»: carta e inchiostro del giorno o della sera.
+    pub fn sistema(scuro: bool, accento: u32) -> Tinte {
+        let (carta, inchiostro) = if scuro { (0x12_16_1D, 0xEE_F2_F6) } else { (0xFF_FC_F7, 0x0D_1B_2E) };
+        Tinte { fondo: mix(carta, inchiostro, 14), carta, rialzo: mix(carta, inchiostro, 24), inchiostro, accento }
+    }
+}

@@ -139,13 +139,13 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 
 Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, isocrono-out, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, audio, hub, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante, ipp-usb e adb non sono disponibili, ma hanno il ripiego grezzo. `ptp` è disponibile (`usbptp.rs`, [peripheral-classes.md](peripheral-classes.md) §8). Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host.
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante e adb non sono disponibili, ma hanno il ripiego grezzo. `ptp` (`usbptp.rs`) e ipp-usb (`usbprint.rs`) sono disponibili: [peripheral-classes.md](peripheral-classes.md) §8 e §9. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host.
 
 ### File delle chiavette
 
 Un disco USB resta acceso finché è collegato (`usbatom::Msc`, tenuto da `usbhid.rs`). Nasce in sola lettura: si scrive solo dopo `enable_write`, che chiede al disco se è protetto (MODE SENSE).
 
-Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o un volume senza partizioni, e legge e scrive **FAT12, FAT16, FAT32 ed exFAT**. Lavora a blocchi: non carica mai il volume intero.
+Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o un volume senza partizioni. Le chiavette si leggono in tutti i formati di [filesystems.md](filesystems.md) §1. Si scrivono **FAT16, FAT32, exFAT, ext4 e HFS+**, con il contratto comune `fs/vol`. Restano in sola lettura FAT12, NTFS (sotto) e gli altri.
 
 - `usbvol.rs` mostra ogni volume nella barra di File, sotto Dispositivi, e in `/Volumes/<etichetta>`. Legge solo nomi, misure e date, una cartella per giro della scrivania.
 - Funziona a macchina accesa: una chiavetta collegata compare, una staccata sparisce con i suoi file.
@@ -157,9 +157,10 @@ Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o u
 - Limiti: 2000 voci per chiavetta, 16 livelli, file fino a 16 MB. Oltre, un avviso lo dice. I file nascosti e di sistema non si mostrano.
 - Le foto importate si riscrivono in JPEG o PNG alla misura che hanno nel sistema (al massimo 1280 px): non è il file originale. Da chiavetta a chiavetta invece passano i byte veri.
 - I programmi ospitati (Linux, Windows, Mac) non scrivono sulle chiavette.
-- NTFS, ext4 e gli altri formati non si leggono, e un avviso lo dice.
+- **NTFS si legge soltanto.** La libreria sa scriverlo, ma quando rifiuta una modifica a volte non riesce ad annullarla: il volume resta da controllare, con una voce doppia. Lo mostra `fatfs/tests/modello.rs`.
+- Un nome già preso non si sostituisce mai, nemmeno se cambiano solo le maiuscole: la cosa nuova diventa «nome 2».
 
-**Sicurezza della scrittura.** L'ordine è fisso, con la cache svuotata tra un passo e l'altro: volume segnato aperto, dati in cluster liberi, tabella, voce, cluster vecchi liberati, volume chiuso. Una chiavetta tolta a metà ha il file di prima o quello nuovo, mai un misto; può perdere un po' di spazio libero. Un volume lasciato aperto si controlla tutto prima di scriverci: se non è in ordine resta in sola lettura. Una chiavetta che si guarda soltanto non cambia di un byte. Dopo un trasferimento mai finito il disco non si usa più finché non lo si ricollega.
+**Sicurezza della scrittura.** Un volume si guarda senza cambiarlo di un byte: si riapre in scrittura solo alla prima modifica, dopo un controllo. Se non è in ordine resta in sola lettura. Una chiavetta tolta a metà ha il file di prima o quello nuovo, mai un misto (l'ordine lo cura il formato: [filesystems.md](filesystems.md) §2). Le scritture attaccate partono insieme, ma mai oltre uno svuotamento. Dopo un trasferimento mai finito il disco non si usa più finché non lo si ricollega.
 
 **Velocità.** Un comando muove fino a 256 KB in TRB concatenati da 64 KB, e gli endpoint SuperSpeed usano la raffica dichiarata (`bMaxBurst`).
 Misura in QEMU su un file da 8 MB, tre volte, contro lo stesso kernel con comandi da 64 KB: scrittura 328 MB/s contro 306, lettura 536 contro 498 (+7-8%). La raffica in QEMU non conta. Su una chiavetta vera: **da verificare**.
@@ -168,12 +169,12 @@ Misura in QEMU su un file da 8 MB, tre volte, contro lo stesso kernel con comand
 
 - Crate: `cargo test` in `usb/` (con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention", stallo, scrittura e protezione, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
 - `fatfs/`, lettura: quattro immagini scritte da strumenti veri (dosfstools, mtools, exfatprogs, exfat-fuse, sfdisk; `tests/make-images.sh`), con file a pezzi e nomi lunghi accentati. Più 1200 volumi rovinati a caso e la chiavetta tolta a metà lettura: errori, mai un panico.
-- `fatfs/`, scrittura (`tests/write.rs`): operazioni a caso contro un modello, chiavetta tolta a ogni settore scritto, volume pieno, volume non in ordine. `tests/fsck.sh` fa giudicare a `fsck.vfat` e `fsck.exfat` le immagini uscite da 700 operazioni.
+- `fatfs/tests/modello.rs`: 480 operazioni a caso contro un modello, tre volte per ciascun formato (FAT16, FAT32, exFAT, NTFS, ext4, HFS+), con riaperture e il giudizio finale di `fsck`.
 - Architetture: `tools/check-archs.sh usb serial hid xhci` compila per x86-64, i686, aarch64 e thumbv7em. Tutti OK.
 - QEMU: `x86/scripts/test-usb.sh`. Dispositivi: qemu-xhci, usb-kbd, usb-mouse, usb-storage (immagine da 1 MB), usb-serial (FTDI), usb-audio; seriali: COM1-3 collegate, COM4 no.
 
 - QEMU: `x86/scripts/test-usb-file.sh`. Quattro chiavette (FAT12, FAT16, FAT32, exFAT): nomi e contenuti giusti (somme calcolate a parte), `conti.csv` aperto dalla ricerca della scrivania, una chiavetta staccata e una collegata a macchina accesa, immagini identiche alla fine.
-- QEMU: `x86/scripts/test-usb-scrivi.sh [exfat|fat32]`. Il giro di File su una chiavetta, poi staccata, ricollegata e riletta; `fsck` pulito, e su FAT32 il contenuto riletto da mtools. Una chiavetta protetta resta identica; una staccata mentre scrive ha un file intero.
+- QEMU: `x86/scripts/test-usb-scrivi.sh [exfat|fat32|ext4|hfs]`. Il giro di File su una chiavetta, poi staccata, ricollegata e riletta; `fsck` pulito, e su FAT32 ed ext4 il contenuto riletto da mtools e debugfs. Una chiavetta protetta resta identica; una staccata mentre scrive ha un file intero.
 
 Righe attese, tutte viste in QEMU 8.2.2:
 
@@ -198,7 +199,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 ## 10. Limiti e da verificare
 
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
-- Dischi USB: solo FAT ed exFAT (§8), fino a 2 TB, un LUN per dispositivo. Le scritture fermano la scrivania finché non finiscono. Niente UAS: i dischi USB 3 veloci vanno in Bulk-Only. Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
+- Dischi USB: i formati di §8, fino a 2 TB, un LUN per dispositivo. Le scritture fermano la scrivania finché non finiscono. Niente UAS: i dischi USB 3 veloci vanno in Bulk-Only. Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
 - CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).

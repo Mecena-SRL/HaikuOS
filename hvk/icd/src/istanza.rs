@@ -141,6 +141,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.shaderSampledImageArrayDynamicIndexing,
         &mut f.shaderStorageImageArrayDynamicIndexing,
         &mut f.independentBlend,
+        &mut f.sampleRateShading,
         &mut f.fullDrawIndexUint32,
         &mut f.multiDrawIndirect,
         &mut f.drawIndirectFirstInstance,
@@ -148,6 +149,12 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.fragmentStoresAndAtomics,
         &mut f.shaderClipDistance,
         &mut f.shaderCullDistance,
+        &mut f.depthClamp,
+        &mut f.depthBiasClamp,
+        &mut f.occlusionQueryPrecise,
+        &mut f.fillModeNonSolid,
+        &mut f.wideLines,
+        &mut f.largePoints,
     ] {
         *v = VK_TRUE;
     }
@@ -184,15 +191,16 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
 
 /// Il lato più lungo di un'immagine.
 pub const LATO: u32 = 16384;
+/// Quanti campioni può avere un pixel.
+pub const CAMPIONI: VkSampleCountFlags = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT;
 const FASI: u32 = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
 pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceProperties) {
     p.write_bytes(0, 1);
     let p = &mut *p;
     (p.apiVersion, p.driverVersion, p.vendorID, p.deviceID, p.deviceType) = (VERSIONE, 1, MARCA, MODELLO, VK_PHYSICAL_DEVICE_TYPE_CPU);
-    p.deviceName = nome("HaikuOS");
+    p.deviceName = nome("Lanterna");
     p.pipelineCacheUUID = std::mem::transmute::<[u32; 4], [u8; 16]>(IMPRONTA);
     let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, LATO);
-    let campioni = VK_SAMPLE_COUNT_1_BIT;
     p.limits = VkPhysicalDeviceLimits {
         maxImageDimension1D: lato,
         maxImageDimension2D: lato,
@@ -259,16 +267,16 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxFramebufferWidth: lato,
         maxFramebufferHeight: lato,
         maxFramebufferLayers: 2048,
-        framebufferColorSampleCounts: campioni,
-        framebufferDepthSampleCounts: campioni,
-        framebufferStencilSampleCounts: campioni,
-        framebufferNoAttachmentsSampleCounts: campioni,
+        framebufferColorSampleCounts: CAMPIONI,
+        framebufferDepthSampleCounts: CAMPIONI,
+        framebufferStencilSampleCounts: CAMPIONI,
+        framebufferNoAttachmentsSampleCounts: CAMPIONI,
         maxColorAttachments: 8,
-        sampledImageColorSampleCounts: campioni,
-        sampledImageIntegerSampleCounts: campioni,
-        sampledImageDepthSampleCounts: campioni,
-        sampledImageStencilSampleCounts: campioni,
-        storageImageSampleCounts: campioni,
+        sampledImageColorSampleCounts: CAMPIONI,
+        sampledImageIntegerSampleCounts: CAMPIONI,
+        sampledImageDepthSampleCounts: CAMPIONI,
+        sampledImageStencilSampleCounts: CAMPIONI,
+        storageImageSampleCounts: VK_SAMPLE_COUNT_1_BIT,
         maxSampleMaskWords: 1,
         timestampComputeAndGraphics: VK_TRUE,
         timestampPeriod: 1.0,
@@ -276,10 +284,12 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxCullDistances: 8,
         maxCombinedClipAndCullDistances: 8,
         discreteQueuePriorities: 2,
-        pointSizeRange: [1.0, 1.0],
-        lineWidthRange: [1.0, 1.0],
-        pointSizeGranularity: 0.0,
-        lineWidthGranularity: 0.0,
+        pointSizeRange: [1.0, h3d::programmi::GROSSO],
+        lineWidthRange: [1.0, 64.0],
+        pointSizeGranularity: 1.0 / 128.0,
+        lineWidthGranularity: 1.0 / 128.0,
+        // Una linea è un rettangolo, comunque sia girata.
+        strictLines: VK_TRUE,
         standardSampleLocations: VK_TRUE,
         optimalBufferCopyOffsetAlignment: 4,
         optimalBufferCopyRowPitchAlignment: 4,
@@ -375,8 +385,7 @@ pub struct Dispositivo {
     pub cassetti: Mutex<Cassetti>,
     /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
     pub interni: Mutex<BTreeMap<Interno, Pipe>>,
-    /// Il motore 3D, dal primo disegno in poi.
-    pub motore: Mutex<Option<Motore>>,
+    pub motore: Mutex<Motore>,
     pub coda: Coda,
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.

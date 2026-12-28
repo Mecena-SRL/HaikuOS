@@ -64,48 +64,8 @@ pub fn probe(b: &[u8]) -> Option<Info> {
         WebP => "webp",
         Ico => "ico",
     };
-    let be = |k: usize| b.get(k..k + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
-    let le = |k: usize| b.get(k..k + 4).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    (i.w, i.h) = match f {
-        Png => (be(16), be(20)),
-        Qoi => (be(4), be(8)),
-        Gif => (le(6) & 0xFFFF, le(8) & 0xFFFF),
-        Bmp => (le(18), (le(22) as i32).unsigned_abs()),
-        Jpeg => jpeg_dims(b),
-        Tga => (le(12) & 0xFFFF, le(14) & 0xFFFF),
-        Ppm | Pgm | Pam => image::pnm::dims(b).unwrap_or((0, 0)),
-        WebP => match b.get(12..16) {
-            Some(b"VP8L") => ((le(21) & 0x3FFF) + 1, (le(21) >> 14 & 0x3FFF) + 1),
-            Some(b"VP8X") => ((le(24) & 0xFF_FFFF) + 1, (le(27) & 0xFF_FFFF) + 1),
-            Some(b"VP8 ") => (le(26) & 0x3FFF, le(28) & 0x3FFF),
-            _ => (0, 0),
-        },
-        // la voce più grande della directory, come sceglie `ico::decode`
-        Ico => (0..(le(4) & 0xFFFF) as usize)
-            .filter_map(|k| b.get(6 + 16 * k..8 + 16 * k))
-            .map(|e| (if e[0] == 0 { 256 } else { e[0] as u32 }, if e[1] == 0 { 256 } else { e[1] as u32 }))
-            .max_by_key(|&(w, h)| w * h)
-            .unwrap_or((0, 0)),
-    };
+    (i.w, i.h) = image::size(b).unwrap_or_default();
     Some(i)
-}
-
-fn jpeg_dims(b: &[u8]) -> (u32, u32) {
-    let mut p = 2;
-    while p + 9 < b.len() {
-        if b[p] != 0xFF {
-            p += 1;
-            continue;
-        }
-        let m = b[p + 1];
-        let len = u16::from_be_bytes([b[p + 2], b[p + 3]]) as usize;
-        if matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
-            let u = |k| u16::from_be_bytes([b[p + k], b[p + k + 1]]) as u32;
-            return (u(7), u(5));
-        }
-        p += 2 + if matches!(m, 0xD0..=0xD9 | 0x01 | 0xFF) { 0 } else { len };
-    }
-    (0, 0)
 }
 
 fn ogg_codec(b: &[u8]) -> &'static str {

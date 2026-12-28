@@ -21,11 +21,14 @@ pub mod png;
 pub mod pnm;
 pub mod qoi;
 pub mod quant;
+mod reel;
 pub mod tga;
 pub mod webp;
 pub mod zlib;
 
-use crate::{Error, Image, Result};
+pub use reel::Reel;
+
+use crate::{mem::Free, Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
 /// Formati immagine noti.
@@ -75,27 +78,175 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
 
 /// Decodifica un'immagine di qualunque formato noto (il primo fotogramma se animata).
 pub fn decode(b: &[u8]) -> Result<Image> {
+    decode_within(b, Room { bytes: Free::default().share(1) as u64, ..Room::WHOLE })
+}
+
+/// Come `decode`, ma dimezzata per lato quante volte serve per stare in `room`.
+pub fn decode_within(b: &[u8], room: Room) -> Result<Image> {
     match sniff(b).ok_or(Error::Format)? {
-        Format::Png => png::decode(b),
-        Format::Jpeg => jpeg::decode(b),
-        Format::Gif => gif::decode(b),
-        Format::Bmp => bmp::decode(b),
-        Format::Qoi => qoi::decode(b),
-        Format::Tga => tga::decode(b),
-        Format::Ppm | Format::Pgm | Format::Pam => pnm::decode(b),
-        Format::WebP => webp::decode(b),
-        Format::Ico => ico::decode(b),
+        Format::Png => png::decode(b, room),
+        Format::Jpeg => jpeg::decode(b, room),
+        Format::Gif => Reel::first(b, room),
+        Format::WebP => webp::decode(b, room),
+        Format::Bmp => bmp::decode(b, room),
+        Format::Ico => ico::decode(b, room),
+        f => {
+            let k = match size(b) {
+                Some((w, h)) => room.fit(w, h, |_, px| 4 * (w as u64 * h as u64 + px))?,
+                None => 0,
+            };
+            Ok(shrink(match f {
+                Format::Qoi => qoi::decode(b),
+                Format::Tga => tga::decode(b),
+                _ => pnm::decode(b),
+            }?, k))
+        }
     }
+}
+
+/// Larghezza e altezza scritte in testa al file, senza decodificarlo.
+pub fn size(b: &[u8]) -> Option<(u32, u32)> {
+    let be = |k: usize| u32be(b, k).unwrap_or(0);
+    let le = |k: usize| u32le(b, k).unwrap_or(0);
+    let (w, h) = match sniff(b)? {
+        Format::Png => (be(16), be(20)),
+        Format::Qoi => (be(4), be(8)),
+        Format::Gif => (le(6) & 0xFFFF, le(8) & 0xFFFF),
+        Format::Bmp if le(14) == 12 => (le(18) & 0xFFFF, le(20) & 0xFFFF),
+        Format::Bmp => (le(18), (le(22) as i32).unsigned_abs()),
+        Format::Jpeg => jpeg::size(b)?,
+        Format::Tga => (le(12) & 0xFFFF, le(14) & 0xFFFF),
+        Format::Ppm | Format::Pgm | Format::Pam => pnm::dims(b)?,
+        Format::WebP => match b.get(12..16)? {
+            b"VP8L" => ((le(21) & 0x3FFF) + 1, (le(21) >> 14 & 0x3FFF) + 1),
+            b"VP8X" => ((le(24) & 0xFF_FFFF) + 1, (le(27) & 0xFF_FFFF) + 1),
+            b"VP8 " => (le(26) & 0x3FFF, le(28) & 0x3FFF),
+            _ => return None,
+        },
+        Format::Ico => ico::best(b).ok()?.0,
+    };
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 /// Decodifica tutti i fotogrammi (GIF, APNG e WebP animati); per gli altri formati uno solo.
 pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
-    match sniff(b) {
-        Some(Format::Gif) => gif::decode_frames(b),
-        Some(Format::Png) => png::decode_frames(b),
-        Some(Format::WebP) => webp::decode_frames(b),
-        _ => Ok(vec![Frame { img: decode(b)?, delay_ms: 0 }]),
+    let Ok(mut r) = Reel::open(b) else {
+        return Ok(vec![Frame { img: decode(b)?, delay_ms: 0 }]);
+    };
+    let mut out = Vec::new();
+    while let Some(delay_ms) = r.next(b)? {
+        // ogni fotogramma è una copia della tela: con la tela stessa devono stare in `MAX_PX`
+        if (out.len() as u64 + 2) * r.img.w as u64 * r.img.h as u64 > MAX_PX {
+            return Err(Error::Unsupported);
+        }
+        Free::default().need(4 * r.img.px.len())?;
+        out.push(Frame { img: r.img.clone(), delay_ms });
     }
+    if out.is_empty() { Err(Error::Corrupt) } else { Ok(out) }
+}
+
+/// Quanto può prendere chi legge un'immagine.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// Quante volte la si può dimezzare per lato: almeno e al più.
+    pub half: (u32, u32),
+    /// Pixel da restituire.
+    pub px: u64,
+    /// Byte presi nel momento peggiore, pixel compresi.
+    pub bytes: u64,
+}
+
+impl Room {
+    /// L'immagine com'è.
+    pub const WHOLE: Room = Room { half: (0, 0), px: MAX_PX, bytes: u64::MAX };
+    /// Più di così non si dimezza: le somme di `Shrink` non traboccano.
+    pub const HALVES: u32 = 8;
+
+    /// Quante volte dimezzare un'immagine `w`×`h`; `cost`: i byte che prende, date le volte e i pixel che escono.
+    pub(crate) fn fit(self, w: u32, h: u32, cost: impl Fn(u32, u64) -> u64) -> Result<u32> {
+        // chi può ridurre legge anche foto più grandi di `MAX_PX`, ma il tempo ha un tetto lo stesso
+        let most = if self.half.1 > 0 { 2 * MAX_PX } else { MAX_PX };
+        if w == 0 || h == 0 || w as u64 * h as u64 > most {
+            return Err(if w == 0 || h == 0 { Error::Corrupt } else { Error::Unsupported });
+        }
+        (self.half.0.min(Room::HALVES)..=self.half.1.min(Room::HALVES))
+            .find(|&k| {
+                let px = w.div_ceil(1 << k) as u64 * h.div_ceil(1 << k) as u64;
+                px <= self.px && cost(k, px) <= self.bytes
+            })
+            .ok_or(Error::Unsupported)
+    }
+}
+
+/// Un'immagine che arriva una riga per volta ed esce dimezzata `k` volte per lato: media d'area, coi colori
+/// pesati dall'alfa.
+pub(crate) struct Shrink {
+    k: u32,
+    w: u32,
+    /// Righe già sommate in `acc`: alfa, rosso, verde e blu di ogni pixel che esce.
+    n: u32,
+    acc: Vec<[u32; 4]>,
+    img: Image,
+}
+
+impl Shrink {
+    pub fn new(w: u32, h: u32, k: u32) -> Shrink {
+        let (sw, sh) = (w.div_ceil(1 << k), h.div_ceil(1 << k));
+        let px = Vec::with_capacity(sw as usize * sh as usize);
+        Shrink { k, w, n: 0, acc: vec![[0; 4]; if k > 0 { sw as usize } else { 0 }], img: Image { w: sw, h: sh, px } }
+    }
+
+    pub fn row(&mut self, row: &[u32]) {
+        if self.k == 0 {
+            return self.img.px.extend_from_slice(row);
+        }
+        for (s, c) in self.acc.iter_mut().zip(row.chunks(1 << self.k)) {
+            for p in c {
+                let a = p >> 24;
+                *s = [s[0] + a, s[1] + (p >> 16 & 255) * a, s[2] + (p >> 8 & 255) * a, s[3] + (p & 255) * a];
+            }
+        }
+        self.n += 1;
+        if self.n >> self.k > 0 {
+            self.flush();
+        }
+    }
+
+    /// Per chi non va una riga per volta: si tiene un pixel ogni tanti, senza medie.
+    pub fn dot(&mut self, x: usize, y: usize, p: u32) {
+        if (x | y) & ((1 << self.k) - 1) == 0 {
+            self.img.px.resize(self.img.w as usize * self.img.h as usize, 0);
+            self.img.px[(y >> self.k) * self.img.w as usize + (x >> self.k)] = p;
+        }
+    }
+
+    fn flush(&mut self) {
+        for (i, s) in (0..).zip(&mut self.acc) {
+            // l'ultima colonna e l'ultima riga possono essere più strette
+            let n = (self.w - (i << self.k)).min(1 << self.k) * self.n;
+            let [a, r, g, b] = core::mem::take(s);
+            let c = |v: u32| if a == 0 { 0 } else { ((v + a / 2) / a) as u8 };
+            self.img.px.push(argb(((a + n / 2) / n) as u8, c(r), c(g), c(b)));
+        }
+        self.n = 0;
+    }
+
+    pub fn done(mut self) -> Image {
+        if self.n > 0 {
+            self.flush();
+        }
+        self.img
+    }
+}
+
+/// `img` dimezzata `k` volte per lato.
+pub(crate) fn shrink(img: Image, k: u32) -> Image {
+    if k == 0 {
+        return img;
+    }
+    let mut s = Shrink::new(img.w, img.h, k);
+    img.px.chunks(img.w.max(1) as usize).for_each(|r| s.row(r));
+    s.done()
 }
 
 /// Codifica. `quality` 0..=100: qualità per JPEG, sforzo di compressione per PNG,
@@ -161,12 +312,6 @@ pub(crate) fn check_dims(w: u32, h: u32) -> Result<()> {
         return Err(Error::Unsupported);
     }
     Ok(())
-}
-
-/// Ogni fotogramma è una copia della tela: `n` fotogrammi w×h più la tela stessa
-/// devono stare in `MAX_PX`.
-pub(crate) fn check_frames(n: usize, w: u32, h: u32) -> Result<()> {
-    if (n as u64 + 1) * w as u64 * h as u64 > MAX_PX { Err(Error::Unsupported) } else { Ok(()) }
 }
 
 /// Vero se tutti i pixel sono opachi.
@@ -244,6 +389,24 @@ mod tests {
         let op = testutil::pattern(37, 23, false);
         let e = encode(&op, Format::Ppm, 0).unwrap();
         assert_eq!(decode(&e).unwrap(), op);
+    }
+
+    #[test]
+    fn halved() {
+        for f in [Format::Png, Format::Jpeg, Format::Gif, Format::Bmp, Format::Qoi, Format::Ico] {
+            let e = encode(&testutil::pattern(101, 67, false), f, 95).unwrap();
+            assert_eq!(size(&e), Some((101, 67)), "{f:?}");
+            let img = decode(&e).unwrap();
+            for k in 1..4 {
+                // il JPEG si riduce nelle frequenze: vicino alla media, non uguale
+                let far = testutil::maxdiff(&decode_within(&e, Room { half: (k, k), ..Room::WHOLE }).unwrap(), &shrink(img.clone(), k));
+                assert!(far <= if f == Format::Jpeg { 64 } else { 0 }, "{f:?} {k}: {far}");
+            }
+            // se non ci sta si dimezza da sé, quando può
+            let room = Room { half: (0, 3), px: 2000, bytes: u64::MAX };
+            assert_eq!(decode_within(&e, room).map(|i| (i.w, i.h)), Ok((51, 34)));
+            assert_eq!(decode_within(&e, Room { half: (0, 0), ..room }), Err(Error::Unsupported));
+        }
     }
 
     /// `PRISMA_DUMP=dir cargo test -- --ignored dump`: scrive file da verificare con

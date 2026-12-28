@@ -61,7 +61,7 @@ fn eco_sicuro() -> u16 {
 /// Security e SecureTransport: chi non si conosce si rifiuta, a meno che il programma dica che va bene.
 #[test]
 fn connessione_sicura() {
-    let r = run_net(&mut Real::new(), "/tmp", &[&bin("apple"), "rete"], "", None, Some(&Wire::new(eco_sicuro())), |_| {});
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("apple"), "rete"], "", None, Some(&Wire::new(eco_sicuro())), |_, _| {});
     assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
 }
 

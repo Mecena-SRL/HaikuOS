@@ -32,7 +32,7 @@ pub struct Banco {
     linee: &'static Lines,
     pub mem: Mem,
     parole: u32,
-    motore: Option<Motore>,
+    motore: Motore,
 }
 
 impl Banco {
@@ -46,8 +46,7 @@ impl Banco {
             gpu = gpu.with(1, compila);
         }
         let mem = gpu.alloc(parole as u64 * 4, Heap::Shared).unwrap();
-        let motore = Some(Motore::nuovo(&mut gpu).unwrap());
-        Banco { gpu, linee, mem, parole, motore }
+        Banco { gpu, linee, mem, parole, motore: Motore::default() }
     }
     pub fn mem(&mut self) -> &mut [u32] {
         let b = self.gpu.map(self.mem).unwrap();
@@ -56,9 +55,7 @@ impl Banco {
     }
     pub fn manda(&mut self, r: &Registro) {
         let app = Span { mem: self.mem, off: 0, len: self.parole as u64 * 4 };
-        let mut m = self.motore.take().unwrap();
-        m.manda(&mut self.gpu, r, app, 0, &[], self.linee.next(1)).unwrap();
-        self.motore = Some(m);
+        self.motore.manda(&mut self.gpu, r, app, 0, &[], self.linee.next(1)).unwrap();
     }
     /// Un'immagine a blocchi, riga per riga.
     pub fn immagine(&mut self, da: u32, larga: u32, alta: u32) -> Vec<u32> {

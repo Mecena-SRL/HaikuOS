@@ -207,6 +207,8 @@ pub enum Isa {
     Sm50,
     /// Intel dall'8ª all'11ª generazione.
     Eu,
+    /// AMD GCN, dalle Radeon HD 7000 alle Vega.
+    Gcn,
     /// AMD RDNA 1 e 2.
     Rdna,
     /// Qualcomm Adreno 3xx.
@@ -456,6 +458,15 @@ pub trait Gpu {
 
     /// Guarda che cosa è finito e segnala i punti che la scheda non segnala da sola.
     fn poll(&mut self) -> Result<(), Error>;
+
+    /// Il computer va a dormire (S3): la scheda finisce ciò che ha cominciato, poi dimenticherà tutto tranne la
+    /// RAM.
+    fn sleep(&mut self) {}
+
+    /// È sveglio: la scheda riparte con tutto ciò che sapeva, o è persa.
+    fn wake(&mut self) -> Result<(), Error> {
+        Err(Error::Lost)
+    }
 }
 
 #[cfg(test)]

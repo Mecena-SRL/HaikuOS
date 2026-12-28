@@ -108,5 +108,21 @@ int main(void) {
     printf("%d ", r);
     r = ReadFile(p, b, 1, &n, NULL);
     printf("%d %lu\n", r, GetLastError());
+    // Indirizzi scritti con la porta, e nelle forme di una volta.
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    long (*v4)(const char *, char, void *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv4StringToAddressExA");
+    long (*v6)(const char *, void *, unsigned long *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv6StringToAddressExA");
+    unsigned char i[16];
+    unsigned short k;
+    unsigned long z;
+    const char *q4[] = {"10.1.2.3:8080", "10.1.2.3", "127.1", "0x7f.1.2.3", "10.1.2.300", "10.1.2.3:", "it.wikipedia.org"};
+    for (n = 0; n < 14; n++)
+        if (v4(q4[n / 2], n % 2, i, &k)) printf("no ");
+        else printf("%d.%d.%d.%d:%d ", i[0], i[1], i[2], i[3], ntohs(k));
+    const char *q6[] = {"::1", "[fe80::2%7]:443", "[::1]", "::1]:4", "10.1.2.3"};
+    for (n = 0; n < 5; n++)
+        if (v6(q6[n], i, &z, &k)) printf("no ");
+        else printf("%d,%d,%lu,%d ", i[0], i[15], z, ntohs(k));
+    printf("%lx\n", inet_addr("127.1"));
     return 0;
 }

@@ -190,7 +190,7 @@ fn installa_accanto_a_linux() {
     w.handle(Act::Take(1));
     let Some(Cmd::Install(0, haiku_disks::install::Mode::Free, _, take)) = w.handle(Act::Next) else { panic!("comando") };
     assert!(take >= 2 * gib / 512 && take <= max);
-    haiku_disks::install::install(&d, &files, b"seme", haiku_disks::install::Mode::Free, &Default::default(), take, &mut |_| {}).unwrap();
+    haiku_disks::install::install(&d, &haiku_disks::install::untar(&files), b"seme", haiku_disks::install::Mode::Free, &Default::default(), take, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     assert_eq!((t.parts[0].name.as_str(), t.parts[0].sectors()), ("Linux", part - take), "Linux ristretto di quanto scelto");

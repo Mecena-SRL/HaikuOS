@@ -1,364 +1,392 @@
-//! Scrittura: operazioni a caso contro un modello, e chiavetta tolta a ogni scrittura.
-//! `tests/fsck.sh` fa controllare le immagini che escono da qui a fsck.vfat e fsck.exfat.
-use haiku_fatfs::*;
-use std::collections::BTreeMap;
+//! Scrittura, controllo e formattazione, verificati con gli strumenti originali su file immagine
+//! (dosfstools, mtools, exfatprogs; senza, le prove che li usano si saltano). Corrente tolta dopo
+//! ogni numero possibile di settori scritti.
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::process::Command;
 
-const NOW: Date = Date { year: 2026, month: 12, day: 23, hour: 9, min: 30 };
+use haiku_fatfs::{check, exfat, fat, repair, Vol};
+use haiku_vol::test::Mem;
+use haiku_vol::{Error, Fs, Why};
 
-#[derive(Clone)]
-struct Mem {
-    d: Vec<u8>,
-    /// Scritture non ancora sul supporto: (settore, dati).
-    pending: Vec<(usize, Vec<u8>)>,
-    /// Come sta il supporto se la corrente manca adesso, senza `pending`.
-    solid: Vec<u8>,
-    track: bool,
-    /// Scritture prima che la chiavetta venga tolta.
-    left: usize,
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fmt {
+    Fat16,
+    Fat32,
+    ExFat,
+}
+use Fmt::*;
+
+fn have(tool: &str) -> bool {
+    let ok = std::env::var("PATH").unwrap().split(':').chain(["/usr/sbin", "/sbin"]).any(|d| PathBuf::from(d).join(tool).exists());
+    if !ok {
+        eprintln!("manca {tool}: prova saltata");
+    }
+    ok
 }
 
-impl Blocks for Mem {
-    fn sector_size(&self) -> u32 {
-        512
-    }
-    fn sectors(&self) -> u64 {
-        self.d.len() as u64 / 512
-    }
-    fn read(&mut self, lba: u64, b: &mut [u8]) -> Result<(), Error> {
-        if self.left == 0 {
-            return Err(Error::Io);
-        }
-        let o = lba as usize * 512;
-        b.copy_from_slice(&self.d[o..o + b.len()]);
-        Ok(())
-    }
+fn tools(f: Fmt) -> bool {
+    let t = if f == ExFat { ["mkfs.exfat", "fsck.exfat"] } else { ["mkfs.fat", "fsck.fat"] };
+    t.iter().all(|t| have(t))
 }
 
-impl BlocksMut for Mem {
-    fn write(&mut self, lba: u64, b: &[u8]) -> Result<(), Error> {
-        assert_eq!(b.len() % 512, 0);
-        for (k, s) in b.chunks(512).enumerate() {
-            self.left = self.left.saturating_sub(1);
-            if self.left == 0 {
-                return Err(Error::Io);
-            }
-            let o = (lba as usize + k) * 512;
-            self.d[o..o + 512].copy_from_slice(s);
-            if self.track {
-                self.pending.push((o, s.to_vec()));
-            }
+fn temp(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("haiku-fatfs-{}-{:?}-{name}", std::process::id(), std::thread::current().id()))
+}
+
+/// Il disco in un file (con i buchi).
+fn save(path: &PathBuf, data: &[u8]) {
+    let f = File::create(path).unwrap();
+    f.set_len(data.len() as u64).unwrap();
+    for (k, c) in data.chunks(4096).enumerate() {
+        if c.iter().any(|&b| b != 0) {
+            f.write_all_at(c, k as u64 * 4096).unwrap();
         }
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), Error> {
-        if self.left == 0 {
-            return Err(Error::Io);
-        }
-        for (o, s) in self.pending.drain(..) {
-            self.solid[o..o + 512].copy_from_slice(&s);
-        }
-        Ok(())
     }
 }
 
-fn unpack(s: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; u64::from_le_bytes(s[4..12].try_into().unwrap()) as usize];
-    let mut i = 12;
-    while i < s.len() {
-        let k = u32::from_le_bytes(s[i..i + 4].try_into().unwrap()) as usize * 512;
-        if s[i + 4] == 1 {
-            out[k..k + 512].fill(s[i + 5]);
-            i += 6;
-        } else {
-            out[k..k + 512].copy_from_slice(&s[i + 5..i + 517]);
-            i += 517;
+fn run(cmd: &mut Command) -> (bool, String) {
+    let o = cmd.env("MTOOLS_SKIP_CHECK", "1").env("LC_ALL", "C.UTF-8").output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+}
+
+fn fsck(f: Fmt, data: &[u8], what: &str) {
+    if !tools(f) {
+        return;
+    }
+    let p = temp("fsck.img");
+    save(&p, data);
+    let (ok, out) = run(Command::new(if f == ExFat { "fsck.exfat" } else { "fsck.fat" }).arg("-n").arg(&p));
+    std::fs::remove_file(p).unwrap();
+    assert!(ok, "{f:?} {what}:\n{out}");
+}
+
+/// Un volume vuoto fatto dallo strumento originale.
+fn theirs(f: Fmt) -> Vec<u8> {
+    let p = temp(&format!("mkfs-{f:?}.img"));
+    let size: u64 = match f {
+        Fat16 => 8 << 20,
+        Fat32 => 34 << 20,
+        ExFat => 8 << 20,
+    };
+    File::create(&p).unwrap().set_len(size).unwrap();
+    let (ok, out) = match f {
+        Fat16 => run(Command::new("mkfs.fat").args(["-F", "16", "-s", "1", "-n", "PROVA"]).arg(&p)),
+        Fat32 => run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "PROVA"]).arg(&p)),
+        ExFat => run(Command::new("mkfs.exfat").args(["-c", "4K", "-L", "PROVA"]).arg(&p)),
+    };
+    assert!(ok, "{out}");
+    let d = std::fs::read(&p).unwrap();
+    std::fs::remove_file(p).unwrap();
+    d
+}
+
+fn ours(f: Fmt) -> Vec<u8> {
+    let size: usize = match f {
+        Fat16 => 16 << 20,
+        Fat32 => 300 << 20,
+        ExFat => 64 << 20,
+    };
+    // Spazzatura all'inizio: il formato non deve contare su un disco azzerato.
+    let mut d = Mem::new(vec![0; size]);
+    d.data[..4 << 20].fill(0xA5);
+    let format = if f == ExFat { exfat::format::<Mem> } else { fat::format::<Mem> };
+    format(&mut d, "Nostro", 0x1234_5678).unwrap();
+    d.data
+}
+
+fn open(data: Vec<u8>) -> Vol<Mem> {
+    Vol::open(Mem::new(data)).unwrap()
+}
+
+fn get(v: &mut Vol<Mem>, path: &str) -> Option<Vec<u8>> {
+    let mut b = vec![0; 100_000];
+    match v.read(path, 0, &mut b) {
+        Ok(n) => {
+            b.truncate(n);
+            Some(b)
         }
-    }
-    out
-}
-
-const IMAGES: [(&str, &[u8]); 4] =
-    [("fat12", include_bytes!("img/fat12.sec")), ("fat16", include_bytes!("img/fat16.sec")), ("fat32", include_bytes!("img/fat32.sec")), ("exfat", include_bytes!("img/exfat.sec"))];
-
-fn disk(d: Vec<u8>) -> Disk<Mem> {
-    Disk::new(Mem { solid: Vec::new(), d, pending: Vec::new(), track: false, left: usize::MAX }).unwrap()
-}
-
-fn open(d: &mut Disk<Mem>) -> Rw {
-    let v = volumes(d).unwrap().into_iter().flatten().next().unwrap();
-    v.writable(d).unwrap()
-}
-
-/// Tutto il volume: percorso → contenuto (`None` = cartella).
-type Tree = BTreeMap<String, Option<Vec<u8>>>;
-
-fn tree(d: &mut Disk<Mem>, v: &Volume) -> Result<Tree, Error> {
-    let mut out = Tree::new();
-    let mut todo = vec![(String::new(), v.root())];
-    while let Some((p, e)) = todo.pop() {
-        for x in v.list(d, &e)? {
-            let q = format!("{p}/{}", x.name);
-            let body = if x.is_dir { None } else { Some(v.read(d, &x, u32::MAX)?) };
-            assert!(out.insert(q.clone(), body).is_none(), "due volte {q}");
-            if x.is_dir {
-                todo.push((q, x));
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn path(p: &str) -> (Vec<String>, String) {
-    let mut v: Vec<String> = p.split('/').skip(1).map(String::from).collect();
-    let n = v.pop().unwrap();
-    (v, n)
-}
-
-struct Rng(u32);
-impl Rng {
-    fn next(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0 as usize % n
-    }
-}
-
-fn name(r: &mut Rng) -> String {
-    let k = r.next(40);
-    match r.next(5) {
-        0 => format!("CORTO{k}.TXT"),
-        1 => format!("un nome abbastanza lungo da occupare più voci di cartella, numero {k}.testo"),
-        2 => format!("Perché no {k}.md"),
-        3 => format!("senza estensione {k}"),
-        _ => format!("日本語 {k} 🎉.txt"),
+        Err(Error::NotFound) => None,
+        Err(e) => panic!("{path}: {e:?}"),
     }
 }
 
-fn body(r: &mut Rng) -> Vec<u8> {
-    let n = [0, 1, 511, 512, 513, 5000, 40_000][r.next(7)] + r.next(3);
-    let k = r.next(256);
-    (0..n).map(|i| (i * 7 + i / 512 + k) as u8).collect()
+fn blob(n: usize, seed: u8) -> Vec<u8> {
+    (0..n).map(|i| (i / 7) as u8 ^ seed).collect()
 }
 
-/// Una cartella a caso che c'è già ("" = la principale).
-fn some_dir(t: &Tree, r: &mut Rng) -> String {
-    let v: Vec<&String> = t.iter().filter(|x| x.1.is_none()).map(|x| x.0).collect();
-    if v.is_empty() || r.next(3) == 0 { String::new() } else { v[r.next(v.len())].clone() }
+fn ok(data: &mut Vec<u8>) {
+    let mut m = Mem::new(std::mem::take(data));
+    let r = check(&mut m).unwrap();
+    assert!(r.ok(), "{:?}", r.problems);
+    assert_eq!(m.written, 0);
+    *data = m.data;
 }
 
-/// Un'operazione a caso sul volume e sul modello; devono dare lo stesso esito.
-fn step(rw: &mut Rw, d: &mut Disk<Mem>, t: &mut Tree, r: &mut Rng) {
-    let lower = |s: &str| s.to_lowercase();
-    let taken = |t: &Tree, p: &str| t.keys().find(|k| lower(k) == lower(p)).cloned();
-    let dir = some_dir(t, r);
-    let p = format!("{dir}/{}", name(r));
-    let there = taken(t, &p);
-    let any: Vec<String> = t.keys().cloned().collect();
-    match r.next(10) {
-        0..=4 => {
-            let b = body(r);
-            let (at, n) = path(&p);
-            match rw.write(d, &at, &n, &b, NOW) {
-                Ok(()) => {
-                    t.insert(there.unwrap_or(p), Some(b));
-                }
-                Err(Error::NoSpace) => {}
-                Err(Error::Exists) => assert!(t[&there.unwrap()].is_none(), "{p} è un file"),
-                e => panic!("scrivi {p}: {e:?}"),
-            }
-        }
-        5 => {
-            let p = format!("{dir}/Cartella {}", r.next(12));
-            let (at, n) = path(&p);
-            match (taken(t, &p), rw.mkdir(d, &at, &n, NOW)) {
-                (Some(_), e) => assert!(matches!(e, Err(Error::Exists | Error::NoSpace)), "{e:?}"),
-                (None, Ok(())) => {
-                    t.insert(p, None);
-                }
-                (None, e) => assert_eq!(e, Err(Error::NoSpace)),
-            }
-        }
-        6 | 7 if !any.is_empty() => {
-            let p = &any[r.next(any.len())];
-            let (at, n) = path(p);
-            let full = t.keys().any(|k| k.starts_with(&format!("{p}/")));
-            match rw.remove(d, &at, &n) {
-                Ok(()) => assert!(!full && t.remove(p).is_some()),
-                e => assert!(full && e == Err(Error::NotEmpty), "{e:?}"),
-            }
-        }
-        _ if !any.is_empty() => {
-            let old = any[r.next(any.len())].clone();
-            let ((a, an), (b, bn)) = (path(&old), path(&p));
-            let inside = format!("{}/", lower(&p)).starts_with(&format!("{}/", lower(&old)));
-            match rw.rename(d, &a, &an, &b, &bn) {
-                Ok(()) => {
-                    assert!(there.is_none() || there.as_ref() == Some(&old));
-                    let moved: Vec<String> = t.keys().filter(|k| **k == old || k.starts_with(&format!("{old}/"))).cloned().collect();
-                    for k in moved {
-                        let v = t.remove(&k).unwrap();
-                        t.insert(format!("{p}{}", &k[old.len()..]), v);
-                    }
-                }
-                Err(Error::Exists) => assert!(there.is_some()),
-                Err(Error::Name) => assert!(inside),
-                e => assert_eq!(e, Err(Error::NoSpace)),
-            }
-        }
-        _ => {}
+fn exercise(f: Fmt, data: Vec<u8>, label: &str) {
+    let mut v = open(data);
+    let info = v.info().unwrap();
+    assert_eq!((info.label.as_str(), info.read_only), (label, None), "{f:?}");
+    v.mkdir("/Cartella lunga è").unwrap();
+    v.mkdir("/Cartella lunga è/SOTTO").unwrap();
+    // Abbastanza nomi da far crescere la cartella, e da avere alias 8.3 ripetuti.
+    for k in 0..200 {
+        v.write(&format!("/Cartella lunga è/un file dal nome piuttosto lungo {k}.txt"), &blob(k * 13, k as u8)).unwrap();
+    }
+    v.write("/A.TXT", b"ciao").unwrap();
+    v.write("/a.txt", &blob(50_000, 1)).unwrap(); // lo stesso file
+    v.write("/vuoto", b"").unwrap();
+    v.write(&format!("/{}", "n".repeat(255)), b"x").unwrap();
+    assert_eq!(get(&mut v, "/A.txt").unwrap(), blob(50_000, 1));
+    let mut part = [0; 100];
+    assert_eq!(v.read("/a.txt", 49_950, &mut part).unwrap(), 50);
+    assert_eq!(part[..50], blob(50_000, 1)[49_950..]);
+    for k in (0..200).step_by(2) {
+        v.remove(&format!("/cartella LUNGA È/un file dal nome piuttosto lungo {k}.txt")).unwrap();
+    }
+    assert_eq!(v.remove("/Cartella lunga è"), Err(Error::NotEmpty));
+    assert_eq!(v.rename("/vuoto", "/a.txt"), Err(Error::Exists));
+    assert_eq!(v.rename("/Cartella lunga è", "/Cartella lunga è/SOTTO/x"), Err(Error::Name));
+    assert_eq!(v.write("/no:", b""), Err(Error::Name));
+    assert_eq!(v.write("/SOTTO/x", b""), Err(Error::NotFound));
+    v.rename("/a.txt", "/A.txt").unwrap();
+    v.rename("/A.txt", "/Cartella lunga è/SOTTO/spostato.bin").unwrap();
+    v.rename("/Cartella lunga è/SOTTO", "/SOTTO").unwrap();
+    assert_eq!(get(&mut v, "/SOTTO/spostato.bin").unwrap(), blob(50_000, 1));
+    assert_eq!(v.list("/Cartella lunga è").unwrap().len(), 100);
+    let free = v.info().unwrap().free;
+    assert!(matches!(v.write("/enorme", &vec![0; free as usize + 1]), Err(Error::Full)));
+    assert_eq!(v.info().unwrap().read_only, None);
+    let mut data = v.disk.data;
+    ok(&mut data);
+    fsck(f, &data, "dopo le scritture");
+    let mut v = open(data);
+    assert_eq!(get(&mut v, "/Cartella lunga è/un file dal nome piuttosto lungo 199.txt").unwrap(), blob(199 * 13, 199));
+}
+
+#[test]
+fn our_volumes() {
+    for f in [Fat16, Fat32, ExFat] {
+        let mut d = ours(f);
+        ok(&mut d);
+        fsck(f, &d, "appena formattato");
+        exercise(f, d, if f == ExFat { "Nostro" } else { "NOSTRO" });
     }
 }
 
 #[test]
-fn operazioni_a_caso_contro_un_modello() {
-    let out = std::env::var("FATFS_OUT").ok();
-    for (kind, sec) in IMAGES {
-        for seed in 1..=3u32 {
-            let mut d = disk(unpack(sec));
-            let mut rw = open(&mut d);
-            let mut t = tree(&mut d, &rw.v).unwrap();
-            let mut r = Rng(seed * 7919);
-            for k in 0..700 {
-                step(&mut rw, &mut d, &mut t, &mut r);
-                if k % 50 == 49 {
-                    assert!(tree(&mut d, &rw.v).unwrap() == t, "{kind} {seed}: passo {k}");
-                    rw.check(&mut d).unwrap();
-                    // Riaperto da capo dice le stesse cose, spazio libero compreso.
-                    let free = rw.free_bytes();
-                    d = disk(std::mem::take(&mut d.blocks.d));
-                    rw = open(&mut d);
-                    assert_eq!(rw.free_bytes(), free, "{kind} {seed}: spazio");
-                }
-            }
-            if let Some(o) = &out {
-                std::fs::write(format!("{o}/{kind}-{seed}.img"), &d.blocks.d).unwrap();
-            }
+fn their_volumes() {
+    for f in [Fat16, Fat32, ExFat] {
+        if tools(f) {
+            let mut d = theirs(f);
+            ok(&mut d);
+            exercise(f, d, "PROVA");
         }
     }
 }
 
-/// Un volume per prova: girano insieme.
-macro_rules! tolta {
-    ($($nome:ident $k:literal),*) => {$(#[test]
-    fn $nome() {
-        tolta_a_ogni_scrittura($k);
-    })*};
-}
-tolta!(tolta_0 0, tolta_1 1, tolta_2 2, tolta_3 3);
-
-fn tolta_a_ogni_scrittura(k: usize) {
-    // Prima di ogni prova: qualche operazione. Poi una sola, interrotta a ogni settore scritto. Le
-    // scritture non svuotate si perdono o no a caso, come in una chiavetta vera.
-    {
-        let (kind, sec) = IMAGES[k];
-        let mut d = disk(unpack(sec));
-        let mut rw = open(&mut d);
-        let mut t = tree(&mut d, &rw.v).unwrap();
-        let mut r = Rng(4242);
-        for _ in 0..60 {
-            step(&mut rw, &mut d, &mut t, &mut r);
+/// mtools legge ciò che scriviamo, e noi ciò che scrive mtools.
+#[test]
+fn mtools() {
+    if !have("mcopy") {
+        return;
+    }
+    for f in [Fat16, Fat32] {
+        if !tools(f) {
+            continue;
         }
-        for round in 0..12u32 {
-            let start = d.blocks.d.clone();
-            let before = t.clone();
-            // L'esito voluto, da un'esecuzione senza interruzioni.
-            let mut full = disk(start.clone());
-            let mut rwf = open(&mut full);
-            let mut want = before.clone();
-            step(&mut rwf, &mut full, &mut want, &mut Rng(round * 31 + 99));
-            let mut cuts = 0;
-            for cut in 1.. {
-                let mut c = disk(start.clone());
-                let mut rw = open(&mut c);
-                c.blocks.solid = start.clone();
-                (c.blocks.track, c.blocks.left) = (true, cut);
-                let mut after = before.clone();
-                let mut r2 = Rng(round * 31 + 99);
-                // `step` va in panico sull'errore del disco: è l'interruzione che vogliamo.
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&mut rw, &mut c, &mut after, &mut r2))).is_ok() && c.blocks.left > 0;
-                if done {
-                    rw = open(&mut c);
-                    assert!(tree(&mut c, &rw.v).unwrap() == after);
-                    break;
-                }
-                cuts += 1;
-                let mut lost = c.blocks.solid.clone();
-                for (o, s) in &c.blocks.pending {
-                    if r.next(2) == 0 {
-                        lost[*o..o + 512].copy_from_slice(s);
-                    }
-                }
-                let mut c = disk(lost);
-                let v = volumes(&mut c).unwrap().into_iter().flatten().next().unwrap();
-                let got = tree(&mut c, &v).unwrap_or_else(|e| panic!("{kind} giro {round} taglio {cut}: {e:?}"));
-                // Ogni voce è com'era prima o come doveva diventare; quelle non toccate ci sono tutte.
-                for (p, b) in &got {
-                    assert!(before.get(p) == Some(b) || want.get(p) == Some(b), "{kind} giro {round} taglio {cut}: {p} mischiato");
-                }
-                for (p, b) in &before {
-                    if want.get(p) == Some(b) {
-                        assert!(got.get(p) == Some(b), "{kind} giro {round} taglio {cut}: {p} perso");
-                    }
-                }
-                // Un file riscritto c'è sempre, vecchio o nuovo.
-                for p in before.keys().filter(|p| want.contains_key(*p)) {
-                    assert!(got.contains_key(p), "{kind} giro {round} taglio {cut}: {p} sparito");
-                }
-                // Si riapre in scrittura, tranne a metà di un cambio di nome (due voci, un file solo).
-                if v.writable(&mut c).is_err() {
-                    assert!(got.keys().any(|p| !before.contains_key(p)) && before.keys().any(|p| !want.contains_key(p)), "{kind} giro {round} taglio {cut}");
-                }
-            }
-            step(&mut rw, &mut d, &mut t, &mut Rng(round * 31 + 99));
-            assert!(cuts < 5000);
-        }
+        let mut v = open(theirs(f));
+        v.mkdir("/Dir nostra").unwrap();
+        v.write("/Dir nostra/Nome lungo è ù.txt", &blob(5000, 3)).unwrap();
+        v.write("/BREVE.TXT", b"breve").unwrap();
+        let (img, out) = (temp("m.img"), temp("m.out"));
+        save(&img, &v.disk.data);
+        let mt = |tool: &str, args: &[&str]| {
+            let (ok, text) = run(Command::new(tool).arg("-i").arg(&img).args(args));
+            assert!(ok, "{tool} {args:?}: {text}");
+            text
+        };
+        mt("mcopy", &["-n", "::Dir nostra/Nome lungo è ù.txt", out.to_str().unwrap()]);
+        assert_eq!(std::fs::read(&out).unwrap(), blob(5000, 3));
+        assert_eq!(mt("mtype", &["::BREVE.TXT"]), "breve");
+        std::fs::write(&out, blob(7000, 9)).unwrap();
+        mt("mcopy", &[out.to_str().unwrap(), "::Dir nostra/scritto da loro, nome lungo.bin"]);
+        mt("mmd", &["::Loro"]);
+        let mut v = open(std::fs::read(&img).unwrap());
+        assert_eq!(v.info().unwrap().read_only, None);
+        assert_eq!(get(&mut v, "/Dir nostra/scritto da loro, nome lungo.bin").unwrap(), blob(7000, 9));
+        v.rename("/Dir nostra/scritto da loro, nome lungo.bin", "/Loro/preso.bin").unwrap();
+        v.remove("/BREVE.TXT").unwrap();
+        fsck(f, &v.disk.data, "misto");
+        std::fs::remove_file(img).unwrap();
+        std::fs::remove_file(out).unwrap();
     }
 }
 
 #[test]
-fn volume_pieno_e_nomi() {
-    for (kind, sec) in IMAGES {
-        let mut d = disk(unpack(sec));
-        let mut rw = open(&mut d);
-        let p = vec!["Cartella".to_string()];
-        let t = tree(&mut d, &rw.v).unwrap();
-        let free = rw.free_bytes();
-        assert_eq!(rw.write(&mut d, &p, "troppo.bin", &vec![1; free as usize + 1], NOW), Err(Error::NoSpace));
-        assert_eq!(rw.free_bytes(), free);
-        for bad in ["", "a/b", "a:b", "fine.", "fine ", "c\n", &"x".repeat(256)] {
-            assert_eq!(rw.write(&mut d, &p, bad, b"", NOW), Err(Error::Name), "{bad:?}");
-        }
-        assert_eq!(rw.write(&mut d, &["Manca".into()], "a", b"", NOW), Err(Error::NotFound));
-        assert_eq!(rw.write(&mut d, &p, "sotto", b"", NOW), Err(Error::Exists), "{kind}: è una cartella");
-        assert_eq!(rw.remove(&mut d, &[], "CARTELLA"), Err(Error::NotEmpty));
-        assert_eq!(rw.rename(&mut d, &[], "Cartella", &["cartella".into(), "Sotto".into()], "x"), Err(Error::Name));
-        assert!(tree(&mut d, &rw.v).unwrap() == t);
-        // Riempito fino all'ultimo cluster, poi svuotato. La voce nuova può volere un cluster suo.
-        let n = free as usize - 8192;
-        rw.write(&mut d, &p, "pieno.bin", &vec![7; n], NOW).unwrap();
-        assert!(rw.free_bytes() <= 8192);
-        rw.remove(&mut d, &p, "pieno.bin").unwrap();
-        assert_eq!(rw.free_bytes(), free);
-        // Solo maiuscole e minuscole: è lo stesso file.
-        rw.rename(&mut d, &[], "Leggimi.txt", &[], "LEGGIMI.TXT").unwrap();
-        assert!(tree(&mut d, &rw.v).unwrap().contains_key("/LEGGIMI.TXT"));
+fn dirty_is_read_only() {
+    for f in [Fat16, Fat32, ExFat] {
+        let mut d = ours(f);
+        let (o, bit) = match f {
+            Fat16 => (37, 1),
+            Fat32 => (65, 1),
+            ExFat => (106, 2),
+        };
+        d[o] |= bit;
+        let mut v = open(d);
+        assert_eq!(v.write("/x", b"x"), Err(Error::ReadOnly(Why::Dirty)));
+        assert_eq!(v.disk.written, 0);
+        let mut m = v.disk;
+        assert!(!check(&mut m).unwrap().ok());
+        assert_eq!(m.written, 0);
+        repair(&mut m).unwrap();
+        ok(&mut m.data);
+        fsck(f, &m.data, "riparato");
+    }
+}
+
+/// Taglia la corrente a ogni settore di `op`; dopo la riparazione `verify` guarda i file.
+fn cut(f: Fmt, what: &str, base: &[u8], op: impl Fn(&mut Vol<Mem>) -> Result<(), Error>, verify: impl Fn(&mut Vol<Mem>) -> bool) {
+    let mut v = open(base.to_vec());
+    op(&mut v).unwrap();
+    let total = v.disk.written;
+    for k in 0..=total {
+        let mut v = open(base.to_vec());
+        v.disk.power = k;
+        // A `total` i settori ci sono tutti, ma l'ultima barriera manca.
+        assert!(op(&mut v).is_err());
+        let mut m = v.disk;
+        m.power = u64::MAX;
+        let r = repair(&mut m).unwrap();
+        assert!(r.problems.iter().all(|p| p.fixable), "{f:?} {what} {k}/{total}: {:?}", r.problems);
+        ok(&mut m.data);
+        fsck(f, &m.data, &format!("{what}, corrente tolta a {k}/{total}"));
+        let mut v = open(m.data);
+        assert_eq!(v.info().unwrap().read_only, None);
+        assert!(verify(&mut v), "{f:?} {what} {k}/{total}");
     }
 }
 
 #[test]
-fn volume_non_in_ordine_non_si_scrive() {
-    // Due file sugli stessi cluster, e volume segnato aperto: si legge, non si scrive.
-    let mut d = disk(unpack(IMAGES[2].1));
-    let base = 1usize << 20;
-    let b = &mut d.blocks.d;
-    let fat = base + 512 * u16::from_le_bytes([b[base + 14], b[base + 15]]) as usize;
-    let k = b.windows(11).position(|w| w == b"LEGGIMI TXT").unwrap();
-    let g = b.windows(11).position(|w| w == b"GRANDE  BIN").unwrap();
-    let c = [b[g + 26], b[g + 27]];
-    b[k + 26..k + 28].copy_from_slice(&c);
-    b[fat + 7] &= !8;
-    let v = volumes(&mut d).unwrap()[0].unwrap();
-    assert!(v.list(&mut d, &v.root()).is_ok());
-    assert!(matches!(v.writable(&mut d), Err(Error::Corrupt)));
+fn power_cut() {
+    for f in [Fat16, Fat32, ExFat] {
+        if !tools(f) {
+            continue;
+        }
+        let (old, new) = (blob(9000, 1), blob(12_000, 2));
+        let mut v = open(theirs(f));
+        let name = "/d/un nome lungo abbastanza da occupare più voci di cartella, proprio tante.txt";
+        v.mkdir("/d").unwrap();
+        v.mkdir("/e").unwrap();
+        v.mkdir("/d/sub").unwrap();
+        v.write("/d/sub/dentro", &old).unwrap();
+        v.write(name, &old).unwrap();
+        let base = v.disk.data.clone();
+        let other = |v: &mut Vol<Mem>| get(v, "/d/sub/dentro").or_else(|| get(v, "/e/sub/dentro")).unwrap() == blob(9000, 1);
+
+        cut(f, "sostituzione", &base, |v| v.write(name, &new), |v| {
+            let x = get(v, name).unwrap();
+            other(v) && (x == old || x == new)
+        });
+        cut(f, "file nuovo", &base, |v| v.write("/e/Nuovo file.bin", &new), |v| other(v) && get(v, name).unwrap() == old && get(v, "/e/Nuovo file.bin").is_none_or(|x| x == new));
+        for to in ["/d/Altro nome ancora più lungo di prima, per stare in settori diversi.txt", "/e/x"] {
+            cut(f, "spostamento", &base, |v| v.rename(name, to), |v| {
+                let (a, b) = (get(v, name), get(v, to));
+                other(v) && a.is_some() != b.is_some() && a.or(b).unwrap() == old
+            });
+        }
+        let up = name.to_uppercase().replace("/D/", "/d/");
+        cut(f, "solo maiuscole", &base, |v| v.rename(name, &up), |v| other(v) && get(v, name).unwrap() == old && v.list("/d").unwrap().len() == 2);
+        cut(f, "spostamento di cartella", &base, |v| v.rename("/d/sub", "/e/sub"), |v| other(v) && v.list("/d/sub").is_ok() != v.list("/e/sub").is_ok());
+        cut(f, "cancellazione", &base, |v| v.remove(name), |v| other(v) && get(v, name).is_none_or(|x| x == old));
+        cut(f, "cartella nuova", &base, |v| v.mkdir("/d/Cartella nuova"), |v| other(v) && get(v, name).unwrap() == old);
+
+        // Con la cartella quasi piena il file nuovo la fa crescere (exFAT: e cambia la sua voce).
+        let mut v = open(base.clone());
+        let mut n = 0;
+        let full = loop {
+            let before = v.disk.data.clone();
+            let free = v.info().unwrap().free;
+            v.write(&format!("/d/riempitivo {n}"), b"").unwrap();
+            if v.info().unwrap().free < free {
+                break before;
+            }
+            n += 1;
+        };
+        cut(f, "crescita", &full, |v| v.write(&format!("/d/riempitivo {n}"), b""), |v| other(v) && get(v, name).unwrap() == old && get(v, "/d/riempitivo 0").is_some());
+    }
+}
+
+/// Altri possono lasciare un gruppo di voci exFAT a cavallo di due settori: va spostato prima
+/// di cambiarlo, senza mai perderlo.
+#[test]
+fn power_cut_straddle() {
+    if !tools(ExFat) {
+        return;
+    }
+    let mut v = open(theirs(ExFat));
+    v.write("/a cavallo", &blob(9000, 1)).unwrap();
+    let mut d = v.disk.data;
+    let at = (0..d.len()).step_by(32).find(|&i| d[i] == 0x85 && d[i + 32] == 0xC0).unwrap();
+    let set = d[at..at + 96].to_vec();
+    let slot = at % 512 / 32;
+    for i in slot..15 {
+        d[at / 512 * 512 + i * 32] = 0x05;
+    }
+    let to = at / 512 * 512 + 15 * 32;
+    d[to..to + 96].copy_from_slice(&set);
+    ok(&mut d);
+    fsck(ExFat, &d, "a cavallo");
+    let new = blob(12_000, 2);
+    cut(ExFat, "sostituzione a cavallo", &d, |v| v.write("/a cavallo", &new), |v| {
+        let x = get(v, "/a cavallo").unwrap();
+        x == blob(9000, 1) || x == new
+    });
+}
+
+#[test]
+fn full_root() {
+    let mut v = open(ours(Fat16));
+    let full = (0..600).find_map(|k| v.write(&format!("/{k}"), b"x").err());
+    assert_eq!(full, Some(Error::Full));
+    assert_eq!(v.info().unwrap().read_only, None);
+    ok(&mut v.disk.data);
+    fsck(Fat16, &v.disk.data, "radice piena");
+}
+
+#[test]
+fn a_pezzi() {
+    for f in [Fat16, Fat32, ExFat] {
+        if !tools(f) {
+            continue;
+        }
+        let new = blob(70_000, 3);
+        let copy = |v: &mut Vol<Mem>, path: &str| {
+            let h = v.create(path, true, Some(new.len() as u64))?;
+            for p in new.chunks(3000) {
+                v.append(h, p)?;
+            }
+            v.close(h, true)
+        };
+        let mut v = open(theirs(f));
+        v.write("/vecchio", &blob(9000, 1)).unwrap();
+        let free = v.info().unwrap().free;
+        // Abbandonato: non resta niente; un secondo scrittore aspetta.
+        let h = v.create("/vecchio", true, None).unwrap();
+        assert_eq!(v.create("/altro", false, None), Err(Error::Busy));
+        v.append(h, &new).unwrap();
+        v.close(h, false).unwrap();
+        assert_eq!((v.info().unwrap().free, get(&mut v, "/vecchio").unwrap()), (free, blob(9000, 1)));
+        assert_eq!(v.create("/vecchio", false, None), Err(Error::Exists));
+        let base = v.disk.data.clone();
+        copy(&mut v, "/vecchio").unwrap();
+        assert_eq!(get(&mut v, "/vecchio").unwrap(), new);
+        ok(&mut v.disk.data);
+        fsck(f, &v.disk.data, "scrittura a pezzi");
+        cut(f, "a pezzi", &base, |v| copy(v, "/vecchio"), |v| {
+            let x = get(v, "/vecchio").unwrap();
+            x == blob(9000, 1) || x == new
+        });
+    }
 }

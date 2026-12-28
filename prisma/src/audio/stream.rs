@@ -3,7 +3,8 @@
 //! AIFF direttamente dai byte del file. `track` fa lo stesso col suono di un filmato.
 use super::{aac, aiff, alac, flac, mp3, sniff, vorbis, wav, Format, Meta, Tags};
 use crate::codec::{self, AudioDecoder, Kind, Make};
-use crate::container::{self, demux, mp4, ogg, Codec, Demuxed, Packet, Track};
+use crate::container::{self, demux, demux_within, mp4, ogg, Codec, Demuxed, Packet, Track};
+use crate::mem::Free;
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, vec::Vec};
 
@@ -19,6 +20,8 @@ pub struct Stream<B: AsRef<[u8]>> {
     /// Fotogrammi di silenzio prima della traccia (in un filmato può partire dopo le immagini), e quanti ne restano.
     lead: u64,
     pad: u64,
+    /// La memoria che resta: quando manca, il suono finisce.
+    free: Free,
 }
 
 enum Src<B: AsRef<[u8]>> {
@@ -33,56 +36,70 @@ enum Src<B: AsRef<[u8]>> {
     Pcm(Vec<i16>, usize),
 }
 
-/// Campioni dati per volta dai formati che non hanno pacchetti.
-const STEP: usize = 4096;
+/// Fotogrammi dati per volta dai formati che non hanno pacchetti: con centinaia di canali, meno.
+fn step(ch: u16) -> usize {
+    ((1 << 18) / ch.max(1) as usize).clamp(1, 4096)
+}
+
+/// Pacchetti di fila che possono non dare suono: poi si torna a mani vuote, e si continua alla prossima chiamata.
+const IDLE: usize = 100;
 
 impl<B: AsRef<[u8]>> Stream<B> {
     /// Un brano, o il suono di un filmato.
     pub fn open(b: B) -> Result<Stream<B>> {
+        Stream::within(b, Free::default())
+    }
+
+    /// `open` con la memoria che resta: `Unsupported` se non basta.
+    pub fn within(b: B, free: Free) -> Result<Stream<B>> {
         let d = b.as_ref();
-        let f = match sniff(d) {
-            Some(f) if f != Format::Track && !(f == Format::Ogg && not_vorbis(d)) => f,
+        match sniff(d) {
+            Some(f) if f != Format::Track && !(f == Format::Ogg && not_vorbis(d)) => Stream::plain(b, f, free),
             f => {
-                let mut s = Stream::track(&mut demux(d)?).ok_or(Error::Unsupported)?;
+                let mut s = Stream::track(&mut demux_within(d, free)?).ok_or(Error::Unsupported)?;
                 if f == Some(Format::Track) {
                     // Senza immagini da aspettare un brano comincia subito.
                     s.frames -= s.lead;
                     (s.lead, s.pad) = (0, 0);
                 }
-                return Ok(Stream::of(s.rate, s.channels, s.frames, Src::Inner(Box::new(s))));
+                Ok(Stream::of(s.rate, s.channels, s.frames, Src::Inner(Box::new(s)), free))
             }
-        };
-        let m = super::meta(d)?;
-        let src = match f {
-            Format::Track => return Err(Error::Format),
-            Format::Mp3 => Src::Mp3(Box::new(mp3::Mp3Decoder::new(b)?)),
-            Format::Ogg => Src::Vorbis(Box::new(vorbis::VorbisDecoder::new(b)?)),
-            Format::Flac => {
-                let r = flac::Reader::new(d)?;
-                Src::Flac(b, r)
-            }
-            Format::Wav => {
-                let r = wav::raw(d)?.1;
-                Src::Raw(b, r)
-            }
-            Format::Aiff => {
-                let r = aiff::raw(d)?.1;
-                Src::Raw(b, r)
-            }
-        };
-        Ok(Stream::of(m.rate, m.channels, m.frames, src))
+        }
     }
 
-    fn of(rate: u32, channels: u16, frames: u64, src: Src<B>) -> Stream<B> {
-        Stream { rate, channels, frames, src, wide: Vec::new(), short: Vec::new(), lead: 0, pad: 0 }
+    /// Un file in un formato solo sonoro.
+    fn plain(b: B, f: Format, free: Free) -> Result<Stream<B>> {
+        let d = b.as_ref();
+        let (m, src) = match f {
+            Format::Track => return Err(Error::Format),
+            Format::Mp3 => (mp3::meta(d)?, Src::Mp3(Box::new(mp3::Mp3Decoder::new(b)?))),
+            Format::Ogg => (vorbis::meta(d)?, Src::Vorbis(Box::new(vorbis::VorbisDecoder::new(b)?))),
+            Format::Flac => {
+                let r = flac::Reader::new(d)?;
+                (r.m, Src::Flac(b, r))
+            }
+            Format::Wav => {
+                let (m, r) = wav::raw(d)?;
+                (m, Src::Raw(b, r))
+            }
+            Format::Aiff => {
+                let (m, r) = aiff::raw(d)?;
+                (m, Src::Raw(b, r))
+            }
+        };
+        Ok(Stream::of(m.rate, m.channels, m.frames, src, free))
+    }
+
+    fn of(rate: u32, channels: u16, frames: u64, src: Src<B>, free: Free) -> Stream<B> {
+        Stream { rate, channels, frames, src, wide: Vec::new(), short: Vec::new(), lead: 0, pad: 0, free }
     }
 
     /// Flusso da PCM già in memoria.
     pub fn pcm(p: Pcm) -> Stream<B> {
-        Stream::of(p.rate, p.channels, p.frames() as u64, Src::Pcm(p.data, 0))
+        Stream::of(p.rate, p.channels, p.frames() as u64, Src::Pcm(p.data, 0), Free::default())
     }
 
-    /// Prossimi campioni interlacciati, a 16 bit; `None` alla fine.
+    /// Prossimi campioni interlacciati, a 16 bit; `None` alla fine. Può non dirne nessuno, e riprendere dopo.
     pub fn next_frame(&mut self) -> Option<&[i16]> {
         if self.pad > 0 || matches!(self.src, Src::Flac(..) | Src::Raw(..) | Src::Packs(..) | Src::Inner(..)) {
             self.next_q31()?;
@@ -93,10 +110,13 @@ impl<B: AsRef<[u8]>> Stream<B> {
         narrow(&mut self.src, self.channels)
     }
 
-    /// Prossimi campioni interlacciati, Q31, con tutti i bit del file; `None` alla fine.
+    /// Prossimi campioni interlacciati, Q31, con tutti i bit del file; `None` alla fine. Può non dirne nessuno, e riprendere dopo.
     pub fn next_q31(&mut self) -> Option<&[i32]> {
+        if !self.free.room(0) {
+            return None;
+        }
         if self.pad > 0 {
-            let n = self.pad.min(STEP as u64);
+            let n = self.pad.min(step(self.channels) as u64);
             self.pad -= n;
             self.wide.clear();
             self.wide.resize(n as usize * self.channels as usize, 0);
@@ -104,7 +124,7 @@ impl<B: AsRef<[u8]>> Stream<B> {
         }
         let ok = match &mut self.src {
             Src::Flac(b, r) => r.next(b.as_ref(), &mut self.wide),
-            Src::Raw(b, r) => r.next(b.as_ref(), STEP * self.channels.max(1) as usize, &mut self.wide),
+            Src::Raw(b, r) => r.next(b.as_ref(), step(self.channels) * self.channels.max(1) as usize, &mut self.wide),
             Src::Packs(d) => d.next(&mut self.wide),
             Src::Inner(s) => {
                 self.wide.clear();
@@ -142,16 +162,22 @@ impl Stream<Vec<u8>> {
     pub fn track(d: &mut Demuxed) -> Option<Stream<Vec<u8>>> {
         use Codec::{Flac, Mp2, Mp3, Pcm, PcmBe, PcmF32};
         let t = d.tracks.iter().find(|t| heard(t))?;
-        let (pk, rest) = core::mem::take(&mut d.packets).into_iter().partition::<Vec<_>, _>(|p| p.track == t.id);
-        d.packets = rest;
+        let pk = container::take(&mut d.packets, t).ok()?;
         let [first, last] = [pk.first()?.pts, pk.last()?.pts].map(|x| x.max(0) as u64);
-        let bytes = |head: &[u8]| pk.iter().fold(head.to_vec(), |mut v, p| (v.extend_from_slice(&p.data), v).1);
+        let bytes = |head: &[u8]| {
+            let n = head.len() + pk.iter().map(|p| p.data.len()).sum::<usize>();
+            t.free.need(n).ok()?;
+            let mut v = Vec::with_capacity(n);
+            v.extend_from_slice(head);
+            pk.iter().for_each(|p| v.extend_from_slice(&p.data));
+            Some(v)
+        };
         let mut s = match t.codec {
-            Mp3 | Mp2 => Stream::open(bytes(&[])).ok()?,
-            Flac => Stream::open(bytes(&t.codec_private)).ok()?,
+            Mp3 | Mp2 => Stream::plain(bytes(&[])?, Format::Mp3, t.free).ok()?,
+            Flac => Stream::plain(bytes(&t.codec_private)?, Format::Flac, t.free).ok()?,
             c if matches!(codec::find(c)?.make, Make::Audio(_)) => {
                 let p = Packs::new(t, pk).ok()?;
-                Stream::of(p.dec.rate(), p.dec.channels(), p.frames(), Src::Packs(Box::new(p)))
+                Stream::of(p.dec.rate(), p.dec.channels(), p.frames(), Src::Packs(Box::new(p)), t.free)
             }
             c => {
                 let num = match (c, t.bits) {
@@ -161,9 +187,9 @@ impl Stream<Vec<u8>> {
                     (PcmF32, _) => Num::F32,
                     _ => return None,
                 };
-                let (b, ch) = (bytes(&[]), t.channels.max(1));
+                let (b, ch) = (bytes(&[])?, t.channels.max(1));
                 let r = Raw::new(&b, &b, num, if c == PcmF32 { 4 } else { t.bits.div_ceil(8) as usize });
-                Stream::of(t.rate, ch, (r.n / ch as usize) as u64, Src::Raw(b, r))
+                Stream::of(t.rate, ch, (r.n / ch as usize) as u64, Src::Raw(b, r), t.free)
             }
         };
         if s.rate == 0 || s.channels == 0 {
@@ -187,7 +213,7 @@ fn narrow<B: AsRef<[u8]>>(src: &mut Src<B>, ch: u16) -> Option<&[i16]> {
         Src::Vorbis(d) => d.next_frame(),
         Src::Pcm(d, i) => {
             let a = (*i).min(d.len());
-            *i = (a + STEP * ch.max(1) as usize).min(d.len());
+            *i = (a + step(ch) * ch.max(1) as usize).min(d.len());
             (a < *i).then(|| &d[a..*i])
         }
         Src::Flac(..) | Src::Raw(..) | Src::Packs(..) | Src::Inner(..) => None,
@@ -351,9 +377,10 @@ impl Packs {
 
     fn next(&mut self, out: &mut Vec<i32>) -> bool {
         let ch = self.dec.channels().max(1) as usize;
-        while let Some(p) = self.pk.get(self.i) {
-            self.i += 1;
+        for _ in 0..IDLE {
             out.clear();
+            let Some(p) = self.pk.get(self.i) else { return false };
+            self.i += 1;
             if self.dec.decode(&p.data, out).is_err() {
                 // Un pacchetto rotto tace, ma il tempo passa lo stesso.
                 out.clear();
@@ -363,11 +390,10 @@ impl Packs {
             self.skip -= cut;
             out.drain(..cut * ch);
             if !out.is_empty() {
-                return true;
+                break;
             }
         }
-        out.clear();
-        false
+        true
     }
 
     /// Riparte dal campione `t`.

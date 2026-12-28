@@ -14,13 +14,15 @@ mod ata;
 mod fb;
 mod comp;
 mod input;
+mod mac;
+mod tbolt;
 mod rtc;
 mod boot;
 mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(feature = "win-test")]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -29,6 +31,8 @@ mod ahci;
 mod timer;
 mod storage;
 mod desk;
+#[cfg(feature = "scrivania-fuori")]
+mod scrivania;
 mod kfs;
 mod idt;
 mod drivers;
@@ -37,7 +41,6 @@ mod blkdev;
 mod nvme;
 mod fusione;
 mod gpus;
-mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;
@@ -57,6 +60,7 @@ mod trama_net;
 mod usbnet;
 mod usbradio;
 mod usbhid;
+mod usbprint;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
@@ -64,6 +68,7 @@ mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
+mod bcmwl;
 mod xhci;
 mod nasd;
 mod hnet;
@@ -72,9 +77,9 @@ mod netio;
 mod paging;
 mod apic;
 mod fpu;
-mod simd;
 mod smp;
 mod snd;
+mod sndhw;
 mod synth;
 mod system;
 mod cpumk;
@@ -539,6 +544,7 @@ pub extern "C" fn kmain() -> ! {
                 #[cfg(not(feature = "audio-test"))]
                 sleep();
                 microcode::report(cores);
+                blkdev::selftest(); // i dischi, dopo che hanno perso corrente
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
@@ -556,6 +562,8 @@ pub extern "C" fn kmain() -> ! {
             }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
+                #[cfg(feature = "scrivania-fuori")]
+                desk::run_fuori(&f);
                 desk::run(Some(&f));
             }
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);

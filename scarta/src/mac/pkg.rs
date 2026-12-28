@@ -104,7 +104,7 @@ pub fn xz(b: &[u8], max: usize) -> Option<Vec<u8>> {
         // Un filtro solo, LZMA2.
         if f & 3 != 0 || num()? != 0x21 { return None; }
         let da = i + (h + 1) * 4;
-        o.extend(crate::lzma::apri2(b.get(da - 1..)?, max - o.len())?);
+        o.extend(crate::lzma::apri2(b.get(da..)?, max - o.len())?);
         let mut e = da;
         loop {
             let c = *b.get(e)? as usize;

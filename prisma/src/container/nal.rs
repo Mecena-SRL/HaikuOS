@@ -3,11 +3,11 @@
 use super::*;
 use alloc::vec;
 
-/// Unità NAL fra i codici d'inizio 00 00 01 (o 00 00 00 01).
+/// Unità NAL fra i codici d'inizio 00 00 01 (o 00 00 00 01); oltre 65.536 sono una sola.
 pub(crate) fn split(d: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
-    while i + 3 <= d.len() {
+    while i + 3 <= d.len() && starts.len() < 1 << 16 {
         if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
             starts.push(i + 3);
             i += 3;

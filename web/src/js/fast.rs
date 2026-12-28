@@ -160,7 +160,7 @@ impl Interp {
                         for r in &mut stack[start + given..to] {
                             put(r, Value::Undef);
                         }
-                        self.fuel -= 1;
+                        *self.host.doc.fuel.get_mut() -= 1;
                         let f = &mut self.frames[top];
                         f.pc = (code.ops.len() - ip.len()) as u32;
                         f.env = env;
@@ -193,8 +193,9 @@ impl Interp {
                         branch!(strict_eq(&r!(a), rk!(b)) == t)
                     }
                     Op::Tick => {
-                        self.fuel -= 1;
-                        if self.fuel <= 0 || self.heap.since > self.look {
+                        let left = self.host.doc.fuel.get_mut();
+                        *left -= 1;
+                        if *left <= 0 || self.heap.since > self.look {
                             break op;
                         }
                     }

@@ -136,7 +136,7 @@ impl Pass {
 
     /// Registro nuovo: il risultato di `op`, o una variabile.
     fn born(&mut self, op: Option<Op>) {
-        let s = op.map_or(Shape::any(Same::No), |o| shape::value(&o, self.block, |r| self.shape[r.0 as usize]));
+        let s = op.map_or(Shape::any(Same::No), |o| shape::value(&o, self.block, |r| self.shape[r.0 as usize], |r| self.defs[r.0 as usize]));
         self.shape.push(s);
         self.defs.push(op);
     }
@@ -258,6 +258,10 @@ impl Pass {
             U::FAbs => self.bk(B::And, a, !math::SIGN),
             U::UToF if self.top(a) < math::SIGN => self.un(U::IToF, a),
             U::UToF => math::utof(self, a),
+            U::FToU if self.shape[a.0 as usize].real.hi < 2_147_483_648.0 => {
+                let low = self.bf(B::FMax, a, 0.0);
+                self.un(U::FToI, low)
+            }
             U::FToU => math::ftou(self, a),
             U::Ones => math::ones(self, a),
             U::Msb => math::msb(self, a),
@@ -324,6 +328,14 @@ impl Calc for Pass {
                 _ => {}
             }
         }
+        // A volte basta sapere fra quali numeri stanno.
+        let [x, y] = [a, b].map(|r| self.shape[r.0 as usize].real);
+        if let Some(sure) = x.compare(o, y) {
+            return self.k(if sure { !0 } else { 0 });
+        }
+        if o == FMax && x.wins(y) || o == FMin && x.loses(y) {
+            return self.un(U::Mov, a);
+        }
         // Una variabile che esce così com'è va copiata: può cambiare prima di essere letta.
         if let Some(k) = self.val(b) {
             let one = 1f32.to_bits();
@@ -331,8 +343,9 @@ impl Calc for Pass {
                 Add | Sub | Or | Xor | Max => k == 0,
                 Shl | Shr | Sar => k & 31 == 0,
                 Mul | Div => k == 1,
-                And | Min => k == !0,
-                FAdd => k == math::SIGN,
+                And => k == !0,
+                Min => self.top(a) <= k,
+                FAdd => k == math::SIGN || k == 0 && x.plain(),
                 FSub => k == 0,
                 FMul | FDiv => k == one,
                 _ => false,
@@ -343,6 +356,7 @@ impl Calc for Pass {
             match o {
                 Mul | And | MulHi | IMulHi | Min | Lt if k == 0 => return self.k(0),
                 Or | Max if k == !0 => return self.k(!0),
+                FMul if k << 1 == 0 && x.plain() && x.finite() => return self.k(k ^ x.lo.to_bits() & math::SIGN),
                 Ge if k == 0 => return self.k(!0),
                 Div | IDiv | Rem | IRem if k == 0 => return self.k(!0),
                 Xor if k == !0 => return self.un(U::Not, a),
@@ -414,19 +428,26 @@ impl Calc for Pass {
     }
 
     fn tri(&mut self, o: T, a: R, b: R, c: R) -> R {
+        // Dove non si fa in un colpo solo sono due conti, anche fra costanti.
+        if o == T::FMad && !(self.t.native)(&Op::Tri(o, a, a, b, c)) {
+            let m = self.bin(B::FMul, a, b);
+            return self.bin(B::FAdd, m, c);
+        }
         let (x, y, z) = (self.val(a), self.val(b), self.val(c));
         if let (Some(x), Some(y), Some(z)) = (x, y, z) {
             return self.k(o.eval(x, y, z));
         }
+        let one = Some(1f32.to_bits());
+        let real = |r: &R| self.shape[r.0 as usize].real;
         match o {
+            T::FMad if x == one || y == one => self.bin(B::FAdd, if x == one { b } else { a }, c),
+            T::FMad if z == Some(math::SIGN) => self.bin(B::FMul, a, b),
+            // Un numero per zero fa zero: resta ciò che si somma.
+            T::FMad if [(x, b), (y, a)].iter().any(|(k, o)| k.is_some_and(|k| k << 1 == 0) && !real(o).nan && real(o).finite()) && real(&c).plain() => self.un(U::Mov, c),
             // Con una costante o senza l'istruzione conviene spezzarla.
             T::Mad if x.is_some() && y.is_some() || z == Some(0) || [x, y].iter().flatten().any(|k| *k < 2 || k.is_power_of_two()) || !(self.t.native)(&Op::Tri(o, a, a, b, c)) => {
                 let m = self.bin(B::Mul, a, b);
                 self.bin(B::Add, m, c)
-            }
-            T::FMad if !(self.t.native)(&Op::Tri(o, a, a, b, c)) => {
-                let m = self.bin(B::FMul, a, b);
-                self.bin(B::FAdd, m, c)
             }
             T::Sel if x.is_some() => self.un(U::Mov, if x == Some(0) { c } else { b }),
             T::Sel if b == c => self.un(U::Mov, b),
@@ -672,7 +693,11 @@ fn merge_moves(ops: &mut Vec<Op>) {
             }
         }
     }
+    let before = ops.len();
     ops.retain(|o| !matches!(o, Op::Un(U::Mov, a, b) if a == b));
+    if ops.len() < before {
+        sweep(ops); // una copia può essere stata sola nel suo ramo
+    }
 }
 
 /// Registro vero di ogni registro, quanti sono, e quanti senza le costanti.
@@ -682,48 +707,42 @@ pub(crate) struct Assigned {
     pub temps: u32,
 }
 
-/// Registri veri: ognuno torna libero dopo l'ultima lettura. Un valore nato prima di un ciclo e
-/// letto dentro serve fino alla fine del ciclo.
-pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
-    let writes = writes(ops);
-    let n = writes.len();
-    let mut from = vec![usize::MAX; n];
-    let mut to = vec![0usize; n];
-    let mut constant = vec![false; n];
+/// Da quale a quale operazione vive ogni registro; `(usize::MAX, 0)` per quelli mai nominati. Un valore nato prima di un ciclo e
+/// letto dentro serve fino alla fine del ciclo. `before`: è nato prima della prima operazione.
+pub(crate) fn lives(ops: &[Op], n: usize, before: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut life = vec![(usize::MAX, 0); n];
     let mut loops: Vec<(usize, usize)> = Vec::new();
     let mut open = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
-        for r in op.src().chain(op.dst()) {
-            let r = r.0 as usize;
-            from[r] = from[r].min(i);
-            to[r] = i;
+    // Le operazioni si contano da uno: lo zero è prima di tutte.
+    for (i, op) in (1..).zip(ops) {
+        for r in op.src().chain(op.dst()).map(|r| r.0 as usize) {
+            life[r] = (if before(r) { 0 } else { life[r].0.min(i) }, i);
         }
-        match *op {
+        match op {
             Op::Loop => open.push(i),
             Op::EndLoop => loops.push((open.pop().unwrap_or(0), i)), // prima i cicli interni
-            _ => {
-                if let Some(d) = op.dst().filter(|d| imm(op) && writes[d.0 as usize] == 1) {
-                    constant[d.0 as usize] = true;
-                }
+            _ => {}
+        }
+    }
+    for (from, to) in &mut life {
+        for &(s, e) in loops.iter().filter(|_| *from != usize::MAX) {
+            if *from < s && *to > s {
+                *to = e.max(*to);
             }
         }
     }
-    for r in 0..n {
-        for &(s, e) in &loops {
-            if from[r] < s && to[r] > s {
-                to[r] = to[r].max(e);
-            }
-        }
-    }
+    life
+}
+
+/// Un posto a ognuno di `order`, che va dal primo a nascere all'ultimo: torna libero dopo l'ultima lettura. Dà quanti ne servono.
+pub(crate) fn places(order: &[usize], life: &[(usize, usize)], real: &mut [u32]) -> u32 {
     let mut free: Vec<u32> = Vec::new(); // liberi, il più piccolo in fondo
     let mut ends: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-    let mut real = vec![0u32; n];
     let mut top = 0u32;
-    let mut order: Vec<usize> = (0..n).filter(|&r| from[r] != usize::MAX && !constant[r]).collect();
-    order.sort_by_key(|&r| from[r]);
-    for r in order {
+    for &r in order {
+        let (from, to) = life[r];
         // Chi finisce dove questo comincia gli lascia il posto: si legge prima di scrivere.
-        while let Some(e) = ends.first_entry().filter(|e| *e.key() <= from[r]) {
+        while let Some(e) = ends.first_entry().filter(|e| *e.key() <= from) {
             free.extend(e.remove());
         }
         free.sort_by(|a, b| b.cmp(a));
@@ -732,12 +751,28 @@ pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
             top - 1
         });
         // Una scrittura mai letta tiene il registro per la sua operazione.
-        ends.entry(to[r].max(from[r] + (to[r] == from[r]) as usize)).or_default().push(real[r]);
+        ends.entry(to.max(from + (to == from) as usize)).or_default().push(real[r]);
     }
-    let mut regs = top;
+    top
+}
+
+/// Registri veri: le costanti stanno in fondo.
+pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
+    let writes = writes(ops);
+    let n = writes.len();
+    let life = lives(ops, n, |_| false);
+    let mut constant = vec![false; n];
+    for d in ops.iter().filter(|o| imm(o)).filter_map(|o| o.dst()).filter(|d| writes[d.0 as usize] == 1) {
+        constant[d.0 as usize] = true;
+    }
+    let mut real = vec![0u32; n];
+    let mut order: Vec<usize> = (0..n).filter(|&r| life[r].0 != usize::MAX && !constant[r]).collect();
+    order.sort_by_key(|&r| life[r].0);
+    let temps = places(&order, &life, &mut real);
+    let mut regs = temps;
     for r in (0..n).filter(|&r| constant[r]) {
         real[r] = regs;
         regs += 1;
     }
-    Assigned { real, regs, temps: top }
+    Assigned { real, regs, temps }
 }

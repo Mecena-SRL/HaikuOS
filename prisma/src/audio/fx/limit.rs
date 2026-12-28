@@ -19,7 +19,7 @@ pub(super) static INFO: Info = Info {
         num("attacco", "Attacco", "ms", 0.2, 10.0, 3.0),
         pick("ritorno_da", "Ritorno", AUTO),
         num("ritorno", "Ritorno", "ms", 5.0, 1000.0, 80.0),
-        num("insieme", "Sinistra e destra insieme", "%", 0.0, 100.0, 100.0),
+        num("insieme", "Lati insieme", "%", 0.0, 100.0, 100.0),
         pick("precisione", "Precisione", &["4 volte", "Solo i campioni"]),
         pick("bit", "Bit finali", &["Tutti", "24, sfumati", "16, sfumati"]),
     ],

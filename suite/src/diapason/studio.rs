@@ -5,6 +5,7 @@
 //! Sampler), quantizzazione alla scala, assistente di mastering e suoneria.
 use super::sound::{render_with, Bank};
 use super::mano::{arco, chitarra, Aria, Corde, Mano, Presa, S};
+use super::musicisti::{variante, Modo};
 use super::{gen, plugin, Body, Kind, Note, Region, Song, Track, G};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::audio::dsp::Loudness;
@@ -51,14 +52,10 @@ impl Chord {
     }
     /// L'accordo nel rivolto che muove meno le dita da come stavano (`prima`), una voce per nota.
     fn rivolto(&self, prima: &[u8]) -> Vec<u8> {
-        let iv = self.intervals();
-        (52..64u8).filter_map(|giu| {
-            let i = iv.iter().position(|v| (self.root + v) % 12 == giu % 12)?;
-            Some((i..i + iv.len()).map(|k| giu + iv[k % iv.len()] + 12 * (k / iv.len()) as u8 - iv[i]).collect::<Vec<u8>>())
-        }).min_by_key(|v| v.iter().zip(prima).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>()).unwrap_or_default()
+        vicino(self.root, self.intervals(), prima)
     }
     /// Come lo prende la mano sinistra di un chitarrista: aperto se si può, se no col barré più vicino al capotasto.
-    fn corde(&self) -> Corde {
+    pub fn corde(&self) -> Corde {
         const VUOTE: Corde = [40, 45, 50, 55, 59, 64];
         let (mi, la) = ((self.root + 8) % 12, (self.root + 3) % 12);
         let (forma, tasto) = match APERTI.iter().find(|a| (a.0, a.1) == (self.root, self.q)) {
@@ -78,6 +75,14 @@ impl Chord {
         let r = around - around % 12 + self.root;
         if r > around + 6 { r - 12 } else if r + 6 < around { r + 12 } else { r }
     }
+}
+
+/// Le note `iv` sopra `root`, nel rivolto più vicino a `prima`.
+pub(super) fn vicino(root: u8, iv: &[u8], prima: &[u8]) -> Vec<u8> {
+    (52..64u8).filter_map(|giu| {
+        let i = iv.iter().position(|v| (root + v) % 12 == giu % 12)?;
+        Some((i..i + iv.len()).map(|k| giu + iv[k % iv.len()] + 12 * (k / iv.len()) as u8 - iv[i]).collect::<Vec<u8>>())
+    }).min_by_key(|v| v.iter().zip(prima).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>()).unwrap_or_default()
 }
 
 /// Le sette triadi della tonalità, come le strisce di accordi delle Smart Instrument.
@@ -146,6 +151,7 @@ pub struct Player {
     pub style: u8,
     pub x: u8,
     pub y: u8,
+    pub modo: Modo,
 }
 
 /// Stili: (strumento, nome, descrizione).
@@ -169,7 +175,7 @@ pub const PLAYERS: [&str; 3] = ["Basso", "Tastiere", "Chitarra"];
 
 impl Player {
     pub fn new(kind: u8) -> Player {
-        Player { kind: kind.min(2), style: STYLES.iter().position(|s| s.0 == kind.min(2)).unwrap_or(0) as u8, x: 45, y: 60 }
+        Player { kind: kind.min(2), style: STYLES.iter().position(|s| s.0 == kind.min(2)).unwrap_or(0) as u8, x: 45, y: 60, modo: Modo::default() }
     }
     pub fn style_name(&self) -> &'static str {
         STYLES[self.style as usize % STYLES.len()].1
@@ -198,7 +204,7 @@ static PARTI: [[&[u8; 16]; 4]; 13] = [
 ];
 
 /// Il tempo che si sente nella regione `r`, sedicesimo per sedicesimo: quello del batterista che suona lì.
-fn tempo(song: &Song, r: &Region) -> Aria {
+pub(super) fn tempo(song: &Song, r: &Region) -> Aria {
     let mut arie: Vec<(*const Presa, Aria)> = Vec::new();
     Aria((0..=r.len.div_ceil(S)).map(|s| {
         let at = r.at + s * S;
@@ -222,13 +228,19 @@ fn verso(song: &Song, da: u8, dopo: u8, passi: u32) -> u8 {
 /// tempo lo dà il batterista, e ognuno ci arriva a modo suo.
 pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
     let stile = p.style as usize % STYLES.len();
-    let (bar, aria, forza) = (song.bar(), tempo(song, r), 45.0 + p.y as f32 * 0.6);
+    let aria = if p.modo.segue { tempo(song, r) } else { Aria([Aria::GRIGLIA].into()) };
+    let (bar, forza, voce) = (song.bar(), 45.0 + p.y as f32 * 0.6, if p.modo.spazio { song.canta(r.at, r.end()) } else { Vec::new() });
     let passi = r.len.div_ceil(S);
     // La lettera di ogni sedicesimo; ogni quattro battute si cambia qualcosa. Un accordo nuovo si suona comunque.
     let accordo = |s: u32| chord_at(song, r.at + s * S);
     let lettera = |s: u32| {
         let (b, q) = ((r.at + s * S) / bar % 4, s * S % bar / S % 16);
-        let parte = PARTI[stile][if p.x > 60 { 2 } else { 0 } + if b == 3 && p.x > 30 { 3 - 2 * (p.x > 60) as usize } else { b as usize % 2 }];
+        // Sotto la voce si suona di meno.
+        let x = if voce.iter().any(|v| (v.0..v.1).contains(&(r.at + s * S))) { p.x.min(30) } else { p.x };
+        let parte = PARTI[stile][match p.modo.idea {
+            0 => (if x > 60 { 2 } else { 0 }) + if b == 3 && x > 30 { 3 - 2 * (x > 60) as usize } else { b as usize % 2 },
+            i => variante(i, x, b, q),
+        }];
         match parte[q as usize] {
             b'-' | b'.' if q > 0 && s > 0 && accordo(s) != accordo(s - 1) && stile != 11 => [b'R', b'X', b'D'][STYLES[stile].0 as usize],
             c => c,
@@ -686,7 +698,7 @@ mod tests {
         let mut s = Song::default();
         s.chords = parse_chords(&s, "Do Fa Sol Do").unwrap();
         for (i, st) in STYLES.iter().enumerate() {
-            let p = Player { kind: st.0, style: i as u8, x: 70, y: 60 };
+            let p = Player { style: i as u8, x: 70, ..Player::new(st.0) };
             let r = Region::new(0, 16 * TPQ, "s", Body::Session(p));
             let n = session_notes(&s, &r, &p);
             assert!(n.len() >= 4, "{}", st.1);
@@ -704,7 +716,7 @@ mod tests {
             let mut s = Song::default();
             s.add_track(Kind::Drummer, None);
             s.tracks[0].regions.push(Region::new(0, 32 * TPQ, "b", Body::Drums(crate::diapason::Groove { who, ..Default::default() })));
-            let p = Player { kind: 0, style: 1, x: 70, y: 60 };
+            let p = Player { style: 1, x: 70, ..Player::new(0) };
             let v = session_notes(&s, &Region::new(0, 32 * TPQ, "s", Body::Session(p)), &p);
             v.iter().filter(|n| (440..540).contains(&(n.at % TPQ))).count()
         };

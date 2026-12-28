@@ -21,7 +21,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -410,7 +410,7 @@ fn regex(p: &str, ere: bool, icase: bool) -> Result<Regex, String> {
     }
     // Un'emoji nel modello è un carattere solo.
     let far = s.contains(|c| c > '\u{ffff}');
-    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }).map_err(|e| format!("espressione non valida: {e}"))
+    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }, web::mem::Limit::new(0, super::web::libera())).map_err(|e| format!("espressione non valida: {e}"))
 }
 
 /// Conto intero di `$((...))` ed `expr`: + - * / % ( ) e confronti.
@@ -559,7 +559,9 @@ fn lines(b: &[u8]) -> Vec<String> {
 /// Le variabili che ogni programma trova.
 pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
     let user = &fs.node(fs.home).name;
-    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
+    // Il fuso con la sua regola: quello scelto nelle Impostazioni, e così nessuno deve cercare un archivio dei fusi.
+    let tz = haiku_orologio::qui().posix();
+    [("TZ", tz.as_str()), ("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
 }
 
 impl Sh {
@@ -741,9 +743,14 @@ impl Sh {
                 b::dimentica(&d.id);
                 return Ok(0);
             }
+            ["collega", nome] => {
+                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
+                b::collega(&d.id);
+                return Ok(0);
+            }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "collega" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {
@@ -986,8 +993,13 @@ impl Sh {
         // Ha le finestre: si apre come dal dock, o come il suo file.
         if let Some(r) = match &p {
             Prog::App(n, _) if crate::pacchetti::app(*n).is_some_and(|a| a.window.is_some()) => {
-                let (k, f) = (AppKind::Pkg(*n), a.get(1).and_then(|x| cx.fs.resolve(self.cwd, x)));
-                Some(f.map_or(Req::Launch(k), |f| Req::OpenWith(k, f)))
+                let (k, file) = (AppKind::Pkg(*n), |x: &String| cx.fs.resolve(self.cwd, x));
+                Some(match &a[1..] {
+                    [] => Req::Launch(k),
+                    [x] if file(x).is_some() => Req::OpenWith(k, file(x).unwrap_or(0)),
+                    // Opzioni e indirizzi com'erano scritti, i file col loro percorso intero.
+                    v => Req::To(k, v.iter().map(|x| file(x).map_or(x.clone(), |f| cx.fs.path(f))).collect::<Vec<_>>().join("\0")),
+                })
             }
             Prog::File(i) if crate::exe::con_finestre(cx.fs, *i) => Some(Req::Open(*i)),
             _ => None,
@@ -2540,6 +2552,21 @@ impl Sh {
     }
 
     /// Completa la riga: il comando alla prima parola, poi i percorsi. Più scelte: l'elenco.
+    /// Il file `w` scritto in un comando, da dove si è.
+    pub fn file_at(&self, fs: &Fs, w: &str) -> Option<Id> {
+        let (dir, p) = match w.strip_prefix("~/") {
+            Some(p) => (fs.home, p),
+            None => (self.cwd, w),
+        };
+        fs.resolve(dir, p)
+    }
+
+    /// Come si scrive `f` in un comando: il nome se sta qui, se no tutta la via; fra apici se serve.
+    pub fn name_for(&self, fs: &Fs, f: Id) -> String {
+        let s = if fs.node(f).parent == self.cwd { fs.node(f).name.clone() } else { fs.path(f) };
+        if s.chars().all(|c| c.is_alphanumeric() || "-_./~".contains(c)) { s + " " } else { format!("'{}' ", s.replace('\'', "'\\''")) }
+    }
+
     pub fn complete(&self, fs: &Fs, line: &str) -> Result<String, Vec<String>> {
         let (head, last) = line.rfind([' ', '|', ';', '&', '>', '<']).map_or(("", line), |i| line.split_at(i + 1));
         let (dir, pre) = last.rfind('/').map_or(("", last), |i| last.split_at(i + 1));

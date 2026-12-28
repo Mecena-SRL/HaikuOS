@@ -125,7 +125,7 @@ cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza
 cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
 x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
 x86/scripts/test-usb-rete.sh   # QEMU: schede USB insieme alla tastiera, attaccate e staccate a macchina accesa
-x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth (tastiera e mouse LE finti) insieme a tastiera e hub
+x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth (tastiera e mouse LE e cuffie finti) insieme a tastiera e hub
 x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
 ```
 
@@ -157,10 +157,13 @@ Letti (solo fatti, come sopra):
 Il catalogo segna con un bit (`Family.src`) in quali kernel compare ogni famiglia: le schede di SteamOS e OpenHarmony vengono riconosciute come quelle di Linux.
 
 Bluetooth:
-- `btusb` (USB, classe E0/01/01) copre quasi tutti i portatili: Intel, Realtek, MediaTek, Qualcomm, Broadcom caricano una **patch chiusa** nel controller. Piano: il nostro btusb carica la patch nella corazza (stessa regola del firmware Wi-Fi), il protocollo HCI è standard.
+- `btusb` (USB, classe E0/01/01) copre quasi tutti i portatili: Intel, Realtek, MediaTek, Qualcomm, Broadcom vogliono un **programma chiuso** a ogni accensione; poi il protocollo HCI è standard.
+- Fatto (27/12/2026): il programma lo carica `bt/src/vendor.rs`, dalla sandbox dei firmware (archivi, modelli e licenze: [firmware/bluetooth/SOURCE.md](../firmware/bluetooth/SOURCE.md)). Intel dai 7260 (2013) ai BE200, Realtek dagli 8723A agli 8922A e le chiavette 8761, MediaTek MT7921, MT7922 e MT7925, Qualcomm QCA6174, QCA9377, WCN6855 e WCN7850. Le procedure non aspettano mai: la scrivania cede al più 4 ms per giro, e un Intel è pronto in circa un secondo (emulatore). Se il file manca o il controller lo rifiuta si prova lo stesso ad accenderlo, e la console dice perché.
+- Prove: `bt/tests/vendor.rs`, un controller finto severo per marca coi file veri (i Realtek ricevono gli stessi byte che manderebbe il programma di FreeBSD); in QEMU un Intel e un Realtek finti (`test-usb-radio.sh`), anche dalla chiavetta e dal disco installato (`test-installer.sh`).
+- Mancano: gli Atheros AR3012, i MediaTek MT7668, MT7902 e MT7920, gli Intel con caricamento in due tempi (BE201 e dopo), i Broadcom (licenza da chiarire).
 - `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
 - `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
-- Fatto (22/12/2026): controller USB standard, ricerca, abbinamento e uso di tastiere e mouse LE (`bt/`, `btusb.rs`; limiti in [rete-fusione.md](rete-fusione.md)).
-- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
+- Fatto (22/12/2026): controller USB standard, ricerca, abbinamento e uso di tastiere e mouse LE, e dal 23/12 di cuffie e casse (`bt/`, `btusb.rs`; limiti in [rete-fusione.md](rete-fusione.md)).
+- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, `usb_radio_cuffie.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
 
 Driver chiusi importanti (Broadcom `wl`, NDIS di Windows, softmodem): non si eseguono sulla nostra CPU nemmeno nella corazza, perché girerebbero col codice del kernel; si usano i driver aperti delle stesse schede (brcmfmac, b43) o si mostra la scheda in Impostazioni › Rete › Senza driver con la famiglia Linux.

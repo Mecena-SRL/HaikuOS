@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 /// I generi: 1-2 sinistro giù e su, 3-4 destro, 5 si muove, 6-7 trascina, 8-9 entra ed esce, 10-11 tasto giù e su, 12 maiuscole e simili, 15 del programma, 17 forma del puntatore, 22 rotella, 25-27 altri bottoni.
 #[derive(Clone, Default)]
-pub struct Event { pub kind: usize, pub at: Point, pub who: isize, pub mods: usize, time: f64, clicks: isize, button: isize, by: (f64, f64), press: f32, text: Vec<u16>, pub bare: Vec<u16>, code: u16, again: bool, sub: i16, data: [isize; 2], area: Ref }
+pub struct Event { pub kind: usize, pub at: Point, pub who: isize, pub mods: usize, time: f64, pub clicks: isize, button: isize, pub by: (f64, f64), press: f32, text: Vec<u16>, pub bare: Vec<u16>, code: u16, again: bool, sub: i16, data: [isize; 2], area: Ref }
 impl Event { pub fn bare(&self) -> Option<u16> { self.bare.first().copied() } }
 pub unsafe fn ev<'a>(o: Ref) -> &'a mut Event { state::<Event>(o, 1) }
 data! { NSApp: Ref = 0; }
@@ -58,11 +58,13 @@ const KEYS: [u8; 128] = {
 fn holds(k: u32) -> usize { match k { 42 => 0x20002, 54 => 0x20004, 29 => 0x100008, 97 => 0x100010, 56 => 0x80020, 100 => 0x80040, 125 => 0x40001, 126 => 0x42000, _ => 0 } }
 /// Il carattere di un tasto che non ne scrive: frecce, F1, Canc…
 fn special(k: u32) -> Option<(u16, usize)> { Some(match k { 1 => (0x1B, 0), 14 => (0x7F, 0), 15 => (9, 0), 28 => (13, 0), 96 => (3, 0x200000), 57 => (32, 0), 103 => (0xF700, 0xA00000), 108 => (0xF701, 0xA00000), 105 => (0xF702, 0xA00000), 106 => (0xF703, 0xA00000), 59..=68 => (0xF704 + (k - 59) as u16, 0x800000), 87 | 88 => (0xF70E + (k - 87) as u16, 0x800000), 111 => (0xF728, 0x800000), 102 => (0xF729, 0x800000), 107 => (0xF72B, 0x800000), 104 => (0xF72C, 0x800000), 109 => (0xF72D, 0x800000), 110 => (0xF727, 0x800000), 71..=83 | 55 | 98 => (b"789-456+1230."[if k < 71 { 0 } else { (k as usize - 71).min(12) }] as u16, 0x200000), _ => return None }) }
+/// AltGr è giù, al punto dei fatti a cui si è arrivati (quello che si legge ora dallo schermo può essere già più avanti).
+static mut THIRD: bool = false;
 /// Che cosa scrive un tasto coi modi di adesso: tutto, e senza contare Command, Option e Control.
 unsafe fn typed(k: u32) -> (u16, u16, usize) {
     if let Some((c, m)) = special(k) { let c = match k { 55 => 42, 98 => 47, 15 if MODS & 0x20000 != 0 => 0x19, _ => c }; return (c, c, m); }
     let shift = MODS & 0x20000 != 0;
-    let l = |s: bool| way::letter(k, s as usize | ((way::mods() & 128 != 0) as usize) << 1);
+    let l = |s: bool| way::letter(k, s as usize | (THIRD as usize) << 1);
     let mut c = l(shift);
     if MODS & 0x10000 != 0 && c.is_alphabetic() { c = l(!shift); }
     let b = if c == '\0' { way::letter(k, shift as usize) } else { c };
@@ -96,7 +98,7 @@ unsafe fn take(e: Ev) {
         Ev::Done(p) => { let o = view::by_pane(p); if o != 0 { outside(); if win(o).seen { view::hide(o); } } }
         Ev::Focus(p, on) => { FRONT = if on { view::by_pane(p) } else { 0 }; if !on { rest(); MODS &= 0x10000; LOST = true; } else if FRONT != 0 { if win(FRONT).small { win(FRONT).small = false; report(FRONT, win(FRONT).del, "NSWindowDidDeminiaturizeNotification"); } activate(true); if KEY == 0 || win(KEY).pane == 0 || view::own(KEY) { let o = FRONT; send!(o, "makeKeyWindow" => ()); } } }
         // Di solito i tasti sono già arrivati uno per uno: qui si rimedia a quelli che mancano.
-        Ev::Mods(m) => for (b, f, sides) in [(1, 0x20000, 6), (4, 0x100000, 0x18), (8, 0x80000, 0x60), (2, 0x10000, 0)] { if m & b == 0 { MODS &= !(f | sides); } else { MODS |= f; } },
+        Ev::Mods(m) => { THIRD = m & 128 != 0; for (b, f, sides) in [(1, 0x20000, 6), (4, 0x100000, 0x18), (8, 0x80000, 0x60), (2, 0x10000, 0)] { if m & b == 0 { MODS &= !(f | sides); } else { MODS |= f; } } }
         Ev::Enter(p) => { OVER = view::by_pane(p); }
         Ev::Leave(p) => { let o = view::by_pane(p); if o != 0 && HELD == 0 { send(Event { kind: 9, who: win(o).number, at: here(o), ..Event::default() }); OVER = 0; } }
         Ev::Move(x, y) => {
@@ -179,9 +181,20 @@ pub unsafe fn modal() -> Ref { (*&raw const MODAL).last().map_or(0, |m| m.0) }
 /// Un fatto passa se non c'è una finestra che ferma le altre, o se è suo.
 unsafe fn allowed(e: Ref) -> bool { let (m, k) = (modal(), ev(e)); if m == 0 || !matches!(k.kind, 1..=7 | 10..=12 | 22 | 25..=27) { return true; } let mut w = view::by_number(k.who); while w != 0 && w != m { if send!(w, "worksWhenModal" => bool) || view::popped(w) { return true; } w = win(w).up; } w != 0 }
 /// I fogli attaccati a una finestra: chi avvisare quando si chiudono.
-static mut SHEETS: Vec<(Ref, usize)> = Vec::new();
-pub unsafe fn ending(s: Ref, b: usize) { if b != 0 { (*&raw mut SHEETS).push((s, block::_Block_copy(b as *mut _) as usize)); } }
-pub unsafe fn ended(s: Ref, c: isize) { let v = &mut *&raw mut SHEETS; if let Some(i) = v.iter().position(|e| e.0 == s) { let b = v.remove(i).1; core::mem::transmute::<usize, extern "C" fn(usize, isize)>((*(b as *const block::Block)).run)(b, c); block::_Block_release(b as *mut _); } }
+static mut SHEETS: Vec<(Ref, End)> = Vec::new();
+/// Come: un blocco, un metodo di qualcuno (`didEnd:returnCode:contextInfo:`), o niente, solo una cosa da lasciar andare.
+pub enum End { Block(usize), Call(Ref, Sel, usize), Drop(Ref) }
+pub unsafe fn ending(s: Ref, b: usize) { if b != 0 { later(s, End::Block(block::_Block_copy(b as *mut _) as usize)) } }
+pub unsafe fn later(s: Ref, e: End) { (*&raw mut SHEETS).push((s, e)); }
+pub unsafe fn ended(s: Ref, c: isize) {
+    while let Some(i) = (*&raw const SHEETS).iter().position(|e| e.0 == s) {
+        match (*&raw mut SHEETS).remove(i).1 {
+            End::Block(b) => { core::mem::transmute::<usize, extern "C" fn(usize, isize)>((*(b as *const block::Block)).run)(b, c); block::_Block_release(b as *mut _); }
+            End::Call(to, sel, info) => old::reply(to, sel, s, c, info),
+            End::Drop(o) => { objc_autorelease(o); }
+        }
+    }
+}
 unsafe fn pick(mask: usize, out: bool) -> Ref { LOCK.take(); let q = &mut *&raw mut QUEUE; let i = q.iter().position(|e| mask >> ev(*e).kind.min(63) & 1 != 0); let r = i.map_or(0, |i| if out { q.remove(i).unwrap_or(0) } else { objc_retain(q[i]) }); LOCK.leave(); r }
 /// Prima di dormire: quello che è cambiato va sullo schermo.
 unsafe fn idle() { view::commit(); board::export(); way::flush(); }
@@ -242,7 +255,7 @@ class! { NSApplication: NSResponder, 7;
     - "runModalForWindow:"(o, w: Ref) -> isize { let s = send!(o, "beginModalSessionForWindow:", w); let far = send!(&raw const found::NSDate as Ref, "distantFuture"); let r = loop { if let Some(&(m, Some(r))) = (*&raw const MODAL).last() { if m == w { break r; } } let p = objc_autoreleasePoolPush(); let e = send!(o, "nextEventMatchingMask:untilDate:inMode:dequeue:", usize::MAX, far, runloop::NSModalPanelRunLoopMode as *const _ as Ref, true); if e != 0 { send!(o, "sendEvent:", e => ()); } objc_autoreleasePoolPop(p); if !win(w).seen && !is_kind(w, &panel::NSSavePanel.class) { break -1001; } }; send!(o, "endModalSession:", s => ()); r }
     - "beginModalSessionForWindow:"(_o, w: Ref) -> usize { objc_retain(w); (*&raw mut MODAL).push((w, None)); if !win(w).seen { send!(w, "center" => ()); } send!(w, "makeKeyAndOrderFront:", 0usize => ()); w } - "endModalSession:"(_o, w: usize) { let v = &mut *&raw mut MODAL; if let Some(i) = v.iter().rposition(|m| m.0 == w) { v.remove(i); objc_autorelease(w); } } - "runModalSession:"(o, w: usize) -> isize { loop { if let Some(&(_, Some(r))) = (*&raw const MODAL).iter().rfind(|m| m.0 == w) { return r; } let e = send!(o, "nextEventMatchingMask:untilDate:inMode:dequeue:", usize::MAX, 0usize, runloop::NSModalPanelRunLoopMode as *const _ as Ref, true); if e == 0 { return -1002; } send!(o, "sendEvent:", e => ()); } }
     - "stopModal"(o) { send!(o, "stopModalWithCode:", -1000isize => ()) } - "abortModal"(o) { send!(o, "stopModalWithCode:", -1001isize => ()) } - "stopModalWithCode:"(_o, c: isize) { if let Some(m) = (*&raw mut MODAL).last_mut() { m.1 = Some(c); } runloop::hurry() }
-    - "beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:"(_o, s: Ref, w: Ref, _d: Ref, _e: Sel, _i: usize) { send!(w, "beginSheet:completionHandler:", s, 0usize => ()) } - "endSheet:"(o, s: Ref) { send!(o, "endSheet:returnCode:", s, 0isize => ()) } - "endSheet:returnCode:"(_o, s: Ref, c: isize) { let w = send!(s, "sheetParent"); if w != 0 { send!(w, "endSheet:returnCode:", s, c => ()) } }
+    - "beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:"(_o, s: Ref, w: Ref, d: Ref, e: Sel, i: usize) { if e != 0 { later(s, End::Call(d, e, i)); } send!(w, "beginSheet:completionHandler:", s, 0usize => ()) } - "endSheet:"(o, s: Ref) { send!(o, "endSheet:returnCode:", s, 0isize => ()) } - "endSheet:returnCode:"(_o, s: Ref, c: isize) { let w = send!(s, "sheetParent"); if w != 0 { send!(w, "endSheet:returnCode:", s, c => ()) } }
 }
 class! { NSDockTile: NSObject, 2; - "badgeLabel"(_o) -> Ref { 0 } - "setBadgeLabel:"(_o, _t: Ref) {} - "contentView"(_o) -> Ref { 0 } - "setContentView:"(_o, _v: Ref) {} - "display"(_o) {} - "size"(_o) -> Size { Size { w: 128.0, h: 128.0 } } - "showsApplicationBadge"(_o) -> bool { false } - "setShowsApplicationBadge:"(_o, _s: bool) {} }
 
@@ -285,7 +298,7 @@ class! { NSTextInputContext: NSObject, 1; + "currentInputContext"(_c) -> Ref { l
 
 names! { NSAppearanceNameAqua "NSAppearanceNameAqua"; NSAppearanceNameDarkAqua "NSAppearanceNameDarkAqua"; NSImageNameApplicationIcon "NSApplicationIcon"; NSImageNameCaution "NSCaution"; NSImageNameInfo "NSInfo"; NSImageNameFolder "NSFolder"; kTISPropertyUnicodeKeyLayoutData "TISPropertyUnicodeKeyLayoutData"; kTISPropertyInputSourceLanguages "TISPropertyInputSourceLanguages"; kTISPropertyInputSourceID "TISPropertyInputSourceID"; kTISPropertyLocalizedName "TISPropertyLocalizedName"; }
 c! {
-    fn NSApplicationMain(_n: i32, _v: *const *const u8) -> i32 { let c = folder::main_pack(); let k = send!(c, "objectForInfoDictionaryKey:", words("NSPrincipalClass")); let k = if k == 0 { 0 } else { notes::NSClassFromString(k) }; let a = send!(if k == 0 { &raw const NSApplication as Ref } else { k }, "sharedApplication"); send!(a, "run" => ()); 0 }
+    fn NSApplicationMain(_n: i32, _v: *const *const u8) -> i32 { let c = folder::main_pack(); let k = send!(c, "objectForInfoDictionaryKey:", words("NSPrincipalClass")); let k = if k == 0 { 0 } else { notes::NSClassFromString(k) }; let a = send!(if k == 0 { &raw const NSApplication as Ref } else { k }, "sharedApplication"); let p = objc_autoreleasePoolPush(); nib::main_nib(); objc_autoreleasePoolPop(p); send!(a, "run" => ()); 0 }
     fn NSApplicationLoad() -> bool { send!(&raw const NSApplication as Ref, "sharedApplication") != 0 }
     fn NSBeep() {}
 

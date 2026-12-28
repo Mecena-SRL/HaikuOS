@@ -198,7 +198,7 @@ impl Fake {
             }
         };
         self.reply.truncate(len);
-        let residue = (len - self.reply.len()) as u32;
+        let residue = if self.out.is_some() { 0 } else { (len - self.reply.len()) as u32 };
         self.csw = Some(Fake::csw(tag, residue, status));
     }
 }

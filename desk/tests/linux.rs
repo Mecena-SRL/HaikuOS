@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 #[path = "../../cushion/tests/host/mod.rs"]
 mod host;
+use haiku_cushion::files::{Store, What};
+use haiku_cushion::finto::Finto;
 use haiku_cushion::Machine;
 use haiku_desk::app::{AppKind, MenuItem};
 use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
@@ -15,7 +17,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
 use haiku_desk::pacchetti::{self, Disco, Op};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 static PORTA: AtomicU16 = AtomicU16::new(0);
@@ -73,6 +77,15 @@ impl T {
 
 /// Il disco delle app: nome del file e byte.
 static DISCO: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+thread_local! {
+    /// I file che ogni app tiene per sé.
+    static CASE: RefCell<BTreeMap<String, Rc<Finto>>> = RefCell::default();
+}
+/// Quelli di `id`: percorso e contenuto.
+fn casa(id: &str) -> BTreeMap<String, Vec<u8>> {
+    let c = pacchetti::casa(id).unwrap();
+    c.all().into_iter().filter(|i| i.stat.what == What::File).map(|i| (i.path, c.read(i.n, 0, i.stat.size as usize))).collect()
+}
 
 fn disco() {
     pacchetti::set_disco(Disco {
@@ -89,13 +102,14 @@ fn disco() {
                     d.insert(id.into(), b);
                 }
                 Op::Lascia(id) => drop(d.remove(&format!(".{id}"))),
-                Op::Casa(id, b) => drop(d.insert(format!("casa {id}"), b.into())),
+                Op::Casa(id) => drop(d.remove(&format!("casa {id}"))),
                 _ => {}
             }
             true
         },
         leggi: |id, _, at, n| DISCO.lock().unwrap().get(id).map(|b| b[(at as usize).min(b.len())..].iter().take(n).copied().collect()),
-        casa: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
+        casa: |id| Some(CASE.with(|c| c.borrow_mut().entry(id.into()).or_insert_with(|| Rc::new(Finto::new(1 << 30))).clone())),
+        vecchia: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
         seme: || Some([9; 32]),
     });
 }
@@ -167,7 +181,7 @@ fn ganci(officina: &'static [u8]) {
             *ZERO.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono())
         },
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { HEAP.load(Ordering::Relaxed) }),
+        free: || std::env::var("PAGINE").map_or_else(|_| (65536, HEAP.load(Ordering::Relaxed)), |p| p.parse().map(|p: usize| (p, p << 12)).unwrap()),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -554,6 +568,10 @@ fn finestra_mac() {
     let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
     tasto(&mut t, Key::Char('x'));
     titolo(&mut t, "tasto x");
+    // Con AltGr, premuto e lasciato prima che il programma legga.
+    t.text("@");
+    schermo(&mut t);
+    titolo(&mut t, "tasto @");
     // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
     let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
     let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
@@ -1333,12 +1351,18 @@ fn app_installata() {
     let mut t = T(d, id, 1000);
     t.term().cd(docs);
     assert_eq!(t.run("echo ciao | prova | eco2 > uscita.txt; cat uscita.txt; which prova"), "ciao\nprova: comando dell'app Prova");
-    // Scrive in casa sua: lì resta, e la scrivania non la vede.
+    // Scrive in casa sua: lì resta, e la scrivania non la vede. Quello che teneva in un pezzo solo, com'era una volta, non si perde.
+    let mut v = vec![Voce { path: ".config/tema".into(), at: 0, size: 5, sha256: [0; 32], flags: 0 }];
+    let (mut b, _) = Capo::build("", &mut v).unwrap();
+    b.resize(v[0].at as usize, 0);
+    b.extend(b"scuro");
+    DISCO.lock().unwrap().insert("casa linux.prova".into(), b);
     t.run("echo mio | prova /home/user/.nota; echo $?");
-    assert!(String::from_utf8_lossy(&pacchetti::casa("linux.prova").unwrap()).contains("mio\n"));
-    let prima = pacchetti::casa("linux.prova");
+    let prima = casa("linux.prova");
+    assert_eq!(prima, [(".config/tema".into(), b"scuro".to_vec()), (".nota".into(), b"mio\n".to_vec())].into());
+    assert!(!DISCO.lock().unwrap().contains_key("casa linux.prova"));
     t.run("echo altro | prova altro.txt");
-    assert_eq!((pacchetti::casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
+    assert_eq!((casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
     // La sua finestra: il programma dentro, coi tasti; chi non ha preso tutto lo schermo lascia il Terminale aperto.
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();
@@ -1354,6 +1378,55 @@ fn app_installata() {
     assert_eq!(t.run("apt remove prova"), "prova: nel Cestino");
     t.wait(50);
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un'app Linux riaperta con un file mentre gira: la finestra è quella, e il file lo prende un altro avvio dentro la stessa app.
+#[test]
+fn app_riaperta() {
+    use haiku_pkg::capo::{Capo, Voce};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    // Senza un file gira a vuoto invece di leggere: `cmp [rsp], 2` e `jl` a sé stesso.
+    let mut eco = include_bytes!("../../apps/bin/linux-eco-x86_64.elf").to_vec();
+    let i = eco.windows(6).position(|b| b == [0x48, 0x83, 0x3C, 0x24, 2, 0x7C]).unwrap();
+    eco[i + 6] = 0xFE;
+    let mut v = vec![Voce { path: "eco".into(), at: 0, size: eco.len() as u64, sha256: [0; 32], flags: 1 }];
+    let (mut b, _) = Capo::build("id = \"linux.riaperta\"\nname = \"Riaperta\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"eco\"\norigin = \"linux\"\nwindow = \"640x480\"\ncommands = \"riaperta\"\n", &mut v).unwrap();
+    b.resize(v[0].at as usize, 0);
+    b.extend(&eco);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let mut o = Banco::default();
+    o.riceve(&d.fs, &b).unwrap();
+    let n = o.finisce(&mut d.fs, 1).unwrap();
+    let docs = d.fs.docs;
+    let f = d.fs.add(docs, "nota.txt", Kind::Text("piena".into()), 5, 0);
+    let id = d.open(AppKind::Pkg(n), None);
+    let mut t = T(d, id, 1000);
+    drop(disegna(&mut t, 2));
+    // Quanto serve, anche su un computer occupato: quello che scrive arriva ogni mezzo secondo vero (`Run::step`).
+    let vuoto = |t: &mut T, nome: &str| {
+        let da = Instant::now();
+        while !t.file(nome).is_empty() && da.elapsed().as_secs() < 20 {
+            drop(disegna(t, 1));
+        }
+        t.file(nome).is_empty()
+    };
+    // Il primo gira ancora; il secondo copia nel file quello che legge, cioè niente, e finisce.
+    assert_eq!(t.0.open(AppKind::Pkg(n), Some(f)), id);
+    vuoto(&mut t, "nota.txt");
+    assert_eq!((t.file("nota.txt").as_str(), t.0.window_ids().len()), ("", 1));
+    // Dal Terminale con più parole: un file arriva col suo percorso e si può scrivere, il resto com'è.
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.term().cd(docs);
+    t.run("echo piena > altra.txt; riaperta altra.txt --piano");
+    assert!(vuoto(&mut t, "altra.txt"));
+    t.1 = t.0.open(AppKind::Terminal, None);
+    t.run("riaperta parola --piano");
+    drop(disegna(&mut t, 20));
+    t.0.close(id);
+    drop(disegna(&mut t, 2));
+    assert_eq!(casa("linux.riaperta"), [("parola".into(), Vec::new())].into());
 }
 
 /// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
@@ -1417,6 +1490,11 @@ fn finestra_installa() {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
+    // Con `CON=file` ce n'è uno in più in Musica, da aprire; alla fine si dice che cosa c'è lì (e con `FOTO` si salva).
+    let musica = d.fs.music;
+    if let Ok(f) = std::env::var("CON") {
+        d.fs.add(musica, f.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&f).unwrap()), 0, 0);
+    }
     let id = d.open(AppKind::Installer, deb);
     let mut t = T(d, id, 1000);
     let n = std::cell::Cell::new(0);
@@ -1469,6 +1547,11 @@ fn finestra_installa() {
         t.wait(1500);
         foto(&mut t);
         println!("{p}: {:?}", titoli(&mut t));
+    }
+    for i in t.0.fs.children(musica) {
+        let Some(b) = haiku_desk::linux::body(&t.0.fs, i) else { continue };
+        println!("{} {}", t.0.fs.path(i), b.len());
+        if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
 }
 
@@ -1532,8 +1615,23 @@ fn passo(t: &mut T, p: &str) {
         }
     } else if let Some(x) = p.strip_prefix("testo:") {
         t.text(x);
+    } else if let Some((x, y)) = p.strip_prefix("lento:").and_then(|p| p.split_once(',')) {
+        // Un clic con la sua durata, come quello di una mano.
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
+        gira(t, 60);
+        t.0.event(Event::Button { left: true, right: false, middle: false });
+        gira(t, 80);
+        t.0.event(Event::Button { left: false, right: false, middle: false });
+        gira(t, 60);
+    } else if let Some(x) = p.strip_prefix("tira:") {
+        // Un file dei Documenti, fuori dal banco, accanto alle immagini.
+        let id = t.0.fs.lookup(t.0.fs.docs, x).unwrap_or_else(|| panic!("{x} non c'è"));
+        let Kind::Office(b) = &t.0.fs.node(id).kind else { panic!("{x} non è un file di byte") };
+        std::fs::write(format!("{}/{x}", std::env::var("FOTO").unwrap()), b).unwrap();
     } else if let Some(x) = p.strip_prefix("ctrl+") {
         t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
+        t.0.event(Event::ModsUp(Mods::NONE));
     } else if let Some(x) = p.strip_prefix("F") {
         t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
     } else if let Some((x, y)) = p.strip_prefix('@').and_then(|p| p.split_once(',')) {

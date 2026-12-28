@@ -2,7 +2,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::Range;
 
 use crate::{le16, le32, le64, Date, Entry};
 
@@ -11,12 +10,6 @@ const LABEL: u8 = 0x08;
 const DIR: u8 = 0x10;
 const LONG: u8 = 0x0F;
 
-/// (giorno, ora) nel formato DOS; prima del 1980 non si può.
-pub(crate) fn dos(d: Date) -> (u16, u16) {
-    let y = d.year.clamp(1980, 2107) - 1980;
-    (y << 9 | (d.month as u16) << 5 | d.day as u16, (d.hour as u16) << 11 | (d.min as u16) << 5)
-}
-
 fn date(day: u16, time: u16) -> Option<Date> {
     let d = Date { year: 1980 + (day >> 9), month: (day >> 5 & 0xF) as u8, day: (day & 0x1F) as u8, hour: (time >> 11) as u8, min: (time >> 5 & 0x3F) as u8 };
     ((1..=12).contains(&d.month) && d.day >= 1 && d.hour < 24 && d.min < 60).then_some(d)
@@ -24,7 +17,7 @@ fn date(day: u16, time: u16) -> Option<Date> {
 
 /// Nome 8.3. I byte oltre l'ASCII dipendono dalla lingua di chi ha scritto: diventano '_'.
 /// `case` = bit 3 e 4 della voce: base ed estensione in minuscolo (Windows).
-fn short(b: &[u8], case: u8) -> String {
+pub(crate) fn short(b: &[u8], case: u8) -> String {
     let part = |b: &[u8], lower: bool| -> String {
         let n = b.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1);
         b[..n].iter().map(|&c| if !(0x20..0x7F).contains(&c) { '_' } else if lower { c.to_ascii_lowercase() as char } else { c as char }).collect()
@@ -60,15 +53,10 @@ pub(crate) fn fat_label(raw: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn fat_entries(raw: &[u8]) -> Vec<Entry> {
-    fat_slots(raw).into_iter().map(|x| x.1).collect()
-}
-
-/// Le voci con i posti che occupano (in unità da 32 byte), nome lungo compreso.
-pub(crate) fn fat_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
     let mut out = Vec::new();
     let mut parts: Vec<(u8, [u16; 13])> = Vec::new();
     let mut sum = 0;
-    for (k, e) in raw.chunks_exact(32).enumerate() {
+    for (i, e) in raw.chunks_exact(32).enumerate() {
         if e[0] == 0 {
             break;
         }
@@ -91,14 +79,14 @@ pub(crate) fn fat_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
             continue;
         }
         let name = if sum == short_sum(&e[..11]) { long(&mut parts) } else { None };
-        let slots = k - if name.is_some() { parts.len() } else { 0 }..k + 1;
+        let longs = if name.is_some() { parts.len() } else { 0 };
         parts.clear();
         if e[11] & LABEL != 0 || e[0] == b'.' {
             continue; // etichetta, "." e ".."
         }
         let name = name.unwrap_or_else(|| short(&e[..11], e[12]));
         let size = le32(e, 28) as u64;
-        out.push((slots, Entry {
+        out.push(Entry {
             name,
             is_dir: e[11] & DIR != 0,
             hidden: e[11] & HIDDEN != 0,
@@ -107,7 +95,8 @@ pub(crate) fn fat_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
             first: (le16(e, 20) as u32) << 16 | le16(e, 26) as u32,
             contiguous: false,
             valid: size,
-        }));
+            slot: (i - longs, longs + 1),
+        });
     }
     out
 }
@@ -125,11 +114,6 @@ pub(crate) fn set_sum(set: &[u8]) -> u16 {
 
 /// Un gruppo con la somma sbagliata, o incompleto, si salta.
 pub(crate) fn ex_entries(raw: &[u8]) -> Vec<Entry> {
-    ex_slots(raw).into_iter().map(|x| x.1).collect()
-}
-
-/// I gruppi con i posti che occupano (in unità da 32 byte).
-pub(crate) fn ex_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 32 <= raw.len() && raw[i] != 0 {
@@ -143,7 +127,7 @@ pub(crate) fn ex_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
             i += 32;
             continue;
         }
-        let slots = i / 32..(i + n) / 32;
+        let at = i / 32;
         i += n;
         let s = &e[32..64];
         let mut u: Vec<u16> = e[64..n].chunks_exact(32).take_while(|x| x[0] == 0xC1).flat_map(|x| (0..15).map(move |k| le16(x, 2 + 2 * k))).collect();
@@ -152,7 +136,7 @@ pub(crate) fn ex_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
         }
         u.truncate(s[3] as usize);
         let attr = e[4];
-        out.push((slots, Entry {
+        out.push(Entry {
             name: String::from_utf16_lossy(&u),
             is_dir: attr & DIR != 0,
             hidden: attr & HIDDEN != 0,
@@ -161,7 +145,8 @@ pub(crate) fn ex_slots(raw: &[u8]) -> Vec<(Range<usize>, Entry)> {
             first: le32(s, 20),
             contiguous: s[1] & 2 != 0,
             valid: le64(s, 8),
-        }));
+            slot: (at, n / 32),
+        });
     }
     out
 }

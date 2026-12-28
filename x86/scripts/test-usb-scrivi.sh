@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scrittura sulle chiavette USB (docs/atomic-protocols.md, §8), in QEMU. Tre chiavette:
-# SCRIVI (exFAT o FAT32: `bash scripts/test-usb-scrivi.sh fat32`): il kernel fa il giro di File (crea,
+# SCRIVI (`bash scripts/test-usb-scrivi.sh exfat|fat32|ext4|hfs`): il kernel fa il giro di File (crea,
 # riscrive, rinomina, sposta, butta, espelle), poi la si stacca, la si ricollega e la si rilegge; alla
 # fine la giudicano fsck e un lettore non nostro. PROTETTA: non cambia un byte.
 # STRAPPO: si stacca mentre scrive, e resta leggibile.
@@ -14,7 +14,12 @@ F=build/usb-scrivi.log
 rm -f $F build/qmp-scrivi.sock
 fa() { # file, tipo, etichetta
   rm -f "$1"; truncate -s 96M "$1"
-  if [ "$2" = exfat ]; then mkfs.exfat -L "$3" "$1" >/dev/null; else mkfs.vfat -F 32 -s 1 -n "$3" "$1" >/dev/null; fi
+  case "$2" in
+    exfat) mkfs.exfat -L "$3" "$1" ;;
+    fat32) mkfs.vfat -F 32 -s 1 -n "$3" "$1" ;;
+    ext4) mke2fs -qF -t ext4 -L "$3" "$1" ;;
+    hfs) mkfs.hfsplus -v "$3" "$1" ;;
+  esac >/dev/null
 }
 fa build/usb-s.img "$TIPO" SCRIVI && fa build/usb-p.img "$TIPO" PROTETTA && fa build/usb-x.img "$TIPO" STRAPPO || { echo "FALLITO mkfs"; exit 1; }
 PRIMA=$(sha256sum <build/usb-p.img)
@@ -74,10 +79,18 @@ ok "protetta: nessun byte cambiato" '[ "$PRIMA" = "$(sha256sum <build/usb-p.img)
 ok "strappo: errore, non panico" 'volte "[usb] strappo: fermato alla scrittura" 1 && ! grep -aqE "PANIC|ECCEZIONE" $F'
 # Il file riscritto è quello di prima o quello nuovo, intero: 8 MB, riletto dopo lo strappo.
 ok "strappo: il file si rilegge" '[ "$(grep -acE "letto strappo.bin byte 8388608" $F)" -ge 1 ]'
-if [ "$TIPO" = exfat ]; then fsck.exfat -n build/usb-s.img; else fsck.vfat -n build/usb-s.img; fi >build/fsck.txt 2>&1
+case "$TIPO" in
+  exfat) fsck.exfat -n build/usb-s.img ;;
+  fat32) fsck.vfat -n build/usb-s.img ;;
+  ext4) e2fsck -fn build/usb-s.img ;;
+  hfs) fsck.hfsplus -fn build/usb-s.img ;;
+esac >build/fsck.txt 2>&1
 R=$?; cat build/fsck.txt
 ok "fsck: volume pulito" "[ $R = 0 ]"
-if [ "$TIPO" != exfat ]; then
+if [ "$TIPO" = ext4 ]; then
+  ok "debugfs rilegge i testi" '[ "$(debugfs -R "cat \"/Prova/Testo rinominato.txt\"" build/usb-s.img 2>/dev/null)" = seconda ] && [ "$(debugfs -R "cat /ripreso.txt" build/usb-s.img 2>/dev/null)" = via ]'
+fi
+if [ "$TIPO" = fat32 ]; then
   ok "mtools rilegge i testi" '[ "$(mtype -i build/usb-s.img "::Prova/Testo rinominato.txt")" = seconda ] && [ "$(mtype -i build/usb-s.img ::ripreso.txt)" = via ]'
   mcopy -n -i build/usb-s.img "::Prova/Un file grande.bin" build/grande.bin
   ok "mtools rilegge il file grande" 'python3 -c "
