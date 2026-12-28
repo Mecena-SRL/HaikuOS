@@ -111,7 +111,8 @@ pub(super) fn seat(it: &mut Interp) -> Result<(Shared, u32), Value> {
     let st = store(it)?;
     // con tante cose aperte anche cercare costa
     it.host.doc.toil(st.borrow().common.len() / 8);
-    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone()));
+    let page = it.host.worker == 0;
+    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone(), page));
     Ok((st, s.id))
 }
 /// Qualcuno ascolta un evento `ty`: `storage` arriva dalle altre schede.

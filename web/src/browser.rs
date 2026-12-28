@@ -998,7 +998,12 @@ impl Browser {
                 }
                 it.host.cookies = jar.visible(&u, client.now);
             }
-            for _ in 0..32 {
+            // Un worker risponde tutto d'un fiato: se una pagina del sito ha una transazione a metà, prima la finisce. Per
+            // poco, però: chi non la chiude mai non ferma gli altri.
+            let tied = it.host.store.as_ref().is_some_and(|s| !s.borrow().workers.is_empty() && s.borrow().common.tied());
+            it.host.tied = tied.then(|| it.host.tied.unwrap_or(self.now));
+            let still = it.host.tied.is_some_and(|t| self.now < t + 2000.0);
+            for _ in 0..if still && it.host.ruled { 0 } else { 32 } {
                 let Some(f) = it.next_fetch() else { break };
                 let (id, sent) = (f.id, client.sent);
                 let r = self.fetch(client, i, &u, seen(&it), f);
@@ -1007,7 +1012,7 @@ impl Browser {
                     break;
                 }
             }
-            self.serve(client, &mut it);
+            self.serve(client, &mut it, still);
         }
         let mut new = it.turn(self.now);
         self.lend(client, i);
@@ -1020,8 +1025,8 @@ impl Browser {
         self.tabs[i].go = go;
         new
     }
-    /// I service worker del sito fanno un passo, e la posta fra loro e le pagine arriva.
-    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp) {
+    /// I service worker del sito fanno un passo (non `still`), e la posta fra loro e le pagine arriva.
+    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp, still: bool) {
         let Some(store) = it.host.store.clone().filter(|s| !s.borrow().workers.is_empty() || !it.host.inbox.is_empty()) else { return };
         let used = it.host.ruled || self.used(&store);
         let mut w = take(&mut self.workers);
@@ -1029,7 +1034,9 @@ impl Browser {
         for (id, b) in take(&mut it.host.mail) {
             w.letter(&mut wire, &store, id, it.host.page, b);
         }
-        w.turn(&mut wire, &store, used);
+        if !still {
+            w.turn(&mut wire, &store, used);
+        }
         self.console.append(&mut w.log);
         for l in w.taken() {
             let all = self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut());

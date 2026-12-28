@@ -37,6 +37,8 @@ const LOCK: u32 = u32::MAX;
 /// Un posto preso.
 #[derive(Default)]
 struct Place {
+    /// È di una pagina, non di un worker.
+    page: bool,
     /// La pagina dorme nella cronologia.
     asleep: bool,
     /// Mentre dormiva è successo qualcosa che doveva sapere: chi ci torna la riapre da capo.
@@ -154,6 +156,11 @@ impl Common {
         self.txs.iter().any(|t| t.seat == seat && t.scope != [LOCK])
     }
 
+    /// Una pagina ha una transazione che sta girando? Un worker che apre la stessa base di dati resterebbe ad aspettarla.
+    pub fn tied(&self) -> bool {
+        self.txs.iter().filter(|t| t.scope != [LOCK] && self.seats.get(&t.seat).is_some_and(|p| p.page)).take(16).any(|t| self.free(t.id) == Some(true))
+    }
+
     // ── Serrature ─────────────────────────────────────────────────────────────────────────
 
     /// Si mette in fila per una serratura: [`Common::free`] dice quando è sua. `steal` = la toglie a chi ce l'ha.
@@ -211,9 +218,9 @@ impl Common {
 
 impl Origin {
     /// Prende un posto.
-    pub fn sit(&mut self) -> u32 {
+    pub fn sit(&mut self, page: bool) -> u32 {
         let id = self.common.next();
-        self.common.seats.insert(id, Place::default());
+        self.common.seats.insert(id, Place { page, ..Place::default() });
         id
     }
     /// Lascia andare le transazioni di una pagina, e se la pagina finisce anche il resto.
@@ -280,8 +287,8 @@ pub struct Seat {
 }
 
 impl Seat {
-    pub fn new(store: Shared) -> Seat {
-        let id = store.borrow_mut().sit();
+    pub fn new(store: Shared, page: bool) -> Seat {
+        let id = store.borrow_mut().sit(page);
         let seen = store.borrow().common.news;
         Seat { store, id, seen }
     }

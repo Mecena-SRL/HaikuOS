@@ -231,6 +231,8 @@ pub struct Host {
     pub store: Option<crate::storage::Shared>,
     /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
     pub seat: Option<crate::common::Seat>,
+    /// Da quando la pagina aspetta che finiscano le transazioni del sito, per parlare col suo service worker.
+    pub tied: Option<f64>,
     /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
     pub born: bool,
     pub threw: bool,
