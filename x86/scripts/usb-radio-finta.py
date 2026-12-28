@@ -2,11 +2,11 @@
 """Una radio USB che non esiste, attaccata a QEMU col protocollo usbredir. SIGUSR1 la stacca e la riattacca.
 
     usb-radio-finta.py presa.sock wifi [firmware [porta-qui porta-qemu]]
-    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Realtek
+    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Realtek|Apple
 
 bt: controller Bluetooth full speed; in aria ci sono una tastiera e un mouse LE (`usb_radio_le.py`), che leggono
-dalla seriale il numero da scrivere e tengono le chiavi nel file; parte solo col firmware della sua marca
-(`usb_radio_firmware.py`). wifi: chiavetta AR9271, con il chip
+dalla seriale il numero da scrivere e tengono le chiavi nel file; parte solo col firmware della sua marca, se ne vuole uno
+(`usb_radio_firmware.py`), e l'Intel ha anche i pacchetti da 63 byte per la voce. wifi: chiavetta AR9271, con il chip
 simulato dei test (`wifi/tests/ar9271.rs`) dietro HTC e WMI; controlla che il firmware arrivi intero, e in
 aria ci sono tre reti (`usb_radio_ap.py`): «Casa» aperta, «Officina» WPA2, «Studio» WPA3. Con le porte i dati
 vanno e vengono da una rete di QEMU per UDP. SIGUSR2: la rete collegata prova a staccarci con un addio falso
@@ -20,16 +20,26 @@ sock, kind = sys.argv[1], sys.argv[2]
 WIFI = kind == "wifi"
 if not WIFI:
     import usb_radio_firmware
+    from usb_radio_voce import ALTS
     Brand = getattr(usb_radio_firmware, sys.argv[5])
 SPEED, MPS = (2, 512) if WIFI else (1, 64)
 VID, PID = (0x0CF3, 0x9271) if WIFI else (Brand.VID, Brand.PID)
-CLASS = (0xFF, 0, 0) if WIFI else (0xE0, 1, 1)
+CLASS = (0xFF, 0, 0) if WIFI else getattr(Brand, "CLASS", (0xE0, 1, 1))
+MORE = [] if WIFI else getattr(Brand, "MORE", [])
 # (endpoint, tipo, intervallo, misura)
 EPS = [(0x01, 2, 0, 512), (0x82, 2, 0, 512), (0x83, 3, 1, 64), (0x04, 3, 1, 64)] if WIFI else [(0x81, 3, 1, 16), (0x82, 2, 0, 64), (0x02, 2, 0, 64)]
 NAMES = ["", "Haiku", kind, "1"]
 c = [9, 4, 0, 0, len(EPS), *CLASS, 0]
 for a, t, v, s in EPS: c += [7, 5, a, t, s & 255, s >> 8, v]
-CONFIG = bytes([9, 2]) + struct.pack("<H", len(c) + 9) + bytes([1, 1, 0, 0x80, 50] + c)
+VOICE = [] if WIFI else ALTS if sys.argv[5] == "Intel" else ALTS[:6]
+for k, n in enumerate(VOICE):
+    c += [9, 4, 1, k, 2, 0xE0, 1, 1, 0]
+    for a in (0x83, 0x03): c += [7, 5, a, 1, n, 0, 1]
+for k, (what, eps) in enumerate(MORE):
+    c += [9, 4, 2 + k, 0, len(eps), *what, 0]
+    for a, t, v, n in eps: c += [7, 5, a, t, n, 0, v]
+IFACES = [CLASS] if WIFI else [CLASS, (0xE0, 1, 1)] + [m[0] for m in MORE]
+CONFIG = bytes([9, 2]) + struct.pack("<H", len(c) + 9) + bytes([len(IFACES), 1, 0, 0x80, 50] + c)
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, *CLASS, 64, VID, PID, 0x108, 1, 2, 3, 1)
 
 if os.path.exists(sock): os.unlink(sock)
@@ -43,6 +53,8 @@ if WIFI and len(sys.argv) > 5:
     net.bind(("127.0.0.1", int(sys.argv[4])))
 # Pacchetti interrupt tenuti finché il sistema non ascolta: QEMU butta quelli arrivati prima.
 open_, held = False, []
+# L'alternativa dell'interfaccia della voce, se QEMU ne vuole i pacchetti, e quanti ne ha avuti.
+alt, streams, count = 0, set(), 0
 say = lambda *x: print(f"[{kind}]", *x, flush=True)
 
 def toggle(*_):
@@ -73,13 +85,17 @@ def flush():
 
 def tables():
     iface, cls, sub, proto = [bytearray(32) for _ in range(4)]
-    cls[0], sub[0], proto[0] = CLASS
+    n = len(IFACES)
+    for i in range(n): iface[i] = i; cls[i], sub[i], proto[i] = IFACES[i]
     kinds, every, owner, size = bytearray(b"\xff" * 32), bytearray(32), bytearray(32), [0] * 32
     kinds[0] = kinds[16] = 0
-    for e, t, v, s in EPS:
+    for e, t, v, s in EPS + ([(0x83, 1, 1, VOICE[alt]), (0x03, 1, 1, VOICE[alt])] if VOICE else []):
+        owner[(e & 0x80) >> 3 | e & 15] = t == 1
         x = (e & 0x80) >> 3 | e & 15
         kinds[x], every[x], size[x] = t, v, s
-    send(4, 0, struct.pack("<I", 1) + iface + cls + sub + proto)
+    for i, (_, eps) in enumerate(MORE):
+        for e, t, v, z in eps: x = (e & 0x80) >> 3 | e & 15; owner[x], kinds[x], size[x] = 2 + i, t, z
+    send(4, 0, struct.pack("<I", n) + iface + cls + sub + proto)
     send(5, 0, bytes(kinds + every + owner) + struct.pack("<32H", *size))
 
 def hci(b):
@@ -198,14 +214,18 @@ def control(req, typ, val, data):
     return None
 
 def packet(k, id, b):
-    global ready, cfg, open_
+    global ready, cfg, open_, alt
     if k == 0:
         send(0, 0, b"usb-radio-finta".ljust(64, b"\0"), struct.pack("<I", 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6)); ready = True
     elif k in (6, 7):
         if k == 6: cfg = b[0]; say("configurazione", cfg); tables()
         send(8, id, bytes([0, cfg]))
-    elif k == 9: send(11, id, bytes([0, b[0], b[1]]))
-    elif k == 10: send(11, id, bytes([0, b[0], 0]))
+    elif k == 9:
+        if VOICE and b[0] == 1: alt = b[1]; tables()
+        send(11, id, bytes([0, b[0], b[1]]))
+    elif k == 10: send(11, id, bytes([0, b[0], alt if b[0] else 0]))
+    elif k in (12, 13): (streams.add if k == 12 else streams.discard)(b[0]); send(14, id, bytes([0, b[0]]))
+    elif k == 102: le.cuffie.voce.heard(b[4:])
     elif k in (15, 16): open_ = k == 15; send(17, id, bytes([0, b[0]])); flush()
     elif k == 21:
         waits[:] = [w for w in waits if w[0] != id]
@@ -229,17 +249,19 @@ try:
     while True:
         if ready and want != plugged:
             plugged = want
-            waits.clear(); rx.clear(); held.clear(); cfg, open_ = 0, False
+            waits.clear(); rx.clear(); held.clear(); streams.clear(); cfg, open_, alt = 0, False, 0
             if want:
                 if WIFI: chip.__init__()
-                else: le.reset(); fw.reset()
+                else: le.life += 1; le.cuffie.voce.wide = le.life == 1; le.reset(); fw.reset()
                 tables(); send(1, 0, struct.pack("<BBBBHHH", SPEED, *CLASS, VID, PID, 0x108))
             else: send(2, 0)
             say("attaccata" if want else "staccata")
         if kick and chip:
             kick = False; chip.air.kick()
         if plugged: (chip.air if chip else le).tick()
-        got = select.select([io] + ([net] if net else []), [], [], 0.05)[0]
+        if VOICE and plugged:
+            for p in le.cuffie.voce.due(alt if 0x83 in streams else 0): send(102, count, struct.pack("<BBH", 0x83, 0, len(p)) + p); count += 1
+        got = select.select([io] + ([net] if net else []), [], [], 0.002 if streams else 0.05)[0]
         while net in got:
             try: f = net.recv(4096, socket.MSG_DONTWAIT)
             except BlockingIOError: break

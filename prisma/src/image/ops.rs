@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn resize_matches_pil() {
-        let photo = crate::image::webp::decode(fixture!("webp_photo.webp").0).unwrap();
+        let photo = crate::image::decode(fixture!("webp_photo.webp").0).unwrap();
         let data = |b: &[u8]| crate::image::testutil::expected(b).swap_remove(0).img;
         for (f, want) in [
             (Filter::Lanczos3, data(include_bytes!("../../tests/data/resize_lanczos.rgba"))),

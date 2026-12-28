@@ -14,6 +14,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use core::cell::{Cell, OnceCell};
 use core::num::NonZeroU32;
 use core::ops::{Deref, Index, IndexMut};
@@ -117,6 +118,10 @@ impl Text {
     /// Lunghezza in unità UTF-16 (quella di `length`).
     pub fn units(&self) -> usize {
         self.units as usize
+    }
+    /// Lunghezza in memoria: un'unità ne occupa da uno a quattro.
+    pub fn bytes(&self) -> usize {
+        self.bytes as usize
     }
     pub fn wide(&self) -> &[u16] {
         self.wide.get_or_init(|| {
@@ -280,10 +285,11 @@ impl Str {
         s
     }
     pub fn from_units(u: &[u16]) -> Str {
-        let mut s = String::with_capacity(u.len());
-        for r in char::decode_utf16(u.iter().copied()) {
-            push_point(&mut s, r.map_or_else(|e| e.unpaired_surrogate() as u32, |c| c as u32));
-        }
+        let all = || char::decode_utf16(u.iter().copied()).map(|r| r.map_or_else(|e| e.unpaired_surrogate() as u32, |c| c as u32));
+        // uno lungo si misura prima
+        let n = if u.len() < 1000 { u.len() } else { all().map(|c| char::from_u32(c).map_or(4, char::len_utf8)).sum() };
+        let mut s = String::with_capacity(n);
+        all().for_each(|c| push_point(&mut s, c));
         s.into()
     }
     pub fn ptr(&self) -> *const Text {
@@ -316,9 +322,12 @@ impl Str {
         }
         if self.edge & 2 != 0 && o.edge & 1 != 0 {
             // le due metà di una coppia si ritrovano
-            let mut w = self.wide().to_vec();
-            w.extend_from_slice(o.wide());
-            return Str::from_units(&w);
+            let (a, b) = (self.as_str(), o.as_str());
+            let mut s = String::with_capacity(a.len() + b.len());
+            s += &a[..a.len() - 4];
+            points(&[&a[a.len() - 4..], &b[..4]].concat()).for_each(|c| push_point(&mut s, c));
+            s += &b[4..];
+            return s.into();
         }
         let (bytes, units, edge) = (self.bytes as usize + o.bytes as usize, self.units() + o.units(), self.edge & 1 | o.edge & 2);
         if bytes < 40 {
@@ -365,19 +374,46 @@ pub fn push_point(s: &mut String, c: u32) {
         _ => s.extend(char::from_u32(c)),
     }
 }
+/// Quante unità ha un testo nella forma del motore.
+pub fn units(s: &str) -> usize {
+    if s.is_ascii() { s.len() } else { s.chars().map(|c| 1 + (0x10000..LONE).contains(&(c as u32)) as usize).sum() }
+}
 /// Un testo che viene da fuori, nella forma del motore.
-pub fn inside(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    if s.as_bytes().contains(&0xF4) {
-        s.chars().for_each(|c| push_point(&mut out, c as u32));
-    } else {
-        out.push_str(s);
+pub fn inside(s: impl Into<String>) -> String {
+    let s = s.into();
+    if !s.as_bytes().contains(&0xF4) {
+        return s;
     }
+    let mut out = String::with_capacity(s.len());
+    s.chars().for_each(|c| push_point(&mut out, c as u32));
     out
 }
 /// Un testo del motore da mandare fuori: U+FFFD al posto dei surrogati spaiati.
 pub fn outside(s: String) -> String {
-    if s.as_bytes().contains(&0xF4) { points(&s).map(|c| char::from_u32(c).unwrap_or('\u{fffd}')).collect() } else { s }
+    if !s.as_bytes().contains(&0xF4) {
+        return s;
+    }
+    let mut out = String::with_capacity(s.len());
+    out.extend(points(&s).map(|c| char::from_u32(c).unwrap_or('\u{fffd}')));
+    out
+}
+
+/// L'inizio di un testo, al massimo `n` byte.
+pub fn head(s: &str, n: usize) -> &str {
+    &s[..s.floor_char_boundary(n)]
+}
+/// Un messaggio che si compone: vedi `brief!`.
+#[derive(Default)]
+pub struct Brief(pub String);
+impl core::fmt::Write for Brief {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let part = head(s, 10_000);
+        self.0 += part;
+        if part.len() < s.len() {
+            self.0.push('…');
+        }
+        Ok(())
+    }
 }
 
 /// Tabella dei testi unici: due chiavi con lo stesso contenuto sono lo stesso `Str`.
@@ -685,7 +721,6 @@ pub const LENRO: u16 = 32;
 pub const CALL: u16 = 64;
 pub const CTOR: u16 = 128;
 pub const LAZY: u16 = 256;
-pub const MARK: u16 = 512;
 pub const DEAD: u16 = 1024;
 
 /// Funzione nativa di serie: nome, `length`, codice.
@@ -754,7 +789,8 @@ impl Obj {
 /// L'arena degli oggetti, a blocchi: crescere non sposta niente.
 pub struct Heap {
     blocks: Vec<Vec<Obj>>,
-    free: Vec<O>,
+    /// Un posto libero; dentro, in `proto`, c'è il prossimo.
+    free: Option<O>,
     /// Memoria chiesta dall'ultima pulizia, a occhio, in pezzi da 32 byte.
     pub since: usize,
     /// Oggetti vivi.
@@ -765,7 +801,7 @@ const BLOCK: usize = 256;
 
 impl Heap {
     pub fn new() -> Heap {
-        let mut h = Heap { blocks: Vec::new(), free: Vec::new(), since: 0, live: 0 };
+        let mut h = Heap { blocks: Vec::new(), free: None, since: 0, live: 0 };
         // il posto 0 non si usa: così `Option<O>` occupa quanto `O`
         h.blocks.push(Vec::with_capacity(BLOCK));
         h.blocks[0].push(Obj::new(None, Kind::Plain, DEAD));
@@ -774,8 +810,8 @@ impl Heap {
     pub fn alloc(&mut self, ob: Obj) -> O {
         self.since += 4;
         self.live += 1;
-        if let Some(o) = self.free.pop() {
-            self[o] = ob;
+        if let Some(o) = self.free {
+            self.free = core::mem::replace(&mut self[o], ob).proto;
             return o;
         }
         if self.blocks.last().is_none_or(|b| b.len() == BLOCK) {
@@ -785,23 +821,58 @@ impl Heap {
         self.blocks[b].push(ob);
         O(NonZeroU32::new((b * BLOCK + self.blocks[b].len() - 1) as u32).unwrap_or(NonZeroU32::MIN))
     }
-    /// Libera gli oggetti non segnati e toglie il segno agli altri.
-    pub fn sweep(&mut self) {
+    /// Libera gli oggetti non segnati; quelli vivi non si toccano.
+    pub fn sweep(&mut self, m: &Marks) {
         self.live = 0;
-        for (b, bl) in self.blocks.iter_mut().enumerate() {
-            for (i, ob) in bl.iter_mut().enumerate() {
-                if ob.is(MARK) {
-                    ob.flags &= !MARK;
-                    self.live += 1;
-                } else if !ob.is(DEAD) {
-                    *ob = Obj::new(None, Kind::Plain, DEAD);
-                    if let Some(n) = NonZeroU32::new((b * BLOCK + i) as u32) {
-                        self.free.push(O(n));
-                    }
+        for (i, part) in self.blocks.iter_mut().flat_map(|b| b.chunks_mut(64)).enumerate() {
+            let bits = m.bits.get(i).copied().unwrap_or(0);
+            self.live += bits.count_ones() as usize;
+            for (k, ob) in part.iter_mut().enumerate().filter(|x| bits >> x.0 & 1 == 0) {
+                if let (false, Some(n)) = (ob.is(DEAD), NonZeroU32::new((i * 64 + k) as u32)) {
+                    *ob = Obj::new(self.free, Kind::Plain, DEAD);
+                    self.free = Some(O(n));
                 }
             }
         }
         self.since = 0;
+    }
+}
+
+/// Gli oggetti che la pulizia ha trovato vivi, un bit ciascuno, e quelli ancora da guardare. Ognuno ci entra una volta
+/// sola: un elenco con milioni di copie dello stesso oggetto non chiede memoria.
+#[derive(Default)]
+pub struct Marks {
+    bits: Vec<u64>,
+    pub st: Vec<O>,
+}
+
+impl Marks {
+    pub fn new(h: &Heap) -> Marks {
+        Marks { bits: alloc::vec![0; h.blocks.len() * (BLOCK / 64)], st: Vec::with_capacity(h.live) }
+    }
+    #[inline]
+    pub fn push(&mut self, o: O) {
+        let bit = 1 << (o.n() % 64);
+        match self.bits.get_mut(o.n() as usize / 64) {
+            Some(w) if *w & bit != 0 => return,
+            Some(w) => *w |= bit,
+            // senza i bit è un elenco qualsiasi
+            None => {}
+        }
+        self.st.push(o);
+    }
+    #[inline]
+    pub fn extend<T: Borrow<O>>(&mut self, v: impl IntoIterator<Item = T>) {
+        v.into_iter().for_each(|o| self.push(*o.borrow()));
+    }
+    pub fn pop(&mut self) -> Option<O> {
+        self.st.pop()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.st.is_empty()
+    }
+    pub fn has(&self, o: O) -> bool {
+        self.bits.get(o.n() as usize / 64).is_some_and(|w| w >> (o.n() % 64) & 1 != 0)
     }
 }
 

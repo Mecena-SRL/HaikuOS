@@ -59,6 +59,7 @@ haiku-nicdrv = { path = "../../nicdrv" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
+haiku-tbolt = { path = "../../tbolt" }
 haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-fatfs = { path = "../../fatfs" }

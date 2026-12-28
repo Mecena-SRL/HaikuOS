@@ -913,11 +913,10 @@ const readFrames = (v) => {
   }
   // chi non dice dove sta si divide lo spazio che c'è
   f.forEach((x, i) => (x.at = x.offset ?? (i === f.length - 1 ? 1 : i ? null : 0)));
-  for (let i = 1; i < f.length; i++) {
-    if (f[i].at !== null) continue;
-    let j = i;
-    while (f[j].at === null) j++;
-    f[i].at = f[i - 1].at + (f[j].at - f[i - 1].at) / (j - i + 1);
+  for (let i = 1, j; i < f.length; i = j + 1) {
+    for (j = i; f[j].at === null; ) j++;
+    const a = f[i - 1].at, step = (f[j].at - a) / (j - i + 1);
+    for (let k = i; k < j; k++) f[k].at = a + step * (k - i + 1);
   }
   return f;
 };

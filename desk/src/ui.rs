@@ -1086,16 +1086,21 @@ impl TextField {
 /// d'inchiostro alta 36 in basso al centro di `area`, larga quanto le parole; con `annulla` il verbo sta in
 /// grassetto nella sua capsula da 28. Ritorna il biglietto: si preme tutto.
 pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme) -> Rect {
-    let (fs, h) = (th.fs, th.fs * 36 / 13);
     // «Annulla» qui è Undo, non Cancel: stessa parola in italiano.
-    let v = crate::lang::say("Annulla", "Undo");
-    let vw = if annulla { p.width_raw(fs, v, crate::text::Face::Ui, Weight::Bold) + h - 8 } else { 0 };
-    let coda = if annulla { vw + 16 } else { h / 2 };
+    biglietto_verbo(p, area, t, annulla.then(|| crate::lang::say("Annulla", "Undo")), th)
+}
+
+/// Il biglietto col suo verbo (la conferma di ciò che non torna: «Svuota»).
+pub fn biglietto_verbo(p: &mut Painter, area: Rect, t: &str, verbo: Option<&str>, th: &Theme) -> Rect {
+    let (fs, h) = (th.fs, th.fs * 36 / 13);
+    let v = verbo.unwrap_or_default();
+    let vw = if verbo.is_some() { p.width_raw(fs, v, crate::text::Face::Ui, Weight::Bold) + h - 8 } else { 0 };
+    let coda = if verbo.is_some() { vw + 16 } else { h / 2 };
     let w = (h / 2 + p.text_w(fs, t) + coda).min(area.w - 16);
     let r = Rect::new(area.cx() - w / 2, area.b() - h - 12, w, h);
     p.rrect(r, h / 2, th.text);
     p.text_fit(r.x + h / 2, r.y + (h - fs * 5 / 4) / 2, fs, t, th.window, w - h / 2 - coda, Weight::Regular);
-    if annulla {
+    if verbo.is_some() {
         let vr = Rect::new(r.r() - vw - 4, r.y + 4, vw, h - 8);
         p.rrect(vr, vr.h / 2, fade(th.window, 51));
         p.text_center(vr, fs, v, th.window, Weight::Bold);

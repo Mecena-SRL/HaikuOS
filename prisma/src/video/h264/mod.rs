@@ -17,9 +17,10 @@ use self::mb::{Pic, Reader, Row, Scale, Slice, SliceInfo};
 use self::recon::{Band, View, Wave};
 use self::syntax::{unescape, Pps, SliceHeader, SliceType, Sps};
 use super::yuv::{Colors, Matrix};
-use super::Frame;
+use super::{toll, Frame, WORK};
 use crate::codec::VideoDecoder;
-use crate::container::Track;
+use crate::container::{nal::split, Track};
+use crate::mem::Free;
 use crate::{Error, Result};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use hvideo::Hand;
@@ -66,30 +67,9 @@ pub struct H264Decoder {
     spare: Vec<Row>,
     lines: Wave,
     edges: Wave,
-}
-
-fn annexb_split(d: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= d.len() {
-        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let mut v = Vec::new();
-    for (k, &s) in starts.iter().enumerate() {
-        let mut e = if k + 1 < starts.len() { starts[k + 1] - 3 } else { d.len() };
-        while e > s && d[e - 1] == 0 {
-            e -= 1;
-        }
-        if e > s {
-            v.push(&d[s..e]);
-        }
-    }
-    v
+    free: Free,
+    /// Pixel che questo pacchetto può ancora far decodificare.
+    left: usize,
 }
 
 impl H264Decoder {
@@ -114,6 +94,8 @@ impl H264Decoder {
             spare: Vec::new(),
             lines: Wave::new(),
             edges: Wave::new(),
+            free: Free::default(),
+            left: 0,
         };
         // avcC
         if config.len() >= 7 && config[0] == 1 {
@@ -139,7 +121,7 @@ impl H264Decoder {
                 d.param_nal(n);
             }
         } else if !config.is_empty() {
-            for n in annexb_split(config) {
+            for n in split(config) {
                 d.param_nal(n);
             }
         }
@@ -211,6 +193,8 @@ impl H264Decoder {
     }
 
     fn slice(&mut self, nal: &[u8], t: u8, ref_idc: u8) -> Result<()> {
+        // i suoi byte e le sue tabelle
+        self.free.need(nal.len() + (16 << 10))?;
         let rbsp = unescape(&nal[1..]);
         let (h, sps, pps) = {
             let this = &*self;
@@ -225,13 +209,14 @@ impl H264Decoder {
         }
         let mut cur = self.cur.take().ok_or(Error::Corrupt)?;
         let r = self.refs(&cur, &h, &sps);
-        let r = r.map(|(refs, long)| cur.slices.push(SliceInfo { scale: Scale::new(&sps, &pps), refs, long, poc: cur.poc, hdr: h, sps, pps, data: rbsp }));
+        let r = r.and_then(|(refs, long)| self.free.push(&mut cur.slices, SliceInfo { scale: Scale::new(&sps, &pps), refs, long, poc: cur.poc, hdr: h, sps, pps, data: rbsp }));
         self.cur = Some(cur);
         r
     }
 
     fn start_picture(&mut self, h: &SliceHeader, sps: &Sps) -> Result<()> {
         let (mbw, mbh) = (sps.mbw as usize, sps.mbh as usize);
+        toll(&mut self.left, mbw * mbh * 256)?;
         if let Some(r) = self.dpb.first() {
             if r.pic.w != mbw * 16 || r.pic.h != mbh * 16 {
                 self.dpb.clear();
@@ -295,7 +280,16 @@ impl H264Decoder {
         self.next_id = self.next_id.wrapping_add(1).max(0);
         self.pool.retain(|p| p.w == mbw * 16 && p.h == mbh * 16);
         let old = self.pool.iter().position(|p| Arc::strong_count(p) == 1).and_then(|i| Arc::try_unwrap(self.pool.swap_remove(i)).ok());
-        let mut pic = old.unwrap_or_else(|| Pic::new(mbw, mbh));
+        if self.pool.is_empty() {
+            self.spare.clear();
+        }
+        let mut pic = match old {
+            Some(p) => p,
+            None => {
+                self.free.need(mbw * mbh * 384)?;
+                Pic::new(mbw, mbh)
+            }
+        };
         (pic.id, pic.poc) = (id, poc);
         self.cur = Some(CurPic { pic, slices: Vec::new(), hdr: h.clone(), sps: sps.clone(), poc, top_poc: top, bottom_poc: bottom, frame_num_offset: fno });
         Ok(())
@@ -396,7 +390,7 @@ impl H264Decoder {
         for (f, mo) in free.iter_mut().zip(cp.pic.mo.drain(..)) {
             f.mo = mo;
         }
-        let mut read = Reader::new(w / 16, &rows, free);
+        let mut read = Reader::new(w / 16, &rows, free, self.free);
         let view = View { rows: &rows, slices: &cp.slices, mbw: w / 16, mbh, lines: &self.lines, edges: &self.edges, last: self.dpb.last().map(|r| &*r.pic) };
         let filter = cp.slices.iter().any(|s| s.hdr.deblock_idc != 1);
         let p = &mut cp.pic;
@@ -442,6 +436,11 @@ impl H264Decoder {
 
     fn finish_picture(&mut self) {
         let Some(mut cp) = self.cur.take() else { return };
+        // righe, moto e immagine in uscita; i coefficienti chiedono mentre crescono
+        if let Err(e) = self.free.need(4 * cp.pic.w * cp.pic.h) {
+            self.err.get_or_insert(e);
+            return;
+        }
         let (sps, h) = (cp.sps.clone(), cp.hdr.clone());
         if !self.build(&mut cp) {
             self.pool.push(Arc::new(cp.pic));
@@ -571,6 +570,7 @@ impl VideoDecoder for H264Decoder {
     fn decode(&mut self, p: &[u8]) -> Result<Option<Frame>> {
         self.out = None;
         self.err = None;
+        self.left = WORK;
         let annexb = !self.length_prefixed && p.len() >= 5 && (p[..3] == [0, 0, 1] || p[..4] == [0, 0, 0, 1]) && {
             // 00 00 01 xx può essere anche la lunghezza di un NAL (256..511 byte)
             let l = u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
@@ -578,7 +578,7 @@ impl VideoDecoder for H264Decoder {
         };
         let mut first: Option<Error> = None;
         if annexb {
-            for n in annexb_split(p) {
+            for n in split(p) {
                 if let Err(e) = self.handle_nal(n) {
                     first.get_or_insert(e);
                 }
@@ -621,7 +621,7 @@ impl VideoDecoder for H264Decoder {
 
 /// Costruttore per il registro dei codec.
 pub fn make(t: &Track) -> Result<Box<dyn VideoDecoder>> {
-    Ok(Box::new(H264Decoder::new(&t.codec_private)?))
+    Ok(Box::new(H264Decoder { free: t.free, ..H264Decoder::new(&t.codec_private)? }))
 }
 
 #[cfg(test)]

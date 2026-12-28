@@ -2,6 +2,7 @@
 
 use super::syntax::{Cv, Tok};
 use alloc::format;
+use core::fmt::Write;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -170,8 +171,9 @@ pub fn parse_num(cv: &Cv, ctx: &UnitCtx) -> Option<f32> {
     }
 }
 
+/// Le voci di un elenco; ombre e sfondi si disegnano uno per uno: oltre mille non si guarda.
 pub fn split_commas(v: &[Cv]) -> Vec<&[Cv]> {
-    v.split(|c| *c == Cv::Tok(Tok::Comma)).collect()
+    v.split(|c| *c == Cv::Tok(Tok::Comma)).take(1000).collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -352,10 +354,22 @@ pub fn keyword<'a>(v: &[Cv], buf: &'a mut [u8; 40]) -> &'a str {
 /// Un valore riscritto come testo nella forma degli altri browser: colori `rgb(…)`, zeri con `px`, virgole seguite
 /// da uno spazio. `name` è la proprietà.
 pub fn text(v: &[Cv], name: &str) -> String {
-    let long = ["width", "height", "top", "left", "right", "bottom", "margin", "padding", "radius", "gap", "inset", "spacing", "indent", "size", "offset"].iter().any(|k| name.contains(k)) && name != "line-height";
     let mut out = String::new();
-    put(v, long && !name.starts_with("--"), name.starts_with("--"), &mut out);
+    write(v, name, &mut out);
     out
+}
+/// Come `text`, in fondo a un testo.
+pub fn write(v: &[Cv], name: &str, out: &mut String) {
+    put(v, name, name.starts_with("--"), out);
+}
+fn number(n: f32, unit: &str, out: &mut String) {
+    // gli interi, quasi tutti, senza passare dai decimali
+    let i = n as i32;
+    let _ = if i as f32 == n && i.unsigned_abs() < 1 << 24 && i != 0 { write!(out, "{i}{unit}") } else { write!(out, "{n}{unit}") };
+}
+/// Lo zero di questa proprietà, o di questa funzione, è una lunghezza?
+fn long(name: &str) -> bool {
+    ["translate", "width", "height", "top", "left", "right", "bottom", "margin", "padding", "radius", "gap", "inset", "spacing", "indent", "size", "offset"].iter().any(|k| name.contains(k)) && name != "line-height"
 }
 fn trim(mut v: &[Cv]) -> &[Cv] {
     while let [Cv::Tok(Tok::Ws), rest @ ..] | [rest @ .., Cv::Tok(Tok::Ws)] = v {
@@ -363,7 +377,7 @@ fn trim(mut v: &[Cv]) -> &[Cv] {
     }
     v
 }
-fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
+fn put(v: &[Cv], name: &str, raw: bool, out: &mut String) {
     for (i, c) in v.iter().enumerate() {
         if let Cv::Tok(Tok::Hash(..)) | Cv::Func(..) = c {
             let plain = match c {
@@ -378,14 +392,14 @@ fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
         match c {
             Cv::Tok(t) => match t {
                 Tok::Ident(s) => *out += s,
-                Tok::Hash(s, _) => *out += &format!("#{s}"),
-                Tok::AtKeyword(s) => *out += &format!("@{s}"),
-                Tok::Function(s) => *out += &format!("{s}("),
-                Tok::Str(s) => *out += &format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
-                Tok::Url(s) => *out += &format!("url(\"{s}\")"),
-                Tok::Number(n, _) => *out += &if *n == 0.0 && len { "0px".into() } else { format!("{n}") },
-                Tok::Percentage(n) => *out += &format!("{n}%"),
-                Tok::Dimension(n, u) => *out += &format!("{n}{}", u.to_ascii_lowercase()),
+                Tok::Hash(s, _) => out.extend(["#", s]),
+                Tok::AtKeyword(s) => out.extend(["@", s]),
+                Tok::Function(s) => out.extend([s, "("]),
+                Tok::Str(s) => out.extend(["\"", &s.replace('\\', "\\\\").replace('"', "\\\""), "\""]),
+                Tok::Url(s) => out.extend(["url(\"", s, "\")"]),
+                Tok::Number(n, _) => number(*n, if *n == 0.0 && !raw && long(name) { "px" } else { "" }, out),
+                Tok::Percentage(n) => number(*n, "%", out),
+                Tok::Dimension(n, u) => number(*n, &u.to_ascii_lowercase(), out),
                 Tok::Comma => *out += if raw || matches!(v.get(i + 1), Some(Cv::Tok(Tok::Ws)) | None) { "," } else { ", " },
                 Tok::Ws => out.push(' '),
                 Tok::Colon => out.push(':'),
@@ -417,12 +431,12 @@ fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
                 out.push('(');
                 // `url( "a" )`: gli spazi intorno non contano
                 let a = if f == "url" { trim(a) } else { a };
-                put(a, f.starts_with("translate"), raw, out);
+                put(a, f, raw, out);
                 out.push(')');
             }
             Cv::Block(o, a) => {
                 out.push(*o);
-                put(a, false, raw, out);
+                put(a, "", raw, out);
                 out.push(match o { '(' => ')', '[' => ']', _ => '}' });
             }
         }

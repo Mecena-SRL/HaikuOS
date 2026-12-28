@@ -55,6 +55,7 @@ c! {
     // Infinito 1, non un numero 2, normale -1, quasi zero -2, zero 0.
     fn _dclass(x: f64) -> i16 { use core::num::FpCategory::*; match x.classify() { Infinite => 1, Nan => 2, Normal => -1, Subnormal => -2, Zero => 0 } }
     fn _fdclass(x: f32) -> i16 { use core::num::FpCategory::*; match x.classify() { Infinite => 1, Nan => 2, Normal => -1, Subnormal => -2, Zero => 0 } }
+    fn _ldclass(x: f64) -> i16 { _dclass(x) }
     fn _dtest(x: *const f64) -> i16 { _dclass(*x) }
     fn _fdtest(x: *const f32) -> i16 { _fdclass(*x) }
     fn _dsign(x: f64) -> i32 { (x.is_sign_negative() as i32) << 15 }

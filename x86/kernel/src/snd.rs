@@ -9,7 +9,7 @@ use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
 use haudio::ac97::{self, Ac97};
-use haudio::engine::{Ear, Engine, Play, Source, To, UNITY};
+use haudio::engine::{Dev, Ear, Engine, Play, Source, To, UNITY};
 use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Mem};
 use haudio::hda::Hda;
@@ -17,6 +17,8 @@ use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
 use haiku_desk::suono::{Cosa, Fonte, Voce};
 use haiku_gpu::host::{Dma, Host};
+use haiku_virtio::Caps;
+use haudio::virtio::{self, Virtio, Way};
 
 use crate::gpus::Kern;
 use crate::smp::{self, POOL};
@@ -28,8 +30,8 @@ pub const RATE: u32 = 48_000;
 pub const SYSTEM: u16 = 0;
 
 static mut ENGINE: Option<Engine> = None;
-/// Schede e loro configurazione PCI (comando, prime due BAR): dopo S3 va riscritta.
-static mut CARDS: Vec<(pci::Dev, [u32; 3])> = Vec::new();
+/// Schede e loro configurazione PCI: dopo S3 va riscritta.
+static mut CARDS: Vec<(pci::Dev, pci::Kept)> = Vec::new();
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MISSED: AtomicBool = AtomicBool::new(false);
 /// Quanti suonano o si ascoltano dal vivo, il core che per loro fa i giri (0: l'interrupt), e se ne sta facendo uno.
@@ -126,11 +128,23 @@ fn coherent(d: pci::Dev) {
     }
 }
 
+/// I registri di una scheda virtio, ognuno dov'è davvero.
+fn way(d: pci::Dev) -> Option<Way> {
+    let mut cfg = [0; 256];
+    for (i, w) in cfg.chunks_exact_mut(4).enumerate() {
+        w.copy_from_slice(&pci::read(d.bus, d.dev, d.func, 4 * i as u8).to_le_bytes());
+    }
+    let c = Caps::parse(&cfg).ok()?;
+    let at = |c: haiku_virtio::Cap| blkdev::window(pci::bar(d, Some(c.bar).filter(|n| *n < 6)?).0 + c.offset as u64, c.length as u64);
+    Some(Way::Pci { common: at(c.common)?, bell: at(c.notify)?, step: c.notify_mult as usize, conf: at(c.device?)? })
+}
+
 fn card(d: pci::Dev) -> Option<Box<dyn Card>> {
     let bar = |r| pci::read(d.bus, d.dev, d.func, r);
     let (lo, hi) = (bar(0x10), bar(0x14));
     pci::write(d.bus, d.dev, d.func, 4, bar(4) & 0xFFFF | 0b111);
     match d.sub {
+        _ if d.vendor == haiku_virtio::VENDOR && bar(0) >> 16 == virtio::PCI as u32 => Some(Box::new(Virtio::new(Box::new(Regs::Mem(0)), way(d)?)?)),
         0x01 if d.vendor == 0x106B => crate::bce::sound(d),
         // I portatili Intel dal 2018 si dichiarano 01 (hanno anche un DSP), ma il controller è lo stesso.
         0x03 | 0x01 if lo & 1 == 0 && (d.sub == 3 || d.vendor == 0x8086) => {
@@ -198,9 +212,36 @@ pub fn add(mut c: Box<dyn Card>) {
     introduce(&mut *c);
     if with(|_| ()).is_none() {
         install(Engine::new());
+        haiku_desk::porte::ridici();
     }
     with(|e| e.add_card(c));
 }
+
+/// Le porte per Impostazioni › Suono.
+pub static PORTS: haiku_desk::porte::Motore = haiku_desk::porte::Motore {
+    porte: || {
+        use haiku_desk::porte::{Cosa, Porta};
+        use haudio::hal::Kind;
+        let cosa = |k| match k {
+            Kind::Speaker => Cosa::Altoparlanti,
+            Kind::Headphones => Cosa::Cuffie,
+            Kind::Mic => Cosa::Microfono,
+            Kind::Line => Cosa::Linea,
+            Kind::Usb => Cosa::Usb,
+            Kind::Bluetooth => Cosa::Bluetooth,
+            Kind::Hdmi => Cosa::Hdmi,
+            Kind::Digital => Cosa::Digitale,
+            Kind::Virtual => Cosa::Altro,
+        };
+        with(|e| {
+            let used = [false, true].map(|i| e.default_port(i));
+            let port = |(d, name, p): (Dev, &str, &haudio::hal::Port)| Porta { scheda: name.into(), numero: d.port, cosa: cosa(p.kind), ingresso: p.input, collegata: p.plugged, usata: used.contains(&Some(d)) };
+            e.ports().map(port).collect()
+        })
+        .unwrap_or_default()
+    },
+    scegli: |input, p| _ = with(|e| e.choose(input, p.map(|(name, port)| (name.as_str(), *port)))),
+};
 
 /// Le schede che suonano, per «Informazioni».
 pub fn names() -> Vec<String> {
@@ -743,7 +784,8 @@ pub fn selftest() {
             .map(|(d, name, input)| {
                 let ear = Pipe::new(64 << 10);
                 let src = if input { Source::Pipe(ear.clone()) } else { Source::Live(Box::new(Note(0))) };
-                (d, name, input, e.attach(SYSTEM, To::Port(d), c, src), ear)
+                // Una scheda, una quota: dopo la sospensione il sistema ha già dei suoni suoi.
+                (d, name, input, e.attach(u16::MAX - d.card as u16, To::Port(d), c, src), ear)
             })
             .collect::<Vec<_>>()
     });

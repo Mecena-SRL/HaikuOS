@@ -2,7 +2,7 @@
 
 > Ordine di Ivan (26/12/2026): il motore è nostro; ogni programma Linux, Windows, Mac e HaikuOS deve poterlo usare con tutto ciò che trova nel
 > motore del suo sistema; raggi, PhysX, 2D, 3D, fotorealismo, occlusioni, video; anche gli emulatori; poi ci si appoggia l'editor di giochi.
-> «Lanterna» è il nome provvisorio, finché Ivan non sceglie.
+> Il nome l'ha scelto Ivan il 27/12/2026.
 
 Qui c'è che cos'è, dove vive e dove va. Com'è fatto oggi: la lingua in [gpu-api.md](gpu-api.md), il 2D in [disegno.md](disegno.md), il 3D e Vulkan
 in [grafica-3d.md](grafica-3d.md), i filmati in [video.md](video.md), le schede in [gpu-driver.md](gpu-driver.md).
@@ -52,7 +52,7 @@ driver li offre, senza cambiare chi sta sopra.
 
 | Cosa | Chi la chiede | Come |
 |---|---|---|
-| Stencil, linee e punti, bordi lisci (4×), ripartenza delle strisce | Vulkan 1.0, Zink | `h3d`: lo stencil accanto alla profondità; linee e punti diventano triangoli; i 4 punti per pixel solo sui bordi |
+| Bordi lisci (4×). Fatti: stampo, linee, punti, conteggi, strisce che ripartono | Vulkan 1.0, Zink | `h3d`: i 4 punti per pixel solo sui bordi |
 | Passate senza dichiararle, tempi come numeri, indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
 | Triangoli fatti da altri programmi: geometria, tassellazione, mesh | OpenGL 3.2 e 4, DirectX 10-12, Blender | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |

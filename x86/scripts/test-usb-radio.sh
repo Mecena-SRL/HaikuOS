@@ -3,7 +3,8 @@
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
 # Bluetooth trova e abbina una tastiera e un mouse LE e delle cuffie, che tornano da soli dopo spento, stacco e
-# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware; alle cuffie arriva una nota intera anche se la scrivania è ferma. Vuole il pacchetto Python `cryptography`.
+# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
+# dal loro microfono un'altra, a 16 kHz (pacchetti grandi con l'Intel, piccoli col Realtek) e a 8 kHz dopo lo stacco. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +13,8 @@ L=build/usb-radio.log; W=build/usb-wifi.log; B=build/usb-bt.log
 D=build/usb-radio-disk.img
 rm -f $L $W $B $D build/uw-*.sock build/uw-chiavi.json
 truncate -s 64M $D
+ascolta() { (cd ../haudio && cargo run -q --release --example cuffie -- "$@" 2>&1); }
+ascolta microfono ../x86/build || { echo "FALLITO nota del microfono"; exit 1; }
 python3 - <<'EOF2' &
 import http.server
 B = (bytes(range(251)) * 8400)[:2 << 20]
@@ -89,14 +92,22 @@ c "prova abbinato: Tastiera finta" "Bluetooth: tastiera abbinata scrivendo il nu
 c "prova abbinato: Mouse finto" "Bluetooth: mouse abbinato (modo vecchio)"
 c "tastiera: rapporto \[00, 00, 05, 00\]" "Bluetooth: un tasto arriva"
 c "mouse: rapporto \[00, 7f, fd, 00\]" "Bluetooth: il mouse si muove"
-c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Cuffie Cuffie o casse None" "Bluetooth: batterie"
+c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Cuffie Cuffie o casse Some\(90\)" "Bluetooth: batterie"
 c "prova abbinato: Cuffie" "Cuffie: abbinate"
 c "prova nota: ciclo fermo" "Cuffie: la nota parte"
 c "ascolto finito: [0-9]+ pacchetti, buco più lungo [0-9]{1,2} ms, persi 0$" "Cuffie: nessun buco con la scrivania ferma" $B
 c "volume 38" "Cuffie: il volume lo fanno loro" $B
 c "\[bt\] tasto" "Cuffie: un loro tasto arriva"
-N=$(cd ../haudio && cargo run -q --release --example cuffie -- ../x86/build/usb-radio.sbc 2>&1); echo "      $N"
-[[ $N =~ "nota di 13"[0-9][0-9]" ms, campioni storti 0"$ ]] && true; esito $? "Cuffie: la nota arriva intera"
+intera() { # file, durata, che cosa, lunghezza della prima nota se ce n'è un'altra dietro
+  local n; n=$(ascolta ../x86/build/$1 ${4:-}); echo "      $n"; [[ $n =~ "nota di "$2" ms, campioni storti 0"$ ]]; esito $? "$3"
+}
+intera usb-radio-musica-1.sbc "1(29|30|31)[0-9]" "Cuffie: la nota arriva intera" 1300
+M="prova microfono: voce dopo [0-9]{1,3} ms, più forte 1[5-7][0-9]{3}, campioni storti 0\s*$"
+c "microfono a 16 kHz" "Microfono: voce a 16 kHz"
+c "$M" "Microfono: la nota arriva intera, anche con la scrivania ferma"
+c "voce finita: [0-9]+ byte, 0 pezzi fuori posto, buco più lungo [0-9]{1,2} ms, alternativa 6" "Microfono: anche a loro la voce arriva al suo passo" $B
+intera usb-radio-voce-1.sbc "[23][0-9]{3}" "Microfono: intanto le cuffie suonano"
+intera usb-radio-musica-2.sbc "[1-4][0-9]{3}" "Microfono chiuso: torna la musica"
 c "prova da spento: 0 collegati" "Bluetooth spento: nessun collegamento"
 c "zitta per [2-9]" "Bluetooth spento: la radio tace" $B
 c "prova riacceso" "Bluetooth riacceso: tornano da soli"
@@ -106,16 +117,27 @@ aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"
 kill -USR1 $bt
 aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: di nuovo il firmware, poi acceso"
 aspetta "prova dopo lo stacco: tornati" 1 15; esito $? "Bluetooth riattaccato: tornano da soli"
+aspetta "$M" 2 20; esito $? "Microfono a 8 kHz: la nota arriva intera"
+c "microfono a 8 kHz" "Microfono: cuffie di una volta"
+sleep 1; intera usb-radio-voce-2.pcm "[23][0-9]{3}" "Microfono a 8 kHz: intanto le cuffie suonano"
 kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
 L2=build/usb-radio-2.log; rm -f $L2; accendi $L2 build/usb-wifi-2.log build/usb-bt-2.log Realtek
 P=$L; L=$L2
 aspetta "bluetooth: firmware rtl8761bu_fw.bin" 1 60; esito $? "Bluetooth: firmware di un Realtek"
 aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio la rete torna da sola"
 aspetta "prova dopo il riavvio: tornati" 1 30; esito $? "Bluetooth: dopo il riavvio tornano da soli"
+aspetta "$M" 1 20; esito $? "Microfono coi pacchetti piccoli: la nota arriva intera"
+sleep 1; intera usb-radio-2-voce-1.sbc "[23][0-9]{3}" "Microfono coi pacchetti piccoli: intanto le cuffie suonano"
+kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
+L3=build/usb-radio-3.log; rm -f $L3; accendi $L3 build/usb-wifi-3.log build/usb-bt-3.log Apple
+L=$L3
+aspetta "bluetooth: a0:02:03:04:05:06, HCI 6, produttore 15" 1 60; esito $? "Bluetooth: quello di un Mac"
+aspetta "prova dopo il riavvio: tornati" 1 60; esito $? "Bluetooth di un Mac: tastiera, mouse e cuffie tornano da soli"
+aspetta "$M" 1 20; esito $? "Bluetooth di un Mac: il microfono delle cuffie"
 kill $vm; wait $vm 2>/dev/null
-grep -aE "wifi|bluetooth" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
+for l in $L2 $L3; do grep -aE "wifi|bluetooth" $l; if grep -qaE "PANIC|ECCEZIONE" $l; then echo "FALLITO eccezione al riavvio ($l)"; fail=1; fi; done
 L=$P
 grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 12 $B; grep -v terminating build/usb-radio-qemu.log | head -5
 if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
-if grep -qE "SBAGLIATO|Traceback" $W $B build/usb-*-2.log; then echo "FALLITO radio finta"; fail=1; fi
+if grep -qE "SBAGLIATO|Traceback" $W $B build/usb-*-[23].log; then echo "FALLITO radio finta"; fail=1; fi
 exit $fail

@@ -68,6 +68,9 @@ impl<'a> Riga<'a> {
     pub fn scelta(self, si: bool) -> Self {
         Riga { scelta: Some(si), ..self }
     }
+    pub fn scelto(&self) -> bool {
+        self.scelta == Some(true)
+    }
     /// Il dato sta accanto al nome in una riga larga `w`?
     fn ci_sta(&self, p: &mut Painter, w: i32, th: &Theme) -> bool {
         let Fine::Dato(d) = &self.fine else { return true };

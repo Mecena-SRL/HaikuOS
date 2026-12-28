@@ -9,7 +9,7 @@
 | Contratto | `hgpu/src/hal.rs` | Il tratto `Gpu`: memoria, programmi, comandi, linee del tempo. Uguale per tutte le schede. |
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
-| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs`, `rdna.rs`, `ir3.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel, AMD, Qualcomm. |
+| Traduttori | `hgpu/src/tgsi.rs`, `nv.rs`, `eu.rs`, `rdna.rs`, `ir3.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel, AMD, Qualcomm. |
 | Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1659 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. Ciò che le schede vere fanno tutte allo stesso modo sta in `gpudrv/src/board.rs`: una famiglia nuova scrive solo il suo `Engine`. |
 | Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |

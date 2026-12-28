@@ -9,6 +9,12 @@ use crate::dom::Namespace;
 use crate::layout::{layout_document, resolve, ApproxMeasure, Input, Item, Page, Rect, TextMeasure, View};
 use crate::raster::{mul, M};
 use crate::svg::path::Path;
+use core::cell::Cell;
+
+/// Byte di un pezzo di disegno, con le zone e i riquadri della pagina.
+const ITEM: usize = 256;
+/// Passi che gli script di un turno possono spendere a rifare le misure (un paio di secondi): poi leggono le ultime.
+const MEASURES: i64 = 1 << 26;
 
 /// Un foglio già letto: di quale elemento, da che testo, con che condizione.
 struct Known {
@@ -39,6 +45,9 @@ pub struct Show {
     pub unseen: BTreeMap<NodeId, Rc<ComputedStyle>>,
     /// `Host::rev` dell'ultima impaginazione, e di quella mostrata.
     seen: Option<u32>,
+    /// I passi spesi qui in questo turno; e la pagina è così pesante che per un po' valgono le misure che ci sono.
+    pub spent: i64,
+    pub still: bool,
     pub drawn: Option<u32>,
     /// Da allora qualcuno si è mosso, senza rifare l'impaginazione.
     pub lit: bool,
@@ -56,7 +65,7 @@ impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false, films: false,
+            seen: None, spent: 0, still: false, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false, films: false,
         }
     }
 }
@@ -109,21 +118,23 @@ impl Host {
     }
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
-        let Host { doc, show, viewport, free, .. } = self;
-        let free = *free;
+        let Host { doc, show, viewport, limit, .. } = self;
+        let (free, tank) = (limit.free, &*doc);
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
-        let mut add = |node: NodeId, text: Rc<str>, media: &str| {
-            let i = old.iter().position(|k| k.node == node && k.media == media && (Rc::ptr_eq(&k.text, &text) || k.text == text));
+        let mut add = |node: NodeId, text: &str, whole: Option<&Rc<str>>, media: &str| {
+            let i = old.iter().position(|k| k.node == node && k.media == media && (k.text.as_ptr() == text.as_ptr() || *k.text == *text));
             now.push(match i {
                 Some(i) => old.swap_remove(i),
                 None => {
+                    tank.toil(text.len() / 4);
+                    let text = whole.map_or_else(|| text.into(), Rc::clone);
                     let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, free));
                     Known { node, text, media: media.into(), sheet }
                 }
             });
         };
-        show.extra.iter().for_each(|x| add(NodeId::MAX, x.clone(), ""));
+        show.extra.iter().for_each(|x| add(NodeId::MAX, x, Some(x), ""));
         for n in doc.walk(Document::ROOT) {
             let Some(e) = doc.element(n) else { continue };
             let link = e.name == "link";
@@ -133,17 +144,17 @@ impl Host {
             let (media, own) = (e.attr("media").unwrap_or("").trim(), doc.sheets.get(&n));
             for p in show.linked.get(&n).into_iter().flatten().filter(|p| own.is_none() || !p.main) {
                 if let Some(t) = &p.text {
-                    add(n, t.clone(), if p.media.is_empty() { media } else { &p.media });
+                    add(n, t, Some(t), if p.media.is_empty() { media } else { &p.media });
                 }
             }
             match own {
-                Some(t) => add(n, t.as_str().into(), media),
-                None if !link => add(n, doc.text_content(n).into(), media),
+                Some(t) => add(n, t.as_str(), None, media),
+                None if !link => add(n, &doc.text_content(n), None, media),
                 None => {}
             }
         }
         if let Some(t) = doc.sheets.get(&Document::ROOT) {
-            add(Document::ROOT, t.as_str().into(), "");
+            add(Document::ROOT, t.as_str(), None, "");
         }
         show.known = now;
         let vp = Viewport { width: viewport.0, height: viewport.1 };
@@ -152,25 +163,41 @@ impl Host {
         let same = all.len() == show.used.len() && all.iter().zip(&show.used).all(|(a, b)| Rc::ptr_eq(a, b));
         if !same || core::mem::take(&mut show.renew) {
             let text = show.known.iter().map(|k| &*k.text).chain([show.faces.as_str()]);
-            show.images.fonts = show.images.fonts.renew(text.flat_map(crate::font::rules).collect());
+            show.images.fonts = show.images.fonts.renew(text.flat_map(|t| crate::font::rules(t, free)).take(crate::font::MANY).collect());
         }
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
-            let mut e = StyleEngine::new(all.clone(), vp);
-            (e.containers, e.free) = (containers, free);
+            doc.toil(show.known.iter().map(|k| k.text.len() / 64).sum());
+            // se l'indice non ci sta, la pagina resta senza i suoi stili
+            let fit = doc.fits(StyleEngine::need(&all));
+            doc.short |= !fit;
+            let mut e = StyleEngine::new(if fit { all.clone() } else { all[..1].to_vec() }, vp);
+            e.containers = containers;
             (show.engine, show.used) = (Some(e), all);
         }
     }
     /// Rifà stili e impaginazione, se qualcosa è cambiato da quando si sono fatti.
     pub fn layout(&mut self) -> bool {
-        if self.show.seen == Some(self.rev) {
+        // con la pila quasi finita (uno script che misura mentre richiama sé stesso), o se si sono già rifatte troppe
+        // volte, valgono le misure di prima
+        if self.show.seen == Some(self.rev) || self.limit.deep() || ((self.show.still || self.show.spent > MEASURES) && self.doc.toil(500)) {
             return false;
         }
         self.show.seen = Some(self.rev);
+        let left = self.doc.fuel.get();
         self.sheets();
         let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
-        let Host { doc, show, moves, .. } = self;
+        let Host { doc, show, moves, limit, .. } = self;
+        let limit = *limit;
+        // quello di prima e quello nuovo devono starci insieme; se no il primo si butta subito
+        let old = show.engine.as_ref().map_or(0, StyleEngine::weight) + show.page.items.len() * ITEM;
+        if !limit.free.room(old * 2) {
+            (show.page, show.styles) = Default::default();
+            show.engine.iter_mut().for_each(StyleEngine::forget);
+            moves.leap();
+        }
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
+        (engine.limit, images.free, moves.free) = (limit, limit.free, limit.free);
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
         let mut again = true;
@@ -178,7 +205,7 @@ impl Host {
             let mut styles = engine.compute(doc, &state, Some(moves));
             engine.pseudos(doc, &state, &mut styles, Some(moves));
             let mut sizes = BTreeMap::new();
-            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus }, again.then_some(&mut sizes));
+            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_deref(), images, viewport, focus, limit }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
             // chi sta in un contenitore può guardarne la misura: nota quella, si rifà una volta
             if again && sizes != engine.containers {
@@ -186,7 +213,11 @@ impl Host {
                 continue;
             }
             show.unseen.clear();
+            if (page.short || doc.short) && !core::mem::replace(&mut self.short, true) {
+                self.notice = Some((Document::ROOT, "La pagina è troppo pesante: se ne vede solo una parte".into()));
+            }
             (show.styles, show.page) = (styles, page);
+            show.spent += left - doc.fuel.get();
             self.show.scroll = self.show.scroll.min(self.max_scroll());
             return true;
         }
@@ -197,12 +228,12 @@ impl Host {
             return false;
         }
         let (base, viewport, focus) = (self.base(), self.viewport, self.focus);
-        let Host { doc, show, moves, .. } = self;
+        let Host { doc, show, moves, limit, .. } = self;
         let Show { fonts, images, engine: Some(engine), styles, pseudo, page, .. } = show else { return false };
         let now = |w: Who| if w.1 == 0 { styles.styles.get(w.0)?.clone() } else { pseudo.get(&(w.0, w.1 == 2)).cloned() };
         let Some(looks) = moves.glide(engine, now) else { return false };
         // i pezzi di un disegno SVG non hanno un gruppo loro: si rifà il disegno
-        let mut tops = Vec::new();
+        let (mut tops, left) = (Vec::new(), Cell::new(crate::svg::WORK));
         for n in page.pose(&looks.iter().map(|(w, s)| (layer(*w), s.clone())).collect()) {
             let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.ns == Namespace::Svg);
             let mut top = n;
@@ -216,11 +247,11 @@ impl Host {
         for (w, s) in looks {
             if w.1 == 0 { styles.styles[w.0] = Some(s) } else { drop(pseudo.insert((w.0, w.1 == 2), s)) }
         }
-        let i = Input { doc, styles, measure: *fonts, base: base.as_ref(), images, viewport, focus };
+        let i = Input { doc, styles, measure: *fonts, base: base.as_deref(), images, viewport, focus, limit: *limit };
         for it in &mut page.items {
             let Item::Vector { node, rect, svg, .. } = it else { continue };
             if let Some(k) = tops.iter().position(|t| t == node) {
-                *svg = Rc::new(crate::svg::inline(i, *node, rect.w, rect.h));
+                *svg = Rc::new(crate::svg::inline(i, *node, rect.w, rect.h, &left));
                 tops.swap_remove(k);
             }
         }
@@ -252,7 +283,7 @@ impl Host {
             "video" => e.attr("poster"),
             _ => crate::img_src(e),
         };
-        src.filter(|s| !s.trim().is_empty()).map(|s| resolve(self.base().as_ref(), s))
+        src.filter(|s| !s.trim().is_empty() && self.doc.fits(crate::layout::weight(s))).map(|s| resolve(self.base().as_deref(), s))
     }
 }
 
@@ -331,7 +362,7 @@ impl Interp {
         let room = h.room(top, s)[2];
         let edge = [0, 1, 2, 3].map(|i| s.border(i) + s.padding[i].resolve(room));
         let c = r.inset(edge);
-        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport, focus: None };
+        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_deref(), images: &h.show.images, viewport: h.viewport, focus: None, limit: h.limit };
         let (m, b, path) = crate::svg::measure(i, top, n, c.w, c.h)?;
         let at = h.show.page.box_of(top, &h.view()).filter(|_| page).map_or((0.0, 0.0), |r| (r.x + edge[3], r.y + edge[0] - h.show.scroll));
         Some((mul(&[1.0, 0.0, 0.0, 1.0, at.0, at.1], &m), [b[0], b[1], b[2] - b[0], b[3] - b[1]], path))
@@ -475,6 +506,7 @@ impl Interp {
         if !(0.0..=h.viewport.0).contains(&x) || !(0.0..=h.viewport.1).contains(&y) {
             return Vec::new();
         }
+        h.doc.toil(h.show.page.hits.len() / 8);
         let mut v = h.show.page.all_at(x, y + h.show.scroll, &h.view());
         v.retain(|n| h.live(*n));
         if v.is_empty() {
@@ -485,7 +517,7 @@ impl Interp {
     /// Misura vera di un'immagine.
     pub fn natural(&mut self, n: NodeId) -> (i32, i32) {
         let pic = self.host.picture(n);
-        let size = pic.and_then(|u| self.host.show.images.find(&u).map(|p| p.1.natural(300.0, 150.0)));
+        let size = pic.and_then(|u| self.host.show.images.find(&u).map(|p| p.natural(300.0, 150.0)));
         size.map_or((0, 0), |s| ((s.0 + 0.5) as i32, (s.1 + 0.5) as i32))
     }
 }

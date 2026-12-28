@@ -253,6 +253,7 @@ pub unsafe fn activate(h: Hwnd, how: usize) {
     st(|s| { s.tops.retain(|&t| t != h); s.tops.insert(0, h) });
     if old == 0 {
         send(h, 0x1C, 1, 0);
+        clip::back();
     }
     send(h, 0x86, 1, 0);
     send(h, 6, how.max(1), old as isize);

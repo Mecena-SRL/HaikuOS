@@ -292,7 +292,8 @@ pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> 
 fn icona(png: &[u8]) -> Option<Bitmap> {
     if !png.starts_with(b"\x89PNG") {
         const L: i32 = 256;
-        let mut px = web::svg::Svg::load(png, &web::layout::ApproxMeasure)?.paint((L as f32, L as f32), (0, 0), L, L);
+        let m = web::mem::Meter::new(crate::apps::web::libera(), (L * L) as usize);
+        let mut px = web::svg::Svg::load(png, &web::layout::ApproxMeasure, m.limit)?.paint((L as f32, L as f32), (0, 0), L, L, &m)?;
         // Una `Bitmap` non ha i colori già moltiplicati per la trasparenza.
         px.iter_mut().for_each(|p| *p = [16, 8, 0].iter().fold(*p & 0xFF00_0000, |o, s| o | ((*p >> s & 255) * 255 / (*p >> 24).max(1)).min(255) << s));
         return px.iter().any(|p| *p != 0).then_some(Bitmap { w: L, h: L, px: px.into() });
@@ -415,6 +416,9 @@ pub fn icona_di(n: u8) -> Option<Bitmap> {
 
 /// I byte di `f`: in memoria, o dal disco se è un'app installata.
 pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
+    if let Some(b) = fs.dal_disco(f) {
+        return b.ok().map(Cow::Owned);
+    }
     match &fs.get(f)?.kind {
         Kind::Office(b) if b.is_empty() => {
             let a = fs.installate.iter().find(|a| a.file == f)?;

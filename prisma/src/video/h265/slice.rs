@@ -4,6 +4,7 @@ use super::frame::*;
 use super::pic::*;
 use super::syntax::*;
 use crate::video::h264::syntax::Bits;
+use crate::mem::Free;
 use crate::{Error, Result};
 use alloc::vec::Vec;
 use hvideo::Hand;
@@ -143,12 +144,13 @@ pub struct Reader<'b> {
     /// Contesti dopo il secondo CTB della riga sopra (WPP) e alla fine del segmento precedente.
     wpp: Option<[u8; 512]>,
     seg_end: Option<[u8; 512]>,
+    mem: Free,
 }
 
 impl<'b> Reader<'b> {
-    pub fn new(g: &'b Geo, slices: &'b [SliceInfo], scans: &'b Scans, out: &'b [Hand<Row>], free: Vec<Row>) -> Reader<'b> {
+    pub fn new(g: &'b Geo, slices: &'b [SliceInfo], scans: &'b Scans, out: &'b [Hand<Row>], free: Vec<Row>, mem: Free) -> Reader<'b> {
         let open = (0..g.ch).map(|_| None).collect();
-        Reader { g, slices, scans, out, free, row: Row::default(), r: g.ch, open, sent: 0, next: 0, decoded: 0, last_qp: 0, wpp: None, seg_end: None }
+        Reader { g, slices, scans, out, free, row: Row::default(), r: g.ch, open, sent: 0, next: 0, decoded: 0, last_qp: 0, wpp: None, seg_end: None, mem }
     }
 
     /// Va alla riga del CTB `ts` e consegna quelle complete; oltre l'ultimo CTB le consegna tutte.
@@ -305,6 +307,10 @@ impl<'a, 'b> Ctu<'a, 'b> {
         let mut first = true;
         loop {
             self.f.go(ts);
+            // al più un passo per ogni 4×4 dei tre piani e uno per ogni 4×8 mosso, un livello per campione
+            let side = 1 << self.ctb_log2;
+            self.f.mem.grow(&self.f.row.ops, side * side / 8)?;
+            self.f.mem.grow(&self.f.row.coef, side * side * 3 / 2)?;
             let rs = g.ts2rs[ts];
             let (rx, ry) = (rs % cw, rs / cw);
             let col0 = g.col0[rx];

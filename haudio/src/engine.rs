@@ -368,6 +368,8 @@ pub struct Engine {
     house: Option<u32>,
     /// Il volume del computer, su ogni uscita.
     loud: i32,
+    /// La porta voluta dalla persona, per le uscite e per gli ingressi: scheda e numero.
+    choice: [Option<(String, u8)>; 2],
     quotas: Vec<(u16, Quota)>,
     next: u32,
     /// Microsecondi di giri fatti: l'ora dei messaggi MIDI.
@@ -387,6 +389,8 @@ impl Engine {
     pub const QUOTA: Quota = Quota { streams: 8, bytes: 1 << 20 };
     /// Una porta senza suoni resta aperta per questo tempo: riaprirla costa qualche millisecondo.
     pub const REST_US: u64 = 3_000_000;
+    /// Il microfono di una cuffia Bluetooth meno: finché è aperto la musica è una telefonata.
+    const EAR_US: u64 = 300_000;
     /// Appena aperta una scheda può correre per riempirsi la pancia: per questo tempo l'anticipo è
     /// largo, poi si stringe da sé.
     const WARM_US: u64 = 100_000;
@@ -394,7 +398,7 @@ impl Engine {
     const SAID: usize = 256;
 
     pub fn new() -> Engine {
-        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
+        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, choice: [None, None], quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
     }
 
     /// Una scheda in più. Se era stata staccata riprende il suo posto, e i suoni che la volevano.
@@ -492,20 +496,30 @@ impl Engine {
         self.slots.iter().enumerate().flat_map(|(c, s)| s.card.ports().iter().enumerate().map(move |(p, port)| (Dev { card: c as u8, port: p as u8 }, s.card.name(), port)))
     }
 
-    /// La porta da usare se nessuno sceglie: collegata, Bluetooth, USB e cuffie prima degli altoparlanti.
+    /// La porta voluta da qui in poi per ciò che esce o entra, o `None` per lasciar fare al motore. Se non è
+    /// collegata si aspetta che torni, e intanto si fa come senza.
+    pub fn choose(&mut self, input: bool, port: Option<(&str, u8)>) {
+        self.choice[input as usize] = port.map(|(n, p)| (n.into(), p));
+        self.settle();
+    }
+
+    /// La porta da usare: quella voluta, se c'è; se no la prima collegata, Bluetooth, USB e cuffie prima degli altoparlanti. Per
+    /// ascoltare il Bluetooth viene dopo gli altri microfoni: finché ascolta, la musica nelle cuffie è una telefonata.
     pub fn default_port(&self, input: bool) -> Option<Dev> {
         use crate::hal::Kind::*;
         let rank = |p: &Port| match p.kind {
-            Bluetooth => 0,
+            Bluetooth if !input => 0,
             Usb => 1,
             Headphones => 2,
             Speaker | Mic => 3,
             Line => 4,
-            Virtual => 5,
-            Hdmi => 6,
-            Digital => 7,
+            Bluetooth => 5,
+            Virtual => 6,
+            Hdmi => 7,
+            Digital => 8,
         };
-        self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(_, _, p)| (!p.plugged, rank(p))).map(|(d, _, _)| d)
+        let wanted = |d: &Dev, name: &str| self.choice[input as usize].as_ref().is_some_and(|(n, p)| n == name && *p == d.port);
+        self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(d, name, p)| (!p.plugged, !wanted(d, name), rank(p))).map(|(d, _, _)| d)
     }
 
     fn port(&self, d: Dev) -> Option<&Port> {
@@ -681,7 +695,7 @@ impl Engine {
         for i in 0..self.streams.len() {
             let s = &self.streams[i];
             let Some(from) = s.tap.as_ref().map(|t| t.from) else { continue };
-            let howl = matches!((kind(self, from), kind(self, s.id)), (Some(Kind::Mic | Kind::Usb), Some(Kind::Speaker)));
+            let howl = matches!((kind(self, from), kind(self, s.id)), (Some(Kind::Mic | Kind::Usb | Kind::Bluetooth), Some(Kind::Speaker)));
             self.streams[i].tap.as_mut().unwrap().howl = howl;
         }
     }
@@ -815,7 +829,8 @@ impl Engine {
                 continue;
             }
             for (p, l) in s.lines.iter_mut().enumerate() {
-                if l.as_ref().is_some_and(|l| l.idle_us > Self::REST_US) {
+                let phone = s.card.ports().get(p).is_some_and(|p| p.input && p.kind == Kind::Bluetooth);
+                if l.as_ref().is_some_and(|l| l.idle_us > if phone { Self::EAR_US } else { Self::REST_US }) {
                     s.card.close(p);
                     *l = None;
                 }

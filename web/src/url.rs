@@ -35,8 +35,8 @@ pub enum Host {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Path {
-    /// Percorso a segmenti (`/a/b` = `["a", "b"]`).
-    List(Vec<String>),
+    /// Percorso a segmenti, ognuno con la sua `/` davanti (`/a/b`); vuoto = nessun segmento.
+    List(String),
     /// Percorso opaco (`mailto:x@y`, `data:...`).
     Opaque(String),
 }
@@ -62,6 +62,9 @@ pub fn default_port(scheme: &str) -> Option<u16> {
         _ => None,
     }
 }
+
+/// Più lungo di così, un indirizzo non fa da base a quelli relativi: ogni collegamento della pagina ne farebbe una copia.
+pub const LONG: usize = 8192;
 
 pub fn is_special(scheme: &str) -> bool {
     matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp" | "file")
@@ -199,6 +202,10 @@ fn forbidden_domain(c: char) -> bool {
 }
 
 fn parse_host(input: &str, not_special: bool) -> Result<Host, UrlError> {
+    // il DNS si ferma a 253
+    if !not_special && input.len() > LONG / 2 {
+        return Err(UrlError::InvalidHost);
+    }
     if let Some(rest) = input.strip_prefix('[') {
         let inner = rest.strip_suffix(']').ok_or(UrlError::InvalidIpv6)?;
         return parse_ipv6(inner).map(Host::Ipv6);
@@ -250,7 +257,7 @@ fn domain_to_ascii(domain: &str) -> Result<String, UrlError> {
     Ok(out)
 }
 
-/// Codifica Punycode (RFC 3492 §6.3). `None` su overflow.
+/// Codifica Punycode (RFC 3492 §6.3). `None` su overflow o se è lunghissimo: il lavoro cresce col quadrato.
 pub fn punycode_encode(input: &str, out: &mut String) -> Option<()> {
     const BASE: u32 = 36;
     const TMIN: u32 = 1;
@@ -268,7 +275,10 @@ pub fn punycode_encode(input: &str, out: &mut String) -> Option<()> {
         }
         k + (BASE - TMIN + 1) * delta / (delta + 38)
     }
-    let cps: Vec<u32> = input.chars().map(|c| c as u32).collect();
+    let cps: Vec<u32> = input.chars().take(1001).map(|c| c as u32).collect();
+    if cps.len() > 1000 {
+        return None;
+    }
     let basic = cps.iter().filter(|&&c| c < 0x80).count() as u32;
     for &c in cps.iter().filter(|&&c| c < 0x80) {
         out.push(c as u8 as char);
@@ -310,14 +320,7 @@ pub fn punycode_encode(input: &str, out: &mut String) -> Option<()> {
 }
 
 fn ends_in_number(s: &str) -> bool {
-    let mut parts: Vec<&str> = s.split('.').collect();
-    if parts.last() == Some(&"") {
-        if parts.len() == 1 {
-            return false;
-        }
-        parts.pop();
-    }
-    let last = parts.last().copied().unwrap_or("");
+    let last = s.strip_suffix('.').unwrap_or(s).rsplit('.').next().unwrap_or("");
     if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
@@ -349,10 +352,7 @@ fn parse_ipv4_number(mut s: &str) -> Option<u64> {
 }
 
 fn parse_ipv4(s: &str) -> Result<u32, UrlError> {
-    let mut parts: Vec<&str> = s.split('.').collect();
-    if parts.last() == Some(&"") && parts.len() > 1 {
-        parts.pop();
-    }
+    let parts: Vec<&str> = s.strip_suffix('.').unwrap_or(s).split('.').take(5).collect();
     if parts.len() > 4 {
         return Err(UrlError::InvalidIpv4);
     }
@@ -557,6 +557,10 @@ fn starts_with_drive(c: &[char]) -> bool {
     c.len() >= 2 && is_drive(Some(c[0]), Some(c[1])) && (c.len() == 2 || matches!(c[2], '/' | '\\' | '?' | '#'))
 }
 
+fn is_drive_text(s: &str) -> bool {
+    matches!(s.as_bytes(), [a, b':' | b'|'] if a.is_ascii_alphabetic())
+}
+
 fn is_normalized_drive(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -583,7 +587,8 @@ impl Url {
 
     pub fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, UrlError> {
         let trimmed = input.trim_matches(|c: char| (c as u32) <= 0x20);
-        let c: Vec<char> = trimmed.chars().filter(|&x| !matches!(x, '\t' | '\n' | '\r')).collect();
+        let mut c: Vec<char> = Vec::with_capacity(trimmed.len());
+        c.extend(trimmed.chars().filter(|&x| !matches!(x, '\t' | '\n' | '\r')));
         let len = c.len() as isize;
         let at = |i: isize| if i >= 0 && i < len { Some(c[i as usize]) } else { None };
         let remaining = |i: isize| if i + 1 < len { &c[(i + 1) as usize..] } else { &c[0..0] };
@@ -594,7 +599,7 @@ impl Url {
             password: String::new(),
             host: None,
             port: None,
-            path: Path::List(Vec::new()),
+            path: Path::List(String::new()),
             query: None,
             fragment: None,
         };
@@ -840,7 +845,7 @@ impl Url {
                                 if !starts_with_drive(&c[p as usize..]) {
                                     url.shorten_path();
                                 } else {
-                                    url.path = Path::List(Vec::new());
+                                    url.path = Path::List(String::new());
                                 }
                                 state = St::Path;
                                 p -= 1;
@@ -861,8 +866,8 @@ impl Url {
                             let rest = if p >= 0 && p <= len { &c[p as usize..] } else { &c[0..0] };
                             if !starts_with_drive(rest) {
                                 if let Path::List(bp) = &b.path {
-                                    if let Some(first) = bp.first().filter(|s| is_normalized_drive(s)) {
-                                        url.path_list().push(first.clone());
+                                    if let Some(first) = bp.split('/').nth(1).filter(|s| is_normalized_drive(s)) {
+                                        url.push_segment(first);
                                     }
                                 }
                             }
@@ -874,8 +879,7 @@ impl Url {
                 St::FileHost => {
                     if matches!(ch, None | Some('/' | '\\' | '?' | '#')) {
                         p -= 1;
-                        let bc: Vec<char> = buf.chars().collect();
-                        if bc.len() == 2 && is_drive(Some(bc[0]), Some(bc[1])) {
+                        if is_drive_text(&buf) {
                             state = St::Path;
                         } else if buf.is_empty() {
                             url.host = Some(Host::Empty);
@@ -918,19 +922,15 @@ impl Url {
                         if is_double_dot(&buf) {
                             url.shorten_path();
                             if !slashish {
-                                url.path_list().push(String::new());
+                                url.push_segment("");
                             }
                         } else if is_single_dot(&buf) && !slashish {
-                            url.path_list().push(String::new());
+                            url.push_segment("");
                         } else if !is_single_dot(&buf) {
-                            if url.scheme == "file" && url.path_list().is_empty() {
-                                let bc: Vec<char> = buf.chars().collect();
-                                if bc.len() == 2 && is_drive(Some(bc[0]), Some(bc[1])) {
-                                    buf = alloc::format!("{}:", bc[0]);
-                                }
+                            if url.scheme == "file" && url.path_list().is_empty() && is_drive_text(&buf) {
+                                buf.replace_range(1.., ":");
                             }
-                            let seg = core::mem::take(&mut buf);
-                            url.path_list().push(seg);
+                            url.push_segment(&buf);
                         }
                         buf.clear();
                         if ch == Some('?') {
@@ -990,9 +990,9 @@ impl Url {
         Ok(url)
     }
 
-    fn path_list(&mut self) -> &mut Vec<String> {
+    fn path_list(&mut self) -> &mut String {
         if let Path::Opaque(_) = self.path {
-            self.path = Path::List(Vec::new());
+            self.path = Path::List(String::new());
         }
         match &mut self.path {
             Path::List(v) => v,
@@ -1000,13 +1000,18 @@ impl Url {
         }
     }
 
+    fn push_segment(&mut self, s: &str) {
+        let v = self.path_list();
+        v.push('/');
+        v.push_str(s);
+    }
+
     fn shorten_path(&mut self) {
         let file = self.scheme == "file";
         let v = self.path_list();
-        if file && v.len() == 1 && is_normalized_drive(&v[0]) {
-            return;
+        if !(file && v.len() == 3 && is_normalized_drive(&v[1..])) {
+            v.truncate(v.rfind('/').unwrap_or(0));
         }
-        v.pop();
     }
 
     pub fn scheme(&self) -> &str {
@@ -1047,17 +1052,28 @@ impl Url {
 
     /// Percorso serializzato (`/a/b` oppure il percorso opaco).
     pub fn path(&self) -> String {
-        match &self.path {
-            Path::Opaque(s) => s.clone(),
-            Path::List(v) => {
-                let mut s = String::new();
-                for seg in v {
-                    s.push('/');
-                    s.push_str(seg);
-                }
-                s
-            }
+        let (Path::Opaque(s) | Path::List(s)) = &self.path;
+        s.clone()
+    }
+
+    /// Byte di testo che tiene, più o meno.
+    pub fn size(&self) -> usize {
+        let (Path::Opaque(p) | Path::List(p)) = &self.path;
+        let host = match &self.host { Some(Host::Domain(h) | Host::Opaque(h)) => h.len(), _ => 40 };
+        let part = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        p.len() + host + part(&self.query) + part(&self.fragment) + self.username.len() + self.password.len()
+    }
+
+    /// Questo indirizzo come base di quelli relativi; di uno lunghissimo resta solo il sito.
+    pub fn into_base(mut self) -> Option<Url> {
+        if self.size() > LONG {
+            self.fragment = None;
         }
+        if self.size() > LONG {
+            (self.username, self.password, self.query) = Default::default();
+            self.path = if self.has_opaque_path() { Path::Opaque(String::new()) } else { Path::List("/".into()) };
+        }
+        (self.size() <= LONG).then_some(self)
     }
 
     /// Destinazione della richiesta HTTP: percorso e query, senza frammento.
@@ -1176,7 +1192,7 @@ impl Url {
             }
             "pathname" if !self.has_opaque_path() => {
                 if v.is_empty() && !special && self.host.is_some() {
-                    self.path = Path::List(Vec::new());
+                    self.path = Path::List(String::new());
                     return;
                 }
                 // lo rilegge la macchina a stati, dopo un host qualunque
@@ -1210,12 +1226,11 @@ impl fmt::Display for Url {
                 write!(f, ":{}", p)?;
             }
         }
-        if let Path::List(v) = &self.path {
-            if self.host.is_none() && v.len() > 1 && v[0].is_empty() {
-                f.write_str("/.")?;
-            }
+        let (Path::Opaque(p) | Path::List(p)) = &self.path;
+        if self.host.is_none() && !self.has_opaque_path() && p.starts_with("//") {
+            f.write_str("/.")?;
         }
-        f.write_str(&self.path())?;
+        f.write_str(p)?;
         if let Some(q) = &self.query {
             write!(f, "?{}", q)?;
         }
