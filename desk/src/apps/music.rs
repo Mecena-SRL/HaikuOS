@@ -34,6 +34,8 @@ pub struct Music {
     pub playing: bool,
     pub pos: u32,
     pub shuffle: bool,
+    /// Da cosa Casuale pesca il prossimo.
+    caso: u16,
     pub repeat: bool,
     last_ms: u32,
     scroll: i32,
@@ -109,6 +111,7 @@ impl Music {
             playing: false,
             pos: 0,
             shuffle: false,
+            caso: 0,
             repeat: false,
             last_ms: 0,
             scroll: 0,
@@ -199,14 +202,23 @@ impl Music {
         }
     }
 
+    /// Il posto nella coda `d` brani più in là.
+    fn posto(&self, d: i32) -> usize {
+        let n = self.queue.len().max(1) as i32;
+        let step = if self.shuffle && d > 0 { 1 + (self.caso as i32 * 7 + self.idx as i32 * 13) % (n.max(2) - 1) } else { d };
+        (self.idx as i32 + step).rem_euclid(n) as usize
+    }
+
+    /// Il brano che verrà da solo.
+    fn poi(&self) -> Option<Id> {
+        (self.repeat || self.idx + 1 < self.queue.len()).then(|| self.queue.get(self.posto(1)).copied()).flatten()
+    }
+
     fn next(&mut self, fs: &Fs, d: i32) {
         if self.queue.is_empty() {
             return;
         }
-        let n = self.queue.len() as i32;
-        let step = if self.shuffle && d > 0 { 1 + (fs.gen as i32 * 7 + self.idx as i32 * 13) % (n.max(2) - 1) } else { d };
-        self.idx = ((self.idx as i32 + step).rem_euclid(n)) as usize;
-        self.pos = 0;
+        (self.idx, self.pos, self.caso) = (self.posto(d), 0, fs.gen as u16);
         self.vis.mostra(self.last_ms);
     }
 
@@ -563,7 +575,7 @@ impl App for Music {
                 self.pos = 0;
             }
         }
-        cx.media.pos = self.pos;
+        (cx.media.pos, cx.media.poi) = (self.pos, self.poi());
         if cmd != 0 || prima != (self.playing, self.idx) {
             self.sync(cx);
         }

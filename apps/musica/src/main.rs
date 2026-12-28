@@ -137,6 +137,9 @@ struct App {
     pos: u32,
     clock: u32,
     told: u32,
+    /// Da cosa Casuale pesca il prossimo, e il brano dopo già detto al sistema.
+    caso: u32,
+    detto: u16,
     shuffle: bool,
     repeat: bool,
     /// Il brano scelto va messo o tolto dai preferiti.
@@ -194,6 +197,8 @@ static mut APP: App = App {
     pos: 0,
     clock: 0,
     told: 0,
+    caso: 0,
+    detto: 0,
     shuffle: false,
     repeat: false,
     fav: false,
@@ -433,7 +438,7 @@ impl App {
     /// Suona il brano `k` della vista con la vista come coda.
     fn play(&mut self, k: usize) {
         self.queue[..self.shown].copy_from_slice(&self.list[..self.shown]);
-        (self.nq, self.qi, self.pos, self.playing, self.tell) = (self.shown, k, 0, true, true);
+        (self.nq, self.qi, self.pos, self.caso, self.playing, self.tell) = (self.shown, k, 0, self.clock, true, true);
         self.watching = self.tr(k).video;
     }
     /// Il brano scelto subito dopo quello in corso, o in fondo alla coda.
@@ -459,14 +464,21 @@ impl App {
         let max = self.items().saturating_sub(self.fit()).div_ceil(step) * step;
         self.top = (self.top as i32 - passo * step as i32).clamp(0, max as i32) as usize;
     }
+    /// Il posto nella coda `d` brani più in là: con Casuale è già deciso, così il sistema può preparare il brano.
+    fn posto(&self, d: i32) -> usize {
+        let n = self.nq.max(1) as i32;
+        let s = if self.shuffle && d > 0 { 1 + (self.caso / 7) as i32 % (n.max(2) - 1) } else { d };
+        (self.qi as i32 + s).rem_euclid(n) as usize
+    }
+    /// Il brano che verrà da solo (0 = nessuno).
+    fn poi(&self) -> u16 {
+        if self.nq == 0 || !self.repeat && self.qi + 1 >= self.nq { 0 } else { tracks()[self.queue[self.posto(1)] as usize].h }
+    }
     fn step(&mut self, d: i32) {
         if self.nq == 0 {
             return;
         }
-        let n = self.nq as i32;
-        let s = if self.shuffle && d > 0 { 1 + (self.clock as i32 / 7) % (n.max(2) - 1) } else { d };
-        self.qi = (self.qi as i32 + s).rem_euclid(n) as usize;
-        (self.pos, self.tell) = (0, true);
+        (self.qi, self.pos, self.caso, self.tell) = (self.posto(d), 0, self.clock, true);
         self.watching &= tracks()[self.queue[self.qi] as usize].video;
     }
     fn toggle(&mut self) {
@@ -1150,12 +1162,14 @@ extern "C" fn _start() -> ! {
             paint(&mut d, a);
             d.send(&mut out.reply);
         }
-        if a.tell {
-            // Brano e stato al Centro di controllo (`File` op 14): h 0 = nessuno.
-            a.tell = false;
+        let poi = a.poi();
+        if a.tell || poi != a.detto {
+            // Brano, stato e brano dopo al sistema (`File` op 14): h 0 = nessuno.
+            (a.tell, a.detto) = (false, poi);
             let (h, p) = (a.now().map_or(0, |t| t.h), a.playing as u8 | (a.shuffle as u8) << 1 | (a.repeat as u8) << 2);
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
-            d.req16(14, h, b"", a.pos, &[p], &mut out.reply);
+            let [x, y] = poi.to_le_bytes();
+            d.req16(14, h, b"", a.pos, &[p, x, y], &mut out.reply);
             d.file_wait(&mut out.reply);
             // Cambiato brano, pausa o modo: subito; mentre suona ogni 10 s.
             if !a.playing || a.pos == 0 || a.clock.wrapping_sub(a.saved) >= 10_000 {

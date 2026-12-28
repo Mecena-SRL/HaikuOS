@@ -803,6 +803,7 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            622 => c.volume_pari = !c.volume_pari,
             182 => c.naturale = !c.naturale,
             200..=207 => c.muti ^= 1 << (id - 200),
             210..=213 => c.tasto_ritardo = 250 * (id - 209) as u32,
@@ -1476,6 +1477,10 @@ impl Settings {
                 let s = cfg.sveglia_suono;
                 let voci: [_; 3] = core::array::from_fn(|i| (crate::squillo::SUONI[i], SVEGLIA + i as u16, s == i as u32));
                 self.choice(p, cx, c, &voci);
+                y = gruppo::titolo(p, area.x, y, area.w, "Musica", &th);
+                let g = group!(1);
+                let c = line!(g, 0, "Volume pari", "I brani si sentono tutti forte uguale; dentro un album restano le differenze", 40);
+                self.toggle_at(p, cx, c, cfg.volume_pari, 622);
             }
             Pane::Alerts => {
                 let g = group!(3);

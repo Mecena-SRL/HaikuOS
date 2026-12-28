@@ -842,8 +842,11 @@ impl Iso {
         }
         if op == 14 {
             // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
-            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti). Risposta: nulla.
-            let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti; poi u16 = brano dopo, 0 = nessuno).
+            // Risposta: nulla.
+            let file = |h: usize| h.checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            let track = file(h as usize);
+            cx.media.poi = d.get(2..4).and_then(|b| file(u16::from_le_bytes([b[0], b[1]]) as usize));
             let stato = d.get(1).copied().unwrap_or(0);
             let playing = track.is_some() && stato & 1 != 0;
             (cx.media.casuale, cx.media.ripeti) = (stato & 2 != 0, stato & 4 != 0);

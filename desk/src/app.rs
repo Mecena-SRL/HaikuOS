@@ -603,6 +603,8 @@ pub fn aspect(fs: &Fs, id: Id) -> (i32, i32) {
 #[derive(Clone, Debug, Default)]
 pub struct Media {
     pub track: Option<Id>,
+    /// Il brano che viene dopo da solo: il suo suono si attacca a quello di `track`, senza pausa.
+    pub poi: Option<Id>,
     pub title: String,
     pub artist: String,
     pub playing: bool,
