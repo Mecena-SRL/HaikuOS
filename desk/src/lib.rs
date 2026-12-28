@@ -10,6 +10,7 @@ pub mod banco;
 pub mod brani;
 pub mod art_gpu;
 mod chiavette;
+pub mod custodia;
 pub mod celle;
 pub mod grafico;
 pub mod segni;

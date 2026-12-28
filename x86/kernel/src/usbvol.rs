@@ -258,7 +258,7 @@ fn minutes(d: Option<Date>) -> u32 {
 /// Contenuto del file numero `h`, quando la scrivania lo apre o lo copia.
 fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
     if h & crate::kfs::DI_CASA != 0 {
-        return if h & crate::kfs::DI_FOTO != 0 { crate::kfs::foto_leggi(h, usize::MAX) } else { crate::kfs::musica_leggi(h) };
+        return crate::kfs::casa_leggi(h);
     }
     let r = load(h);
     if cfg!(feature = "usb-test") {

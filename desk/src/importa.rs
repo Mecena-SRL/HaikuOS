@@ -138,6 +138,10 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
     let id = fs.add(dir, name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w, h, cap }, data.len() as u64, mtime);
     let m = ex.map(meta_di).unwrap_or_default();
     fs.meta.insert(id, m);
+    // Il file vero va tenuto finché non è sul disco: in memoria c'è la copia ridotta.
+    if fs.disco.is_some() && fs.is_within(id, fs.home) {
+        fs.originali.insert(id, data.into());
+    }
     Ok(id)
 }
 

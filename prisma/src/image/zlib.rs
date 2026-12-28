@@ -670,16 +670,20 @@ pub fn deflate(d: &[u8], level: u8, filtered: bool) -> Vec<u8> {
         stored(&mut o, d, true);
         return o.v;
     }
-    let toks = lz77(d, level, filtered);
-    let (mut pos, mut k) = (0usize, 0usize);
+    // A tratti di 1 MB: i segni di LZ77 occupano 2 byte per byte, e un'immagine grande non sta due volte in memoria.
     const BLOCK: usize = 1 << 15;
-    while k < toks.len() {
-        let end = (k + BLOCK).min(toks.len());
-        let blk = &toks[k..end];
-        let raw: usize = blk.iter().map(|&t| if t & MATCH != 0 { (t & 511) as usize } else { 1 }).sum();
-        write_block(&mut o, blk, &d[pos..pos + raw], end == toks.len());
-        pos += raw;
-        k = end;
+    let mut tratti = d.chunks(1 << 20).peekable();
+    while let Some(d) = tratti.next() {
+        let toks = lz77(d, level, filtered);
+        let (mut pos, mut k) = (0usize, 0usize);
+        while k < toks.len() {
+            let end = (k + BLOCK).min(toks.len());
+            let blk = &toks[k..end];
+            let raw: usize = blk.iter().map(|&t| if t & MATCH != 0 { (t & 511) as usize } else { 1 }).sum();
+            write_block(&mut o, blk, &d[pos..pos + raw], tratti.peek().is_none() && end == toks.len());
+            pos += raw;
+            k = end;
+        }
     }
     o.flush();
     o.v
