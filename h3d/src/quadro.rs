@@ -1,5 +1,6 @@
 //! Dai disegni ai lanci. Un [`Registro`] raccoglie i disegni e li divide in tratti; [`Motore`] ha le memorie di lavoro e i programmi
 //! uguali per tutti, e manda i lanci a una scheda. Un registro non sa niente della scheda: si può mandare più volte.
+use crate::immagini::blocchi;
 use crate::miscela::Uscita;
 use crate::programmi::{self as pr, Fase, Fila, Forma, Linea, Modo, Stampo, Tipo};
 use alloc::{vec, vec::Vec};
@@ -75,10 +76,12 @@ pub struct Tela {
     pub lisci: u8,
     pub colori: Vec<u32>,
     pub fondo: Option<u32>,
-    /// La profondità si tiene in passi da 1/65535?
-    pub sedici: bool,
+    /// Di quanti bit sono i passi della profondità ([`Modo::passi`]).
+    pub passi: u8,
     /// Lo stampo: una parola per pixel.
     pub stampo: Option<u32>,
+    /// Quanto sono grandi le immagini su cui si disegna ([`pr::FOGLI`]), se non quanto la tela.
+    pub lati: [Option<[u32; 2]>; pr::FOGLI],
 }
 
 /// Un disegno.
@@ -222,7 +225,12 @@ pub struct Registro {
 
 impl Registro {
     pub fn nuovo(tela: Tela, misure: Misure) -> Registro {
-        Registro { tela, misure, disegni: Vec::new(), passi: Vec::new(), parole: [0; ZONE], tratto: Tratto::default(), conta: None, riprese: Vec::new() }
+        let fogli = tela.lati.map(|l| {
+            let [larga, alta] = l.unwrap_or([tela.larga, tela.alta]);
+            let (largo, alto) = blocchi(larga, alta);
+            largo | alto << 16
+        });
+        Registro { tela, misure, disegni: fogli.to_vec(), passi: Vec::new(), parole: [0; ZONE], tratto: Tratto::default(), conta: None, riprese: Vec::new() }
     }
     fn largo(&self) -> u32 {
         self.tela.larga.div_ceil(8).max(2)
@@ -299,7 +307,8 @@ impl Registro {
         *segni += strada.map_or(0, |_| quante);
         let ([x, y, w, h], [a, b]) = (d.vista, d.limiti);
         metti(pr::VISTA, &[w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits));
-        // Fin dove arrivano i blocchi della tela si può colorare: lì il bordo non si guarda pixel per pixel, se nessuno se ne accorge.
+        // Se le immagini finiscono con la tela si può colorare fin dove arrivano i loro blocchi: lì il bordo non si guarda pixel per pixel,
+        // se nessuno se ne accorge.
         let preciso = p.tratti.scrive || self.conta.is_some();
         let lato = |k: usize, tutta: u32| {
             // Fuori dalla vista non si disegna: il primo pixel col centro dentro, e il primo che è già oltre.
@@ -307,7 +316,7 @@ impl Registro {
             let (a, b) = (d.vista[k], d.vista[k] + d.vista[k + 2]);
             let da = d.forbici[k].max(pixel(a.min(b)));
             let fine = d.forbici[k].saturating_add(d.forbici[k + 2]).min(pixel(a.max(b))).min(tutta);
-            (da.min(0x7FFF), if fine == tutta && !preciso { tutta.next_multiple_of(8) } else { fine })
+            (da.min(0x7FFF), if fine == tutta && !preciso && self.tela.lati.iter().flatten().all(|l| l[k] == tutta) { tutta.next_multiple_of(8) } else { fine })
         };
         let ((x0, x1), (y0, y1)) = (lato(0, self.tela.larga), lato(1, self.tela.alta));
         // Vuote: un rettangolo che finisce prima di cominciare.
@@ -321,8 +330,8 @@ impl Registro {
         let altro = se(stampo.is_some(), pr::STAMPA) | se(d.ferma, pr::FERMA) | se(d.intera, pr::INTERA) | se(forma == Forma::Triangoli && [passi, inclinato] != [0.0; 2], pr::SPINGE);
         metti(pr::FACCE, &[d.facce, (dove as u32 - primo) / pr::DISEGNO | passa | taglio | altro, (numero as u32 + 1) << 16, d.costanti]);
         metti(pr::STAMPI, stampo.map(|s| s.map(|s| s.parole())).unwrap_or_default().as_flattened());
-        // In un'immagine a 16 bit i passi sono tutti uguali, nei float dipende da quanto si è lontani.
-        let passi = if self.tela.sedici { [passi / 65536.0, 0.0] } else { [0.0, passi] };
+        // Fra gli interi i passi sono tutti uguali, nei float dipende da quanto si è lontani.
+        let passi = if self.tela.passi > 0 { [passi / (1u32 << self.tela.passi) as f32, 0.0] } else { [0.0, passi] };
         let (meno, piu) = (if tetto < 0.0 { tetto } else { f32::NEG_INFINITY }, if tetto > 0.0 { tetto } else { f32::INFINITY });
         metti(pr::SPINTA, &[passi[0], passi[1], inclinato, meno, piu].map(f32::to_bits));
         let [indici, larghi, quanti] = d.indici.unwrap_or_default();
@@ -381,7 +390,7 @@ impl Registro {
         let [fondo, stampo, conta] = [self.tela.fondo, self.tela.stampo, self.conta].map(|d| d.unwrap_or(!0));
         let mut params = vec![largo, m, s, riga, passo, fondo];
         if !t.ordine {
-            let modo = Modo { stampo: t.stampo, sedici: self.tela.sedici, conta: self.conta.is_some(), lisci: self.tela.lisci, ..Modo::default() };
+            let modo = Modo { stampo: t.stampo, passi: self.tela.passi, conta: self.conta.is_some(), lisci: self.tela.lisci, ..Modo::default() };
             let params = [&params[..], &[stampo, conta, pixel, t.pezzi[0].dove]].concat();
             self.passi.push(Passo::Lancia { quale: Quale::Vede(modo), params, zone: &[Pronti, Maschere, Chi, App, Disegni], fili: pixel });
             self.passi.push(Passo::Aspetta);

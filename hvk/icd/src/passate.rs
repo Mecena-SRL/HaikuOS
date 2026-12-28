@@ -4,6 +4,7 @@ use crate::copie::{codifica, fondo};
 use crate::immagini::{Bersaglio, Vista};
 use crate::vk::*;
 use crate::{attaccata, butta, di, fila, nuovo, Ali};
+use h3d::programmi::FOGLI;
 use h3d::quadro::{Disegno, Misure, Programma, Registro, Tela};
 use std::sync::Arc;
 
@@ -110,19 +111,13 @@ impl Corso {
     }
     /// Dove disegna un programma: quanti campioni ha ogni pixel lo sa lui, anche quando di immagini non ce n'è.
     pub fn tela(&self, p: &Programma) -> Tela {
-        let immagini = || self.colori.iter().chain(&self.fondo).flatten();
-        let [larga, alta] = immagini().next().map_or(self.lati, |b| b.lati);
-        if immagini().any(|b| b.lati[0].div_ceil(8) != larga.div_ceil(8)) {
-            crate::dire(|| "immagini di larghezze diverse nella stessa passata".into());
-        }
         let [fondo, stampo] = self.fondo.map(|b| b.map(|b| b.da));
-        let sedici = self.fondo[0].is_some_and(|b| b.t.sedici);
-        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, sedici, stampo }
-    }
-    /// Il disegno, senza ciò che esce dal quadro.
-    pub fn limita(&self, d: &Disegno) -> Disegno {
-        let ([x, y, w, h], [larga, alta]) = (d.forbici, self.lati);
-        Disegno { forbici: [x, y, w.min(larga.saturating_sub(x)), h.min(alta.saturating_sub(y))], ..d.clone() }
+        let passi = self.fondo[0].map_or(0, |b| b.t.passi);
+        // Ogni immagine è grande almeno quanto il quadro.
+        let ([larga, alta], mut lati) = (self.lati, [None; FOGLI]);
+        lati.iter_mut().zip(&self.colori).for_each(|(l, b)| *l = b.map(|b| b.lati));
+        lati[FOGLI - 1] = self.fondo[0].or(self.fondo[1]).map(|b| b.lati);
+        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, passi, stampo, lati }
     }
 }
 const ASPETTI: [VkImageAspectFlags; 2] = [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT];
@@ -157,9 +152,9 @@ impl Comandi {
             if c.registro.is_none() {
                 c.registro = Some(Registro::nuovo(c.tela(p), Misure::default()));
             }
-            let (d, r) = (c.limita(d), c.registro.as_mut().unwrap());
+            let r = c.registro.as_mut().unwrap();
             r.conta(conta);
-            r.disegna(p, &d);
+            r.disegna(p, d);
         }
     }
     /// Comincia una parte di una passata.

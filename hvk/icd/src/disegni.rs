@@ -153,7 +153,7 @@ struct Sorgente {
     attributi: BTreeMap<u32, Attributo>,
     /// Come sono fatte le immagini su cui si disegna: i colori, se la profondità è a 16 bit, e se c'è uno stampo da guardare.
     formati: Vec<Option<Formato>>,
-    sedici: bool,
+    passi: u8,
     stampo: bool,
     /// Per quale parte dei campioni il pixel si colora da capo, almeno.
     ogni: f32,
@@ -319,7 +319,8 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
 
     // Le immagini su cui si disegna.
     let (colorate, fondi) = formati(i);
-    let (mut sedici, mut stampo, mut ogni) = (false, false, 0.0);
+    let c_e = [(0, VK_IMAGE_ASPECT_DEPTH_BIT), (1, VK_IMAGE_ASPECT_STENCIL_BIT)].map(|(k, a)| piani(fondi[k]).into_iter().find(|p| p.0 == a).filter(|_| !s.nulla));
+    let (passi, mut ogni) = (c_e[0].as_ref().map_or(0, |p| p.1.passi), 0.0);
     s.campioni = !0;
     if let Some(m) = i.pMultisampleState.as_ref().filter(|_| !s.nulla) {
         (s.lisci, s.alfa, s.piena) = (m.rasterizationSamples.trailing_zeros() as u8, m.alphaToCoverageEnable != 0, m.alphaToOneEnable != 0);
@@ -333,15 +334,14 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
             let mosse = [o.failOp, o.depthFailOp, o.passOp].map(|m| m as u32);
             Stampo { passa: o.compareOp as u32, valore: o.reference, guarda: o.compareMask, scrive: o.writeMask, mosse }
         });
-        let c_e = [(0, VK_IMAGE_ASPECT_DEPTH_BIT), (1, VK_IMAGE_ASPECT_STENCIL_BIT)].map(|(k, a)| piani(fondi[k]).into_iter().find(|p| p.0 == a));
-        sedici = c_e[0].as_ref().is_some_and(|p| p.1.sedici);
-        stampo = c_e[1].is_some() && (s.timbra || cambia(VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE));
     }
+    let stampo = c_e[1].is_some() && (s.timbra || cambia(VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE));
     if let Some(c) = i.pColorBlendState.as_ref().filter(|_| !s.nulla) {
         (s.fisso, s.bit) = (c.blendConstants, (c.logicOpEnable != 0, c.logicOp));
         for (q, a) in s.colori.iter_mut().zip(fila(c.pAttachments, c.attachmentCount)) {
             let e = VkColorBlendEquationEXT { srcColorBlendFactor: a.srcColorBlendFactor, dstColorBlendFactor: a.dstColorBlendFactor, colorBlendOp: a.colorBlendOp, srcAlphaBlendFactor: a.srcAlphaBlendFactor, dstAlphaBlendFactor: a.dstAlphaBlendFactor, alphaBlendOp: a.alphaBlendOp };
-            *q = Colore { sfuma: a.blendEnable != 0, voci: if a.blendEnable != 0 { voci(&e)? } else { COPRE }, maschera: a.colorWriteMask as u8 };
+            let conta = a.blendEnable != 0 || cambia(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT) && !cambia(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
+            *q = Colore { sfuma: a.blendEnable != 0, voci: if conta { voci(&e)? } else { COPRE }, maschera: a.colorWriteMask as u8 };
         }
     }
     let colorate = if s.nulla { Vec::new() } else { colorate.iter().map(|f| piani(*f).first().map(|t| t.1.f)).collect() };
@@ -353,7 +353,7 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     }
     let fase = |q| fasi.iter().find(|f| f.stage == q).map(|f| passo(f)).transpose();
     let vertici = fase(VK_SHADER_STAGE_VERTEX_BIT)?.ok_or(Errore::Rotto("un disegno senza vertici"))?;
-    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, sedici, stampo, ogni };
+    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, ogni };
     // Se la veste la dicono anche i comandi si aspetta il primo disegno.
     let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente)).map_err(|e| e.1)?)] };
     Ok(Grafica { sorgente, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
@@ -390,7 +390,7 @@ impl Stato {
         let linee = forma == Forma::Linee || forma == Forma::Triangoli && self.riempi == Forma::Linee;
         let modo = Modo {
             stampo: s.stampo,
-            sedici: s.sedici,
+            passi: s.passi,
             conta: false,
             forma,
             lisci: self.lisci,
@@ -589,7 +589,7 @@ unsafe fn da_memoria(c: VkCommandBuffer, b: VkBuffer, da: u64, n: u32, conta: Op
     let risposta = c.conta;
     let (da, conta, indici) = (((di::<Buffer>(b).da + da) / 4) as u32, conta.map(|(b, a)| ((di::<Buffer>(b).da + a) / 4) as u32), indici.then_some(c.indici));
     c.dentro(move |c| {
-        let Some((tela, modello)) = c.corso.as_ref().map(|c| (c.tela(p), c.limita(&modello))) else { return };
+        let (Some(tela), modello) = (c.corso.as_ref().map(|c| c.tela(p)), modello.clone()) else { return };
         c.passo(Passo::Ospite(Arc::new(move |d| {
             let mut r = Registro::nuovo(tela.clone(), Misure::default());
             r.conta(risposta);

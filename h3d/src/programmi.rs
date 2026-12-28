@@ -115,13 +115,25 @@ const BLOCCO: u32 = 64;
 pub const G: u32 = 0x8000_8000;
 const NESSUNO: u32 = !0;
 
+/// L'ultimo passo di una profondità intera di tanti bit.
+pub fn ultimo_passo(bit: u8) -> f32 {
+    ((1u32 << bit) - 1) as f32
+}
+/// Quanto vale un passo: diviso per l'ultimo, che è proprio 1. Il primo prodotto è esatto, e si arrotonda una volta sola: su ogni scheda
+/// viene lo stesso numero.
+pub fn da_passo<'a>(k: F<'a>, bit: u8) -> F<'a> {
+    let poco = 1.0 / (1u32 << bit) as f32;
+    let k = k * poco;
+    k.mad(poco, k)
+}
+
 /// Ciò che non tutti i disegni usano: ognuno ha il suo programma, e chi non lo usa non lo paga.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modo {
     /// C'è uno stampo da guardare.
     pub stampo: bool,
-    /// La profondità si tiene in passi da 1/65535.
-    pub sedici: bool,
+    /// La profondità si tiene a passi, interi di tanti bit: 16, 24, o 0 se è un numero qualsiasi.
+    pub passi: u8,
     /// Si contano i pixel che passano.
     pub conta: bool,
     pub forma: Forma,
@@ -733,6 +745,26 @@ impl<'a> Qui<'a> {
     fn tessera(&self, riga: U<'a>, passo: U<'a>) -> U<'a> {
         ((self.blocco[1] >> LATO) * riga + (self.blocco[0] >> LATO)) * passo
     }
+    /// L'immagine `k` fra quelle su cui si disegna.
+    fn foglio(&self, g: &'a Writer, disegni: Buf<'a>, k: u32) -> Foglio<'a> {
+        let lati = disegni.at(k);
+        let largo = lati & 0xFFFF;
+        Foglio { n: ((self.blocco[1] * largo + self.blocco[0]) << 3) + g.lid(), fetta: largo * (lati >> 16) << 6 }
+    }
+}
+/// Le immagini su cui si disegna possono essere più grandi della tela. Di ognuna, prima dei disegni, c'è una parola: quanti blocchi ha
+/// una riga, e nei 16 bit alti quante sono le righe. Le prime otto sono i colori, poi viene la profondità, con lo stampo.
+pub const FOGLI: usize = 9;
+/// Una di loro: dove sta il pixel di ogni filo, e ogni quante parole comincia un campione.
+#[derive(Clone, Copy)]
+struct Foglio<'a> {
+    n: U<'a>,
+    fetta: U<'a>,
+}
+impl<'a> Foglio<'a> {
+    fn campione(&self, s: u32) -> U<'a> {
+        self.n + self.fetta * s
+    }
 }
 
 /// Quali campioni di un pixel copre un triangolo. Con un campione solo non serve tenerlo: se non lo copre si va al prossimo triangolo.
@@ -911,10 +943,11 @@ struct Timbro<'a> {
     ora: Var<'a, u32>,
 }
 impl<'a> Fondo<'a> {
-    /// `da`: dove cominciano la profondità e lo stampo. Il pixel `n`, con un'immagine ogni `fetta` parole.
-    fn leggi(g: &'a Writer, modo: Modo, [mem, disegni]: [Buf<'a>; 2], da: [U<'a>; 2], n: U<'a>, fetta: U<'a>, primo: U<'a>) -> Self {
+    /// `da`: dove cominciano la profondità e lo stampo.
+    fn leggi(g: &'a Writer, modo: Modo, [mem, disegni]: [Buf<'a>; 2], da: [U<'a>; 2], q: &Qui<'a>, primo: U<'a>) -> Self {
+        let foglio = q.foglio(g, disegni, FOGLI as u32 - 1);
         let [(ce, fondo), (_, stampo)] = da.map(|da| {
-            let (ce, posti) = (da.ne(NESSUNO), (0..modo.campioni()).map(|s| da + n + fetta * s).collect::<Vec<_>>());
+            let (ce, posti) = (da.ne(NESSUNO), (0..modo.campioni()).map(|s| da + foglio.campione(s)).collect::<Vec<_>>());
             let ora = g.either_all(ce, || posti.iter().map(|p| mem.at(*p)).collect(), || posti.iter().map(|_| g.k(0)).collect());
             (ce, posti.into_iter().zip(ora))
         });
@@ -977,7 +1010,7 @@ impl<'a> Fondo<'a> {
     }
     /// La profondità come la tiene l'immagine.
     fn tenuta(&self, z: F<'a>) -> F<'a> {
-        if self.modo.sedici { (z.clamp(0.0, 1.0) * 65535.0).round() * (1.0 / 65535.0) } else { z }
+        if self.modo.passi == 0 { z } else { da_passo((z.clamp(0.0, 1.0) * ultimo_passo(self.modo.passi)).round(), self.modo.passi) }
     }
     /// È passato.
     fn segna(&self, z: &[F<'a>], stato: U<'a>, coperti: &Coperti<'a>) {
@@ -1025,7 +1058,7 @@ fn vede<'a>(g: &'a Writer, modo: Modo) {
     let t = q.tessera(riga, passo);
     let nomi: Vec<_> = modo.posti().map(|_| g.var(0u32)).collect();
     g.when(maschere.at(t).ne(0), || {
-        let fondo = Fondo::leggi(g, modo, [mem, disegni], [fondo, stampo], n, fetta, primo);
+        let fondo = Fondo::leggi(g, modo, [mem, disegni], [fondo, stampo], &q, primo);
         passa(g, modo, [pronti, maschere], t, &q, |posto, stato, coperti| {
             let r = |k: u32| pronti.at(posto + k);
             let z = fondo.triangolo(r, stato, &q, coperti);
@@ -1281,6 +1314,8 @@ pub struct Pixel<'a> {
     lontano: [F<'a>; 2],
     angoli: Buf<'a>,
     dove: [U<'a>; 3],
+    /// Quanti numeri ha un angolo.
+    passo: u32,
     modo: Modo,
     pronti: Buf<'a>,
     posto: U<'a>,
@@ -1311,12 +1346,6 @@ pub struct Punto<'a> {
     secondo: F<'a>,
     terzo: F<'a>,
     pub q: F<'a>,
-}
-impl<'a> Punto<'a> {
-    /// Dove si è dentro a un punto grosso: da 0 a 1, verso destra e verso il basso.
-    pub fn nel_punto(self) -> [F<'a>; 2] {
-        [self.secondo, self.terzo]
-    }
 }
 impl<'a> Pixel<'a> {
     /// Del triangolo che sta in `posto`, dei disegni che cominciano da `primo`.
@@ -1354,6 +1383,7 @@ impl<'a> Pixel<'a> {
             lontano,
             angoli,
             dove,
+            passo,
             modo,
             pronti,
             posto,
@@ -1392,6 +1422,18 @@ impl<'a> Pixel<'a> {
         let [b, c, q] = self.piani(self.piani, [dx, dy]);
         let w = q.rcp();
         Punto { secondo: b * w, terzo: c * w, q }
+    }
+    /// Dove si è dentro a un punto grosso: da 0 a 1, verso destra e verso il basso.
+    pub fn nel_punto(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> [F<'a>; 2] {
+        let Punto { secondo, terzo, .. } = self.punto(dx, dy);
+        if self.modo.forma == Forma::Punti {
+            return [secondo, terzo];
+        }
+        // Un vertice di un triangolo: ha i valori di quello solo.
+        let dove = terzo.gt(0.5).sel(self.dove[2], secondo.gt(0.5).sel(self.dove[1], self.dove[0]));
+        let (v, vista, qui) = (|k: u32| f(self.angoli.at(dove + k)), |k: u32| f(self.disegni.at(self.suo + VISTA + k)), self.sullo_schermo([dx, dy]));
+        let (iw, uno) = (v(3).rcp(), v(self.passo - 1).clamp(1.0, GROSSO).rcp());
+        [0, 1].map(|k| (qui[k as usize] - (v(k) * iw * vista(k) + vista(k + 3))) * uno + 0.5)
     }
     /// Lo stesso punto, ma misurato in linea retta sullo schermo invece che in prospettiva.
     pub fn dritto(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> Punto<'a> {
@@ -1528,8 +1570,10 @@ impl<'a> Lancio<'a> {
     fn griglia(&self) -> [U<'a>; 3] {
         [self.0[0], self.0[1], self.0[2]]
     }
-    fn uscita(&self, k: usize, u: &Uscita, n: U<'a>, s: u32) -> U<'a> {
-        self.0[7 + k] + (n + self.0[22] * s) * u.formato.parole()
+    /// Dove sta il pixel di ogni filo nell'immagine `k`, in ogni campione.
+    fn uscita(&self, g: &'a Writer, disegni: Buf<'a>, q: &Qui<'a>, k: usize, u: &Uscita) -> impl Fn(u32) -> U<'a> {
+        let (da, foglio, parole) = (self.0[7 + k], q.foglio(g, disegni, k as u32), u.formato.parole());
+        move |s| da + foglio.campione(s) * parole
     }
     fn fisso(&self) -> [F<'a>; 4] {
         [15, 16, 17, 18].map(|k| f(self.0[k]))
@@ -1555,14 +1599,15 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         let (chi, mem, n) = (g.buf(4), memorie[4], g.gid());
         // Colora un punto di un triangolo, e mette il colore nei campioni che lo vogliono.
         let tinge = |nome: U<'a>, quale: Option<U<'a>>, vogliono: &[B<'a>]| {
-            let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, (nome & 0xFFFF) * TRI, &qui(n >> 6, n, l.griglia()), quale);
+            let q = qui(n >> 6, n, l.griglia());
+            let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, (nome & 0xFFFF) * TRI, &q, quale);
             let mut colori = app.colore(&p).colori;
             rifinisci(&p, uscite, &mut colori);
             for (k, (c, u)) in colori.into_iter().zip(uscite).enumerate() {
-                let parole = u.parole(g, c);
+                let (parole, dove) = (u.parole(g, c), l.uscita(g, memorie[1], &q, k, u));
                 match vogliono {
-                    [] => u.metti(mem, l.uscita(k, u, n, 0), &parole),
-                    _ => (0..).zip(vogliono).for_each(|(s, c)| g.when(*c, || u.metti(mem, l.uscita(k, u, n, s), &parole))),
+                    [] => u.metti(mem, dove(0), &parole),
+                    _ => (0..).zip(vogliono).for_each(|(s, c)| g.when(*c, || u.metti(mem, dove(s), &parole))),
                 }
             }
         };
@@ -1602,16 +1647,16 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
     fn corpo<'a>(g: &'a Writer, app: &dyn Fase, uscite: &[Uscita], modo: Modo) {
         let l = Lancio(g.params());
         let memorie = [0, 1, 2, 3, 5].map(|k| g.buf(k));
-        let (pronti, maschere, mem, n) = (memorie[2], g.buf(4), memorie[4], g.gid());
+        let (pronti, maschere, mem) = (memorie[2], g.buf(4), memorie[4]);
         let q = qui(g.block(), g.lid(), l.griglia());
         let t = q.tessera(l.0[4], l.0[5]);
         g.when(maschere.at(t).ne(0), || {
-            let fondo = Fondo::leggi(g, modo, [mem, memorie[1]], [l.0[6], l.0[20]], n, l.0[22], l.0[19]);
+            let fondo = Fondo::leggi(g, modo, [mem, memorie[1]], [l.0[6], l.0[20]], &q, l.0[19]);
             // Lo stampo cambia anche per chi non passa, ma non per un pixel che poi si butta: si aspetta di saperlo.
             let tardi = app.tardi() || modo.stampo && (app.scarta() || modo.alfa) && !app.presto();
             // Di ogni campione: che cosa c'è in ogni immagine, e se è cambiato.
             let sotto = |s: u32, (k, u): (usize, &Uscita)| {
-                let posto = l.uscita(k, u, n, s);
+                let posto = l.uscita(g, memorie[1], &q, k, u)(s);
                 (posto, if u.miscela.is_some() { u.leggi(g, mem, posto) } else { [g.k(0.0); 4] }.map(|v| g.var(v)))
             };
             let sotto: Vec<Vec<_>> = (0..modo.campioni()).map(|s| uscite.iter().enumerate().map(|u| sotto(s, u)).collect()).collect();

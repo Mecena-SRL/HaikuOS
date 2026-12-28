@@ -247,7 +247,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             (15, 1) => qui(p.y, p.dentro[1], dy).bits(),
             (15, 2) => p.fondo(dx, dy).bits(),
             (15, _) => p.punto(dx, dy).q.bits(),
-            (NEL_PUNTO, _) => p.punto(dx, dy).nel_punto()[k as usize & 1].bits(),
+            (NEL_PUNTO, _) => p.nel_punto(dx, dy)[k as usize & 1].bits(),
             (17, _) => p.davanti.mask(),
             (CAMPIONE, _) => p.quale.unwrap_or(g.k(0)),
             (POSTO_CAMPIONE, _) => p.dentro[k as usize & 1].bits(),

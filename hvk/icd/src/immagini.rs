@@ -13,8 +13,8 @@ use h3d::immagini::{come, descrivi, Bordo, Lettura, Misure, COME, DESCRITTA, LET
 pub struct Tessuto {
     pub f: Formato,
     pub byte: u32,
-    /// Profondità a 16 bit: per l'app sono interi, in memoria sta come le altre, un float per pixel.
-    pub sedici: bool,
+    /// Per l'app la profondità è un intero di tanti bit, 16 o 24; in memoria sta come le altre, un float per pixel. Se no 0.
+    pub passi: u8,
 }
 /// Un float o un intero solo, da 32 bit.
 const PROFONDO: Formato = Formato { canali: [(0, 32), (0, 0), (0, 0), (0, 0)], numeri: Numeri::Float };
@@ -32,20 +32,22 @@ pub fn colori(n: VkFormat) -> Option<(Tessuto, &'static str)> {
         "EFLOAT" => Numeri::Condiviso,
         _ => Numeri::Float,
     };
-    canali.iter().all(|c| c.1 <= 32).then_some((Tessuto { f: Formato { canali, numeri: che }, byte: byte as u32, sedici: false }, numeri))
+    canali.iter().all(|c| c.1 <= 32).then_some((Tessuto { f: Formato { canali, numeri: che }, byte: byte as u32, passi: 0 }, numeri))
 }
 /// Di che pezzi è fatta un'immagine di quel formato: a che cosa serve ognuno, e com'è.
 pub fn piani(n: VkFormat) -> Vec<(VkImageAspectFlags, Tessuto)> {
-    let fondo = |sedici: bool| (VK_IMAGE_ASPECT_DEPTH_BIT, Tessuto { f: PROFONDO, byte: if sedici { 2 } else { 4 }, sedici });
-    let stampo = (VK_IMAGE_ASPECT_STENCIL_BIT, Tessuto { f: STAMPO, byte: 1, sedici: false });
+    let fondo = |passi| (VK_IMAGE_ASPECT_DEPTH_BIT, Tessuto { f: PROFONDO, byte: if passi == 16 { 2 } else { 4 }, passi });
+    let stampo = (VK_IMAGE_ASPECT_STENCIL_BIT, Tessuto { f: STAMPO, byte: 1, passi: 0 });
     match n {
-        VK_FORMAT_D16_UNORM => vec![fondo(true)],
-        VK_FORMAT_D32_SFLOAT => vec![fondo(false)],
+        VK_FORMAT_D16_UNORM => vec![fondo(16)],
+        VK_FORMAT_X8_D24_UNORM_PACK32 => vec![fondo(24)],
+        VK_FORMAT_D32_SFLOAT => vec![fondo(0)],
         VK_FORMAT_S8_UINT => vec![stampo],
-        VK_FORMAT_D16_UNORM_S8_UINT => vec![fondo(true), stampo],
-        VK_FORMAT_D32_SFLOAT_S8_UINT => vec![fondo(false), stampo],
-        // Il secondo non lo ha quasi nessuno, e Zink (Mesa 25) ne scambia i due canali.
-        VK_FORMAT_X8_D24_UNORM_PACK32 | VK_FORMAT_R4G4_UNORM_PACK8 => Vec::new(),
+        VK_FORMAT_D16_UNORM_S8_UINT => vec![fondo(16), stampo],
+        VK_FORMAT_D24_UNORM_S8_UINT => vec![fondo(24), stampo],
+        VK_FORMAT_D32_SFLOAT_S8_UINT => vec![fondo(0), stampo],
+        // Zink (Mesa 25) ne scambia i due canali.
+        VK_FORMAT_R4G4_UNORM_PACK8 => Vec::new(),
         _ => colori(n).filter(|(t, c)| t.f.caso().is_some() && t.byte.is_power_of_two() && !c.ends_with("SCALED")).map(|(t, _)| (VK_IMAGE_ASPECT_COLOR_BIT, t)).into_iter().collect(),
     }
 }
@@ -249,7 +251,7 @@ pub unsafe extern "system" fn vkCreateImageView(d: VkDevice, i: *const VkImageVi
         q @ VK_COMPONENT_SWIZZLE_R..=VK_COMPONENT_SWIZZLE_A => (q - VK_COMPONENT_SWIZZLE_R) as u32,
         _ => k as u32,
     });
-    let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.sedici) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
+    let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.passi > 0) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
     let parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette);
     let Some(posto) = di::<Dispositivo>(d as u64).cassetto(&parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
     *v = nuovo(Vista { posto, immagine: i.image, formato: i.format, livello: livelli[0], strato: fette[0] });
