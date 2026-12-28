@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Server CalDAV/CardDAV finto per le prove (utente «prova» o «prova@esempio.it», password «pw»), solo in locale.
+"""Server CalDAV/CardDAV finto per le prove (utente «prova» o «prova@dominio», password «pw»), solo in locale.
 Uso: dav-prova.py [porta] [--tls cert chiave]; scrive la porta su stdout. Dati inventati, in memoria."""
-import base64, hashlib, re, ssl, sys
+import base64, hashlib, re, ssl, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a1\r\nFN:Ada Prova\r\nTEL:+39 333 0000001\r\nEND:VCARD\r\n"
-ev = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260101T100000Z\r\nSUMMARY:Prova\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+ev = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTART:" + time.strftime("%Y%m%d") + "T100000Z\r\nSUMMARY:Prova\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 FILE = {"/card/prova/rubrica/a1.vcf": card, "/cal/prova/casa/e1.ics": ev}
 RACCOLTE = {"/card/prova/rubrica/": "<a:addressbook/>", "/cal/prova/casa/": "<c:calendar/>"}
 etag = lambda s: '"%s"' % hashlib.sha1(s.encode()).hexdigest()[:12]
@@ -28,8 +28,9 @@ class H(BaseHTTPRequestHandler):
     def corpo(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
     def entra(self):
-        chi = (b"prova:pw", b"prova@esempio.it:pw")
-        if self.headers.get("Authorization") in ["Basic " + base64.b64encode(c).decode() for c in chi]: return True
+        # L'utente è «prova», da solo o come indirizzo (prova@dominio).
+        a = base64.b64decode(self.headers.get("Authorization", "Basic ")[6:]).decode()
+        if a.partition(":")[0].partition("@")[0] == "prova" and a.partition(":")[2] == "pw": return True
         self.corpo(); self.manda(401, WWW_Authenticate='Basic realm="prova"'); return False
     def multi(self, r):
         self.manda(207, '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav">' + "".join(r) + "</d:multistatus>", Content_Type="application/xml")
@@ -45,7 +46,7 @@ class H(BaseHTTPRequestHandler):
             return self.multi([risposta(p, f"<{tag}><d:href>{casa}</d:href></{tag}>")])
         if p in RACCOLTE:
             return self.multi([risposta(p, "<d:getetag/>")] + [risposta(h, f"<d:getetag>{etag(t)}</d:getetag>") for h, t in FILE.items() if h.startswith(p)])
-        self.multi([risposta(h, f"<d:resourcetype><d:collection/>{t}</d:resourcetype><d:displayname>Prova &amp; casa</d:displayname>") for h, t in RACCOLTE.items() if h.startswith(p)])
+        self.multi([risposta(h, f"<d:resourcetype><d:collection/>{t}</d:resourcetype><d:displayname>Prova &amp; casa</d:displayname><x:getctag xmlns:x=\"http://calendarserver.org/ns/\">{etag(''.join(v for k, v in sorted(FILE.items()) if k.startswith(h)))[1:-1]}</x:getctag>") for h, t in RACCOLTE.items() if h.startswith(p)])
     def do_REPORT(self):
         if not self.entra(): return
         q = self.corpo()
@@ -57,6 +58,7 @@ class H(BaseHTTPRequestHandler):
         m, n = self.headers.get("If-Match"), self.headers.get("If-None-Match")
         if (n == "*" and ora is not None) or (m and (ora is None or m != etag(ora))): return self.manda(412)
         FILE[self.path] = t
+        print("PUT", self.path, t.replace("\r\n", " | "), file=sys.stderr, flush=True)
         self.manda(201 if ora is None else 204, ETag=etag(t))
     def do_DELETE(self):
         if not self.entra(): return
