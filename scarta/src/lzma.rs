@@ -1,14 +1,14 @@
 //! LZMA e LZMA2 (formati pubblici di 7-Zip).
 use alloc::vec::Vec;
 
-struct Range<'a> {
+pub struct Range<'a> {
     b: &'a [u8],
     at: usize,
     r: u32,
     c: u32,
 }
 impl<'a> Range<'a> {
-    fn new(b: &'a [u8]) -> Option<Self> {
+    pub fn new(b: &'a [u8]) -> Option<Self> {
         Some(Range { b, at: 5, r: !0, c: u32::from_be_bytes(b.get(1..5)?.try_into().ok()?) })
     }
     fn norma(&mut self) -> Option<()> {
@@ -19,7 +19,7 @@ impl<'a> Range<'a> {
         }
         Some(())
     }
-    fn bit(&mut self, p: &mut u16) -> Option<usize> {
+    pub fn bit(&mut self, p: &mut u16) -> Option<usize> {
         self.norma()?;
         let x = (self.r >> 11) * *p as u32;
         Some(if self.c < x {
@@ -62,7 +62,7 @@ impl<'a> Range<'a> {
         Some(v)
     }
 }
-const P: u16 = 1024;
+pub const P: u16 = 1024;
 struct Lung([u16; 2], [[u16; 8]; 16], [[u16; 8]; 16], [u16; 256]);
 impl Lung {
     fn new() -> Self {
@@ -180,9 +180,17 @@ pub fn apri(b: &[u8], max: usize) -> Option<Vec<u8>> {
     None
 }
 
-/// LZMA2: un byte di proprietà, poi pezzi con la loro misura.
+/// LZMA di cui si sa quanto è lungo, con le proprietà a parte. `posto`: quanto ne servirà a chi lo riceve.
+pub fn esatti(p: u8, b: &[u8], n: usize, posto: usize) -> Option<Vec<u8>> {
+    let (mut s, mut r, mut o) = (Stato::new(p)?, Range::new(b)?, Vec::new());
+    o.try_reserve_exact(n.max(posto)).ok()?;
+    while o.len() < n && s.passo(&mut r, &mut o, 0)? {}
+    Some(o).filter(|o| o.len() == n)
+}
+
+/// LZMA2: pezzi con la loro misura, fino a uno zero. Il byte di proprietà che lo precede non serve.
 pub fn apri2(b: &[u8], max: usize) -> Option<Vec<u8>> {
-    let (mut o, mut at, mut da, mut s) = (Vec::new(), 1, 0, None);
+    let (mut o, mut at, mut da, mut s) = (Vec::new(), 0, 0, None);
     let due = |at: usize| b.get(at..at + 2).map(|x| (x[0] as usize) << 8 | x[1] as usize);
     loop {
         let c = *b.get(at)?;
