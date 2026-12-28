@@ -9,6 +9,8 @@ on:
     paths: ['effetti/VERSIONE']
   workflow_dispatch:
 permissions: { contents: read }
+# Un cambio nuovo ferma la prova di quello vecchio.
+concurrency: { group: 'effetti-${{ github.ref }}', cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 jobs:
   pacchi:
     strategy:

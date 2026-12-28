@@ -273,7 +273,7 @@ fn progetti_nomi_e_canali() {
 #[test]
 fn la_finestra_muove_i_comandi() {
     use crate::vista::{Tocco, Vista};
-    let mut d = Dado(31);
+    let mut d = Dado(std::env::var("SEME").ok().and_then(|s| s.parse().ok()).unwrap_or(31));
     for v in voci() {
         let o = Ospite::nuovo(v);
         o.accendi();
