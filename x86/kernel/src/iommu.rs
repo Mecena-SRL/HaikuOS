@@ -10,7 +10,7 @@ use haiku_gpu::host::Host;
 use haiku_mk::vtd::{self, Pages, R, W};
 
 use crate::gpus::Kern;
-use crate::mem;
+use crate::{mem, pci};
 
 const GB4: u64 = 4 << 30;
 const GCMD: usize = 0x18;
@@ -95,7 +95,58 @@ pub fn init() -> bool {
     }
     let Some(dmar) = crate::acpi::table(b"DMAR") else { return false };
     // DRHD (tipo 0) dopo l'intestazione di 48 byte: indirizzo dei registri a +8.
-    let base = unsafe { core::ptr::read_unaligned((dmar + 48 + 8) as *const u64) } as usize;
+    accendi(unsafe { core::ptr::read_unaligned((dmar + 48 + 8) as *const u64) } as usize)
+}
+
+/// La scheda `bus:dev.func` fa DMA **solo** in `[phys, phys + len)`, in un dominio tutto suo, anche se è
+/// interna. Falso: non c'è un'IOMMU che la copra. Accende l'unità giusta se è ancora tutto spento (sui
+/// portatili la prima è quella della sola grafica Intel).
+pub fn confine(bus: u8, dev: u8, func: u8, phys: u64, len: u64) -> bool {
+    use haiku_discovery::acpi::{table, unit_of};
+    // La DMAR nomina ciò che sta sul bus 0: per una scheda dietro un ponte conta il ponte.
+    let mut porta = (bus == 0).then_some((dev, func));
+    pci::scan(|d| {
+        let b = pci::read(d.bus, d.dev, d.func, 0x18);
+        if bus != 0 && d.bus == 0 && d.class == 6 && d.sub == 4 && ((b >> 8) as u8..=(b >> 16) as u8).contains(&bus) {
+            porta = Some((d.dev, d.func));
+        }
+    });
+    let Some(((pd, pf), t)) = porta.zip(crate::acpi::table(b"DMAR")) else { return false };
+    let Some(base) = table(crate::acpi::bytes(t), b"DMAR").ok().and_then(|t| unit_of(t, pd, pf)) else { return false };
+    if unit().is_none() && !accendi(base as usize) {
+        return false;
+    }
+    let Some(u) = unit().filter(|u| u.base == base as usize) else { return false };
+    let mut p = Phys;
+    let mut ctx = p.table(u.root)[2 * bus as usize] & ADDR;
+    // SAFETY: un solo core.
+    if ctx == u.ctx || ctx == 0 || ctx == unsafe { DENY } {
+        // Il bus ha una tabella condivisa: se ne fa una copia sua.
+        let Some(n) = p.alloc() else { return false };
+        if ctx != 0 {
+            *p.table(n) = *p.table(ctx);
+        }
+        ctx = n;
+    }
+    // SAFETY: un solo core.
+    let did = unsafe {
+        NEXT_DID = NEXT_DID.wrapping_add(1).max(0x10);
+        NEXT_DID
+    };
+    let Some(slpt) = p.alloc() else { return false };
+    if vtd::map(&mut p, slpt, u.levels, phys, phys + len, R | W, false).is_none() {
+        return false;
+    }
+    let f = (dev as usize) << 3 | func as usize;
+    p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&vtd::context_entry(slpt, u.levels, did));
+    flush_tree(&mut p, slpt, u.levels);
+    flush(ctx);
+    p.table(u.root)[2 * bus as usize..2 * bus as usize + 2].copy_from_slice(&vtd::root_entry(ctx));
+    flush(u.root);
+    invalidate(u)
+}
+
+fn accendi(base: usize) -> bool {
     let (cap, ecap) = (r64(base, 0x8), r64(base, 0x10));
     let sagaw = (cap >> 8) & 0x1F;
     let levels = if sagaw & 4 != 0 { 4 } else if sagaw & 2 != 0 { 3 } else { return false };
