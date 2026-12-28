@@ -2,7 +2,8 @@
 //! `apps/fotocameracore`), disegnato a comandi (`iso::paint_cmds`). Qui il sensore è finto: le foto
 //! e i video vanno in Immagini › Fotocamera come file della scrivania, e Foto li trova subito.
 //! Le capacità sono quelle di un telefono moderno finché un driver non dice le sue: con una
-//! webcam (`set_sorgente`, il kernel col driver UVC) il mirino è vivo e i fotogrammi sono i suoi.
+//! webcam (`set_sorgente`, il kernel col driver UVC) il mirino è vivo, i fotogrammi sono i suoi e i video hanno il
+//! suono del microfono scelto in Impostazioni.
 use super::iso;
 use crate::app::*;
 use crate::art::Scene;
@@ -10,13 +11,15 @@ use crate::fs::{Fs, Kind};
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::{Bitmap, Painter};
+use crate::suono::{Cosa, Voce};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use alloc::format;
 use haiku_fotocamera::avi::Avi;
-use haiku_fotocamera::formati::{Capacita, Contenitore, Video, RISOLUZIONI};
-use haiku_fotocamera::{immagine, Evento, Fotocamera, K_CLICK, K_MENU, K_SYS};
+use haiku_fotocamera::formati::{Capacita, Contenitore, Impostazioni, Video, RISOLUZIONI};
+use haiku_fotocamera::{immagine, wav, Evento, Fotocamera, K_CLICK, K_MENU, K_SYS};
 use prisma::image::jpeg::{self, Exif};
 
 /// Un fotogramma della webcam: pixel e, se la camera lo manda già così, il JPEG originale.
@@ -67,7 +70,60 @@ struct Vivo {
     ultimo: Option<Fotogramma>,
     vista: Bitmap,
     modo: (u16, u16, u16),
-    video: Option<(Avi, u32)>,
+    video: Option<Ripresa>,
+}
+
+/// Un video che si sta girando: i fotogrammi, e ciò che entra dal microfono scelto in Impostazioni.
+struct Ripresa {
+    avi: Avi,
+    da: u32,
+    /// Quanto è durata finora.
+    ms: u32,
+    /// Campioni al secondo, canali e bit scelti quando è cominciata.
+    hz: u32,
+    canali: u8,
+    bit: u8,
+    mic: Option<Box<dyn Voce>>,
+    /// Il suono è cominciato: prima, il microfono si stava accendendo.
+    sente: bool,
+    /// La copia WAV accanto al video, se in Impostazioni c'è.
+    wav: Option<Vec<u8>>,
+}
+
+impl Ripresa {
+    fn nuova(w: u16, h: u16, i: &Impostazioni, ora: u32) -> Ripresa {
+        let mic = crate::suono::apri(Cosa::Ascolta(i.hz));
+        let audio = mic.is_some().then_some((i.hz, i.canali as u16, i.bit_audio as u16));
+        let wav = (i.wav_a_parte && mic.is_some()).then(Vec::new);
+        Ripresa { avi: Avi::new(w, h, i.fps, audio), da: ora, ms: 0, hz: i.hz, canali: i.canali, bit: i.bit_audio, mic, sente: false, wav }
+    }
+
+    fn piena(&self) -> bool {
+        self.avi.len() >= VIDEO_MAX
+    }
+
+    /// Ciò che è entrato dal microfono dall'ultima volta. Il primo pezzo ha davanti il silenzio che manca dall'inizio.
+    fn ascolta(&mut self, ora: u32) {
+        self.ms = ora.wrapping_sub(self.da);
+        let mut q31 = Vec::new();
+        let Some((n, us)) = self.mic.as_mut().and_then(|m| m.raccogli(&mut q31)).filter(|x| x.0 > 0) else { return };
+        let mut pcm = Vec::new();
+        if !core::mem::replace(&mut self.sente, true) {
+            let hz = self.hz as u64;
+            let manca = (self.ms as u64 * hz / 1000).saturating_sub(n + us as u64 * hz / 1_000_000).min(hz);
+            pcm.resize(manca as usize * self.canali as usize * self.bit as usize / 8, 0);
+        }
+        for f in q31.chunks_exact(2) {
+            let mono = [f[0] / 2 + f[1] / 2];
+            for v in if self.canali == 1 { &mono[..] } else { f } {
+                pcm.extend_from_slice(&v.to_le_bytes()[4 - self.bit as usize / 8..]);
+            }
+        }
+        self.avi.suono(&pcm);
+        if let Some(w) = self.wav.as_mut() {
+            w.append(&mut pcm);
+        }
+    }
 }
 
 pub struct Camera {
@@ -122,7 +178,7 @@ impl Camera {
     }
 
     /// La webcam: misura, regole, fotogramma nuovo con gli strumenti, video che si allunga.
-    fn webcam(&mut self) -> bool {
+    fn webcam(&mut self, ora: u32) -> bool {
         let Some(v) = self.vivo.as_mut() else { return false };
         // Il mirino gira alla misura del MENU (Ripresa), se la webcam ce l'ha.
         let (w, h) = self.c.imp.ris;
@@ -138,12 +194,15 @@ impl Camera {
             self.regole = r;
             (v.s.regola)(r);
         }
+        if let Some(r) = v.video.as_mut().filter(|r| !r.piena()) {
+            r.ascolta(ora);
+        }
         let Some(f) = (v.s.frame)() else { return false };
-        if let Some((avi, n)) = v.video.as_mut() {
-            if avi.len() < VIDEO_MAX {
-                avi.frame(&jpeg_di(&f, 80));
-                *n += 1;
+        if let Some(r) = v.video.as_mut() {
+            if !r.piena() {
+                r.avi.frame(&jpeg_di(&f, 80));
             } else {
+                r.mic = None;
                 self.c.nota = "Video al limite della memoria: premi per fermare".into();
             }
         }
@@ -190,7 +249,9 @@ impl Camera {
                 }
                 Evento::Inizio(_) => {
                     if let Some(v) = self.vivo.as_mut() {
-                        v.video = Some((Avi::new(v.modo.0, v.modo.1, self.c.imp.fps, None), 0));
+                        // La misura che la webcam manda davvero: può non essere quella chiesta.
+                        let (w, h) = v.ultimo.as_ref().map_or((v.modo.0, v.modo.1), |f| (f.w, f.h));
+                        v.video = Some(Ripresa::nuova(w, h, &self.c.imp, cx.now_ms));
                     }
                     continue;
                 }
@@ -198,11 +259,22 @@ impl Camera {
                     let secs = (ms / 1000).max(1);
                     match self.vivo.as_mut().and_then(|v| v.video.take().map(|a| (v, a))) {
                         // Il file vero: i fotogrammi arrivati, al ritmo misurato.
-                        Some((v, (mut avi, frames))) => {
-                            avi.fps = (frames * 1000 / ms.max(1)).clamp(1, 240) as u16;
-                            let file = avi.fine();
+                        Some((v, mut r)) => {
+                            if !r.piena() {
+                                r.ascolta(cx.now_ms);
+                            }
+                            r.avi.durata(r.ms);
+                            let (secs, file) = ((r.ms / 1000).max(1), r.avi.fine());
                             let n = cx.fs.free_name(dir, &n);
                             (v.s.archivio)(&n, &file);
+                            if let Some(pcm) = r.wav.filter(|w| !w.is_empty()) {
+                                let mut dati = wav::intestazione(r.hz, r.bit, r.canali, pcm.len() as u32).to_vec();
+                                dati.extend(pcm);
+                                let n = cx.fs.free_name(dir, &format!("{}.wav", n.trim_end_matches(".avi")));
+                                (v.s.archivio)(&n, &dati);
+                                let peso = dati.len() as u64;
+                                cx.fs.add(dir, &n, Kind::Audio { title: n.clone(), artist: String::new(), album: String::new(), secs, seed: 0, dati: dati.into() }, peso, cx.now_min);
+                            }
                             cx.fs.captures.push(v.vista.clone());
                             let cap = cx.fs.captures.len() as u32;
                             (n, Kind::Video { scene: Scene::Beach, seed: 0, secs, cap, frames: 1 }, file.len() as u64)
@@ -260,7 +332,7 @@ impl App for Camera {
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let mut changed = self.c.set_now(cx.now_ms);
-        changed |= self.webcam();
+        changed |= self.webcam(cx.now_ms);
         if !self.c.eventi.is_empty() {
             self.salva(cx);
         }

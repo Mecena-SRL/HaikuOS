@@ -1,1 +1,3 @@
 # File troppo grandi per il pacco: nome byte radice. Una riga la scrive x86/scripts/grandi.py.
+qwen3.5-0.8b-q4.gguf 532517120 4fe048141f5ac71df126c41795026ae768d27b8d89f78791d4da3e96761786f8
+volti-sface.onnx 9896933 d329f7f8b49795e4491dc3e0b1ed4933df9238161d1e498df2cdd68e58088ba4
