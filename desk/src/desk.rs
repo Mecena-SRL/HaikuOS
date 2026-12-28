@@ -2453,14 +2453,16 @@ impl Desk {
     fn ring_alarms(&mut self) {
         let now = self.adesso();
         // Alle 0:00 del Calendario: dura tutto il giorno, non suona e resta nel foglio fino a sera.
-        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 == 0;
+        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 <= 1;
         let passato = |a: &(AppKind, u32, String)| a.1 + if intero(a) { 86_400 } else { 0 } <= now;
+        // Calendario: l'ultima cifra dei secondi dice se suona (1 = solo nel Foglio del giorno).
+        let muto = |a: &(AppKind, u32, String)| intero(a) || a.0 == AppKind::Calendar && a.1 % 60 == 1;
         if !self.alarms.iter().any(passato) {
             return;
         }
         let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(passato);
         self.alarms = rest;
-        for (app, _, s) in due.into_iter().filter(|a| !intero(a) && now - a.1 < 600) {
+        for (app, _, s) in due.into_iter().filter(|a| !muto(a) && now - a.1 < 600) {
             let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
             let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
             self.toasts.push((n.clone(), self.now));
@@ -3089,7 +3091,7 @@ impl Desk {
                 }
                 Req::Alarms(app, v) => {
                     self.alarms.retain(|a| a.0 != app);
-                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
+                    self.alarms.extend(v.into_iter().take(48).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
                     self.rinfresca_cartellini();
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
