@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 haiku-studio = { path = "../../studio", default-features = false }
 haiku-memcore = { path = "../../memcore" }
+haiku-pkg = { path = "../../pkg", features = ["alloc"] }
 
 [features]
 # 4 MB di heap: il progetto del gioco e i passi per annullare (`apps/heap.rs`).

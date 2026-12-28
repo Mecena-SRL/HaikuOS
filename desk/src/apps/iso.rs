@@ -8,6 +8,7 @@ use crate::icons::{Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
+use haiku_testo::draw::K_INCOLLA;
 
 /// Finestra massima di un'app isolata (come `haiku_mk::userland::WIN_W`/`WIN_H`).
 pub const W: usize = 160;
@@ -204,6 +205,8 @@ pub struct Pacco<'a> {
     pub quota: haiku_pkg::manifest::Quota,
     /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
     pub prova: bool,
+    /// Un gioco di Haiku Studio (`elf` è vuoto): lo esegue Studio, che lo trova nella sua cartella.
+    pub gioco: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -370,7 +373,12 @@ impl Iso {
             let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
             let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
-            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
+            let gioco = a.entry.ends_with(".hgame").then_some(elf);
+            if gioco.is_some() {
+                (info.w, info.h, info.pix) = (960, 640, true);
+            }
+            let elf = if gioco.is_some() { &[][..] } else { elf };
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova, gioco })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
@@ -659,7 +667,9 @@ impl Iso {
             let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
             let docs = cx.fs.docs;
             let n = cx.fs.free_name(docs, name);
-            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            // Un pacchetto (il gioco esportato da Studio) è fatto di byte, non di testo.
+            let vuoto = if n.ends_with(".hpk") { Kind::Office(alloc::vec::Vec::new()) } else { Kind::Text(String::new()) };
+            let f = cx.fs.add(docs, &n, vuoto, 0, cx.now_min);
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
@@ -965,7 +975,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -1220,7 +1230,12 @@ impl App for Iso {
             }
             return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
         }
+        use haiku_testo::draw::{COPIA, INCOLLA};
         match id.checked_sub(APP_IDS) {
+            // Solo un'app col record 22: per le altre questi numeri sono suoi.
+            Some(c @ (COPIA | INCOLLA)) if self.d.copia.is_some() => {
+                appunti(&self.d, cx.clip, c == COPIA).into_iter().flatten().for_each(|c| self.send(c));
+            }
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
             None => {}
@@ -1267,6 +1282,10 @@ impl App for Iso {
                 }
                 _ => {}
             }
+        }
+        if let Some(v) = tasto_appunti(k, m).and_then(|c| appunti(&self.d, cx.clip, c)) {
+            v.into_iter().for_each(|c| self.send(c));
+            return true;
         }
         // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
         if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
@@ -1389,7 +1408,7 @@ impl App for Iso {
                 }
             }
         }
-        if self.prog == 2 && cx.cfg.citta != self.citta {
+        if matches!(self.prog, 2 | 4) && cx.cfg.citta != self.citta {
             self.citta = cx.cfg.citta;
             self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
@@ -2075,6 +2094,8 @@ pub struct Decl {
     verbi: alloc::vec::Vec<MenuItem>,
     /// Una cosa appena fatta che si annulla (record 17, `App::fatto`).
     pub fatto: Option<crate::app::Fatto>,
+    /// Quello che «Copia» prende adesso (record 22): l'app usa gli appunti (`incolla`).
+    pub copia: Option<String>,
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
@@ -2275,6 +2296,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
             }
+            22 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.copia = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
             21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
                 let n = 3 + 2 * c[2] as usize;
                 (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
@@ -2288,6 +2313,28 @@ pub fn decl(mut c: &[u8]) -> Decl {
         }
     }
     d
+}
+
+/// Ctrl+C e Ctrl+V (o le voci del ☰) di un'app che ha dichiarato il record 22: copia qui,
+/// o rende i tasti dell'incolla da mandarle. `None` se non è affare suo.
+pub fn appunti(d: &Decl, clip: &mut String, copia: bool) -> Option<alloc::vec::Vec<u32>> {
+    let t = d.copia.as_ref()?;
+    if copia {
+        if !t.is_empty() {
+            *clip = t.clone();
+        }
+        return Some(alloc::vec::Vec::new());
+    }
+    Some(clip.chars().take(320).map(|c| K_INCOLLA | c as u32).chain([K_INCOLLA]).collect())
+}
+
+/// Ctrl+C è copia (`Some(true)`), Ctrl+V incolla (`Some(false)`).
+pub fn tasto_appunti(k: Key, m: Mods) -> Option<bool> {
+    match k {
+        Key::Char('c' | 'C') if m.ctrl && !m.alt => Some(true),
+        Key::Char('v' | 'V') if m.ctrl && !m.alt => Some(false),
+        _ => None,
+    }
 }
 
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.

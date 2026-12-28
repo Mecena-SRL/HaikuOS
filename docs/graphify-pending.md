@@ -710,6 +710,8 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
 - 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
 - 2026-12-28 Foto: persone raggruppate per volto, spente di base (`desk/src/volti.rs` usa `haiku-ia`; modello `/Library/IA/volti.onnx`).
+- 2026-12-28 Calcolatrice: conti in decimale (`apps/calcolatricecore/src/num.rs::Dec`), Programmatore (`prog.rs`), appunti delle app isolate (record 22, `testocore/src/draw.rs::appunti`, `desk/src/apps/iso.rs::appunti`); docs/calcolatrice.md.
+- Calendario: `apps/calendariocore` (nuovi `rrule.rs`, `zone.rs`, `modifica.rs`; dipende da `apps/orologiocore`), `docs/calendario.md`; avvisi del Calendario in `desk/src/desk.rs` e `desk/giorno.rs`.
 - 28/12, Contatti: rubrica di sistema `Contacts.vcf` per persona (`desk/src/rubrica_dati.rs`, permesso `Caps::CONTACTS`, `File` op 60-61; docs/contatti.md). La scrive `apps/contatti`, la legge `apps/telefono`.
 - 28/12: giochi provati nel sistema: pausa (Ottone, Kart, velo in `apps/gioco.rs`), cartello di fine partita (Impero), suggerimenti e scritte corretti.
 Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::salva_allegato, Rete::salva_file.
@@ -733,5 +735,7 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
 Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su x86, testi salvati fino a 512 KB.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+- 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
