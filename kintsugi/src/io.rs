@@ -501,8 +501,8 @@ pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8
     let mut comp = COMP_NONE;
     let lsize = payload.len();
     let mut body = None;
-    // I record dei file con Zstd (molto più piccoli), i nodi con LZ.
-    let zstd = kind == KIND_DATA && clear == 0;
+    // I record dei file con Zstd (molto più piccoli), i nodi con LZ; con poca memoria tutto con LZ.
+    let zstd = kind == KIND_DATA && clear == 0 && !crate::par::small();
     if compress && secret.len() >= 256 {
         let c = if zstd { crate::zs::compress(secret) } else { Some(lz::compress(secret)) };
         if let Some(c) = c.filter(|c| blocks_of(clear + c.len()) < blocks_of(payload.len())) {

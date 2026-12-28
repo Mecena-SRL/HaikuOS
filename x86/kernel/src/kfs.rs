@@ -346,6 +346,8 @@ pub fn boot() {
     if !foreign.is_empty() {
         kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
     }
+    // L'heap da 2 MB non basta a Zstd: prima del montaggio, che può già riscrivere dei record.
+    kintsugi::par::set_small(!crate::mem::big_heap());
     let mut members = Vec::new();
     let mut member_places = Vec::new();
     let mut blanks = Vec::new();

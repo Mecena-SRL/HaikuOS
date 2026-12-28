@@ -501,8 +501,6 @@ fn others() -> Mask {
 /// indice atomico, finché non finiscono. Solo dal core di avvio, un `run` alla volta.
 pub struct FsExec;
 
-const FS_SCRATCH: usize = 256 << 10;
-
 static FS_JOBS: core::sync::atomic::AtomicPtr<Option<kintsugi::par::Job<'static>>> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 static FS_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static FS_NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -532,9 +530,10 @@ impl kintsugi::par::Executor for FsExec {
 
     fn run<'a>(&self, jobs: alloc::vec::Vec<kintsugi::par::Job<'a>>) {
         // Core secondari accesi e senza un lavoro fisso (rete, thread di app).
-        // Ognuno tiene circa 200 KB di appoggio (tabella di lz, copia del record): al massimo un
-        // quarto dell'heap libero, così un heap piccolo con molti core non si esaurisce.
-        let room = (crate::mem::heap_free() / 4 / FS_SCRATCH).min(jobs.len().saturating_sub(1));
+        // Ognuno tiene l'appoggio della compressione e la copia del record: circa 1,4 MB con Zstd, 200 KB con LZ
+        // (heap piccolo, vedi `par::set_small`). Al massimo un quarto dell'heap libero.
+        let scratch = if crate::mem::big_heap() { 1536 << 10 } else { 256 << 10 };
+        let room = (crate::mem::heap_free() / 4 / scratch).min(jobs.len().saturating_sub(1));
         let mask = cores::each(others()).filter(|&c| !POOL.busy(c)).take(room).fold(0, |m: Mask, c| m | 1 << c);
         if jobs.len() < 2 || mask == 0 || crate::corelock::core_id() != APIC_IDS[0].load(Ordering::Relaxed) {
             return kintsugi::par::Serial.run(jobs);
