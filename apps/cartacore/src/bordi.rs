@@ -45,7 +45,23 @@ impl Carta {
             let a = col - r[..col].iter().rev().take_while(|&&x| x & RUN_K == k).count();
             (at(c.row, a), at(c.row, col + r[col..].iter().take_while(|&&x| x & RUN_K == k).count()))
         });
-        (self.indirizzo.1, self.indirizzo.2) = self.t.sel().or(tutto).or_else(|| self.word()).unwrap_or((c, c));
+        // Senza scelta, tutto ciò che sta fra due spazi (un indirizzo ha i punti), senza la punteggiatura in fondo.
+        let l: Vec<char> = self.t.lines[c.row].chars().collect();
+        let dentro = |x: &char| !x.is_whitespace() && !matches!(x, '\u{F000}'..='\u{F2FF}');
+        let a = c.col - l[..c.col].iter().rev().take_while(|x| dentro(x)).count();
+        let mut b = c.col + l[c.col..].iter().take_while(|x| dentro(x)).count();
+        while b > a && ".,;:!?)".contains(l[b - 1]) {
+            b -= 1;
+        }
+        let parola = (b > a).then(|| (at(c.row, a), at(c.row, b)));
+        // Se è già un indirizzo, è lui quello proposto.
+        if let Some((a, b)) = parola.filter(|_| k == 0 && self.t.sel().is_none()) {
+            let s = &l[a.col..b.col];
+            if s.windows(2).any(|w| w[0] == '.' && w[1].is_alphabetic()) {
+                self.indirizzo.0 = s.iter().collect();
+            }
+        }
+        (self.indirizzo.1, self.indirizzo.2) = self.t.sel().or(tutto).or(parola).unwrap_or((c, c));
         self.scrivi_bordo(LINK);
     }
 
