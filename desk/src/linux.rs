@@ -738,5 +738,12 @@ mod prove {
         v.rename(i, dir, "nota.ogg").unwrap();
         assert!(v.fs.lookup(docs, "nota.ogg").is_some());
         assert_eq!(body(v.fs, v.fs.lookup(docs, "nota.mp3").unwrap()), Some(&b"mia"[..]));
+        // Un brano appena scritto è un brano: con la sua icona, e lo apre Musica.
+        let n = |v: u32| v.to_le_bytes();
+        let wav = [&b"RIFF"[..], &n(16036), b"WAVEfmt ", &n(16), &[1, 0, 1, 0], &n(8000), &n(16000), &[2, 0, 16, 0], b"data", &n(16000), &[0; 16000]].concat();
+        let i = v.create(dir, "nota (2).wav", What::File).unwrap();
+        v.write(i, 0, &wav).unwrap();
+        r.flush(&mut fs);
+        assert!(matches!(&fs.node(fs.lookup(docs, "nota (2).wav").unwrap()).kind, Kind::Audio { secs: 1, .. }));
     }
 }
