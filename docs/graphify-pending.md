@@ -799,3 +799,4 @@ Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = quello a vista).
 - 28/12: Linux d'epoca: `cushion/src/pulse/oss.rs` (`Dsp`, `/dev/dsp`, `/dev/mixer`), `Task::sent` (SI_TKILL per `setuid` e `pthread_cancel`), `Catalogo::a_ritroso`, `EPOCA`, `librerie.txt` (`librerie.py`), `progetto::{di_ubuntu, a_32_bit}`, `da_file`; `officina::{elf, archivio}` in desk.
 - 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
