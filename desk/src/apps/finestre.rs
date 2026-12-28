@@ -101,6 +101,10 @@ struct Programma {
 /// (`--test-type`), disegnato dal processore dentro il processo che ha la finestra; e i suoi processi si aspettano a
 /// vicenda anche su un computer lento.
 const CROMO: &str = "--no-sandbox --test-type --disable-gpu --disable-software-rasterizer --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
+/// Chrome o Edge.
+fn cromo(entry: &str) -> bool {
+    ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e))
+}
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
@@ -179,8 +183,9 @@ impl Programma {
             dati.extend(file);
             args.push(file.map_or(p, nome));
         }
-        if ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e)) {
-            args.splice(1..1, CROMO.split(' ').map(Into::into));
+        if cromo(entry) {
+            let sito = crate::pacchetti::app(self.n).and_then(|a| a.site).map(|s| format!("--app={s}"));
+            args.splice(1..1, CROMO.split(' ').map(Into::into).chain(sito));
         }
         (args, dati)
     }
@@ -207,7 +212,11 @@ impl Programma {
         let qui = if windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
-        Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))
+        let mut r = Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))?;
+        if cromo(&a.entry) {
+            r.scarica();
+        }
+        Ok(r)
     }
 
     fn tasto(&mut self, id: u32, code: u8, char: u32, down: bool, m: Mods) {
@@ -272,7 +281,7 @@ impl Programma {
         let Some(io) = di(id) else { return Vec::new() };
         // Un sottomenu è del menu che lo apre: si risale fino alla finestra.
         let di_chi = |w: &Window| (0..8).fold(w.owner, |o, _| di(o).filter(|p| p.popup).map_or(o, |p| p.owner));
-        v.iter().filter(|w| w.popup && di_chi(w) == id).map(|w| (w.id, Rect::new(w.x - io.x, w.y - io.y, w.w, w.h))).collect()
+        v.iter().filter(|w| w.popup && w.w > 0 && di_chi(w) == id).map(|w| (w.id, Rect::new(w.x - io.x, w.y - io.y, w.w, w.h))).collect()
     }
 }
 
@@ -352,8 +361,12 @@ impl Finestra {
     fn titolo(&self) -> (String, bool) {
         let nome = self.kind().name();
         let mut g = self.g.borrow_mut();
+        let n = g.n;
         // Con le sue linguette nella nostra barra, il documento lo dicono loro.
         let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
+        // Un sito che non si è ancora dato un titolo mette il suo indirizzo.
+        let indirizzo = |s: String| s.strip_prefix("https://").is_some_and(|s| t.starts_with(s.trim_end_matches('/')));
+        let t = if t.contains('.') && crate::pacchetti::app(n).and_then(|a| a.site).is_some_and(indirizzo) { "" } else { t };
         // «Programma - [documento]» o «documento - Programma».
         let doc = |t: &str| t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).map(String::from);
         if let Some(t) = t.strip_prefix(nome).and_then(|t| doc(t.strip_prefix(" - ")?)) { return (t, true) }
@@ -526,19 +539,20 @@ impl App for Finestra {
     }
     /// Vuole la rete per la prima volta, e resta fermo finché la persona non decide; o vuole aprire un indirizzo nel
     /// Browser, che è rete anche quella: si chiede ogni volta.
-    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+    fn fascia(&self, fs: &Fs) -> Option<Fascia> {
         let nome = self.kind().name();
         let mut g = self.g.borrow_mut();
         let r = g.run.as_mut()?;
-        let (testo, verbo, chiudi) = if r.asks_net() {
-            (crate::lang::tr("vuole usare la rete.").into(), ("Consenti", CONSENTI), NEGA)
+        let (sym, testo, verbo, chiudi) = if r.asks_net() {
+            (Sym::Wifi, crate::lang::tr("vuole usare la rete.").into(), ("Consenti", CONSENTI), NEGA)
         } else {
-            let l = r.screen().link.as_ref()?;
-            let sito = l.split('/').nth(2).unwrap_or("");
-            (format!("{} {}.", crate::lang::tr("vuole aprire"), sito.rsplit('@').next().unwrap_or("")), ("Apri", APRI), LASCIA)
+            let l = r.screen().link.clone()?;
+            // Dei file, solo quelli della persona.
+            let cosa = if l.starts_with('/') { &fs.node(r.vero(fs, &l)?).name } else { l.split('/').nth(2).and_then(|s| s.rsplit('@').next()).unwrap_or("") };
+            (if l.starts_with('/') { Sym::Doc } else { Sym::Wifi }, format!("{} {cosa}.", crate::lang::tr("vuole aprire")), ("Apri", APRI), LASCIA)
         };
         Some(Fascia {
-            sym: Sym::Wifi,
+            sym,
             testo: format!("«{nome}» {testo}"),
             avviso: false,
             verbo: Some((verbo.0.into(), verbo.1, crate::ui::Peso::Principale)),
@@ -778,8 +792,10 @@ impl App for Finestra {
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if id == APRI || id == LASCIA {
-            let l = self.g.borrow_mut().run.as_mut().and_then(|r| r.screen().link.take());
-            cx.reqs.extend(l.filter(|_| id == APRI).map(|l| Req::To(AppKind::Browser, l)));
+            let mut g = self.g.borrow_mut();
+            let Some(r) = &mut g.run else { return };
+            let l = r.screen().link.take().filter(|_| id == APRI);
+            cx.reqs.extend(l.and_then(|l| if l.starts_with('/') { r.vero(cx.fs, &l).map(Req::Open) } else { Some(Req::To(AppKind::Browser, l)) }));
         } else if id == CONSENTI || id == NEGA {
             self.g.borrow_mut().run.iter_mut().for_each(|r| r.allow_net(id == CONSENTI));
         } else if id >= SUE {
@@ -843,6 +859,11 @@ impl App for Finestra {
         let (id, x, y) = self.dove;
         // Uno scatto è 3 per la scrivania, 120 per Windows.
         self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: d * 40, side: false });
+    }
+    fn wheel_x(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        self.muovi(x, y);
+        let (id, x, y) = self.dove;
+        self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: -d * 40, side: true });
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.id == 0 || m.sup || k == Key::F(11) {

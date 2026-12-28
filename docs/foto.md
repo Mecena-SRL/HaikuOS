@@ -172,8 +172,7 @@ in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spos
 guarda una foto per volta a computer fermo: trova i volti (Prisma), ne fa l'impronta (`haiku_ia::volti`) e raggruppa quelli
 che si somigliano; in Vista › Persone ci sono le 16 più presenti, con almeno due foto. Le impronte sono dati delicati:
 stanno in `~/Library/Faces`, nella casa cifrata, non escono dal computer e spegnendo si cancellano. L'app non le vede.
-Serve il modello `/Library/IA/volti.onnx` (9,9 MB, `ia/scarica.sh`): **non è ancora nella ISO**, lo deve mettere il
-sistema dell'IA; senza, l'app dice che manca. Le foto aggiunte a computer acceso si guardano dal prossimo accesso.
+Serve il modello `volti-sface.onnx` (9,9 MB, `ia/scarica.sh`), un file grande della ISO (`docs/file-di-sistema.md`); senza, l'app dice che manca. Le foto aggiunte a computer acceso si guardano dal prossimo accesso.
 Provato in QEMU con due persone in tre varianti della stessa foto: due gruppi giusti, restano dopo il riavvio. Un volto
 piccolo non è stato trovato. Con foto vere diverse valgono le misure in `docs/ia-locale.md`. Mentre guarda una foto lo
 schermo si ferma per una frazione di secondo (stima: non misurato su un computer vero).

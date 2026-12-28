@@ -5,6 +5,8 @@ use super::*;
 /// La persona: un solo utente, mai amministratore.
 pub(crate) const UID: u64 = 1000;
 pub(crate) const FOPEN: usize = 1024;
+/// Un programma Windows ne tiene di più: anche eventi e thread.
+pub(crate) const HANDLES: usize = 1 << 14;
 /// Segnali che senza gestore non fanno niente: CHLD, CONT, STOP, TSTP, TTIN, TTOU, URG, WINCH.
 const QUIET: u64 = 0b111111 << 16 | 1 << 22 | 1 << 27;
 const NEVER: u64 = 1 << 8 | 1 << 18;
@@ -119,33 +121,41 @@ impl Session {
         }
         let x = &mut self.tasks[t];
         let r = &mut x.cpu.regs;
+        let small = r[CS] == CODE32;
         if x.waiting {
             // SA_RESTART rifà la chiamata; attese e poll tornano sempre con EINTR.
-            if flags & 0x1000_0000 == 0 || [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441].contains(&r[RAX]) {
-                (r[RAX], r[RIP]) = (-EINTR as u64, r[RIP] + 2);
+            if flags & 0x1000_0000 == 0 || [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441].contains(&x.nr) {
+                (r[RAX], r[RIP]) = (if small { -EINTR as u32 as u64 } else { -EINTR as u64 }, r[RIP] + 2);
             }
             (x.waiting, x.until, x.futex) = (false, None, None);
         }
         let alt = x.alt;
         let on = alt[2] > 0 && r[RSP].wrapping_sub(alt[0]) < alt[2];
         let top = if flags & 0x0800_0000 != 0 && alt[2] > 0 && !on { alt[0] + alt[2] } else { r[RSP].wrapping_sub(128) };
-        let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
-        let mut f = alloc::vec![back, 0, 0, alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]];
-        f.extend(ORDER.map(|i| r[i]));
-        f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, x.held.take().unwrap_or(x.mask)]);
-        f.extend([sig, code, addr]);
-        f.resize(55, 0);
+        let (state, old) = ([alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]], x.held.take().unwrap_or(x.mask));
+        let (sp, f) = if small {
+            compat::frame(&mut x.cpu, top, [h, flags, back, mask], [sig, code, addr], state, old)
+        } else {
+            let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
+            let mut f = alloc::vec![back, 0, 0];
+            f.extend(state);
+            f.extend(ORDER.map(|i| r[i]));
+            f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, old]);
+            f.extend([sig, code, addr]);
+            f.resize(55, 0);
+            (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
+            (sp, words(&f))
+        };
         // Lo stato della FPU resta qui: il programma non può guastarlo e farlo ricaricare al kernel.
         x.saved.push((sp, Box::new(x.cpu.fpu.clone())));
         if x.saved.len() > 16 {
             x.saved.remove(0);
         }
-        (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
         x.mask = (x.mask | mask | if flags & 0x4000_0000 == 0 { 1 << (sig - 1) } else { 0 }) & !NEVER;
         if flags & 0x8000_0000 != 0 {
             p.actions.remove(&sig);
         }
-        if p.mem.write(sp, &words(&f)).is_err() {
+        if p.mem.write(sp, &f).is_err() {
             self.kill(pid, 11);
             return true;
         }
@@ -158,7 +168,14 @@ impl Session {
         let x = &mut self.tasks[t];
         ORDER.iter().enumerate().for_each(|(k, &i)| x.cpu.regs[i] = le(&b, 48 + k * 8, 8));
         x.cpu.regs[RFLAGS] = x.cpu.regs[RFLAGS] & 0xCD5 | 0x202;
-        x.mask = le(&b, 304, 8) & !NEVER;
+        x.mask = le(&b, 304, 8);
+        self.back_to(t, sp)
+    }
+
+    /// La fine di un ritorno da un gestore: la sua cornice era a `sp`.
+    pub(crate) fn back_to(&mut self, t: usize, sp: u64) -> Out {
+        let x = &mut self.tasks[t];
+        x.mask &= !NEVER;
         if let Some(i) = x.saved.iter().rposition(|s| s.0 == sp) {
             x.cpu.fpu = (*x.saved[i].1).clone();
             x.saved.truncate(i);
@@ -176,8 +193,10 @@ impl Session {
     }
 
     pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
-        let v = &mut self.p(t)?.fds;
-        let i = (from..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
+        let p = self.p(t)?;
+        let max = if p.windows() { HANDLES } else { FOPEN };
+        let v = &mut p.fds;
+        let i = (from..max).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
         if v.len() <= i {
             v.resize(i + 1, None);
         }
@@ -187,7 +206,7 @@ impl Session {
 
     pub(crate) fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
         // Un programma Windows passa a quelli che avvia solo le maniglie che dice lui.
-        let own = flags & 0x80000 != 0 || self.p(t)?.win.is_some();
+        let own = flags & 0x80000 != 0 || self.p(t)?.windows();
         self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), own, 0)
     }
 
@@ -239,6 +258,9 @@ impl Session {
         if let Some(d) = path.strip_prefix("/dev/") {
             return Ok(Some(match d {
                 "null" => Obj::Null,
+                "binder" | "binderfs/binder" => Obj::Binder(self.binder.open(0, self.tasks[t].pid)),
+                "hwbinder" | "binderfs/hwbinder" => Obj::Binder(self.binder.open(1, self.tasks[t].pid)),
+                "vndbinder" | "binderfs/vndbinder" => Obj::Binder(self.binder.open(2, self.tasks[t].pid)),
                 "zero" => Obj::Zero,
                 "random" | "urandom" => Obj::Random,
                 "tty" => match self.p(t)?.own.clone() {
@@ -346,7 +368,8 @@ impl Session {
             "status" => txt(format!("Name:\t{}\nState:\t{st}\nTgid:\t{}\nPid:\t{tid}\nPPid:\t{}\nUid:\t{UID}\t{UID}\t{UID}\t{UID}\nGid:\t{UID}\t{UID}\t{UID}\t{UID}\nVmSize:\t{3} kB\nVmRSS:\t{3} kB\nThreads:\t{n}\n", p.name, p.pid, p.parent, p.mem.used() * 4)),
             "maps" => {
                 let top = p.mem.stack;
-                txt(p.mem.list().map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
+                // Il muro dei programmi a 32 bit non è roba loro (`compat.rs`).
+                txt(p.mem.list().filter(|x| p.mem.long() == 8 || x.1 <= 1 << 32).map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
             }
             _ if what.starts_with("fdinfo/") => {
                 let f = p.fds.get(fd(&what[7..])? as usize).and_then(|f| f.as_ref()).ok_or(ENOENT)?;
@@ -444,6 +467,7 @@ impl Session {
             // Ogni pipe ha il suo numero: `diff` lo usa per capire se sono lo stesso file.
             Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
             Obj::Null => dev(0o20666, 0x103),
+            Obj::Binder(_) => dev(0o20666, 0xA3D),
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
@@ -702,7 +726,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) | Obj::Binder(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -776,7 +800,7 @@ impl Session {
         if n > 1024 {
             return Err(EINVAL);
         }
-        Ok(self.m(t)?.get(a, n * 16)?.chunks(16).map(|c| (le(c, 0, 8), le(c, 8, 8))).collect())
+        Ok(self.m(t)?.nums(a, n * 2)?.chunks(2).map(|c| (c[0], c[1])).collect())
     }
 
     /// I byte letti, sparsi nei pezzi chiesti.
@@ -974,6 +998,7 @@ impl Session {
                     let m = self.meta(w, &o)?;
                     match o {
                         Obj::Null => "/dev/null".into(),
+                        Obj::Binder(_) => "/dev/binder".into(),
                         Obj::Zero => "/dev/zero".into(),
                         Obj::Random => "/dev/urandom".into(),
                         Obj::Text(_) | Obj::Proc(_) => "/proc".into(),
@@ -1012,6 +1037,7 @@ impl Session {
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
             Obj::Unix(n) => n.borrow().ready(),
+            Obj::Binder(id) => self.binder.ready(**id) as u64,
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.news(w, x, &o).1))) as u64,
             _ => 5,
         }
@@ -1175,6 +1201,7 @@ impl Session {
     fn mmap(&mut self, w: &mut World, t: usize, a: [u64; 6]) -> Out {
         let [at, len, prot, flags, fd, off] = a;
         let prot = prot as u8 & 7;
+        let mut binder = None;
         let file = if flags & 0x20 != 0 {
             None
         } else {
@@ -1183,6 +1210,12 @@ impl Session {
             match o.obj {
                 Obj::File(i) if o.flags & 3 != 1 && off % PAGE == 0 => Some(i),
                 Obj::Zero => None,
+                // La zona di arrivo: memoria sua, che il programma può solo leggere.
+                Obj::Binder(ref id) if prot & W == 0 && self.binder.owns(**id, self.tasks[t].pid) => {
+                    binder = Some(**id);
+                    None
+                }
+                Obj::Binder(_) => return Err(Halt::E(EPERM)),
                 Obj::File(_) => return Err(Halt::E(EACCES)),
                 _ => return Err(Halt::E(ENODEV)),
             }
@@ -1219,6 +1252,9 @@ impl Session {
             Some(f) if prot & W == 0 => m.back(at, f, off),
             Some(f) => Self::map_file(&mut self.cache, &self.maps, w, m, at, len, f, off)?,
             None => {}
+        }
+        if let Some(id) = binder {
+            self.binder.mapped(id, self.tasks[t].pid, at, len);
         }
         Ok(at)
     }
@@ -1281,7 +1317,7 @@ impl Session {
         for (v, a) in lists.iter_mut().zip([argv, envp]) {
             let m = self.m(t)?;
             while a != 0 && v.len() < 4096 {
-                match m.u64(a + v.len() as u64 * 8)? {
+                match m.nums(a + v.len() as u64 * m.long(), 1)?[0] {
                     0 => break,
                     s => v.push(m.cstr(s, 128 << 10)?),
                 }
@@ -1405,19 +1441,20 @@ impl Session {
             return Ok(());
         }
         let m = &mut self.procs.get_mut(&pid).ok_or(ESRCH)?.mem;
-        let (off, last) = (m.u64(head + 8)?, m.u64(head + 16)?);
-        let (mut at, mut free) = (m.u64(head)?, Vec::new());
+        // Il primo della lista, quanto dista il lucchetto, e quello che stava prendendo.
+        let (small, v) = (m.long() == 4, m.nums(head, 3)?);
+        let (mut at, off, last, mut free) = (v[0], v[1], v[2], Vec::new());
         // Un elenco guasto può girare in tondo.
         for _ in 0..2048 {
             if at & !1 == head {
                 break;
             }
             free.push(at);
-            at = m.u64(at & !1)?;
+            at = m.nums(at & !1, 1)?[0];
         }
         free.push(last);
         for e in free.into_iter().filter(|e| e & !1 != 0) {
-            let a = (e & !1).wrapping_add(off);
+            let a = (e & !1).wrapping_add(off) & if small { u32::MAX as u64 } else { u64::MAX };
             let m = &mut self.procs.get_mut(&pid).ok_or(ESRCH)?.mem;
             let v = m.u32(a)?;
             if v & 0x3FFF_FFFF == tid as u32 {
@@ -1472,6 +1509,10 @@ impl Session {
     fn ioctl(&mut self, w: &World, t: usize, fd: u64, req: u64, a: u64) -> Out {
         let o = self.open_of(t, fd)?;
         let req = req as u32;
+        let binder = if let Obj::Binder(ref id) = o.borrow().obj { Some(**id) } else { None };
+        if let Some(id) = binder.filter(|_| req >> 8 & 0xff == b'b' as u32) {
+            return self.binder_ctl(t, &o, id, req, a);
+        }
         match (req, &o.borrow().obj) {
             (0x5421, _) => {}
             (0x5450 | 0x5451, _) => {
@@ -1574,7 +1615,8 @@ impl Session {
 
     fn uname(&mut self, t: usize, a: u64) -> Out {
         let mut b = [0u8; 390];
-        for (c, s) in b.chunks_mut(65).zip(["Linux", "haiku", "6.1.0", "#1 HaikuOS", "x86_64", "(none)"]) {
+        let cpu = if self.m(t)?.long() == 4 { "i686" } else { "x86_64" };
+        for (c, s) in b.chunks_mut(65).zip(["Linux", "haiku", "6.1.0", "#1 HaikuOS", cpu, "(none)"]) {
             c[..s.len()].copy_from_slice(s.as_bytes());
         }
         self.m(t)?.write(a, &b)?;
@@ -2206,6 +2248,13 @@ impl Session {
                 self.m(t)?.write(a[0], &b)?;
                 Ok(n as u64)
             }
+            // `getcpu`: un processore vale l'altro.
+            309 => {
+                for p in a[..2].iter().filter(|p| **p != 0) {
+                    self.m(t)?.write(*p, &[0; 4])?;
+                }
+                Ok(0)
+            }
             // Attributi estesi: non ce ne sono.
             188..=199 => Err(Halt::E(EOPNOTSUPP)),
             _ => {
@@ -2269,5 +2318,88 @@ impl Proc {
     /// Gestore di un segnale: `[funzione, opzioni, ritorno, segnali bloccati]`; funzione 0 = di fabbrica, 1 = ignora.
     fn act(&self, sig: u64) -> [u64; 4] {
         self.actions.get(&sig).copied().unwrap_or_default()
+    }
+}
+
+// ---- Binder ----
+
+impl Session {
+    fn binder_ctl(&mut self, t: usize, o: &Rc<RefCell<Open>>, id: u32, req: u32, a: u64) -> Out {
+        let (pid, tid) = (self.tasks[t].pid, self.tasks[t].tid);
+        if !self.binder.owns(id, pid) {
+            return Err(Halt::E(EINVAL));
+        }
+        match req {
+            // `BINDER_WRITE_READ`: misura, consumati e indirizzo, per quello che si scrive e per quello che si legge.
+            0xC030_6201 => {
+                let mut h = self.m(t)?.get(a, 48)?;
+                let [wn, wc, wp, rn, rc, rp]: [u64; 6] = core::array::from_fn(|i| le(&h, i * 8, 8));
+                if wc < wn {
+                    let cmds = self.m(t)?.get(wp.wrapping_add(wc), wn - wc)?;
+                    let mut b = core::mem::take(&mut self.binder);
+                    let (done, r) = b.write(self, id, tid, &cmds);
+                    self.binder = b;
+                    // Quello fatto si segna subito: se la chiamata si rifà, non si rifà da capo.
+                    self.m(t)?.write(a + 8, &(wc + done as u64).to_le_bytes())?;
+                    r?;
+                    // Chi aspetta qualcosa riprovi.
+                    self.moves += (done > 0) as u64;
+                }
+                if rc < rn {
+                    match self.binder.read(id, tid, (rn - rc).min(4096) as usize) {
+                        Some(v) => {
+                            self.m(t)?.write(rp.wrapping_add(rc), &v)?;
+                            h.copy_from_slice(&self.m(t)?.get(a, 48)?);
+                            self.m(t)?.write(a + 32, &(rc + v.len() as u64).to_le_bytes())?;
+                        }
+                        None => return Err(o.borrow_mut().dry()),
+                    }
+                }
+                Ok(0)
+            }
+            0xC004_6209 => Ok(self.m(t)?.write(a, &8u32.to_le_bytes()).map(|_| 0)?),
+            0x4004_6205 => {
+                let n = self.m(t)?.u32(a)?;
+                self.binder.max_threads(id, n);
+                Ok(0)
+            }
+            0x4004_6207 | 0x4018_620D => {
+                let flags = if req == 0x4018_620D { le(&self.m(t)?.get(a, 24)?, 4, 4) as u32 } else { 0 };
+                if self.binder.manage(id, flags) { Ok(0) } else { Err(Halt::E(EBUSY)) }
+            }
+            0x4004_6208 => {
+                self.binder.exit(id, tid);
+                Ok(0)
+            }
+            0xC018_620C => {
+                let h = self.m(t)?.u32(a)?;
+                let n = self.binder.holders(id, h).ok_or(EINVAL)?;
+                Ok(self.m(t)?.write(a + 4, &pack(&[(n as u64, 4), (n as u64, 4)])).map(|_| 0)?)
+            }
+            // Avvisi sui troppi `oneway`: non li diamo.
+            0x4004_6210 => Ok(0),
+            _ => Err(Halt::E(EINVAL)),
+        }
+    }
+}
+
+impl crate::binder::Peers for Session {
+    fn read(&mut self, pid: i32, at: u64, len: u64) -> Result<Vec<u8>, i64> {
+        self.procs.get_mut(&pid).ok_or(ESRCH)?.mem.get(at, len)
+    }
+
+    fn put(&mut self, pid: i32, at: u64, b: &[u8]) -> Result<(), i64> {
+        self.procs.get_mut(&pid).ok_or(ESRCH)?.mem.force(at, b)
+    }
+
+    fn dup(&mut self, from: i32, fd: u32, to: i32) -> Result<u32, i64> {
+        let open = self.procs.get(&from).and_then(|p| p.fds.get(fd as usize)?.clone()).ok_or(EBADF)?.open;
+        let v = &mut self.procs.get_mut(&to).ok_or(ESRCH)?.fds;
+        let i = (0..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
+        if v.len() <= i {
+            v.resize(i + 1, None);
+        }
+        v[i] = Some(Fd { open, cloexec: true });
+        Ok(i as u32)
     }
 }

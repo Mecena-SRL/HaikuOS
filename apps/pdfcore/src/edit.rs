@@ -280,7 +280,13 @@ impl Doc {
         set(&mut dict, "Annots", Obj::Arr(Rc::new(annots)));
         let mut data = self.file.data.clone();
         data.extend(write::update(&self.file, &[(p.num, body(dict))]));
-        crate::pages::clean(&Doc::open(data, "").ok()?)
+        crate::pages::clean(&Doc::open(data, "").ok()?, false)
+    }
+
+    /// Il file con le foto ricompresse, per mandarlo: `None` se non si può o non c'è niente da stringere.
+    pub fn shrink(&self) -> Option<Vec<u8>> {
+        let out = crate::pages::clean(self, true)?;
+        (out.len() < self.file.data.len() * 9 / 10).then_some(out)
     }
 
     /// I campi di testo e le caselle della pagina (vuoto se il file non si può scrivere).

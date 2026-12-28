@@ -2252,8 +2252,8 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
 }
@@ -2337,8 +2337,8 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
 #[test]
@@ -2355,6 +2355,16 @@ fn messaggi_miniature_sopravvivono_al_riavvio() {
     b.c.have.clear();
     b.load_thumbs(&t);
     assert_eq!(b.c.have, vec![key]);
+}
+
+#[test]
+fn messaggi_un_file_ricevuto_finisce_in_documenti() {
+    let mut d = desk(800, 500);
+    let docs = d.fs.docs;
+    for name in ["../../nota.pdf", "nota.pdf"] {
+        haiku_desk::apps::messages::save_file(&mut d.fs, None, name, b"%PDF\xff".to_vec());
+    }
+    assert!(d.fs.lookup(docs, "nota.pdf").is_some() && d.fs.lookup(docs, "nota 2.pdf").is_some());
 }
 
 #[test]
@@ -7865,4 +7875,59 @@ fn in_testo_il_doppio_clic_sceglie_la_parola() {
     d.tick(d.now + 1600);
     let t = String::from_utf8_lossy(d.fs.testo(f)).into_owned();
     assert!(["alfaalfa", "gammagamma", "gammabeta", "gammaalfa"].iter().any(|s| t.ends_with(s)), "{t}");
+}
+
+/// La rete di un sito con manifest e icona.
+fn sito_net(_chi: &str, _: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Reply(Vec<u8>, usize);
+    impl web::http::Stream for Reply {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            let (kind, body): (&str, &[u8]) = match req.split(|&b| b == b' ').nth(1) {
+                Some(b"/m.json") => ("application/manifest+json", br##"{"name":"Carta da Musica","short_name":"Spartiti","start_url":"/suona#x","icons":[{"src":"/i.svg","sizes":"any"}]}"##),
+                Some(b"/i.svg") => ("image/svg+xml", b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#d00\"/></svg>"),
+                _ => ("text/html", b"<title>Pagina</title><link rel=manifest href=/m.json><p>Suona.</p>"),
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len());
+            *self = Reply([head.as_bytes(), body].concat(), 0);
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.0.len() - self.1);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    Ok(Box::new(Reply(Vec::new(), 0)))
+}
+
+/// Un sito diventa un'app: pacchetto senza programma, col nome e l'icona del manifest; si installa, si apre nella sua
+/// finestra senza barra dell'indirizzo, e col Cestino se ne va.
+#[test]
+fn un_sito_diventa_un_app() {
+    use haiku_desk::{apps::web::set_net, pacchetti, sito};
+    set_net(sito_net);
+    let b = sito::pacco("https://musica.test/").unwrap();
+    let a = pacchetti::verifica(&b).unwrap();
+    assert_eq!((a.id.as_str(), a.name.as_str(), a.site.as_deref(), a.caps, a.icon.is_some()), ("sito.musica.test", "Spartiti", Some("https://musica.test/suona"), 0, true));
+    assert!(sito::pacco("http://musica.test/").is_err(), "solo https");
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let f = pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+    d.settle();
+    assert_eq!(d.fs.path(f), "/Applications/Spartiti.hpk");
+    let k = AppKind::Pkg(pacchetti::di(&d.fs, f).unwrap());
+    let w = d.open(k, None);
+    for _ in 0..3 {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    }
+    let app = d.app_of(w).unwrap();
+    assert_eq!((app.kind(), app.title(&Default::default()).as_str(), app.has_toolbar(), app.keep()), (k, "Spartiti", false, None));
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    for t in 2..6 {
+        d.tick(t * 1000);
+    }
+    assert!(d.app_of(w).is_none(), "la finestra si chiude");
 }

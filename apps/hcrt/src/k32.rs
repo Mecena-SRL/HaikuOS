@@ -57,32 +57,53 @@ extern "system" {
     fn HaikuMessage(id: u32, o: *mut u16, n: u32) -> u32;
 }
 
-/// Chi aspetta al posto del programma: la cosa attesa e «basta», «ho finito», chi chiamare.
-pub struct Attesa { v: [Handle; 2], fine: Handle, to: usize, arg: usize, ms: u32, how: u32 }
+/// Chi aspetta al posto del programma: «basta» e la cosa attesa, «ho finito», chi chiamare. `refs`: il thread e chi l'ha chiesto; l'ultimo
+/// chiude tutto e avvisa `done`.
+pub struct Attesa { v: [Handle; 2], fine: Handle, to: usize, arg: usize, ms: u32, how: u32, orologio: bool, tid: u32, done: Handle, refs: AtomicU32 }
+unsafe fn aspetta(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32, orologio: bool) -> i32 {
+    let cosa = if orologio { CreateEventW(0, 0, 0, null()) } else { h };
+    *o = Box::into_raw(Box::new(Attesa { v: [CreateEventW(0, 1, 0, null()), cosa], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how, orologio, tid: 0, done: 0, refs: AtomicU32::new(2) }));
+    CloseHandle(CreateThread(0, 1 << 16, if orologio { batti } else { attendi } as *const () as usize, *o as usize, 0, null_mut()))
+}
+unsafe fn lascia(a: *mut Attesa) {
+    if (*a).refs.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let a = Box::from_raw(a);
+        CloseHandle(a.v[0]);
+        CloseHandle(a.fine);
+        if a.orologio { CloseHandle(a.v[1]); }
+        if a.done != 0 { SetEvent(a.done); }
+    }
+}
+/// Le sue chiamate sono finite? Chi lo chiede da una di quelle non aspetta sé stesso.
+unsafe fn finita(a: *mut Attesa) { if (*a).tid != GetCurrentThreadId() { WaitForSingleObject((*a).fine, u32::MAX); } }
 unsafe extern "system" fn attendi(a: *mut Attesa) -> u32 {
+    (*a).tid = GetCurrentThreadId();
     let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
     loop {
         let r = WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, (*a).ms);
-        if r != 0 && r != 258 { break; }
+        if r != 1 && r != 258 { break; }
         to((*a).arg, (r == 258) as u8);
         if (*a).how & 8 != 0 { break; }
     }
     SetEvent((*a).fine);
+    lascia(a);
     0
 }
 
-/// Un orologio: `v[0]` dice che i tempi sono cambiati, `ms` è la prossima volta, `how` ogni quanto.
+/// Un orologio: `v[1]` dice che i tempi sono cambiati, `ms` è la prossima volta, `how` ogni quanto.
 unsafe extern "system" fn batti(a: *mut Attesa) -> u32 {
+    (*a).tid = GetCurrentThreadId();
     let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
     let mut ms = (*a).ms;
     loop {
         match WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, ms) {
-            0 => ms = (*a).ms,
+            1 => ms = (*a).ms,
             258 => { to((*a).arg, 1); ms = if (*a).how == 0 { u32::MAX } else { (*a).how }; }
             _ => break,
         }
     }
     SetEvent((*a).fine);
+    lascia(a);
     0
 }
 /// Chiamate che un altro thread ha messo in coda a questo, dopo un'attesa che le lascia passare.
@@ -761,7 +782,24 @@ unsafe extern "system" fn work(w: *mut Work) -> u32 {
 
 type Tocca = unsafe extern "system" fn(*mut Ora, usize, *mut Ora, u32);
 /// Chi si chiama quando scatta un orologio o finisce un'attesa.
-pub struct Ora { f: Tocca, x: usize, a: *mut Attesa }
+/// `prima`: l'attesa che c'era prima di questa, se qualcuno volesse sapere che ha finito.
+pub struct Ora { f: Tocca, x: usize, a: *mut Attesa, prima: *mut Attesa }
+unsafe fn basta(o: *mut Ora) {
+    let a = core::mem::replace(&mut (*o).a, null_mut());
+    if a.is_null() { return; }
+    SetEvent((*a).v[0]);
+    let p = core::mem::replace(&mut (*o).prima, a);
+    if !p.is_null() { lascia(p); }
+}
+unsafe fn chiudi(o: *mut Ora) {
+    basta(o);
+    let p = core::mem::replace(&mut (*o).prima, null_mut());
+    if !p.is_null() { lascia(p); }
+}
+unsafe fn aspetta_tutte(o: *mut Ora, via: i32) {
+    if via != 0 { basta(o); }
+    if !(*o).prima.is_null() { finita((*o).prima); }
+}
 unsafe extern "system" fn tocca(o: *mut Ora, late: u8) { ((*o).f)(o, (*o).x, o, if late != 0 { 258 } else { 0 }) }
 /// Fra quanti millisecondi: un'ora (positiva), o un tempo da adesso (negativo), in decimi di milionesimo di secondo. Nullo: mai.
 unsafe fn fra(when: *const i64) -> u32 {
@@ -796,21 +834,17 @@ k! {
     fn NetShareEnum() -> u32 { 50 }
     fn NetApiBufferFree(_p: usize) -> u32 { 0 }
     /// Un thread aspetta e poi chiama (`how & 8`: una volta sola).
-    fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 {
-        *o = Box::into_raw(Box::new(Attesa { v: [h, CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how }));
-        CloseHandle(CreateThread(0, 1 << 16, attendi as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
-    }
+    fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 { aspetta(o, h, to, arg, ms, how, false) }
     fn UnregisterWaitEx(a: *mut Attesa, done: Handle) -> i32 {
-        SetEvent((*a).v[1]);
-        if done == usize::MAX { WaitForSingleObject((*a).fine, u32::MAX); } else if done != 0 { SetEvent(done); }
+        if done != usize::MAX { (*a).done = done; }
+        SetEvent((*a).v[0]);
+        if done == usize::MAX { finita(a); }
+        lascia(a);
         1
     }
-    fn UnregisterWait(a: *mut Attesa) -> i32 { SetEvent((*a).v[1]) }
-    fn CreateTimerQueueTimer(o: *mut *mut Attesa, _q: Handle, to: usize, arg: usize, ms: u32, each: u32, _how: u32) -> i32 {
-        *o = Box::into_raw(Box::new(Attesa { v: [CreateEventW(0, 0, 0, null()), CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how: each }));
-        CloseHandle(CreateThread(0, 1 << 16, batti as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
-    }
-    fn ChangeTimerQueueTimer(_q: Handle, a: *mut Attesa, ms: u32, each: u32) -> i32 { ((*a).ms, (*a).how) = (ms, each); SetEvent((*a).v[0]) }
+    fn UnregisterWait(a: *mut Attesa) -> i32 { UnregisterWaitEx(a, 0) }
+    fn CreateTimerQueueTimer(o: *mut *mut Attesa, _q: Handle, to: usize, arg: usize, ms: u32, each: u32, _how: u32) -> i32 { aspetta(o, 0, to, arg, ms, each, true) }
+    fn ChangeTimerQueueTimer(_q: Handle, a: *mut Attesa, ms: u32, each: u32) -> i32 { ((*a).ms, (*a).how) = (ms, each); SetEvent((*a).v[1]) }
     fn DeleteTimerQueueTimer(_q: Handle, a: *mut Attesa, done: Handle) -> i32 { UnregisterWaitEx(a, done) }
     fn SleepEx(ms: u32, alert: i32) -> u32 { in_coda(HaikuSleep(ms, alert)) }
     fn WaitForSingleObjectEx(h: Handle, ms: u32, alert: i32) -> u32 { in_coda(HaikuWaitOne(h, ms, alert)) }
@@ -1001,20 +1035,20 @@ k! {
     fn TrySubmitThreadpoolCallback(f: unsafe extern "system" fn(*mut Work, usize, *mut Work), x: usize, env: usize) -> i32 { let w = CreateThreadpoolWork(f, x, env); SubmitThreadpoolWork(w); CloseThreadpoolWork(w); 1 }
     // `TP_TIMER` e `TP_WAIT`: gli stessi orologi e le stesse attese di sopra, che chiamano a modo loro.
     fn CreateThreadpoolTimer(f: Tocca, x: usize, _env: usize) -> *mut Ora {
-        let o = Box::into_raw(Box::new(Ora { f, x, a: null_mut() }));
+        let o = Box::into_raw(Box::new(Ora { f, x, a: null_mut(), prima: null_mut() }));
         CreateTimerQueueTimer(&mut (*o).a, 0, tocca as *const () as usize, o as usize, !0, 0, 0);
         o
     }
     fn SetThreadpoolTimer(o: *mut Ora, when: *const i64, each: u32, _w: u32) { ChangeTimerQueueTimer(0, (*o).a, fra(when), each); }
-    fn CloseThreadpoolTimer(o: *mut Ora) { UnregisterWaitEx((*o).a, 0); }
+    fn CloseThreadpoolTimer(o: *mut Ora) { chiudi(o); }
     fn WaitForThreadpoolTimerCallbacks(_o: *mut Ora, _drop: i32) {}
-    fn CreateThreadpoolWait(f: Tocca, x: usize, _env: usize) -> *mut Ora { Box::into_raw(Box::new(Ora { f, x, a: null_mut() })) }
+    fn CreateThreadpoolWait(f: Tocca, x: usize, _env: usize) -> *mut Ora { Box::into_raw(Box::new(Ora { f, x, a: null_mut(), prima: null_mut() })) }
     fn SetThreadpoolWait(o: *mut Ora, h: Handle, when: *const i64) {
-        CloseThreadpoolWait(o);
+        basta(o);
         if h != 0 { RegisterWaitForSingleObject(&mut (*o).a, h, tocca as *const () as usize, o as usize, fra(when), 8); }
     }
-    fn CloseThreadpoolWait(o: *mut Ora) { let a = core::mem::replace(&mut (*o).a, null_mut()); if !a.is_null() { UnregisterWaitEx(a, 0); } }
-    fn WaitForThreadpoolWaitCallbacks(_o: *mut Ora, _drop: i32) {}
+    fn CloseThreadpoolWait(o: *mut Ora) { chiudi(o); }
+    fn WaitForThreadpoolWaitCallbacks(o: *mut Ora, via: i32) { aspetta_tutte(o, via); }
     fn QueueUserWorkItem(f: usize, x: usize, _fl: u32) -> i32 { let h = CreateThread(0, 0, f, x, 0, null_mut()); (h != 0 && CloseHandle(h) != 0) as i32 }
     // Liste legate dei thread: la testa è un puntatore e un contatore, sotto una serratura sola.
     fn InterlockedPushEntrySList(h: *mut [usize; 2], e: *mut usize) -> usize { LISTS.take(); let old = (*h)[0]; *e = old; *h = [e as usize, (*h)[1] + 1]; LISTS.leave(); old }

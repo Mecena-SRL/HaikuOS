@@ -112,6 +112,7 @@ extern "system" {
     pub fn Sleep(ms: u32);
     pub fn TlsAlloc() -> u32;
     pub fn GetCurrentProcessId() -> u32;
+    pub fn GetCurrentThreadId() -> u32;
 }
 // Nostre: chi riceve gli errori della CPU, le librerie caricate a programma avviato, e la fine per un'eccezione che nessuno ha preso.
 #[link(name = "ntdll", kind = "raw-dylib")]

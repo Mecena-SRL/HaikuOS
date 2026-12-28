@@ -40,17 +40,17 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
+/// Pagine al massimo per un'app (codice, dati e stack): 128 MB, per i fotogrammi di Proiettore. x86-64 mette quante tabelle delle
 /// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
 /// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
-pub const MAX_SPACE: usize = 16384;
+pub const MAX_SPACE: usize = 32768;
 pub const MAX_CODE: usize = 1024;
 
-/// Pagine di codice e di dati di un eseguibile ELF64 PIE a base 0: codice dall'inizio, dati dalla
+/// Pagine di codice e di dati di un eseguibile ELF PIE a base 0: codice dall'inizio, dati dalla
 /// prima pagina dopo il codice (`apps/app.ld`), `.bss` compreso. `None` se non entra.
 pub fn layout(elf: &[u8], machine: u16) -> Option<(usize, usize)> {
-    use haiku_elfload::{parse64, PF_W};
-    let img = parse64(elf, machine).ok()?;
+    use haiku_elfload::{parse_app, PF_W};
+    let img = parse_app(elf, machine).ok()?;
     let (mut code, mut data) = (0usize, 0usize);
     for seg in img.segments() {
         let seg = seg.ok()?;
@@ -130,13 +130,13 @@ impl<'a> Space<'a> {
         let n = prog.len().min(PAGE);
         self.pages[0].0[..n].copy_from_slice(&prog[..n]);
     }
-    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `code`
+    /// Carica un eseguibile ELF (64 bit, 32 se `EM_386`) per `machine`: codice (non scrivibile) nelle prime `code`
     /// pagine, dati (non eseguibili) nelle `data` dopo; ogni segmento sta in una zona.
     /// Un PIE va a `base` (scelta a caso da chi chiama: ASLR) e il kernel ne applica le rilocazioni,
     /// solo nei dati. Restituisce l'ingresso.
     pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
-        use haiku_elfload::{parse64, PF_W, PF_X};
-        let img = parse64(elf, machine).ok()?;
+        use haiku_elfload::{parse_app, PF_W, PF_X};
+        let img = parse_app(elf, machine).ok()?;
         let slide = if img.pie { self.base } else { 0 };
         self.load(&[], fill);
         for seg in img.segments() {
@@ -166,8 +166,9 @@ impl<'a> Space<'a> {
         }
         img.relocs(|at, add| {
             let v = slide.checked_add(add).ok_or(haiku_elfload::Error::OutOfRange)?;
-            let dst = self.bytes(slide.wrapping_add(at), 8, true).ok_or(haiku_elfload::Error::OutOfRange)?;
-            dst.copy_from_slice(&v.to_le_bytes());
+            let n = img.word();
+            let dst = self.bytes(slide.wrapping_add(at), n, true).ok_or(haiku_elfload::Error::OutOfRange)?;
+            dst.copy_from_slice(&v.to_le_bytes()[..n]);
             Ok(())
         })
         .ok()?;
@@ -501,7 +502,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=61 => match crate::sandbox::first(page, len as usize) {
+                    1..=62 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);

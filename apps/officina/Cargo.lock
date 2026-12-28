@@ -357,6 +357,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
 
@@ -389,6 +390,13 @@ dependencies = [
  "haiku-pkg",
  "sha2",
  "web",
+]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
@@ -527,6 +535,7 @@ dependencies = [
  "rustls",
  "rustls-rustcrypto",
  "ruzstd",
+ "sha1",
  "sha2",
  "webpki-roots",
 ]
@@ -893,6 +902,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

@@ -100,15 +100,20 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64, Error> {
 
 /// Valida un ELF32 i386 e restituisce l'immagine.
 pub fn parse(data: &[u8]) -> Result<Image<'_>, Error> {
-    parse_as(data, false, EM_386)
+    parse_as(data, false, EM_386, false)
+}
+
+/// Valida l'eseguibile di un'app per `machine`: ELF32 se è `EM_386`, se no ELF64.
+pub fn parse_app(data: &[u8], machine: u16) -> Result<Image<'_>, Error> {
+    parse_as(data, machine != EM_386, machine, true)
 }
 
 /// Valida un ELF64 per la macchina `machine` (`EM_X86_64`, `EM_AARCH64`).
 pub fn parse64(data: &[u8], machine: u16) -> Result<Image<'_>, Error> {
-    parse_as(data, true, machine)
+    parse_as(data, true, machine, true)
 }
 
-fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
+fn parse_as(data: &[u8], wide: bool, machine: u16, dyn_ok: bool) -> Result<Image<'_>, Error> {
     let (ehdr, phdr) = if wide { (64, 56) } else { (EHDR_SIZE, PHDR_SIZE) };
     if data.len() < ehdr {
         return Err(Error::Truncated);
@@ -123,7 +128,7 @@ fn parse_as(data: &[u8], wide: bool, machine: u16) -> Result<Image<'_>, Error> {
         return Err(Error::Unsupported);
     }
     let ty = u16_at(data, 16)?;
-    if ty != ET_EXEC && !(wide && ty == ET_DYN) {
+    if ty != ET_EXEC && !(dyn_ok && ty == ET_DYN) {
         return Err(Error::NotExec);
     }
     let (entry, phoff, ph) = if wide {
@@ -166,9 +171,17 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// Rilocazioni di un PIE (`DT_RELA`): solo del tipo "base + addendo" (`R_*_RELATIVE`), date a `f`
-    /// come (indirizzo, addendo) relativi alla base. Altri tipi o tabelle fuori dal file: errore.
+    /// Byte per parola rilocata.
+    pub fn word(&self) -> usize {
+        if self.wide { 8 } else { 4 }
+    }
+
+    /// Rilocazioni di un PIE (`DT_RELA`; `DT_REL` a 32 bit): solo del tipo "base + addendo" (`R_*_RELATIVE`), date a
+    /// `f` come (indirizzo, addendo) relativi alla base. Altri tipi o tabelle fuori dal file: errore.
     pub fn relocs(&self, mut f: impl FnMut(u64, u64) -> Result<(), Error>) -> Result<(), Error> {
+        if !self.wide {
+            return self.relocs32(f);
+        }
         let Some(dynamic) = self.of_type(PT_DYNAMIC).next() else { return Ok(()) };
         let (mut rela, mut size) = (None, 0u64);
         for e in dynamic?.file.chunks_exact(16) {
@@ -190,6 +203,38 @@ impl<'a> Image<'a> {
                 return Err(Error::BadSegment);
             }
             f(u64_at(r, 0)?, u64_at(r, 16)?)?;
+        }
+        Ok(())
+    }
+
+    /// Byte del file a partire dall'indirizzo `at`, fino alla fine del suo segmento.
+    fn at(&self, at: u64) -> Option<&'a [u8]> {
+        let s = self.segments().filter_map(Result::ok).find(|s| s.vaddr <= at && at - s.vaddr < s.file.len() as u64)?;
+        s.file.get((at - s.vaddr) as usize..)
+    }
+
+    /// ELF32: la tabella è `DT_REL` e l'addendo sta nella parola da rilocare.
+    fn relocs32(&self, mut f: impl FnMut(u64, u64) -> Result<(), Error>) -> Result<(), Error> {
+        let Some(dynamic) = self.of_type(PT_DYNAMIC).next() else { return Ok(()) };
+        let (mut rel, mut size) = (None, 0usize);
+        for e in dynamic?.file.chunks_exact(8) {
+            match u32_at(e, 0)? {
+                0 => break,
+                17 => rel = Some(u32_at(e, 4)? as u64),
+                18 => size = u32_at(e, 4)? as usize,
+                7 | 23 => return Err(Error::BadSegment), // DT_RELA, DT_JMPREL: non usati qui
+                _ => {}
+            }
+        }
+        let Some(rel) = rel else { return Ok(()) };
+        let table = self.at(rel).and_then(|d| d.get(..size)).ok_or(Error::OutOfRange)?;
+        for r in table.chunks_exact(8) {
+            if u32_at(r, 4)? != 8 {
+                return Err(Error::BadSegment);
+            }
+            let at = u32_at(r, 0)? as u64;
+            // Oltre il file sono zeri.
+            f(at, self.at(at).map_or(Ok(0), |d| u32_at(d, 0))? as u64)?;
         }
         Ok(())
     }
