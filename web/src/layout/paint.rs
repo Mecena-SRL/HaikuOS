@@ -623,7 +623,7 @@ impl<'a> Painter<'_, 'a> {
             bw = [0.0; 4];
         }
         let pb = r.inset(bw);
-        if shown {
+        if shown && !matches!(f.kind, Kind::Cover) {
             if part { self.strip(f, s, r, &mut own) } else {
                 // Il bordo di sopra di un `<fieldset>` passa a metà del titolo, e lì si interrompe.
                 let title = self.l.legend(n).and_then(|t| f.kids.iter().rev().find(|k| k.f.node == t));

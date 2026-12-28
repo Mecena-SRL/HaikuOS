@@ -69,6 +69,8 @@ pub(super) enum Kind {
     Box,
     /// Pezzo di un elemento in linea su una riga: ha il lato iniziale, quello finale.
     Inline(bool, bool),
+    /// Pezzo di un elemento in linea attorno a un blocco che contiene: ha un posto ma non uno sfondo.
+    Cover,
     Text(Box<TextFrag>),
     Bullet(BulletKind, Color),
     /// `list-style-image`.
@@ -202,6 +204,34 @@ impl Mar {
 
     fn sum(self) -> f32 {
         self.0.max(self.2) + self.1
+    }
+}
+
+/// Blocchi e righe impilati finora.
+pub(super) struct Pile {
+    pub y: f32,
+    /// Il margine in attesa di quello che segue.
+    pend: Mar,
+    /// Finché dura, i margini dei primi figli sono già in quello del genitore.
+    fresh: bool,
+    /// Non c'è ancora niente.
+    pub first: bool,
+    pub lines: u32,
+}
+
+impl Pile {
+    pub fn new(y: f32, fresh: bool) -> Pile {
+        Pile { y, pend: Mar::default(), fresh, first: true, lines: 0 }
+    }
+
+    /// Dove comincerebbe una riga.
+    pub fn at(&self) -> f32 {
+        self.y + if self.fresh { 0.0 } else { self.pend.sum() }
+    }
+
+    /// Adesso arriva fino a `y`.
+    pub fn rest(&mut self, y: f32) {
+        (self.y, self.pend, self.fresh, self.first) = (y, Mar::default(), false, false);
     }
 }
 
@@ -558,7 +588,8 @@ impl<'a> Layout<'a> {
         let quirks = self.i.doc.quirks == QuirksMode::Quirks;
         if quirks && c.cbh != FREE && matches!(s.height, Size::Auto) && self.name(n) == "body" {
             // Nelle pagine senza doctype `<body>` riempie la finestra.
-            min_h = min_h.max(c.cbh - ey - mar(s.margin[0], 0.0) - mar(s.margin[2], 0.0));
+            let g = self.margins(n, c.cbw);
+            min_h = min_h.max(c.cbh - ey - g.top.sum() - g.bottom.sum());
         }
         let mut h = if c.h != FREE { (c.h - ey).max(0.0) } else {
             // nelle pagine senza doctype l'altezza di una cella comprende i bordi
@@ -781,8 +812,29 @@ impl<'a> Layout<'a> {
         if is_abs(s) || s.float {
             return true;
         }
-        s.display == Display::Inline && self.name(n) != "br" && [1, 3].iter().all(|&i| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && mar(s.margin[i], 0.0) == 0.0)
-            && !self.i.limit.deep() && self.kids(n).iter().all(|&k| self.blank(k, s))
+        self.thin(n, s) && self.kids(n).iter().all(|&k| self.blank(k, s))
+    }
+
+    /// Elemento in linea che di suo non occupa posto.
+    fn thin(&self, n: NodeId, s: &ComputedStyle) -> bool {
+        s.display == Display::Inline && self.name(n) != "br" && [1, 3].iter().all(|&i| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && mar(s.margin[i], 0.0) == 0.0) && !self.i.limit.deep()
+    }
+
+    /// Passa a `f` i blocchi che toccano il bordo di sopra (di sotto, con `back`), anche dentro elementi in linea, finché
+    /// torna vero. Falso se si è fermato, o se in mezzo c'è del testo.
+    fn edge(&mut self, kids: &[NodeId], s: &'a ComputedStyle, back: bool, f: &mut dyn FnMut(&mut Self, NodeId) -> bool) -> bool {
+        (0..kids.len()).all(|i| {
+            let k = kids[if back { kids.len() - 1 - i } else { i }];
+            let ks = self.style(k);
+            if self.is_text(k) || is_abs(ks) || ks.float {
+                self.blank(k, s)
+            } else if self.thin(k, ks) && self.natural(k, ks).is_none() {
+                let kids = self.kids(k);
+                self.edge(&kids, ks, back, f)
+            } else {
+                !inline_level(ks) && f(self, k)
+            }
+        })
     }
 
     /// Ai bordi di questo riquadro i margini di serie non contano.
@@ -810,41 +862,22 @@ impl<'a> Layout<'a> {
             let kids = self.kids(n);
             let mut empty = open(0) && open(2) && zero(s.height) && zero(s.min_height) && s.aspect.is_none();
             if open(0) {
-                for &k in kids.iter() {
-                    if self.blank(k, s) {
-                        continue;
-                    }
-                    let ks = self.style(k);
-                    if self.is_text(k) || inline_level(ks) || ks.clear != (false, false) {
-                        empty = false;
-                        break;
-                    }
-                    let m = self.margins(k, cbw);
+                empty &= self.edge(&kids, s, false, &mut |l, k| l.style(k).clear == (false, false) && {
+                    let m = l.margins(k, cbw);
                     g.top = g.top.join(m.top.firm(quirky));
-                    if !m.through {
-                        empty = false;
-                        break;
-                    }
-                }
+                    m.through
+                });
             }
             if empty {
                 g.top = g.top.join(g.bottom);
                 g.bottom = g.top;
                 g.through = true;
             } else if open(2) && matches!(s.height, Size::Auto) && zero(s.min_height) && s.aspect.is_none() {
-                for &k in kids.iter().rev() {
-                    if self.blank(k, s) {
-                        continue;
-                    }
-                    if self.is_text(k) || inline_level(self.style(k)) {
-                        break;
-                    }
-                    let m = self.margins(k, cbw);
+                self.edge(&kids, s, true, &mut |l, k| {
+                    let m = l.margins(k, cbw);
                     g.bottom = g.bottom.join(m.bottom);
-                    if !m.through {
-                        break;
-                    }
-                }
+                    m.through
+                });
             }
         }
         self.margins[n] = Some((cbw, g));
@@ -853,13 +886,8 @@ impl<'a> Layout<'a> {
 
     /// Flusso normale: blocchi impilati e sequenze in linea. `own`: contesto di formattazione proprio.
     pub fn flow(&mut self, n: NodeId, s: &'a ComputedStyle, kids: &[NodeId], sp: &Space, own: bool, out: &mut Out) {
-        let (x, w, org, quirky) = (sp.x, sp.w, self.org, self.quirky(n, s));
-        let mut y = sp.y;
-        let mut pend = Mar::default();
-        // Finché dura, i margini dei primi figli sono già in quello del genitore.
-        let mut fresh = !own && s.border(0) == 0.0 && s.padding[0] == Lp::ZERO;
-        let mut first = true;
-        let mut lines = 0;
+        let (x, w) = (sp.x, sp.w);
+        let mut p = Pile::new(sp.y, !own && s.border(0) == 0.0 && s.padding[0] == Lp::ZERO);
         let mut run: Vec<NodeId> = Vec::new();
         let mut i = 0;
         while i <= kids.len() {
@@ -874,14 +902,13 @@ impl<'a> Layout<'a> {
                     if text && self.blank(k, s) {
                         continue;
                     }
-                    let at = y + if fresh { 0.0 } else { pend.sum() };
                     if !text && ks.float && !is_abs(ks) {
-                        self.float(k, x, w, at, sp.h, out);
+                        self.float(k, x, w, p.at(), sp.h, out);
                         continue;
                     }
                     // Un assoluto in linea in un testo centrato o a destra segue l'allineamento della riga.
                     if !text && !(ks.was_inline && matches!(s.text_align, TextAlign::Center | TextAlign::Right)) {
-                        out.oof.push(Oof { node: k, x, y: at, ax: 0.0, ay: 0.0 });
+                        out.oof.push(Oof { node: k, x, y: p.at(), ax: 0.0, ay: 0.0 });
                         continue;
                     }
                 }
@@ -891,131 +918,131 @@ impl<'a> Layout<'a> {
                 }
             }
             if !run.is_empty() {
-                let start = y + if fresh { 0.0 } else { pend.sum() };
-                if let Some(h) = self.inline(n, s, &run, &Space { y: start, ..*sp }, first, &mut lines, out) {
-                    y = start + h;
-                    (pend, fresh, first) = (Mar::default(), false, false);
-                }
+                self.inline(n, s, &run, sp, &mut p, out);
                 run.clear();
             }
             let Some(k) = k else { break };
-            if s.line_clamp > 0 && lines >= s.line_clamp {
+            if s.line_clamp > 0 && p.lines >= s.line_clamp {
                 break;
             }
-            let ks = self.style(k);
-            if matches!(ks.display, Display::TableCell | Display::TableRow | Display::TableGroup | Display::TableHead | Display::TableFoot | Display::TableCol) {
+            let part = |l: &Self, k: NodeId| matches!(l.style(k).display, Display::TableCell | Display::TableRow | Display::TableGroup | Display::TableHead | Display::TableFoot | Display::TableCol);
+            if part(self, k) {
                 // Pezzi di tabella senza tabella: se ne crea una anonima attorno.
                 let mut end = i;
-                while end < kids.len() && ((self.is_text(kids[end]) && self.blank(kids[end], s)) || (!self.is_text(kids[end]) && matches!(self.style(kids[end]).display, Display::TableCell | Display::TableRow | Display::TableGroup | Display::TableHead | Display::TableFoot | Display::TableCol))) {
+                while end < kids.len() && if self.is_text(kids[end]) { self.blank(kids[end], s) } else { part(self, kids[end]) } {
                     end += 1;
                 }
                 let part = &kids[i - 1..end];
                 i = end;
-                let start = y + if fresh { 0.0 } else { pend.sum() };
+                let start = p.at();
                 let (a, b) = self.table_widths(n, s, part);
                 let tsp = Space { x: 0.0, y: 0.0, w: b.min(w).max(a), h: FREE, min_h: 0.0, max_h: f32::MAX };
                 let mut t = Out::default();
                 self.table(n, s, part, &tsp, &mut t);
-                let f = Frag { node: n, kind: Kind::Anon, w: tsp.w, h: t.h, pad: [0.0; 4], kids: t.kids, base: t.base, over: t.over, clip: false, oof: t.oof, hdep: true };
+                let f = Frag { kids: t.kids, base: t.base, over: t.over, oof: t.oof, hdep: true, ..plain(n, tsp.w, t.h) };
                 out.line(f.base, start);
-                y = start + f.h;
+                p.rest(start + f.h);
                 out.put(x, start, Rc::new(f));
-                (pend, fresh, first) = (Mar::default(), false, false);
                 continue;
             }
-            let mut g = self.margins(k, w);
-            if first {
-                (g.top, g.bottom) = (g.top.firm(quirky), g.bottom.firm(quirky && g.through));
-            }
-            let joined = if fresh { Mar::default() } else { pend.join(g.top) };
-            let mut top = y + joined.sum();
-            let mut cleared = false;
-            if ks.clear != (false, false) {
-                let cy = self.clear_here(ks.clear);
-                if cy > top {
-                    (top, cleared) = (cy, true);
-                }
-            }
-            if len(ks.height, 1.0).is_some() && matches!(ks.height, Size::Lp(l) if l.relative()) || matches!(ks.min_height, Size::Lp(l) if l.relative()) || matches!(ks.max_height, Size::Lp(l) if l.relative()) {
-                out.hdep = true;
-            }
-            let mut c = Cx::fill(w, sp.h);
-            let mut bx = x;
-            let f;
-            if !self.floats.v.is_empty() && (self.new_context(k, ks) || self.natural(k, ks).is_some()) {
-                // Un contesto proprio non passa sotto i float: si restringe o scende.
-                let auto = ks.width == Size::Auto && !self.snug(k, ks);
-                let (ml, mr) = (mar(ks.margin[3], w), mar(ks.margin[1], w));
-                let mut got;
-                let mut tries = 0;
-                loop {
-                    let (lx, lw) = self.gap(org.0 + x, w, org.1 + top, 1.0);
-                    let narrow = lw < w;
-                    if auto && narrow {
-                        c = Cx { w: (lw - ml.max(0.0) - mr.max(0.0)).max(0.0), ..Cx::fill(w, sp.h) };
-                        let (_, most) = self.width_limits(k, ks, w, 0.0);
-                        c.w = c.w.min(most);
-                    }
-                    got = self.layout(k, c);
-                    let need = if auto { self.outer_widths(k).0 } else { got.w + ml + mr };
-                    let (lx2, lw2) = self.gap(org.0 + x, w, org.1 + top, got.h.max(1.0));
-                    if !narrow && lw2 >= w {
-                        break;
-                    }
-                    tries += 1;
-                    if need <= lw2 + 0.01 || tries > 64 {
-                        bx = lx2.max(lx) - org.0;
-                        if !auto {
-                            bx += self.block_x(s, ks, lw2, got.w) - ml;
-                        }
-                        break;
-                    }
-                    match self.below(org.0 + x, w, org.1 + top, got.h.max(1.0)) {
-                        Some(b) if b - org.1 > top => {
-                            top = b - org.1;
-                            c = Cx::fill(w, sp.h);
-                        }
-                        _ => break,
-                    }
-                }
-                f = got;
-                bx += if bx > x || c.w != FREE { ml } else { self.block_x(s, ks, w, f.w) };
-            } else {
-                // La posizione orizzontale serve prima, per i float del contesto condiviso.
-                let own_w = (!self.floats.v.is_empty() || ks.width != Size::Auto).then(|| self.border_width(k, ks, w));
-                bx += match own_w {
-                    Some(bw) => self.block_x(s, ks, w, bw),
-                    None => mar(ks.margin[3], w),
-                };
-                f = self.at(bx, top, |l| l.layout(k, c));
-                if own_w.is_none() {
-                    bx = x + self.block_x(s, ks, w, f.w);
-                }
-            }
-            let (dx, dy) = self.nudge(ks, w, sp.h);
-            out.line(f.base, top + dy);
-            let h = f.h;
-            out.put(bx + dx, top + dy, f);
-            if g.through && h == 0.0 {
-                if cleared {
-                    y = top;
-                    (pend, fresh) = (g.bottom, false);
-                } else if !fresh {
-                    pend = joined.join(g.bottom);
-                }
-                continue;
-            }
-            y = top + h;
-            (pend, fresh, first) = (g.bottom, false, false);
+            self.block(n, s, k, sp, &mut p, out);
         }
         let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto && !self.shut(n);
-        if !open && !fresh {
-            y += pend.firm(quirky).sum();
+        if !open && !p.fresh {
+            p.y += p.pend.firm(self.quirky(n, s)).sum();
         }
         if own {
-            y = self.floats.end.iter().map(|e| e - org.1).fold(y, f32::max);
+            p.y = self.floats.end.iter().map(|e| e - self.org.1).fold(p.y, f32::max);
         }
-        out.h = (y - sp.y).max(0.0);
+        out.h = (p.y - sp.y).max(0.0);
+    }
+
+    /// Posa il blocco `k` sotto quello che `n` ha già; torna la sua cima.
+    pub fn block(&mut self, n: NodeId, s: &'a ComputedStyle, k: NodeId, sp: &Space, p: &mut Pile, out: &mut Out) -> f32 {
+        let (x, w, org, ks) = (sp.x, sp.w, self.org, self.style(k));
+        let mut g = self.margins(k, w);
+        if p.first {
+            let quirky = self.quirky(n, s);
+            (g.top, g.bottom) = (g.top.firm(quirky), g.bottom.firm(quirky && g.through));
+        }
+        let joined = if p.fresh { Mar::default() } else { p.pend.join(g.top) };
+        let mut top = p.y + joined.sum();
+        let mut cleared = false;
+        if ks.clear != (false, false) {
+            let cy = self.clear_here(ks.clear);
+            if cy > top {
+                (top, cleared) = (cy, true);
+            }
+        }
+        out.hdep |= [ks.height, ks.min_height, ks.max_height].iter().any(|v| matches!(v, Size::Lp(l) if l.relative()));
+        let mut c = Cx::fill(w, sp.h);
+        let mut bx = x;
+        let f;
+        if !self.floats.v.is_empty() && (self.new_context(k, ks) || self.natural(k, ks).is_some()) {
+            // Un contesto proprio non passa sotto i float: si restringe o scende.
+            let auto = ks.width == Size::Auto && !self.snug(k, ks);
+            let (ml, mr) = (mar(ks.margin[3], w), mar(ks.margin[1], w));
+            let mut got;
+            let mut tries = 0;
+            loop {
+                let (lx, lw) = self.gap(org.0 + x, w, org.1 + top, 1.0);
+                let narrow = lw < w;
+                if auto && narrow {
+                    c = Cx { w: (lw - ml.max(0.0) - mr.max(0.0)).max(0.0), ..Cx::fill(w, sp.h) };
+                    let (_, most) = self.width_limits(k, ks, w, 0.0);
+                    c.w = c.w.min(most);
+                }
+                got = self.layout(k, c);
+                let need = if auto { self.outer_widths(k).0 } else { got.w + ml + mr };
+                let (lx2, lw2) = self.gap(org.0 + x, w, org.1 + top, got.h.max(1.0));
+                if !narrow && lw2 >= w {
+                    break;
+                }
+                tries += 1;
+                if need <= lw2 + 0.01 || tries > 64 {
+                    bx = lx2.max(lx) - org.0;
+                    if !auto {
+                        bx += self.block_x(s, ks, lw2, got.w) - ml;
+                    }
+                    break;
+                }
+                match self.below(org.0 + x, w, org.1 + top, got.h.max(1.0)) {
+                    Some(b) if b - org.1 > top => {
+                        top = b - org.1;
+                        c = Cx::fill(w, sp.h);
+                    }
+                    _ => break,
+                }
+            }
+            f = got;
+            bx += if bx > x || c.w != FREE { ml } else { self.block_x(s, ks, w, f.w) };
+        } else {
+            // La posizione orizzontale serve prima, per i float del contesto condiviso.
+            let own_w = (!self.floats.v.is_empty() || ks.width != Size::Auto).then(|| self.border_width(k, ks, w));
+            bx += match own_w {
+                Some(bw) => self.block_x(s, ks, w, bw),
+                None => mar(ks.margin[3], w),
+            };
+            f = self.at(bx, top, |l| l.layout(k, c));
+            if own_w.is_none() {
+                bx = x + self.block_x(s, ks, w, f.w);
+            }
+        }
+        let (dx, dy) = self.nudge(ks, w, sp.h);
+        out.line(f.base, top + dy);
+        let h = f.h;
+        out.put(bx + dx, top + dy, f);
+        if g.through && h == 0.0 {
+            if cleared {
+                (p.y, p.pend, p.fresh) = (top, g.bottom, false);
+            } else if !p.fresh {
+                p.pend = joined.join(g.bottom);
+            }
+        } else {
+            p.rest(top + h);
+            p.pend = g.bottom;
+        }
+        top
     }
 
     /// Larghezza del bordo che avrà un blocco nel flusso.
@@ -1594,6 +1621,6 @@ pub(super) const PICK: &str = "Scegli file";
 pub(super) const NO_FILE: &str = "Nessun file scelto";
 
 /// Un riquadro senza niente dentro.
-fn plain(node: NodeId, w: f32, h: f32) -> Frag {
+pub(super) fn plain(node: NodeId, w: f32, h: f32) -> Frag {
     Frag { node, kind: Kind::Anon, w, h, pad: [0.0; 4], kids: Vec::new(), base: None, over: (w, h), clip: false, oof: Vec::new(), hdep: false }
 }

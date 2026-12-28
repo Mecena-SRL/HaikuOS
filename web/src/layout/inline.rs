@@ -1,7 +1,7 @@
 //! Contesto in linea: il testo diventa pezzi misurati una volta sola (`Run`), le righe si riempiono
 //! dai pezzi, ogni riga allinea i suoi contenuti sulla linea di base (CSS 2.1 §10.8, CSS Text 3).
 
-use super::flow::{collapses, inline_level, is_abs, mar, Cx, Deco, Frag, Kind, Layout, Out, Oof, Sign, Space, TextFrag};
+use super::flow::{collapses, inline_level, is_abs, mar, plain, Cx, Deco, Frag, Kind, Layout, Out, Oof, Pile, Sign, Space, TextFrag};
 use super::Rect;
 use crate::math::{ceil, floor};
 use crate::font::{invisible, joiner, Glyph};
@@ -596,38 +596,44 @@ impl<'a> Layout<'a> {
 
     // --- Righe -------------------------------------------------------------------------------------
 
-    /// Impagina una sequenza in linea in `sp` (da `sp.y` in giù); altezza, o `None` se non ci sono
-    /// righe. `lines` conta le righe del blocco per `line-clamp`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn inline(&mut self, n: NodeId, s: &'a ComputedStyle, nodes: &[NodeId], sp: &Space, first: bool, lines: &mut u32, out: &mut Out) -> Option<f32> {
+    /// Impagina una sequenza in linea sotto quello che c'è già in `sp`.
+    pub fn inline(&mut self, n: NodeId, s: &'a ComputedStyle, nodes: &[NodeId], sp: &Space, pile: &mut Pile, out: &mut Out) {
         let r = self.run(n, s, nodes);
         let (x, w, lh) = (sp.x, sp.w, r.inks[0].above + r.inks[0].below);
         let toks = &r.toks;
-        let (mut y, mut i, mut off) = (sp.y, 0usize, 0u32);
+        let (mut i, mut off) = (0usize, 0u32);
         let mut open: Vec<u32> = Vec::new();
-        let (mut got, mut start) = (false, true);
-        // Float già posizionati (indice del pezzo dopo l'ultimo) e margine dell'ultimo blocco.
+        // Float già posizionati (indice del pezzo dopo l'ultimo).
         let mut done = 0usize;
-        let mut below = 0.0f32;
-        let fair = if s.balance { r.balanced(w, if first { s.text_indent.resolve(w) } else { 0.0 }) } else { f32::MAX };
+        let fair = if s.balance { r.balanced(w, if pile.first { s.text_indent.resolve(w) } else { 0.0 }) } else { f32::MAX };
         while i < toks.len() && !self.full(100) {
             if let Tk::Block(k) = toks[i].k {
-                let ks = self.style(k);
-                let (mt, mb) = (mar(ks.margin[0], w), mar(ks.margin[2], w));
-                y += if mt >= 0.0 && below >= 0.0 { mt.max(below) } else { mt + below };
-                let f = self.child(k, x, y, w, sp.h);
-                let bx = x + self.block_x(s, ks, w, f.w);
-                let (dx, dy) = self.nudge(ks, w, sp.h);
-                out.line(f.base, y + dy);
-                let h = f.h;
-                out.put(bx + dx, y + dy, f);
-                y += h;
-                (below, got, start) = (mb, true, false);
+                let mut b = Out::default();
+                let top = self.block(n, s, k, sp, pile, &mut b);
+                out.line(b.base, 0.0);
+                out.hdep |= b.hdep;
+                for k in b.kids {
+                    // Gli elementi in linea che lo contengono gli stanno attorno, larghi quanto il posto che c'è.
+                    let (mut f, mut fx, mut fy, h) = (k.f.clone(), k.x, k.y, k.f.h);
+                    for o in open.iter().rev().map(|o| r.inks[*o as usize]).filter(|_| h > 0.0) {
+                        let mut c = Out::default();
+                        c.put(fx - x, fy - top, f);
+                        if o.s.position != Position::Static {
+                            let oof = core::mem::take(&mut c.oof);
+                            self.absolutes(oof, Rect::new(0.0, 0.0, w, h), false, &mut c);
+                        }
+                        let (dx, dy) = self.nudge(o.s, w, sp.h);
+                        (fx, fy) = (x + dx, top + dy);
+                        f = Rc::new(Frag { kind: Kind::Cover, kids: c.kids, over: c.over, oof: c.oof, hdep: true, ..plain(o.node, w, h) });
+                    }
+                    out.put(fx, fy, f);
+                }
                 i += 1;
                 continue;
             }
-            let indent = if first && start { s.text_indent.resolve(w) } else { 0.0 };
-            let (mut lx, mut lw) = self.line_space(x, w, y + below, lh);
+            let mut y = pile.at();
+            let indent = if pile.first { s.text_indent.resolve(w) } else { 0.0 };
+            let (mut lx, mut lw) = self.line_space(x, w, y, lh);
             let mut line: Vec<Piece> = Vec::new();
             let mut abs: Vec<(usize, NodeId)> = Vec::new();
             let mut late: Vec<NodeId> = Vec::new();
@@ -655,8 +661,8 @@ impl<'a> Layout<'a> {
                         if j >= done {
                             done = j + 1;
                             if late.is_empty() && (!content || used + self.float_width(k, w, sp.h) <= lw + 0.01) {
-                                self.float(k, x, w, y + below, sp.h, out);
-                                (lx, lw) = self.line_space(x, w, y + below, lh);
+                                self.float(k, x, w, y, sp.h, out);
+                                (lx, lw) = self.line_space(x, w, y, lh);
                             } else {
                                 late.push(k);
                             }
@@ -707,9 +713,9 @@ impl<'a> Layout<'a> {
                     }
                     if !content && lw < w {
                         // Troppo stretto accanto a un float: si scende.
-                        if let Some(b) = self.line_below(x, w, y + below, lh).filter(|b| *b > y + below) {
-                            y = b - below;
-                            (lx, lw) = self.line_space(x, w, y + below, lh);
+                        if let Some(b) = self.line_below(x, w, y, lh).filter(|b| *b > y) {
+                            y = b;
+                            (lx, lw) = self.line_space(x, w, y, lh);
                             continue;
                         }
                     }
@@ -749,36 +755,25 @@ impl<'a> Layout<'a> {
                 let (t, ink) = (p.t, r.inks[toks[p.t].ink as usize]);
                 line.push(Piece { t, a: DOTS, b: DOTS + 1, w: self.text_w(ink.face, ink.s, "-"), f: None, dots: true });
             }
-            if content {
-                y += below;
-                below = 0.0;
-            }
             let more = |r: &Run, j: usize| r.toks[j.min(r.toks.len())..].iter().any(|t| matches!(t.k, Tk::Word(..) | Tk::Atom(_) | Tk::Block(_)));
-            let clamp = content && s.line_clamp > 0 && *lines + 1 >= s.line_clamp;
+            let clamp = content && s.line_clamp > 0 && pile.lines + 1 >= s.line_clamp;
             let l = Line { x: lx, y, w: lw, indent, last, content, dots: s.ellipsis && s.clips(), clamp: clamp && more(&r, j) };
             let h = self.emit(s, &r, line, &abs, l, sp, &mut open, out);
             if content {
-                (got, start) = (true, false);
-                *lines += 1;
+                pile.rest(y + h);
+                pile.lines += 1;
             }
-            y += h;
             for k in late {
-                self.float(k, x, w, y, sp.h, out);
+                self.float(k, x, w, pile.at(), sp.h, out);
             }
             if clear != (false, false) {
-                y = y.max(self.clear_here(clear));
+                pile.y = pile.y.max(self.clear_here(clear));
             }
             i = j;
             if clamp {
                 break;
             }
         }
-        got.then_some(y + below - sp.y)
-    }
-
-    /// Impagina un blocco figlio a quota `y` del blocco corrente.
-    fn child(&mut self, k: NodeId, x: f32, y: f32, w: f32, h: f32) -> Rc<Frag> {
-        self.at(x, y, |l| l.layout(k, Cx::fill(w, h)))
     }
 
     /// Emette una riga; ne restituisce l'altezza (0 se non ha contenuto).
