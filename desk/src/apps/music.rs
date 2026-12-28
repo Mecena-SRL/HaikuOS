@@ -398,7 +398,7 @@ impl App for Music {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         if self.guarda {
             self.sync(cx);
-            return self.vis.draw(cx, p, r);
+            return self.vis.draw(cx, p, r, None);
         }
         let th = *cx.th;
         let (bar, body) = Striscia::dividi(cx, r);

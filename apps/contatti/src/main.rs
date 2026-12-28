@@ -13,6 +13,8 @@ mod heap;
 mod pila;
 #[path = "../../kit.rs"]
 mod kit;
+#[path = "../../rete.rs"]
+mod rete;
 use alloc::vec::Vec;
 use haiku_contatti::Rubrica;
 use kit::*;
@@ -112,38 +114,21 @@ fn export(out: &mut Out, s: &str) -> bool {
     }
 }
 
-/// La rete dell'app vista dalla sincronizzazione (`File` op 30-34, come Posta).
-struct Rete<'a>(&'a mut Out);
+/// La rete comune (`apps/rete.rs`) vista dalla sincronizzazione.
+struct Net<'a>(rete::Rete<'a>);
 
-impl Rete<'_> {
-    fn chiedi(&mut self, op: u8, k: usize, nome: &[u8], off: u32, dati: &[u8]) -> Option<usize> {
-        let mut d = Cmds { b: &mut self.0.cmds, n: 0 };
-        d.req16(op, k as u16, nome, off, dati, &mut self.0.reply);
-        d.file_wait(&mut self.0.reply)
-    }
-    /// Op 31 e 32: dove stanno i byte e quanti.
-    fn passa(&mut self, op: u8, k: usize, va: u64, n: usize) -> Option<usize> {
-        let mut a = [0u8; 12];
-        a[..8].copy_from_slice(&va.to_le_bytes());
-        a[8..].copy_from_slice(&(n as u32).to_le_bytes());
-        self.chiedi(op, k, &[], 0, &a)
-    }
-}
-
-impl haiku_contatti::Filo for Rete<'_> {
+impl haiku_contatti::Filo for Net<'_> {
     fn apri(&mut self, k: usize, host: &str, porta: u16, cifrato: bool) -> bool {
-        self.chiedi(30, k, host.as_bytes(), porta as u32 | (cifrato as u32) << 16, &[]).is_some()
+        self.0.apri(k, host, porta, cifrato)
     }
     fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
-        self.passa(31, k, d.as_ptr() as u64, d.len()).is_some()
+        self.0.scrivi(k, d)
     }
     fn leggi(&mut self, k: usize, b: &mut [u8]) -> Option<usize> {
-        self.passa(32, k, b.as_mut_ptr() as u64, b.len())?;
-        core::hint::black_box(b);
-        Some(u32::from_le_bytes([self.0.cmds[0], self.0.cmds[1], self.0.cmds[2], self.0.cmds[3]]) as usize)
+        self.0.leggi(k, b)
     }
     fn chiudi(&mut self, k: usize) {
-        self.chiedi(34, k, &[], 0, &[]);
+        self.0.chiudi(k)
     }
 }
 
@@ -189,12 +174,8 @@ extern "C" fn vai() -> ! {
     if r[10] >= 1 {
         c.today = (2000 + r[9] as i32, r[10] as u32, r[11] as u32);
     }
-    // Gli account di Posta (op 41), se la rete è concessa.
-    let mut d = Cmds { b: &mut out.cmds, n: 0 };
-    d.req(41, 0, b"", 0, &[], &mut out.reply);
-    if let Some(n) = d.file_wait(&mut out.reply) {
-        c.conti = core::str::from_utf8(&out.cmds[..n]).unwrap_or("").into();
-    }
+    // Gli account di Posta (vuoto senza rete).
+    c.conti = rete::Rete(&mut out.cmds, &mut out.reply).conti();
     let (mut v, mut redraw, mut giro) = (Vec::new(), true, 0u32);
     loop {
         // La rete cinque volte al secondo.
@@ -205,7 +186,7 @@ extern "C" fn vai() -> ! {
             if ms.wrapping_sub(giro) >= 200 {
                 giro = ms;
                 let prima = c.save();
-                if c.giro(&mut Rete(out), ms, adesso) {
+                if c.giro(&mut Net(rete::Rete(&mut out.cmds, &mut out.reply)), ms, adesso) {
                     redraw = true;
                 }
                 if c.save() != prima && !keep(out, &c.save()) {
@@ -255,9 +236,7 @@ extern "C" fn vai() -> ! {
                 save(out, 0, ORDER, if c.surname { "cognome" } else { "nome" });
             }
             if let Some((chi, dati)) = c.salva_conto.take() {
-                let mut d = Cmds { b: &mut out.cmds, n: 0 };
-                d.req(40, 0, chi.as_bytes(), 0, dati.as_bytes(), &mut out.reply);
-                if d.file_wait(&mut out.reply).is_none() {
+                if !rete::Rete(&mut out.cmds, &mut out.reply).salva_conto(&chi, &dati) {
                     c.note = "La password non si è potuta salvare".into();
                 }
             }

@@ -51,6 +51,8 @@ pub enum AppIcon {
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
     Archivi,
+    /// Proiettore: lo schermo acceso col fascio di luce.
+    Proiettore,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -537,6 +539,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Proiettore => {
+                // Lo schermo con «avvia», sul blu della sala.
+                let r = plate(&mut p, n, LAGO);
+                rr(&mut p, r, 16, 24, 68, 44, 6, white);
+                shape(&mut p, r, &[Seg::M(43.0, 34.0), Seg::L(61.0, 46.0), Seg::L(43.0, 58.0), Seg::Z], rgb(LAGO));
+                rr(&mut p, r, 34, 75, 32, 5, 2, rgba(ink, 150));
             }
             AppIcon::Archivi => {
                 // La scatola col coperchio e la linguetta.

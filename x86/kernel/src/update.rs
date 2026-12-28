@@ -27,7 +27,7 @@ fn disk() -> Option<Dev> {
     let ide0 = || {
         // SAFETY: kernel a thread singolo.
         unsafe { &mut *core::ptr::addr_of_mut!(IDE0) }
-            .get_or_insert_with(|| crate::kfs::AtaDisk::probe(false).map(|d| haiku_disks::sector::share(Box::new(d))))
+            .get_or_insert_with(|| crate::atadisk::AtaDisk::probe(false).map(|d| haiku_disks::sector::share(Box::new(d))))
             .clone()
     };
     let has = |d: &Dev| slots::read(d).is_some();

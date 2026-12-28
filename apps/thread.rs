@@ -12,8 +12,9 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
 
 /// Thread in più rispetto al primo (`haiku_mk::userland::MAX_THREADS` - 1).
 pub const AIUTI: usize = 3;
-/// Pila di ognuno: quella che dà il kernel è di una pagina sola.
-const PILA: usize = 32 * 1024;
+/// Pila di ognuno: quella che dà il kernel è di una pagina sola. Più grande con la funzione `pila-grande` dell'app (i codec video).
+#[allow(unexpected_cfgs)]
+const PILA: usize = if cfg!(feature = "pila-grande") { 128 * 1024 } else { 32 * 1024 };
 #[repr(C, align(16))]
 struct Pile([[u8; PILA]; AIUTI]);
 static mut PILE: Pile = Pile([[0; PILA]; AIUTI]);

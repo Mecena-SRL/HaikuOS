@@ -118,6 +118,16 @@ Si accetta senza firma solo se l'`id` inizia con `gioco.`, l'`entry` è un `.hga
 permessi oltre quelli liberi e i digest tornano (`Package::gioco`). Dentro non c'è codice: lo esegue Studio, nella
 cartella e nella sandbox dell'app. La scheda dell'installer dice «Nessun autore verificato».
 
+**Siti come app (senza firma).** Dal Browser («Installa come app») o da Installa incollando un indirizzo `https://`.
+`desk/src/sito.rs` legge il manifest web (nome, `start_url`, icone), se no il titolo, `apple-touch-icon` e l'icona della
+pagina, e fa un `.hpk` con `site = "…"` e nessun programma. Si accetta senza firma solo se l'`id` inizia con `sito.`,
+l'`entry` è `sito`, non chiede permessi e ha al più l'icona (`Package::sito`). Lo apre il nostro Browser senza barra
+dell'indirizzo, con cookie e dati suoi in `~/Library/Web/app.<id>.*`, tolti quando l'app si cancella. La scheda mostra
+il sito vero, perché il nome lo sceglie il sito.
+
+Limiti: un manifest aggiunto da uno script non si vede; le icone WebP e ICO restano la tessera con l'iniziale; chi vuole
+una protezione sui contenuti (DRM Widevine, come Spotify) non suona.
+
 ## 7. Dove sta nel codice
 
 | Parte | Dove |
