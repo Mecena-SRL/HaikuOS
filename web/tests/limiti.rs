@@ -120,6 +120,8 @@ fn tutte() {
         ("<a id=a>".into(), "a.href = 'x'.repeat(3e6); try { history.pushState(0, '', 'y'.repeat(3e6)) } catch (e) { e.name + location }", "SecurityErrorhttps://a.it/"),
         ("<p>".into(), "for (let i = 0; i < 300; i++) document.cookie = `c${i}=${'x'.repeat(3000)}`; document.cookie.split(';').length", "180"),
         ("<p>".into(), "for (let i = 0; i < 100; i++) console.log('x'.repeat(1e6)); 1", "1"),
+        // riempita la memoria di nodi, nessuno può farne l'elenco
+        ("<p id=p><script>for (;;) p.append('')</script>".into(), "p.childNodes.length", "Error: memoria esaurita"),
     ];
     for (html, e, esito) in &pagine {
         eprintln!("{}… {e}", &html[..html.len().min(100)]);

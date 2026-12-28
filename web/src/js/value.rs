@@ -514,6 +514,10 @@ impl Atoms {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct O(NonZeroU32);
 
+/// `document.all`: il primo oggetto di tutti. Dice di essere `undefined`, come nei browser di sempre: gli script che
+/// lo cercano credono di parlare con uno nuovo.
+pub const ALL: O = O(NonZeroU32::MIN);
+
 impl O {
     pub fn n(self) -> u32 {
         self.0.get()
