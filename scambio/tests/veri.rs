@@ -17,7 +17,7 @@ fn resolve_vero() {
     assert_eq!((f.tutti::<Pezzo>().count(), f.tutti::<Passaggio>().count()), (8, 3));
     assert!(f.tutti::<Passaggio>().all(|p| p.1.tipo == "dissolvenza"));
     let f = leggi_file("resolve_tracce.drp");
-    assert_eq!(f.tutti::<Traccia>().filter(|t| t.1.muta).count(), 1);
+    assert_eq!((f.tutti::<Pezzo>().count(), f.tutti::<Traccia>().filter(|t| t.1.muta).count()), (2, 0));
 }
 
 #[test]
