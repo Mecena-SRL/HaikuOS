@@ -9,7 +9,7 @@ use crate::config::{Bar, Clock, Config, DockHide, DockPos, Forma, Ingressi, Laun
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
-use crate::input::{Event, Key, Mods};
+use crate::input::{Event, Key, Mods, Tono};
 use crate::player::{self, Tasto};
 use crate::paint::{Bitmap, Mano, Painter};
 use crate::raster::Seg;
@@ -3650,12 +3650,28 @@ impl Desk {
 
     // ---------------------------------------------------------------- input
 
+    /// Un tasto multimediale della tastiera: come quello delle cuffie, da qualunque app (anche a schermo bloccato).
+    fn tono(&mut self, t: Tono) {
+        use crate::bluetooth::Tasto;
+        let su = |m: &Media, d: i32| Tasto::Volume((if m.muto > 0 && m.volume == 0 { m.muto } else { m.volume } + d).clamp(0, 1000));
+        self.cuffie(match t {
+            Tono::Suona => Tasto::Suona,
+            Tono::Ferma => Tasto::Ferma,
+            Tono::Succ => Tasto::Avanti,
+            Tono::Prec => Tasto::Indietro,
+            Tono::Muto => Tasto::Muto,
+            Tono::Su => su(&self.media, 50),
+            Tono::Giu => su(&self.media, -50),
+        });
+    }
+
     pub fn event(&mut self, ev: Event) {
         self.toccato = self.now;
         if !matches!(ev, Event::Motion(..)) {
             self.cambiato = Some(self.now); // può far partire un'animazione
         }
         match ev {
+            Event::Key(Key::Suono(t), _) => self.tono(t),
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;

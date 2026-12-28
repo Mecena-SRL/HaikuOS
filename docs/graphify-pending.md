@@ -635,3 +635,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Impostazioni: indirizzo a mano (`desk/src/net.rs` `Mano`, `Link::set_manual`, `netio::manuali`); confronto KDE/macOS in docs/impostazioni.md.
 - 2026-12-28 Carta: grafico dalla tabella (cartacore/src/table.rs chiedi_grafico, disegnato da desk/src/grafico.rs::su_carta in immagine).
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
+- 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.

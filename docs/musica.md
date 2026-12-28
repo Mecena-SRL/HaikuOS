@@ -11,6 +11,7 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
 - Coda: «Riproduci dopo» (D) e «Aggiungi alla coda» (A), anche dal tasto destro. Casuale (S), ripeti (R).
 - Preferiti (punto): restano col file.
 - Tastiera: Spazio, N e P o Ctrl ← →, Ctrl ↑ ↓ volume, M muto, Invio, Esc. Rotella.
+- Tasti multimediali (play, brano, volume, muto): valgono da qualunque app, anche a schermo bloccato.
 - Riprende da vista, brano e punto in cui si era (in pausa). Ridotta, continua a passare i brani (permesso).
 - Fino a 4096 brani. Si aprono anche i file fuori dalla cartella Musica.
 
@@ -18,7 +19,7 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
 
 | Cosa | Perché ancora no |
 |---|---|
-| Tasti multimediali della tastiera | il sistema non li legge: prossimo passo, vale per tutte le app |
+| Tasti multimediali delle tastiere USB «consumer» | si leggono quelli PS/2 (portatili) e il volume della pagina tastiera; il resto spetta al driver USB |
 | Playlist con un nome | serve salvare elenchi e una vista loro |
 | Coda da vedere e riordinare | dopo le playlist, stessa vista |
 | Barra di scorrimento | l'elenco scorre ma non dice dove si è |
