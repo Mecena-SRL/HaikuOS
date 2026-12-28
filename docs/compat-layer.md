@@ -596,6 +596,10 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
   `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
   premuti da soli, mouse, joystick.
+- **Windows 3.1, primo pezzo** (`apps/dos/src/win16.rs`): un programma NE si carica e gira in modo protetto, con KERNEL,
+  USER e GDI nostre per una finestra con testo, rettangoli, tasti, orologio e `MessageBox` (prova: `tests/finestra.asm`,
+  vista anche in QEMU). Mancano risorse, menu, dialoghi, mouse, DLL e quasi tutte le funzioni: un programma vero si ferma
+  alla prima che non c'è e la dice.
 - **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata

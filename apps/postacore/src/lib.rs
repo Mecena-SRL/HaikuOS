@@ -118,6 +118,7 @@ enum Hit {
     Togli(usize),
     /// Mostra Cc e Ccn.
     Copie,
+    Microsoft,
     /// Il `n`-esimo account.
     Account(usize),
 }
@@ -170,6 +171,9 @@ pub struct Posta {
     attivo: String,
     /// Si passa a un altro account (con la sua firma, se appena scritta): l'app cambia file e chiama `cambia`.
     pub cambio: Option<(Conto, Option<String>)>,
+    /// L'identificativo per l'accesso Microsoft (`oauth::CLIENT_MICROSOFT`) e l'accesso in corso.
+    pub client: &'static str,
+    pub accesso: Option<sync::Accesso>,
     salva_conto: bool,
     linea: sync::Linea,
     /// Cartelle del server: quelle con un uso, e le altre (indici da `ALTRE`).
@@ -263,7 +267,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, firma: String::new(), chiedi_conto: true, conti: Vec::new(), attivo: String::new(), cambio: None, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, firma: String::new(), chiedi_conto: true, conti: Vec::new(), attivo: String::new(), cambio: None, client: haiku_account::oauth::CLIENT_MICROSOFT, accesso: None, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
@@ -392,6 +396,23 @@ impl Posta {
         }
         let (pi, ps) = Conto::consigliati(a);
         let c = Conto { indirizzo: a.into(), segreto: p.clone(), imap: if i.is_empty() { pi } else { i.clone() }, smtp: if s.is_empty() { ps } else { s.clone() } };
+        self.usa_conto(c, firma);
+    }
+
+    /// «Accedi con Microsoft»: serve solo l'indirizzo, il resto si fa sul sito di Microsoft.
+    pub fn accedi_microsoft(&mut self) {
+        let Some(([a, _, i, s, firma], at)) = &mut self.nuovo else { return };
+        let a = a.trim();
+        if !a.contains('@') {
+            (*at, self.note) = (0, "Manca l'indirizzo");
+            return;
+        }
+        let server = |v: &str, o: &str| String::from(if v.is_empty() { o } else { v });
+        let (imap, smtp) = (server(i, "outlook.office365.com:993"), server(s, "smtp-mail.outlook.com:587"));
+        self.accesso = Some(sync::Accesso::new(a.into(), imap, smtp, firma.trim().into()));
+    }
+
+    pub(crate) fn usa_conto(&mut self, c: Conto, firma: String) {
         // Un account in più: quello di prima tiene la sua posta nel suo file.
         if self.conto.as_ref().is_some_and(|x| x.indirizzo != c.indirizzo) {
             (self.cambio, self.nuovo) = (Some((c, Some(firma))), None);
@@ -901,6 +922,7 @@ impl Posta {
                 None => self.nuovo_conto(),
             },
             Hit::Accedi => self.accedi(),
+            Hit::Microsoft => self.accedi_microsoft(),
             Hit::Altri => {
                 self.pagine += 1;
                 self.linea_rileggi(self.folder);
@@ -954,7 +976,7 @@ impl Posta {
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
         if let Some((f, at)) = &mut self.nuovo {
             match (b, ch) {
-                (27, _) => self.nuovo = None,
+                (27, _) => (self.nuovo, self.accesso) = (None, None),
                 (9, _) => *at = (*at + if shift { 4 } else { 1 }) % 5,
                 (13, _) => self.accedi(),
                 (8, _) => _ = f[*at].pop(),
@@ -1045,7 +1067,8 @@ impl Posta {
             17 => self.nuovo_conto(),
             35 => self.altro_conto(),
             18 => self.accedi(),
-            19 => self.nuovo = None,
+            36 => self.accedi_microsoft(),
+            19 => (self.nuovo, self.accesso) = (None, None),
             15 => self.scelti.clear(),
             16 => {
                 let mut i = self.msgs.len();
