@@ -233,7 +233,6 @@ impl Msc {
     }
 
     /// Scrive blocchi e li porta sul supporto (per il servizio dei file).
-    #[allow(dead_code)] // chi scrive arriva col servizio (docs/servizio-file.md)
     pub fn write(&mut self, hc: &mut Hc, lba: u64, data: &[u8]) -> Result<(), msc::Error> {
         let ss = self.disk.block_size as usize;
         if data.len() % ss != 0 || lba + (data.len() / ss) as u64 > u32::MAX as u64 {
