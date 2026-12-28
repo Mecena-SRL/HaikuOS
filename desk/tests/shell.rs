@@ -4,17 +4,19 @@ use haiku_desk::apps::terminal::Terminal;
 use haiku_desk::input::{Key, Mods};
 use haiku_desk::Desk;
 
-/// Le prove delle radio girano una alla volta: la scrivania ne ha una sola per tutto il processo.
+/// Le prove girano una alla volta: Wi-Fi e Bluetooth sono uno solo per tutto il processo, e ogni
+/// scrivania li legge a ogni giro.
 static RADIO_IN_PROVA: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct T(Desk, u32);
+struct T(Desk, u32, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
 impl T {
     fn new() -> T {
+        let fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
         let mut d = Desk::new(1280, 800, 256);
         d.tick(1000);
         let id = d.open(AppKind::Terminal, None);
-        T(d, id)
+        T(d, id, fila)
     }
     /// Le righe scritte da `l` (senza il prompt).
     fn run(&mut self, l: &str) -> String {
@@ -163,7 +165,6 @@ fn comando_vpn() {
 /// Il comando `bluetooth`: cerca, abbina dicendo il numero da scrivere, elenca, dimentica.
 #[test]
 fn comando_bluetooth() {
-    let _fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::bluetooth::{self, Cosa, Dispositivo, Passo, Radio, Stato};
     use std::sync::Mutex;
     static S: Mutex<Option<Stato>> = Mutex::new(None);
@@ -242,7 +243,6 @@ fn comando_bluetooth() {
 /// Il comando `wifi`: la riga aspetta la radio, il resto della scrivania no.
 #[test]
 fn comando_wifi() {
-    let _fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::wifi::{self, Lavoro, Radio, Rete, Stato};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
     static PRONTA: AtomicBool = AtomicBool::new(true);
