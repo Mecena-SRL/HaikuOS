@@ -403,6 +403,6 @@ fn titolo_sul_bordo_del_riquadro_e_campi_stirati() {
     assert_eq!(rects(&p, RED), [Rect { x: 14.0, y: 0.0, w: 50.0, h: 20.0 }]);
     assert_eq!(rects(&p, BLUE), [Rect { x: 14.0, y: 30.0, w: 200.0, h: 30.0 }]);
     // in una griglia un campo prende tutta la casella, un'immagine no
-    let p = grid_page("grid-template-columns:300px", "<input style='background:#f00;border:0;padding:0'><img src=x width=30 height=20 style='background:#00f'>");
+    let p = grid_page("grid-template-columns:300px", "<input style='background:#f00;border:0;border-radius:0;padding:0'><img src=x width=30 height=20 style='background:#00f'>");
     assert_eq!((rects(&p, RED)[0].w, rects(&p, BLUE)[0].w), (300.0, 30.0));
 }
