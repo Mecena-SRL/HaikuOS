@@ -205,6 +205,8 @@ pub enum Isa {
     Tgsi,
     /// NVIDIA Maxwell e Pascal.
     Sm50,
+    /// NVIDIA dalle Turing in poi.
+    Sm70,
     /// Intel dall'8ª all'11ª generazione.
     Eu,
     /// AMD GCN, dalle Radeon HD 7000 alle Vega.
