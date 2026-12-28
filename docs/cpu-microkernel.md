@@ -57,7 +57,7 @@ Il monolite chiama `cpumk::organize` dai cicli del kernel, al massimo una volta 
 | Si libera un core intero | Ci passa un thread che divideva il core fisico (SMT) o stava su un core piccolo. |
 | Più thread che core | A turni di 20 ms: entra chi aspetta da più tempo, esce un thread dell'app che occupa più core. |
 | La quota cambia | `Monolith::cpu_threads` a ogni passo: la quota dei thread finiti torna subito libera, quella che manca arriva appena c'è. Se l'app si dice ferma (`Idle`) la quota non risale da sola. Un'app in sottofondo senza permesso si ferma. |
-| Un thread non ha nulla da fare (`Idle`) | Lascia il core entro 1 ms e non fa turni. Torna pronto con `cpumk::wake`: un tasto, la risposta a un file, il fotogramma dopo. Una sveglia arrivata mentre si ferma non va persa. Se dopo `Idle` riceve un tasto o muove un suono ha di nuovo da fare, e non si ferma. |
+| Un thread non ha nulla da fare (`Idle`) | Lascia il core entro 1 ms e non fa turni. Torna pronto con `cpumk::wake`: un tasto, la risposta a un file, il fotogramma dopo. Una sveglia arrivata mentre si ferma non va persa, e il primo `Idle` dopo una ripartenza non vale: l'app può essere ripartita dopo aver guardato e prima di fermarsi. Se dopo `Idle` riceve un tasto o muove un suono ha di nuovo da fare, e non si ferma. |
 | Un core non restituisce il thread entro 2 s | Il core non riceve più lavori finché non si fa vivo. |
 | Sospensione S3 (x86-64) | `cpumk::hold`: tutti i thread lasciano i core prima di spegnerli e riprendono al risveglio. |
 
