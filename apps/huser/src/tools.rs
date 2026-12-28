@@ -10,7 +10,7 @@ use crate::*;
 /// `TBBUTTON`
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Button { image: i32, id: i32, state: u8, kind: u8, _pad: [u8; 6], data: usize, text: isize }
+pub struct Button { image: i32, id: i32, state: u8, kind: u8, _pad: [u8; off(6, 2)], data: usize, text: isize }
 
 const ON: u8 = 1;
 const DOWN: u8 = 2;
@@ -249,7 +249,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0x440 | 0x442 => {
             let p = l as *const u32;
             let (mask, cx) = (*p.add(1), *(p.add(4) as *const u16).add(1) as i32);
-            let t = if mask & 2 != 0 { Some(given(*(p.add(8) as *const usize), m == 0x440).unwrap_or_default()) } else { None };
+            let t = if mask & 2 != 0 { Some(given(*(p.add(off(8, 6)) as *const usize), m == 0x440).unwrap_or_default()) } else { None };
             let ok = with(h, |_, x: &mut Bar| {
                 let i = if mask & 0x8000_0000 != 0 { Some(w) } else { find(x) }?;
                 let b = x.v.get_mut(i)?;
@@ -257,7 +257,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                 if let Some(t) = t { b.text = t; }
                 if mask & 4 != 0 { b.b.state = *p.add(4) as u8; }
                 if mask & 8 != 0 { b.b.kind = (*p.add(4) >> 8) as u8; }
-                if mask & 0x10 != 0 { b.b.data = *(p.add(6) as *const usize); }
+                if mask & 0x10 != 0 { b.b.data = *(p.add(off(6, 5)) as *const usize); }
                 if mask & 0x20 != 0 { b.b.id = *p.add(2) as i32; }
                 if mask & 0x40 != 0 { b.w = cx; }
                 Some(())
@@ -280,7 +280,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
             }
             // La freccia di un pulsante con l'elenco: lo apre il programma.
             if b.kind & 0x80 != 0 || b.kind & 8 != 0 && (ex & 1 == 0 || p.0 >= r.r - 14) {
-                notify(h, -710, &[b.id as u32 as usize, b.image as u32 as usize | (b.id as u32 as usize) << 32, b.state as usize | (b.kind as usize) << 8, b.data, b.text as usize, 0, 0, r.l as u32 as usize | (r.t as u32 as usize) << 32, r.r as u32 as usize | (r.b as u32 as usize) << 32]);
+                notify(h, -710, &pack(&[Q(b.id as u32 as usize), D(b.image as u32), D(b.id as u32), D(b.state as u32 | (b.kind as u32) << 8), Q(b.data), Q(b.text as usize), D(0), Q(0), D(r.l as u32), D(r.t as u32), D(r.r as u32), D(r.b as u32)]));
                 return 0;
             }
             let press = |on: bool| { let c = with(h, |_, x: &mut Bar| x.v.get_mut(i).map(|t| { let old = t.b.state; t.b.state = if on { old | DOWN } else { old & !DOWN }; old != t.b.state })).flatten(); if c == Some(true) { repaint(h) } };

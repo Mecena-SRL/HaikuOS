@@ -57,7 +57,7 @@ pub unsafe fn widen(h: Hwnd, i: usize, w: i32) -> bool {
 /// Gli avvisi vanno coi numeri stretti o larghi: 0 cambia, 1 cambiata, 2 premuta, 3 due volte, 5 due volte sul bordo, 6 si tira, 7 lasciata.
 unsafe fn tell(h: Hwnd, what: i32, i: usize, button: u32, w: i32) -> isize {
     let item = Item { mask: 1, w, ..Item::default() };
-    notify(h, if common::thin(h) { -300 } else { -320 } - what, &[i | (button as usize) << 32, &item as *const Item as usize])
+    notify(h, if common::thin(h) { -300 } else { -320 } - what, &pack(&[D(i as u32), D(button), Q(&item as *const Item as usize)]))
 }
 
 pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {

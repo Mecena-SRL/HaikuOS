@@ -162,9 +162,9 @@ unsafe fn about(level: u32, to: usize, room: u32, need: *mut u32) -> i32 {
     let (mut b, mut end, mut at) = (Vec::new(), Vec::new(), Vec::new());
     for x in v {
         if let N(n) = x { b.extend(n.to_le_bytes()); continue; }
-        b.resize(b.len().next_multiple_of(8), 0);
+        b.resize(b.len().next_multiple_of(P), 0);
         if !matches!(x, No) { at.push((b.len(), end.len())); }
-        b.extend([0; 8]);
+        b.extend([0; P]);
         match x {
             T(s) => end.extend(s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes)),
             M => end.extend(mode(0, true)),
@@ -172,11 +172,11 @@ unsafe fn about(level: u32, to: usize, room: u32, need: *mut u32) -> i32 {
         }
         end.resize(end.len().next_multiple_of(8), 0);
     }
-    b.resize(b.len().next_multiple_of(8), 0);
+    b.resize(b.len().next_multiple_of(P), 0);
     let n = b.len();
     if !need.is_null() { *need = (n + end.len()) as u32; }
     if to == 0 || (room as usize) < n + end.len() { SetLastError(122); return 0; }
-    for (p, e) in at { b[p..p + 8].copy_from_slice(&(to + n + e).to_le_bytes()); }
+    for (p, e) in at { b[p..p + P].copy_from_slice(&(to + n + e).to_le_bytes()); }
     b.append(&mut end);
     core::ptr::copy_nonoverlapping(b.as_ptr(), to as *mut u8, b.len());
     1
@@ -186,7 +186,7 @@ unsafe fn about(level: u32, to: usize, room: u32, need: *mut u32) -> i32 {
 /// pagine, una copia.
 unsafe fn dialog(p: usize, wide: bool) {
     let f = p as *mut usize;
-    let flags = (p + 40) as *mut u32;
+    let flags = (p + 5 * P) as *mut u32;
     if *f.add(2) == 0 { *f.add(2) = clip::block(&mode(0, wide)); }
     if *f.add(3) == 0 {
         // `DEVNAMES`: dove cominciano i tre nomi, in lettere.
@@ -243,7 +243,7 @@ w! {
 
     fn PrintDlgW(p: usize) -> i32 { dialog(p, true); 1 }
     fn PrintDlgA(p: usize) -> i32 { dialog(p, false); 1 }
-    fn PrintDlgExW(p: usize) -> u32 { dialog(p, true); *((p + 80) as *mut u32) = 1; *((p + 132) as *mut u32) = 1; 0 }
+    fn PrintDlgExW(p: usize) -> u32 { dialog(p, true); *((p + off(80, 52)) as *mut u32) = 1; *((p + off(132, 80)) as *mut u32) = 1; 0 }
 
     fn OpenPrinterW(n: usize, h: *mut usize, _d: usize) -> i32 {
         let ok = n == 0 || is(n, true);

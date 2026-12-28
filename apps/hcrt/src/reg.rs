@@ -72,7 +72,7 @@ impl Reg {
             b.truncate(n + got as usize);
         }
         CloseHandle(h);
-        let text = String::from_utf8_lossy(&b);
+        let text = testo(&b);
         let mut lines = 0;
         for l in text.lines() {
             lines += 1;
@@ -192,9 +192,9 @@ impl Text for u16 {
     fn hand(_k: u32, d: &[u8]) -> Vec<u8> { d.into() }
 }
 impl Text for u8 {
-    unsafe fn text(p: usize) -> String { if p == 0 { String::new() } else { String::from_utf8_lossy(bytes(p as _)).into_owned() } }
+    unsafe fn text(p: usize) -> String { if p == 0 { String::new() } else { testo(bytes(p as _)) } }
     fn list(s: &str) -> Vec<u8> { s.bytes().chain([0]).collect() }
-    fn take(k: u32, d: &[u8]) -> Vec<u8> { if matches!(k, 1 | 2 | 7) { String::from_utf8_lossy(d).encode_utf16().flat_map(u16::to_le_bytes).collect() } else { d.into() } }
+    fn take(k: u32, d: &[u8]) -> Vec<u8> { if matches!(k, 1 | 2 | 7) { testo(d).encode_utf16().flat_map(u16::to_le_bytes).collect() } else { d.into() } }
     fn hand(k: u32, d: &[u8]) -> Vec<u8> { if data_of(k, d) { narrow(&d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { d.into() } }
 }
 /// `s` in `o`, che ha posto per `*n` lettere con lo zero; in `n` quante sono, senza.
@@ -312,8 +312,8 @@ unsafe fn enum_key<T: Text>(h: usize, i: u32, o: usize, n: *mut u32) -> i32 {
 /// Ogni funzione nelle due forme, larga e stretta (`T`). I testi sono indirizzi: quali, lo dice la forma.
 macro_rules! two {
     ($($w:ident $a:ident ($($p:ident: $t:ty),*) $b:block)*) => { $(
-        #[export_name = concat!("k_", stringify!($w))] pub unsafe extern "C" fn $w($($p: $t),*) -> i32 { type T = u16; $b }
-        #[export_name = concat!("k_", stringify!($a))] pub unsafe extern "C" fn $a($($p: $t),*) -> i32 { type T = u8; $b }
+        #[export_name = concat!("k_", stringify!($w))] pub unsafe extern "system" fn $w($($p: $t),*) -> i32 { type T = u16; $b }
+        #[export_name = concat!("k_", stringify!($a))] pub unsafe extern "system" fn $a($($p: $t),*) -> i32 { type T = u8; $b }
     )* };
 }
 two! {
