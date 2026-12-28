@@ -1,6 +1,7 @@
-//! Il suono nel kernel (docs/audio.md): trova le schede sul PCI e fa girare il motore `haudio`
-//! dentro l'interrupt del timer, un millesimo alla volta, anche mentre la scrivania disegna o
-//! un'app calcola. Chi suona scrive in un tubo e non aspetta mai la scheda.
+//! Il suono nel kernel (docs/audio.md): fa girare il motore `haudio` dentro l'interrupt del timer, un
+//! millesimo alla volta, anche mentre la scrivania disegna o un'app calcola. Chi suona scrive in un
+//! tubo e non aspetta mai la scheda. Lo stesso file serve ai kernel x86-64 e ARM64: ciò che cambia
+//! (dove sono le schede, come dorme un core) è in `sndhw` di ognuno.
 //!
 //! Il motore si tocca dal ciclo principale con `with`, e dal giro: nell'interrupt del core 0 (`tick`, che se
 //! trova occupato lascia il giro a `with`), o su un core tutto suo quando qualcuno suona dal vivo (`hand`).
@@ -8,21 +9,16 @@
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
-use haudio::ac97::{self, Ac97};
 use haudio::engine::{Dev, Ear, Engine, Play, Source, To, UNITY};
 use haudio::fmt::Fmt;
-use haudio::hal::{Bus, Card, Config, Mem};
-use haudio::hda::Hda;
+use haudio::hal::{Card, Config};
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
 use haiku_desk::suono::{Cosa, Fonte, Voce};
-use haiku_gpu::host::{Dma, Host};
-use haiku_virtio::Caps;
-use haudio::virtio::{self, Virtio, Way};
 
-use crate::gpus::Kern;
 use crate::smp::{self, POOL};
-use crate::{blkdev, idt, io, pci, timer};
+use crate::sndhw::{self, CPUS};
+use crate::timer;
 
 /// Frequenza di chi suona nel sistema (voce, Studio): il motore la porta a quella della scheda.
 pub const RATE: u32 = 48_000;
@@ -30,8 +26,6 @@ pub const RATE: u32 = 48_000;
 pub const SYSTEM: u16 = 0;
 
 static mut ENGINE: Option<Engine> = None;
-/// Schede e loro configurazione PCI: dopo S3 va riscritta.
-static mut CARDS: Vec<(pci::Dev, pci::Kept)> = Vec::new();
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MISSED: AtomicBool = AtomicBool::new(false);
 /// Quanti suonano o si ascoltano dal vivo, il core che per loro fa i giri (0: l'interrupt), e se ne sta facendo uno.
@@ -46,139 +40,17 @@ static WORST: AtomicU64 = AtomicU64::new(0);
 /// La pausa più lunga fra due giri (µs).
 static PAUSE: AtomicU64 = AtomicU64::new(0);
 
-/// I registri di una scheda: in memoria, o porte di I/O (mixer e controller dell'AC97).
-enum Regs {
-    Mem(usize),
-    Io(u16, u16),
-}
-
-impl Regs {
-    fn port(a: u16, m: u16, off: usize) -> u16 {
-        if off < ac97::CTL { a + off as u16 } else { m + (off - ac97::CTL) as u16 }
-    }
-}
-
-// SAFETY dei blocchi qui sotto: BAR della scheda, verificata in `card`; `off` lo dà il suo driver.
-impl Bus for Regs {
-    fn read(&self, off: usize, size: u8) -> u32 {
-        unsafe {
-            match (self, size) {
-                (Regs::Mem(b), 1) => ((b + off) as *const u8).read_volatile() as u32,
-                (Regs::Mem(b), 2) => ((b + off) as *const u16).read_volatile() as u32,
-                (Regs::Mem(b), _) => ((b + off) as *const u32).read_volatile(),
-                (&Regs::Io(a, m), 1) => io::inb(Self::port(a, m, off)) as u32,
-                (&Regs::Io(a, m), 2) => io::inw(Self::port(a, m, off)) as u32,
-                (&Regs::Io(a, m), _) => io::inl(Self::port(a, m, off)),
-            }
-        }
-    }
-
-    fn write(&self, off: usize, size: u8, v: u32) {
-        unsafe {
-            match (self, size) {
-                (Regs::Mem(b), 1) => ((b + off) as *mut u8).write_volatile(v as u8),
-                (Regs::Mem(b), 2) => ((b + off) as *mut u16).write_volatile(v as u16),
-                (Regs::Mem(b), _) => ((b + off) as *mut u32).write_volatile(v),
-                (&Regs::Io(a, m), 1) => io::outb(Self::port(a, m, off), v as u8),
-                (&Regs::Io(a, m), 2) => io::outw(Self::port(a, m, off), v as u16),
-                (&Regs::Io(a, m), _) => io::outl(Self::port(a, m, off), v),
-            }
-        }
-    }
-
-    fn dma(&mut self, bytes: usize) -> Option<Mem> {
-        dma(bytes)
-    }
-
-    fn free(&mut self, m: Mem) {
-        free(m);
-    }
-
-    fn now_us(&self) -> u64 {
-        timer::now_us()
-    }
-}
-
-pub fn dma(bytes: usize) -> Option<Mem> {
-    Kern.dma(bytes).map(|d| Mem { at: d.at(), bus: d.bus, len: d.len() })
-}
-
-pub fn free(m: Mem) {
-    // SAFETY: gli stessi valori dati da `dma`.
-    Kern.free(unsafe { Dma::new(m.at, m.len, m.bus) });
-}
-
-/// La scheda legge e scrive la RAM passando dalle cache della CPU: niente copie vecchie nell'anello.
-fn coherent(d: pci::Dev) {
-    let edit = |reg: u8, clear: u32, set: u32| pci::write(d.bus, d.dev, d.func, reg, pci::read(d.bus, d.dev, d.func, reg) & !clear | set);
-    let mut cap = pci::read(d.bus, d.dev, d.func, 0x34) as u8 & 0xFC;
-    for _ in 0..48 {
-        let head = if cap == 0 { break } else { pci::read(d.bus, d.dev, d.func, cap) };
-        if head as u8 == 0x10 {
-            edit(cap + 8, 1 << 11 | 0xF << 16, 0); // PCI Express: "no snoop" spento, stati intatti
-        }
-        cap = (head >> 8) as u8 & 0xFC;
-    }
-    // Le parti fuori standard: classe di traffico (Intel), snoop (chipset AMD, NVIDIA).
-    match d.vendor {
-        0x8086 => edit(0x44, 7, 0),
-        0x1002 | 0x1022 if d.func != 1 => edit(0x40, 7 << 16, 2 << 16),
-        0x10DE => edit(0x4C, 0, 0xF << 16),
-        _ => {}
-    }
-}
-
-/// I registri di una scheda virtio, ognuno dov'è davvero.
-fn way(d: pci::Dev) -> Option<Way> {
-    let mut cfg = [0; 256];
-    for (i, w) in cfg.chunks_exact_mut(4).enumerate() {
-        w.copy_from_slice(&pci::read(d.bus, d.dev, d.func, 4 * i as u8).to_le_bytes());
-    }
-    let c = Caps::parse(&cfg).ok()?;
-    let at = |c: haiku_virtio::Cap| blkdev::window(pci::bar(d, Some(c.bar).filter(|n| *n < 6)?).0 + c.offset as u64, c.length as u64);
-    Some(Way::Pci { common: at(c.common)?, bell: at(c.notify)?, step: c.notify_mult as usize, conf: at(c.device?)? })
-}
-
-fn card(d: pci::Dev) -> Option<Box<dyn Card>> {
-    let bar = |r| pci::read(d.bus, d.dev, d.func, r);
-    let (lo, hi) = (bar(0x10), bar(0x14));
-    pci::write(d.bus, d.dev, d.func, 4, bar(4) & 0xFFFF | 0b111);
-    match d.sub {
-        _ if d.vendor == haiku_virtio::VENDOR && bar(0) >> 16 == virtio::PCI as u32 => Some(Box::new(Virtio::new(Box::new(Regs::Mem(0)), way(d)?)?)),
-        0x01 if d.vendor == 0x106B => crate::bce::sound(d),
-        // I portatili Intel dal 2018 si dichiarano 01 (hanno anche un DSP), ma il controller è lo stesso.
-        0x03 | 0x01 if lo & 1 == 0 && (d.sub == 3 || d.vendor == 0x8086) => {
-            let at = (lo & !15) as u64 | if lo & 6 == 4 { (hi as u64) << 32 } else { 0 };
-            let at = blkdev::window(at, 0x4000)?;
-            coherent(d);
-            Some(Box::new(Hda::new(Box::new(Regs::Mem(at)))?))
-        }
-        0x01 if lo & hi & 1 != 0 => Some(Box::new(Ac97::new(Box::new(Regs::Io(lo as u16 & !3, hi as u16 & !3)))?)),
-        _ => None,
-    }
-}
-
-/// Trova e accende le schede. Dopo l'APIC, prima degli altri core (`blkdev::window`).
+/// Trova e accende le schede. Sul core 0, prima degli altri (`sndhw::cards`).
 pub fn init() {
-    let mut found = Vec::new();
-    pci::scan(|d| if d.class == 4 { found.push(d) });
     let mut e = Engine::new();
-    for d in found {
-        let Some(mut c) = card(d) else {
-            let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
-            let what = haudio::catalog::card(d.vendor, id).unwrap_or("sconosciuta");
-            kprintln!(&format!("[avviso] scheda audio {:04x}:{id:04x} senza driver o muta: {what}", d.vendor));
-            continue;
-        };
+    sndhw::cards(|mut c| {
         introduce(&mut *c);
-        // SAFETY: solo qui e in `wake`, sul core 0.
-        unsafe { (*core::ptr::addr_of_mut!(CARDS)).push((d, pci::save(d))) };
         e.add_card(c);
-    }
+    });
     if e.ports().next().is_some() {
         install(e);
     }
-    crate::usbhid::sounds();
+    sndhw::late();
     if cfg!(feature = "audio-test") && with(|_| ()).is_some() {
         selftest();
     }
@@ -298,7 +170,7 @@ pub fn tick() {
             smp::wake_one(c as u32);
         }
     }
-    crate::usersnd::tick();
+    sndhw::tick();
 }
 
 /// Giri per millesimo quando qualcuno suona dal vivo.
@@ -316,8 +188,7 @@ fn hand(_: usize) -> usize {
             }
         }
         TURNING.store(false, SeqCst);
-        // SAFETY: come in `cook`; sveglia il timer di questo core.
-        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        sndhw::nap(); // sveglia il timer di questo core
     }
     smp::slice_timer(0);
     0
@@ -350,7 +221,7 @@ fn hands() {
 /// Toglie alle app il core meno occupato, fra quelli che non suonano già.
 fn borrow() -> Option<usize> {
     let free = |c: &usize| smp::online(*c) && HAND.load(Relaxed) != *c && COOKS[*c].load(Relaxed).is_null();
-    let c = (1..idt::CPUS).rev().filter(free).min_by_key(|&c| POOL.busy(c))?;
+    let c = (1..CPUS).rev().filter(free).min_by_key(|&c| POOL.busy(c))?;
     crate::cpumk::lend(c, true);
     Some(c)
 }
@@ -363,7 +234,7 @@ pub fn ready() -> bool {
 
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
-    crate::usersnd::poll();
+    sndhw::poll();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = timer::now_us();
     if now >= NEXT.load(Relaxed) {
@@ -374,7 +245,7 @@ pub fn poll() {
         }) == Some(true));
         hands();
         crate::synth::poll();
-        if crate::usbhid::sounds() && cfg!(feature = "audio-test") {
+        if sndhw::late() && cfg!(feature = "audio-test") {
             selftest();
         }
     }
@@ -384,7 +255,7 @@ pub fn poll() {
 #[cfg_attr(not(feature = "prova-s3"), allow(dead_code))]
 pub fn sleep() {
     crate::synth::settle();
-    (0..idt::CPUS).for_each(halt); // ripartono da `Voce::ms`
+    (0..CPUS).for_each(halt); // ripartono da `Voce::ms`
     let live = LIVE.swap(0, Release);
     hands(); // riparte da `poll`
     LIVE.store(live, Release);
@@ -395,13 +266,7 @@ pub fn sleep() {
 #[cfg_attr(not(feature = "prova-s3"), allow(dead_code))]
 /// Dopo S3 le schede hanno perso tutto: configurazione PCI, poi codec, poi le porte aperte.
 pub fn wake() {
-    // SAFETY: core 0, come `init`.
-    for (d, r) in unsafe { &*core::ptr::addr_of!(CARDS) } {
-        pci::restore(*d, *r);
-        if d.sub == 3 {
-            coherent(*d);
-        }
-    }
+    sndhw::wake();
     LAST.store(0, Relaxed);
     with(|e| e.wake());
     BUSY.store(false, Relaxed); // da `sleep`
@@ -441,7 +306,7 @@ impl Out {
         if need > 0 {
             self.pcm.resize(need * 2, 0);
             fill(&mut self.pcm);
-            // SAFETY: i16 senza buchi, x86-64 è little endian come `Fmt::S16`.
+            // SAFETY: i16 senza buchi, la macchina è little endian come `Fmt::S16`.
             self.pipe.write(unsafe { core::slice::from_raw_parts(self.pcm.as_ptr().cast(), need * 4) });
         }
     }
@@ -481,7 +346,7 @@ pub fn revolume() {
 
 /// Per core: il tubo che sta riempiendo una `Fonte`, o nullo. Quando è mezzo vuoto l'interrupt sveglia il core;
 /// quando diventa nullo il core lascia il lavoro.
-static COOKS: [AtomicPtr<Pipe>; idt::CPUS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; idt::CPUS];
+static COOKS: [AtomicPtr<Pipe>; CPUS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; CPUS];
 /// Fotogrammi calcolati per volta.
 const PIECE: usize = 256;
 
@@ -498,7 +363,7 @@ impl Oven {
         let bytes = self.buf.len() * 4;
         self.pipe.room() >= bytes && {
             self.src.riempi(&mut self.buf);
-            // SAFETY: i32 senza buchi, x86-64 è little endian come `Fmt::S32`.
+            // SAFETY: i32 senza buchi, la macchina è little endian come `Fmt::S32`.
             self.pipe.write(unsafe { core::slice::from_raw_parts(self.buf.as_ptr().cast(), bytes) }) > 0
         }
     }
@@ -508,11 +373,10 @@ impl Oven {
 fn cook(oven: usize) -> usize {
     // SAFETY: il ciclo principale non tocca l'`Oven` finché `halt` non ha ritirato questo lavoro.
     let oven = unsafe { &mut *(oven as *mut Oven) };
-    let me = &COOKS[idt::cpu()];
+    let me = &COOKS[sndhw::cpu()];
     while !me.load(Acquire).is_null() {
         if !oven.piece() {
-            // SAFETY: interrupt accesi solo per l'attesa, come in `nic::net_loop`.
-            unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+            sndhw::nap();
         }
     }
     0
@@ -706,7 +570,7 @@ impl Voce for Tape {
         self.pipe.room() / self.cfg.frame()
     }
     fn scrivi(&mut self, q31: &[i32]) {
-        // SAFETY: i32 senza buchi, x86-64 è little endian come `Fmt::S32`.
+        // SAFETY: i32 senza buchi, la macchina è little endian come `Fmt::S32`.
         self.pipe.write(unsafe { core::slice::from_raw_parts(q31.as_ptr().cast(), q31.len() * 4) });
     }
     fn ms(&mut self) -> u32 {
@@ -802,7 +666,7 @@ pub fn selftest() {
     let t0 = timer::now_us();
     while timer::now_us() < t0 + 2_000_000 {
         on.iter().flatten().for_each(|x| x.4.clear());
-        crate::apic::idle();
+        sndhw::idle();
     }
     let n = TURNS.load(Relaxed).max(1);
     kprintln!(&format!("[audio] giri {n}: in media {} ns, il più lungo {} ns; pausa più lunga {} us, apertura {} us", SPENT.load(Relaxed) / n, WORST.load(Relaxed), PAUSE.load(Relaxed), t0 - open));
@@ -828,7 +692,7 @@ pub fn selftest() {
     let t = timer::now_us();
     while timer::now_us() < t + haudio::engine::Engine::REST_US + 100_000 {
         poll();
-        crate::apic::idle();
+        sndhw::idle();
     }
 }
 
