@@ -627,6 +627,10 @@ impl App for Finestra {
         true
     }
 
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.g.borrow_mut().run.as_mut().is_some_and(|r| r.avanza(fs, ns))
+    }
+
     fn go(&mut self, parole: &str) {
         let mut g = self.g.borrow_mut();
         g.parole = parole.split('\0').map(Into::into).collect();

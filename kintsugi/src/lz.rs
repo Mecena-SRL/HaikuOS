@@ -114,37 +114,63 @@ pub fn decompress(src: &[u8], n: usize) -> Option<Vec<u8>> {
     decompress_after(&[], src, n)
 }
 
+/// Sposta `N` byte da `a` a `b` in un colpo: con la misura fissa è un'istruzione o due, non una chiamata.
+#[inline(always)]
+fn hop<const N: usize>(out: &mut [u8], a: usize, b: usize) -> Option<()> {
+    let v: [u8; N] = *out.get(a..)?.first_chunk()?;
+    *out.get_mut(b..)?.first_chunk_mut()? = v;
+    Some(())
+}
+
 /// Come `decompress`, in coda a una copia di `head` (che le copie non possono citare).
 pub fn decompress_after(head: &[u8], src: &[u8], n: usize) -> Option<Vec<u8>> {
     let base = head.len();
     let n = base.checked_add(n)?;
-    let mut out = Vec::with_capacity(n);
-    out.extend_from_slice(head);
-    let mut p = 0usize;
+    let mut out = alloc::vec![0u8; n];
+    out[..base].copy_from_slice(head);
+    let (mut p, mut o) = (0usize, base);
     loop {
         let l = read_varint(src, &mut p)?;
-        if p + l > src.len() || out.len() + l > n {
+        if l > src.len() - p || l > n - o {
             return None;
         }
-        out.extend_from_slice(&src[p..p + l]);
-        p += l;
-        if out.len() == n {
+        // Quasi tutti i tratti sono di pochi byte: se ne copiano 16 comunque, e quelli in più li copre il tratto dopo.
+        match (src[p..].first_chunk::<16>(), out[o..].first_chunk_mut::<16>()) {
+            (Some(s), Some(d)) if l <= 16 => *d = *s,
+            _ => out[o..o + l].copy_from_slice(&src[p..p + l]),
+        }
+        (p, o) = (p + l, o + l);
+        if o == n {
             return if p == src.len() { Some(out) } else { None };
         }
         let len = read_varint(src, &mut p)?.checked_add(MIN)?;
-        if p + 2 > src.len() {
-            return None;
-        }
-        let off = u16::from_le_bytes([src[p], src[p + 1]]) as usize;
+        let off = u16::from_le_bytes(*src.get(p..)?.first_chunk()?) as usize;
         p += 2;
-        if off == 0 || off > out.len() - base || out.len() + len > n {
+        if off == 0 || off > o - base || len > n - o {
             return None;
         }
-        // Se la copia si sovrappone a sé stessa, ogni giro raddoppia il tratto già ripetuto.
-        let (start, end) = (out.len() - off, out.len() + len);
-        while out.len() < end {
-            let k = (end - out.len()).min(out.len() - start);
-            out.extend_from_within(start..start + k);
+        let end = o + len;
+        if len <= 64 && end + 16 <= n && off >= 8 {
+            let mut k = o;
+            while k < end {
+                if off >= 16 {
+                    hop::<16>(&mut out, k - off, k)?;
+                    k += 16;
+                } else {
+                    hop::<8>(&mut out, k - off, k)?;
+                    k += 8;
+                }
+            }
+        } else {
+            // Se la copia si sovrappone a sé stessa, ogni giro raddoppia il tratto già ripetuto.
+            let start = o - off;
+            let mut k = o;
+            while k < end {
+                let m = (end - k).min(k - start);
+                out.copy_within(start..start + m, k);
+                k += m;
+            }
         }
+        o = end;
     }
 }

@@ -763,6 +763,12 @@ impl App for Terminal {
             v.smetti();
         }
     }
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.views.iter_mut().any(|v| match &mut v.sh.officina {
+            Some(o) => o.avanza(fs, ns),
+            None => v.sh.wait.as_mut().is_some_and(|w| w.run.avanza(fs, ns)),
+        })
+    }
     /// Un file trascinato qui: il suo nome finisce nella riga (al prossimo giro, che ha i file).
     fn give(&mut self, f: Id) -> bool {
         // La finestra di un'app Linux no: il file ne apre un'altra.
