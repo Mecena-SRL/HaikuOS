@@ -315,13 +315,9 @@ pub struct Iso {
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
     allegabili: alloc::vec::Vec<Id>,
-<<<<<<< HEAD
     /// Monitor attività: la lettura che sta prendendo a pezzi.
     foto: Option<alloc::sync::Arc<str>>,
-    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
-=======
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`), e uno già avuto che le si riapre (0 = nessuno).
->>>>>>> origin/main
     told: usize,
     riapri: usize,
     /// Archivi: i pezzi di un file che sta scrivendo (op 26).
@@ -379,11 +375,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-<<<<<<< HEAD
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
-=======
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
->>>>>>> origin/main
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
