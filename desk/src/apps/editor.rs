@@ -142,8 +142,11 @@ impl App for Editor {
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, m: Mods) {
         self.click(x, y, m.shift);
+        if c > 1 {
+            self.send(K_MENU | if c == 2 { 8 } else { 9 });
+        }
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);

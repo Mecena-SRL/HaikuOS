@@ -78,6 +78,7 @@ mod nasd;
 mod hnet;
 mod tlsio;
 mod netio;
+mod flussi;
 mod paging;
 mod apic;
 mod fpu;
@@ -99,7 +100,6 @@ mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
-#[cfg(feature = "iommu")]
 mod iommu;
 
 use core::arch::asm;

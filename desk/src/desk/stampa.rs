@@ -39,6 +39,8 @@ impl Desk {
         let low = n.name.to_ascii_lowercase();
         let si = match n.kind {
             crate::fs::Kind::Image { .. } | crate::fs::Kind::Text(_) | crate::fs::Kind::Code(_) | crate::fs::Kind::Rich(_) => true,
+            // Un PDF lo stampa il suo foglio (da File prima si apre).
+            crate::fs::Kind::Office(_) if low.ends_with(".pdf") && crate::apps::iso::ready() => w.app.fogli().is_some() || w.app.kind() == AppKind::Files,
             crate::fs::Kind::Office(_) => [".pdf", ".docx", ".odt", ".xlsx", ".ods", ".csv"].iter().any(|e| low.ends_with(e)),
             _ => false,
         };
@@ -58,8 +60,14 @@ impl Desk {
         }
         // Quello che si è appena scritto va sulla carta.
         self.autosave(id);
-        let Some(file) = self.index(id).and_then(|i| self.da_stampare(i)) else { return false };
-        let Some(pagine) = stampa::pagine(&self.fs, file, &mut self.fonts) else { return false };
+        let Some(mut file) = self.index(id).and_then(|i| self.da_stampare(i)) else { return false };
+        let (mut id, pdf) = (id, self.fs.node(file).name.to_ascii_lowercase().ends_with(".pdf"));
+        if pdf && crate::apps::iso::ready() && self.index(id).is_some_and(|i| self.wins[i].app.kind() == AppKind::Files) {
+            self.open_file(file);
+            let Some(w) = self.top_index().map(|i| &self.wins[i]).filter(|w| w.app.fogli().is_some()) else { return true };
+            (id, file) = (w.id, w.file.unwrap_or(file));
+        }
+        let Some(pagine) = self.index(id).and_then(|i| self.wins[i].app.fogli()).or_else(|| stampa::pagine(&self.fs, file, &mut self.fonts)) else { return false };
         self.proposta = Some(Proposta { win: id, file, pagine, stampante: prima(), invio: true });
         self.scene_ok = false;
         true
@@ -71,6 +79,8 @@ impl Desk {
         let (testo, si) = match &p.stampante {
             None => (String::from(say("Nessuna stampante collegata.", "No printer connected.")), false),
             Some(Stampante { nome, motivo: Some(m), .. }) => (format!("{nome}: {}", crate::lang::tr(m)), false),
+            // Il PDF si sta ancora aprendo (o chiede la password).
+            Some(Stampante { nome, .. }) if p.pagine == 0 => (nome.clone(), false),
             Some(s) => {
                 let n = if p.pagine == 1 { String::from(say("1 pagina A4", "1 A4 page")) } else { format!("{} {}", p.pagine, say("pagine A4", "A4 pages")) };
                 let c = if s.caps.color { say("a colori", "in colour") } else { say("in bianco e nero", "in black and white") };
@@ -92,7 +102,8 @@ impl Desk {
         self.scene_ok = false;
         let Some(s) = p.stampante.filter(|s| s.motivo.is_none()) else { return };
         let (nome, colore) = (s.nome.clone(), s.caps.color);
-        match Stampa::nuovo(&self.fs, p.file, s, colore, &mut self.fonts) {
+        let app = self.index(p.win).and_then(|i| self.wins[i].app.fogli()).map(|_| (p.win, p.pagine));
+        match Stampa::nuovo(&self.fs, p.file, app, s, colore, &mut self.fonts) {
             Some(l) => self.stampe.push(l),
             None => self.notify(AppKind::Preview, say("Stampa non riuscita", "Could not print"), &nome),
         }
@@ -127,8 +138,31 @@ impl Desk {
                 self.scene_ok = false;
             }
         }
+        // Le pagine di un PDF arrivano quando l'app lo ha aperto, e cambiano se se ne tolgono.
+        if let Some(p) = &mut self.proposta {
+            if let Some(n) = self.wins.iter().find(|w| w.id == p.win).and_then(|w| w.app.fogli()) {
+                if n != p.pagine {
+                    p.pagine = n;
+                    self.scene_ok = false;
+                }
+            }
+        }
         let (th, now) = (self.th, self.now);
-        let Some(r) = self.stampe.first_mut().and_then(|l| l.passo(now, &mut self.fonts, &th)) else { return };
+        let Some(l) = self.stampe.first_mut() else { return };
+        // Il foglio che disegna è chiuso, mostra un altro file, o non risponde: la stampa si chiude.
+        let mut foglio = l.app.and_then(|(id, f)| self.wins.iter_mut().find(|w| w.id == id && w.file == Some(f)));
+        if l.app.is_some() && (foglio.is_none() || l.attesa.is_some_and(|t| now.wrapping_sub(t) > 30_000)) {
+            l.ferma = true;
+        }
+        let mut fasce = |pagina, n, dpi, chiedi| {
+            let w = foglio.as_mut()?;
+            if chiedi {
+                w.app.chiedi_fascia(pagina, n, dpi);
+                return None;
+            }
+            w.app.fascia_stampa()
+        };
+        let Some(r) = l.passo(now, &mut self.fonts, &th, &mut fasce) else { return };
         let l = self.stampe.remove(0);
         match r {
             Ok(()) if l.ferma => {}

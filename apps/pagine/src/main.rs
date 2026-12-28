@@ -23,6 +23,10 @@ const K_SYS: u32 = 0x8000_0000;
 const SYS_FONT: u32 = 1 << 24;
 const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CERCA: u32 = 1 << 28;
+/// Stampa: il sistema chiede una fascia del foglio A4 (`dpi` << 20 | pagina << 8 | fascia).
+const SYS_STAMPA: u32 = 1 << 29;
+/// Righe di una fascia: le stesse di `desk/src/stampa.rs`.
+const BANDA: i32 = 256;
 const K_ENTER: u32 = 13;
 const K_ESC: u32 = 27;
 const M_IN: u32 = 30;
@@ -109,6 +113,8 @@ struct Tile {
 #[derive(Default)]
 struct App {
     doc: Option<Doc>,
+    /// Le pagine dette al sistema.
+    told: usize,
     /// Il file, tenuto finché serve la password.
     data: Vec<u8>,
     name: String,
@@ -617,8 +623,42 @@ impl App {
         }
     }
 
+    /// La fascia `n` della pagina `p` sul foglio A4 a `dpi`: la pagina intera, centrata; se è larga si gira.
+    fn band(&mut self, out: &mut Out, p: usize, n: i32, dpi: i32) {
+        let Some(doc) = &self.doc else { return };
+        // Le misure di `haiku_print::raster::Page::a4`.
+        let (w, h) = (8268 * dpi / 1000, 11693 * dpi / 1000);
+        let y0 = n * BANDA;
+        let rows = BANDA.min(h - y0).max(0);
+        let (pw, ph) = doc.size(p);
+        let turn = pw > ph;
+        let (sw, sh) = if turn { (ph, pw) } else { (pw, ph) };
+        let z = (w as f32 / sw).min(h as f32 / sh);
+        let (fw, fh) = ((sw * z) as i32, (sh * z) as i32);
+        let (ox, oy) = ((w - fw) / 2, (h - fh) / 2);
+        let mut px = alloc::vec![0x00FF_FFFFu32; (w * rows) as usize];
+        // Il pezzo di pagina (già girata) che cade nella fascia.
+        let (top, bottom) = ((y0 - oy).max(0), (y0 + rows - oy).min(fh));
+        if top < bottom {
+            // Girata: la colonna x del foglio è la riga fw-1-x della pagina.
+            let t = if turn { doc.render(p, z, top, 0, bottom - top, fw).px } else { doc.render(p, z, 0, top, fw, bottom - top).px };
+            for y in 0..bottom - top {
+                let at = ((top + oy - y0 + y) * w + ox) as usize;
+                for x in 0..fw {
+                    px[at + x as usize] = t[if turn { ((fw - 1 - x) * (bottom - top) + y) as usize } else { (y * fw + x) as usize }];
+                }
+            }
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(18, 0, b"", 0, &region(px.as_ptr() as *const u8, px.len() * 4), &mut out.reply);
+        d.file_wait(&mut out.reply);
+    }
+
     fn key(&mut self, out: &mut Out, k: u32) {
         if k & K_SYS != 0 {
+            if k & SYS_STAMPA != 0 {
+                return self.band(out, (k >> 8 & 0xFFF) as usize, (k & 0xFF) as i32, (k >> 20 & 0x1FF) as i32);
+            }
             if k & SYS_WHEEL != 0 && k & (SYS_FONT | SYS_CERCA) == 0 {
                 let (x, d) = (((k >> 12) & 0xFFF) as i32, k as u8 as i8 as i32);
                 if x < self.side_w() {
@@ -1218,6 +1258,13 @@ extern "C" fn vai() -> ! {
     let mut surf = [Vec::<u32>::new(), Vec::new()];
     let (mut back, mut dirty) = (0, true);
     loop {
+        // Il sistema deve sapere quante pagine sono, per la stampa.
+        if a.told != a.pages() {
+            a.told = a.pages();
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(18, 0, b"", a.told as u32, &region(core::ptr::null(), 0), &mut out.reply);
+            d.file_wait(&mut out.reply);
+        }
         if dirty {
             let (w, h) = a.area;
             if w > 0 && h > 0 && a.doc.is_some() {

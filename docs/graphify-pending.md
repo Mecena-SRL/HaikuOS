@@ -650,6 +650,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Traduttore NVIDIA per GTX 16, RTX 20 e RTX 30 (docs/gpu-nvidia.md §2): `hgpu/src/nv/sm70.rs` (`New`: istruzioni da 128 bit, incontri `meet`/`join`), `hgpu/src/nv.rs` (`Arch::{Turing, Ampere}`, `Kernel::{size, args, launch}` coi descrittori 2.2 e 3.0); prove comuni `hgpu/tests/nv/mod.rs`, lanciate da `hgpu/tests/{sm50,sm70}.rs`, simulatore con fili separati `hgpu/tests/warp/sm70.rs`. Manca il driver.
 - 2026-12-28 Zstd solo se ogni slot lo legge: `slots::all_read`, `boot/formato.txt`, `update::zstd_ok`, `Pool::set_zstd`.
 - Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
 
@@ -685,7 +686,18 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- `desk/src/chiavette.rs` (nuovo): File scrive sulle chiavette (copia a pezzi in `Fs::arrivi`, cartelle, rinomina, elimina, «Espelli») tramite `Servizio`; `x86/kernel/src/usbvol.rs`: un volume aperto per volta in scrittura (`Slot`).
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+- 28/12 Anteprima: stampa dei PDF dall'app a fasce (`App::fogli/chiedi_fascia`, op 18 con h=0, `Cosa::App` in stampa.rs); pdfcore salta le immagini fuori riquadro.
+- Posta: `docs/posta.md`; account `apps/accountcore`, flussi TLS per le app isolate `x86/kernel/src/flussi.rs`, prova `x86/scripts/test-posta.sh`.
+2026-12-28 ISO: microcodice non più doppio in inst.tgz (installer lo scrive dalla memoria); `limite` in mkiso.sh, workflow iso.yml sulle PR.
+- 2026-12-28 Testo: `apps/testocore/src/col.rs` (Tab e caratteri larghi), comandi di Kate, `Aperto` per i colori su più righe, barra di scorrimento; elenco in `docs/testo.md`.
+- IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- File: da o verso una chiavetta il trascinamento copia (`Fs::altro_disco`); una cartella di chiavetta staccata riporta a Casa.
+- 2026-12-28 Firmware NVIDIA in un archivio per generazione (`firmware/nvidia/{gm,gp}.tar.lzma`, `SOURCE.md`; docs/gpu-nvidia.md §5): `gpus::unpack` in `x86/kernel/src/gpus.rs` li apre per `agpu.rs` e `nvgpu.rs`; `Files::read` prende la cartella del chip, `CHIPS` non ha più le cartelle; prove comuni ad AMD e NVIDIA in `gpudrv/tests/firmware`.
+- 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
+- 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.

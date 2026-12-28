@@ -433,12 +433,12 @@ Ivan (28/12/2026): un thread per app, per renderla perfetta. Prima tappa (21/12)
 - I sette dell'interfaccia e i tre di riserva, ognuno con un saggio nei suoi segni.
 - «Simboli ed emoji»: undici gruppi; clic o frecce e Invio copiano (vassoio Super+V), Tab cambia gruppo.
 - File TTF, OTF, WOFF, WOFF2: si aprono da File, si provano, si installano (Invio) in `Documenti/Caratteri` e si rimuovono (Canc). Fino a 4 MB l'uno; restano dopo il riavvio. Gli installati valgono anche come ripiego per tutte le app.
-- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`.
+- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`. Griglia: menu Carattere, per le celle scelte, a schermo e sulla carta.
+- Il nome del carattere resta nei file Word, Writer, PowerPoint, Excel e Calc; aprendo un file Impress non si perde.
 - File rovinati: stesso lettore del Browser, provato con 2 milioni di file alterati a caso (`file_rovinati`, `GIRI=2000000`).
 
 **Manca**
-- Scegliere un carattere installato in Griglia.
-- Carta: esportando in `.docx` o `.odt` il carattere installato torna quello normale. Scena: non per singole parole.
+- Scena: la famiglia non si sceglie per singole parole.
 - Il grassetto di una famiglia senza il suo file grassetto è finto; il corsivo è sempre inclinato a mano.
 - Ricerca di un simbolo per nome (servirebbe la tabella dei nomi Unicode).
 - Nel testo scritto in ebraico o arabo il cursore segue l'ordine di scrittura, non quello che si vede; algoritmo bidirezionale ridotto.
