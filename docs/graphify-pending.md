@@ -642,3 +642,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+
+- Musica: playlist e coda (`apps/musica/src/liste.rs`), M3U (`File` op 23 e 24 in `desk/src/apps/iso.rs`), `.m3u` → Musica in `app_for_file`.

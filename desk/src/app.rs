@@ -255,6 +255,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Files
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
         AppKind::Notes
+    } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8")) {
+        // Una playlist: Musica la importa.
+        AppKind::Music
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
         AppKind::Base
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("diapason") {
