@@ -2,7 +2,7 @@
 //! Ci vanno fogli, valori, formule, formati, stili e larghezze; il resto di un file si perde.
 
 use crate::formula::{self, cell_name, col_name, Ref, Tok};
-use crate::{numfmt, Align, Area, Book, Extra, Filtro, Regola, Fmt, Grafico, Kind, Sheet, Tipo, Style, Value, CELL_MAX, MAXC, MAXR};
+use crate::{font_id, numfmt, Align, Area, Book, Extra, Filtro, Regola, Fmt, Grafico, Kind, Sheet, Tipo, Style, Value, CELL_MAX, MAXC, MAXR};
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use haiku_office::{inflate::inflate, zip};
 
@@ -16,15 +16,18 @@ const PART_MAX: usize = 24 << 20;
 
 pub fn read(name: &str, data: &[u8]) -> Result<Book, Bad> {
     let low = name.to_ascii_lowercase();
+    let mut fonts = Vec::new();
     let sheets = if low.ends_with(".xlsx") {
-        read_xlsx(data)?
+        read_xlsx(data, &mut fonts)?
     } else if low.ends_with(".ods") {
-        read_ods(data)?
+        read_ods(data, &mut fonts)?
     } else {
         vec![read_csv(data)?]
     };
     if sheets.is_empty() { return Result::Err(Bad); }
-    Ok(Book::with(sheets))
+    let mut book = Book::with(sheets);
+    book.fonts = fonts;
+    Ok(book)
 }
 
 pub fn write(b: &Book, name: &str) -> Result<Vec<u8>, Bad> {
@@ -321,7 +324,7 @@ pub(crate) fn fmt_of(id: u32, code: Option<&str>) -> Fmt {
     Fmt::new(kind, if kind == Kind::Date { 0 } else { decimals }, thousands)
 }
 
-fn read_styles(xml: &str) -> Vec<Style> {
+fn read_styles(xml: &str, names: &mut Vec<String>) -> Vec<Style> {
     let (mut codes, mut fonts, mut fills, mut borders, mut xfs) = (BTreeMap::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut section = "";
     for n in Xml(xml) {
@@ -332,13 +335,14 @@ fn read_styles(xml: &str) -> Vec<Style> {
                     if let (Some(id), Some(c)) = (attr(a, "numFmtId").and_then(|v| v.parse::<u32>().ok()), attr(a, "formatCode")) { codes.insert(id, c); }
                 }
                 "font" if section == "fonts" => fonts.push(Style::default()),
-                t @ ("b" | "i" | "u" | "color") if section == "fonts" => {
+                t @ ("b" | "i" | "u" | "color" | "name") if section == "fonts" => {
                     let Some(f) = fonts.last_mut() else { continue };
                     let on = attr(a, "val").is_none_or(|v| v != "0" && v != "false" && v != "none");
                     match t {
                         "b" => f.bold = on,
                         "i" => f.italic = on,
                         "u" => f.underline = on,
+                        "name" => f.font = attr(a, "val").map_or(0, |v| font_id(names, &v)),
                         _ => f.color = attr(a, "rgb").map_or(0, |v| rgb_attr(&v)),
                     }
                 }
@@ -512,7 +516,7 @@ fn read_sheet(xml: &str, sheet: &mut Sheet, shared: &[String], styles: &[Style],
     Ok(())
 }
 
-fn read_xlsx(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
+fn read_xlsx(data: &[u8], names: &mut Vec<String>) -> Result<Vec<Sheet>, Bad> {
     let book = part(data, "xl/workbook.xml").ok_or(Bad)?;
     let rels = part(data, "xl/_rels/workbook.xml.rels").ok_or(Bad)?;
     let mut targets = BTreeMap::new();
@@ -524,7 +528,7 @@ fn read_xlsx(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
         }
     }
     let shared = part(data, "xl/sharedStrings.xml").map(|x| read_shared(&x)).unwrap_or_default();
-    let styles = part(data, "xl/styles.xml").map(|x| read_styles(&x)).unwrap_or_default();
+    let styles = part(data, "xl/styles.xml").map(|x| read_styles(&x, names)).unwrap_or_default();
     let (mut sheets, mut n) = (Vec::new(), 0);
     for node in Xml(&book) {
         let Node::Open(name, a, _) = node else { continue };
@@ -623,7 +627,7 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
     for (s, &k) in &list {
         let color = |tag: &str, c: u32| if c == 0 { String::new() } else { format!("<{tag} rgb=\"FF{:06X}\"/>", c & 0xFF_FFFF) };
         fmts.push_str(&format!("<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>", 163 + k, esc(&code(s.fmt))));
-        fonts.push_str(&format!("<font>{}{}{}<sz val=\"11\"/>{}<name val=\"Calibri\"/></font>", if s.bold { "<b/>" } else { "" }, if s.italic { "<i/>" } else { "" }, if s.underline { "<u/>" } else { "" }, color("color", s.color)));
+        fonts.push_str(&format!("<font>{}{}{}<sz val=\"11\"/>{}<name val=\"{}\"/></font>", if s.bold { "<b/>" } else { "" }, if s.italic { "<i/>" } else { "" }, if s.underline { "<u/>" } else { "" }, color("color", s.color), esc(b.font_name(s.font).unwrap_or("Calibri"))));
         fills.push_str(&if s.fill == 0 { "<fill><patternFill patternType=\"none\"/></fill>".into() } else { format!("<fill><patternFill patternType=\"solid\">{}</patternFill></fill>", color("fgColor", s.fill)) });
         let align = match s.align { Align::Auto => String::new(), a => format!("<alignment horizontal=\"{}\"/>", match a { Align::Left => "left", Align::Center => "center", _ => "right" }) };
         let num = if s.fmt == Fmt::default() { 0 } else { 163 + k };
@@ -939,7 +943,7 @@ fn length_mm(s: &str) -> Option<f64> {
 }
 
 /// Gli stili automatici: celle (per nome) e larghezze delle colonne.
-fn ods_styles(xml: &str) -> (BTreeMap<String, Style>, BTreeMap<String, u16>) {
+fn ods_styles(xml: &str, fonts: &mut Vec<String>) -> (BTreeMap<String, Style>, BTreeMap<String, u16>) {
     let (mut cells, mut cols) = (BTreeMap::new(), BTreeMap::new());
     let mut data: BTreeMap<String, Fmt> = BTreeMap::new();
     let (mut name, mut cur, mut fmt, mut kind) = (String::new(), Style::default(), String::new(), None);
@@ -982,6 +986,7 @@ fn ods_styles(xml: &str) -> (BTreeMap<String, Style>, BTreeMap<String, u16>) {
                     cur.bold = attr(a, "fo:font-weight").as_deref() == Some("bold");
                     cur.italic = attr(a, "fo:font-style").as_deref() == Some("italic");
                     cur.underline = attr(a, "style:text-underline-style").is_some_and(|v| v != "none");
+                    cur.font = attr(a, "fo:font-family").or_else(|| attr(a, "style:font-name")).map_or(0, |v| font_id(fonts, &v));
                     cur.color = attr(a, "fo:color").map_or(0, |v| rgb_attr(&v));
                     if cur.color & 0xFF_FFFF == 0 { cur.color = 0; }
                 }
@@ -1020,9 +1025,9 @@ fn minutes(s: &str) -> u32 {
     }
 }
 
-fn read_ods(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
+fn read_ods(data: &[u8], fonts: &mut Vec<String>) -> Result<Vec<Sheet>, Bad> {
     let xml = part(data, "content.xml").ok_or(Bad)?;
-    let (styles, widths) = ods_styles(&xml);
+    let (styles, widths) = ods_styles(&xml, fonts);
     let (mut sheets, mut n) = (Vec::<Sheet>::new(), 0usize);
     let (mut r, mut c, mut col, mut rows) = (0u32, 0u32, 0u32, 1u32);
     let mut defaults: Vec<(u32, u32, String)> = Vec::new();
@@ -1217,6 +1222,7 @@ fn write_ods(b: &Book) -> Result<Vec<u8>, Bad> {
         if s.italic { auto.push_str(" fo:font-style=\"italic\""); }
         if s.underline { auto.push_str(" style:text-underline-style=\"solid\""); }
         if s.color != 0 { auto.push_str(&format!(" fo:color=\"#{:06x}\"", s.color & 0xFF_FFFF)); }
+        if let Some(n) = b.font_name(s.font) { auto.push_str(&format!(" fo:font-family=\"{}\"", esc(n))); }
         auto.push_str("/></style:style>");
     }
     let mut body = String::new();

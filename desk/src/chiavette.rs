@@ -53,6 +53,11 @@ impl Fs {
         self.volume_di(id).is_some_and(|v| self.scrivibili.contains(&v))
     }
 
+    /// Tra `id` e `dir` c'è di mezzo una chiavetta: spostare diventa copiare.
+    pub fn altro_disco(&self, id: Id, dir: Id) -> bool {
+        self.exists(id) && self.volume_di(id) != self.volume_di(dir)
+    }
+
     /// Perché in `id` non si scrive.
     pub fn perche(&self, id: Id) -> &'static str {
         self.volume_di(id).and_then(|v| self.motivi.get(&v).copied()).unwrap_or(READ_ONLY)
