@@ -24,10 +24,36 @@ const ANNIDATO: u8 = 0x0b;
 const SCELTA: u8 = 0x0e;
 const GRUPPO: u8 = 0x05;
 
-struct Oggetto {
+/// Un oggetto letto: dall'AAF (i figli si cercano nel contenitore) o da un altro formato (i figli sono in `memoria`).
+#[derive(Clone)]
+pub struct Oggetto {
     voce: u32,
-    classe: u8,
-    proprieta: BTreeMap<u16, Vec<u8>>,
+    pub classe: u8,
+    pub proprieta: BTreeMap<u16, Vec<u8>>,
+    pub figli: BTreeMap<u16, Vec<u32>>,
+    /// Il rimando agli attributi, per i contenitori di Avid.
+    pub attributi: u32,
+}
+
+impl Oggetto {
+    pub fn nuovo(classe: u8) -> Oggetto {
+        Oggetto { voce: 0, classe, proprieta: BTreeMap::new(), figli: BTreeMap::new(), attributi: 0 }
+    }
+    pub fn numero(&mut self, pid: u16, v: i64) {
+        self.proprieta.insert(pid, v.to_le_bytes().to_vec());
+    }
+    pub fn testo(&mut self, pid: u16, v: &str) {
+        self.proprieta.insert(pid, v.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    }
+    pub fn razionale(&mut self, pid: u16, (n, d): (i64, i64)) {
+        self.proprieta.insert(pid, [(n as i32).to_le_bytes(), (d as i32).to_le_bytes()].concat());
+    }
+    pub fn debole(&mut self, pid: u16, chiave: &[u8]) {
+        let chiave = &chiave[..chiave.len().min(255)];
+        let mut v = alloc::vec![0, 0, 0, 0, chiave.len() as u8];
+        v.extend_from_slice(chiave);
+        self.proprieta.insert(pid, v);
+    }
 }
 
 fn utf16(b: &[u8]) -> String {
@@ -50,10 +76,13 @@ fn indiretto(b: &[u8]) -> &[u8] {
     b.get(17..).unwrap_or(&[])
 }
 
-struct Lettore<'a> {
-    cfb: Cfb<'a>,
+pub struct Lettore<'a> {
+    cfb: Option<Cfb<'a>>,
+    pub memoria: Vec<Rc<Oggetto>>,
+    /// Quanto si è scesi: un file ostile non riempie la pila.
+    fondo: u8,
     k: Cantiere,
-    r: Resoconto,
+    pub r: Resoconto,
     mob: BTreeMap<Vec<u8>, Rc<Oggetto>>,
     operazioni: BTreeMap<Vec<u8>, String>,
     sequenze: BTreeMap<Vec<u8>, Id>,
@@ -86,15 +115,40 @@ struct Messo {
     fine: Tempo,
 }
 
-impl Lettore<'_> {
-    fn oggetto(&mut self, voce: u32) -> Option<Rc<Oggetto>> {
-        self.aperti += 1;
-        if self.aperti > 4 * MASSIMO {
-            return None;
+impl<'a> Lettore<'a> {
+    pub fn nuovo(nome: &str, cfb: Option<Cfb<'a>>) -> Lettore<'a> {
+        Lettore {
+            cfb,
+            memoria: Vec::new(),
+            fondo: 0,
+            k: Cantiere::nuovo(nome, Serie::default()),
+            r: Resoconto::default(),
+            mob: BTreeMap::new(),
+            operazioni: BTreeMap::new(),
+            sequenze: BTreeMap::new(),
+            aperti: 0,
         }
-        let v = self.cfb.voce(voce)?;
+    }
+    /// Il nome dell'effetto di `o`, per chi non ha un dizionario.
+    pub fn operazione(&mut self, o: &mut Oggetto, nome: &str) {
+        let chiave = &nome.as_bytes()[..nome.len().min(255)];
+        o.debole(0xb01, chiave);
+        self.operazioni.insert(chiave.to_vec(), nome.into());
+    }
+    fn contato(&mut self) -> Option<()> {
+        self.aperti += 1;
+        (self.aperti <= 4 * MASSIMO).then_some(())
+    }
+    fn ricordo(&mut self, i: u32) -> Option<Rc<Oggetto>> {
+        self.contato()?;
+        self.memoria.get(i as usize).cloned()
+    }
+    fn oggetto(&mut self, voce: u32) -> Option<Rc<Oggetto>> {
+        self.contato()?;
+        let cfb = self.cfb.as_ref()?;
+        let v = cfb.voce(voce)?;
         let classe = v.classe[7];
-        let b = self.cfb.flusso(*self.cfb.figli(voce).get("properties")?)?;
+        let b = cfb.flusso(*cfb.figli(voce).get("properties")?)?;
         let n = u16::from_le_bytes([*b.get(2)?, *b.get(3)?]) as usize;
         let (mut proprieta, mut a) = (BTreeMap::new(), 4 + 6 * n);
         for i in 0..n {
@@ -103,18 +157,25 @@ impl Lettore<'_> {
             proprieta.insert(pid, b.get(a..a + lungo)?.to_vec());
             a += lungo;
         }
-        Some(Rc::new(Oggetto { voce, classe, proprieta }))
+        Some(Rc::new(Oggetto { voce, proprieta, ..Oggetto::nuovo(classe) }))
     }
     fn uno(&mut self, o: &Oggetto, pid: u16) -> Option<Rc<Oggetto>> {
+        if let Some(v) = o.figli.get(&pid) {
+            return self.ricordo(*v.first()?);
+        }
         let nome = utf16(o.proprieta.get(&pid)?);
-        let v = *self.cfb.figli(o.voce).get(nome.as_str())?;
+        let v = *self.cfb.as_ref()?.figli(o.voce).get(nome.as_str())?;
         self.oggetto(v)
     }
     /// Un elenco (vettore o insieme): i figli nell'ordine dell'indice.
     fn tanti(&mut self, o: &Oggetto, pid: u16) -> Vec<Rc<Oggetto>> {
+        if let Some(v) = o.figli.get(&pid) {
+            return v.iter().filter_map(|&i| self.ricordo(i)).collect();
+        }
         let Some(nome) = o.proprieta.get(&pid).map(|b| utf16(b)) else { return Vec::new() };
-        let figli = self.cfb.figli(o.voce);
-        let Some(indice) = figli.get(format!("{nome} index").as_str()).and_then(|&i| self.cfb.flusso(i)) else { return Vec::new() };
+        let Some(cfb) = self.cfb.as_ref() else { return Vec::new() };
+        let figli = cfb.figli(o.voce);
+        let Some(indice) = figli.get(format!("{nome} index").as_str()).and_then(|&i| cfb.flusso(i)) else { return Vec::new() };
         let n = indice.get(..4).and_then(intero).unwrap_or(0).clamp(0, MASSIMO as i64) as usize;
         // Un insieme ha, dopo ogni numero, un contatore e una chiave.
         let insieme = indice.len() > 12 + 4 * n;
@@ -263,9 +324,16 @@ impl Lettore<'_> {
     /// Un segmento messo a `a`, lungo `lungo` fotogrammi della traccia, di cui si salta `salta` in testa.
     /// `corsa` = quanta ripresa percorre (cambia con la velocità).
     fn segmento(&mut self, s: &Oggetto, qui: Qui, a: i64, lungo: i64, salta: i64, velocita: (i64, i64)) -> Vec<Messo> {
-        if lungo <= 0 || self.r.pezzi as usize >= MASSIMO {
+        if lungo <= 0 || self.r.pezzi as usize >= MASSIMO || self.fondo >= 48 {
             return Vec::new();
         }
+        self.fondo += 1;
+        let v = self.dentro(s, qui, a, lungo, salta, velocita);
+        self.fondo -= 1;
+        v
+    }
+
+    fn dentro(&mut self, s: &Oggetto, qui: Qui, a: i64, lungo: i64, salta: i64, velocita: (i64, i64)) -> Vec<Messo> {
         let corre = |n: i64| (n as i128 * velocita.0 as i128 / velocita.1.max(1) as i128).clamp(-(1 << 50), 1 << 50) as i64;
         match s.classe {
             CLIP => {
@@ -555,15 +623,7 @@ impl Lettore<'_> {
 pub fn leggi(nome: &str, byte: &[u8]) -> Result<(Film, Resoconto), Errore> {
     let rotto = |s: &str| Errore::Rotto(s.into());
     let cfb = Cfb::apri(byte).ok_or_else(|| rotto("non è un contenitore AAF leggibile"))?;
-    let mut l = Lettore {
-        cfb,
-        k: Cantiere::nuovo(nome, Serie::default()),
-        r: Resoconto::default(),
-        mob: BTreeMap::new(),
-        operazioni: BTreeMap::new(),
-        sequenze: BTreeMap::new(),
-        aperti: 0,
-    };
+    let mut l = Lettore::nuovo(nome, Some(cfb));
     let radice = l.oggetto(0).ok_or_else(|| rotto("manca la radice"))?;
     let testa = l.uno(&radice, 2).ok_or_else(|| rotto("manca l'intestazione"))?;
     // I nomi degli effetti stanno nel dizionario.
@@ -576,37 +636,45 @@ pub fn leggi(nome: &str, byte: &[u8]) -> Result<(Film, Resoconto), Errore> {
     }
     let contenuto = l.uno(&testa, 0x3b03).ok_or_else(|| rotto("manca il contenuto"))?;
     let mobs = l.tanti(&contenuto, 0x1901);
-    for m in &mobs {
-        if let Some(id) = m.proprieta.get(&0x4401) {
-            l.mob.insert(id.clone(), m.clone());
+    l.finisci(nome, mobs)
+}
+
+impl Lettore<'_> {
+    /// Dai mob al film: uguale per tutti i formati che hanno questo modello.
+    pub fn finisci(mut self, nome: &str, mobs: Vec<Rc<Oggetto>>) -> Result<(Film, Resoconto), Errore> {
+        let l = &mut self;
+        for m in &mobs {
+            if let Some(id) = m.proprieta.get(&0x4401) {
+                l.mob.insert(id.clone(), m.clone());
+            }
         }
-    }
-    // Le composizioni di cima: quelle che Avid dice tali, o tutte; la prima è quella che si monta.
-    let mut composizioni: Vec<&Rc<Oggetto>> = mobs.iter().filter(|m| m.classe == COMPOSIZIONE).collect();
-    let uso = |m: &Rc<Oggetto>| m.proprieta.get(&0x4408).and_then(|b| b.get(7).copied()).unwrap_or(0);
-    if composizioni.iter().any(|m| uso(m) == 7) {
-        composizioni.retain(|m| uso(m) == 7);
-    } else if composizioni.iter().any(|m| uso(m) != 8) {
-        composizioni.retain(|m| uso(m) != 8);
-    }
-    if composizioni.is_empty() {
-        // Solo un contenitore di clip.
-        for m in mobs.iter().filter(|m| m.classe == MASTER).take(MASSIMO) {
-            let slot = l.tanti(m, 0x4403).first().map_or(1, |s| Lettore::n(s, 0x4801));
-            l.ripresa(m, slot);
+        // Le composizioni di cima: quelle che Avid dice tali, o tutte; la prima è quella che si monta.
+        let mut composizioni: Vec<&Rc<Oggetto>> = mobs.iter().filter(|m| m.classe == COMPOSIZIONE).collect();
+        let uso = |m: &Rc<Oggetto>| m.proprieta.get(&0x4408).and_then(|b| b.get(7).copied()).unwrap_or(0);
+        if composizioni.iter().any(|m| uso(m) == 7) {
+            composizioni.retain(|m| uso(m) == 7);
+        } else if composizioni.iter().any(|m| uso(m) != 8) {
+            composizioni.retain(|m| uso(m) != 8);
         }
-        if l.k.film.tutti::<Ripresa>().next().is_none() {
-            return Err(rotto("l'AAF non ha né un montaggio né clip"));
+        if composizioni.is_empty() {
+            // Solo un contenitore di clip.
+            for m in mobs.iter().filter(|m| m.classe == MASTER).take(MASSIMO) {
+                let slot = l.tanti(m, 0x4403).first().map_or(1, |s| Lettore::n(s, 0x4801));
+                l.ripresa(m, slot);
+            }
+            if l.k.film.tutti::<Ripresa>().next().is_none() {
+                return Err(Errore::Rotto("non ci sono né montaggi né clip".into()));
+            }
+            l.r.vicino("nessun montaggio: solo le clip", nome);
+            return Ok((self.k.chiudi(), self.r));
         }
-        l.r.vicino("nessun montaggio: solo le clip", nome);
-        return Ok((l.k.chiudi(), l.r));
+        for (i, m) in composizioni.into_iter().take(100).enumerate() {
+            l.composizione(m, (i > 0) as u8);
+        }
+        let serie = principale(&l.k.film, l.sequenze.values().copied()).unwrap_or(l.k.serie);
+        if let Some(t) = l.k.film.cambia::<Titolo>(TITOLO) {
+            t.serie = serie;
+        }
+        Ok((self.k.chiudi(), self.r))
     }
-    for (i, m) in composizioni.into_iter().take(100).enumerate() {
-        l.composizione(m, (i > 0) as u8);
-    }
-    let serie = principale(&l.k.film, l.sequenze.values().copied()).unwrap_or(l.k.serie);
-    if let Some(t) = l.k.film.cambia::<Titolo>(TITOLO) {
-        t.serie = serie;
-    }
-    Ok((l.k.chiudi(), l.r))
 }

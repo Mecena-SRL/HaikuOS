@@ -6,6 +6,7 @@ extern crate alloc;
 
 mod aaf;
 mod ale;
+mod avb;
 mod cantiere;
 mod cfb;
 mod edl;
@@ -74,6 +75,8 @@ pub enum Formato {
     Aaf,
     /// Il progetto di Premiere. Solo lettura.
     Prproj,
+    /// Il contenitore di Avid. Solo lettura.
+    Avb,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +102,8 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
         Some(Formato::Aaf)
     } else if byte.starts_with(&[0x1f, 0x8b]) {
         Some(Formato::Prproj)
+    } else if byte.get(2..8) == Some(b"Domain") {
+        Some(Formato::Avb)
     } else if t.starts_with("Heading") {
         Some(Formato::Ale)
     } else if t.starts_with('{') && (est == "otio" || t.contains("OTIO_SCHEMA")) {
@@ -127,6 +132,7 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
         Formato::Otio => otio::leggi(base, &testo(byte))?,
         Formato::Aaf => aaf::leggi(base, byte)?,
         Formato::Prproj => prproj::leggi(base, byte)?,
+        Formato::Avb => avb::leggi(base, byte)?,
     };
     Ok(Letto { formato, film, resoconto })
 }
@@ -134,7 +140,7 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
 /// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto.
 pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> Option<(Vec<u8>, Resoconto)> {
     let (s, r) = match formato {
-        Formato::Aaf | Formato::Prproj => return None,
+        Formato::Aaf | Formato::Prproj | Formato::Avb => return None,
         Formato::Edl => edl::scrivi(film, serie),
         Formato::Ale => ale::scrivi(film),
         Formato::Xmeml => xmeml::scrivi(film, serie),
