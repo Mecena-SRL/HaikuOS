@@ -839,6 +839,8 @@ impl Files {
     fn transfer(&mut self, cx: &mut Ctx, ids: &[Id], dir: Id, copy: bool) -> Vec<Id> {
         let (mut out, mut moved) = (Vec::new(), Vec::new());
         self.doppi.clear();
+        // Da o verso una chiavetta si copia: l'originale resta.
+        let copy = copy || dir != cx.fs.trash && ids.first().is_some_and(|&i| cx.fs.altro_disco(i, dir));
         for &id in ids {
             if !cx.fs.exists(id) || (!copy && cx.fs.node(id).parent == dir) {
                 continue;
@@ -902,7 +904,11 @@ impl Files {
             return;
         }
         let (clip, cut) = cx.file_clip.clone();
+        let copiato = cut && clip.first().is_some_and(|&i| cx.fs.altro_disco(i, dir));
         let new = self.transfer(cx, &clip, dir, !cut);
+        if copiato && !new.is_empty() {
+            self.err = Some(("Copiato: l'originale resta dov'era".into(), cx.now_ms));
+        }
         if cut {
             cx.file_clip.0.clear();
         }
@@ -1754,8 +1760,10 @@ impl App for Files {
             self.pane_mut().sel = ids.to_vec();
             return self.trash_sel(cx);
         }
+        let copia = copia || ids.first().is_some_and(|&i| cx.fs.altro_disco(i, dir));
         let new = self.transfer(cx, ids, dir, copia);
-        if !new.is_empty() && self.doppi.is_empty() {
+        // Sulle chiavette non c'è «Annulla», quindi nemmeno il biglietto che lo offre.
+        if !new.is_empty() && self.doppi.is_empty() && !cx.fs.si_scrive(dir) {
             self.toast = Some((crate::desk::spostati(new.len(), copia), cx.now_ms));
         }
         if self.pane().dir == dir {
@@ -2060,6 +2068,11 @@ impl App for Files {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
         self.now = cx.now_min;
+        // Una chiavetta staccata o espulsa si porta via le sue cartelle: si torna a Casa.
+        for p in self.tab.panes.iter_mut().filter(|p| p.dir < VIRT && !cx.fs.exists(p.dir)) {
+            p.dir = cx.fs.home;
+            p.sel.clear();
+        }
         self.cestino = self.pane().dir == cx.fs.trash;
         self.paragonabili = match self.pane().sel[..] {
             [a, b] if !self.cestino => {
