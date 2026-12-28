@@ -838,6 +838,68 @@ fn stereo(h: &Hdr, g: &Gr, sf: &[u8; 40], ill: &[u8; 40], xr: &mut [[f32; 576]; 
 
 // ---------------------------------------------------------------- flusso
 
+/// MPEG audio dentro un filmato: i pacchetti hanno uno o più fotogrammi interi.
+pub(crate) struct Mp3Packets {
+    rate: u32,
+    channels: u16,
+    st: Box<State>,
+}
+
+impl Mp3Packets {
+    /// Frequenza e canali stanno nel primo pacchetto.
+    pub(crate) fn new(first: &[u8]) -> Result<Mp3Packets> {
+        let h = Hdr::parse(first).ok_or(Error::Format)?;
+        Ok(Mp3Packets { rate: RATES[h.sr], channels: h.nch() as u16, st: State::new() })
+    }
+
+    fn each(p: &[u8], mut f: impl FnMut(&Hdr, &[u8])) {
+        let mut at = 0;
+        while let Some(h) = p.get(at..).and_then(Hdr::parse) {
+            let n = h.len(p.len() - at);
+            let Some(d) = p.get(at..at + n).filter(|_| n >= 24) else { break };
+            f(&h, d);
+            at += n;
+        }
+    }
+}
+
+impl crate::codec::AudioDecoder for Mp3Packets {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn samples(&self, p: &[u8]) -> usize {
+        let mut n = 0;
+        Mp3Packets::each(p, |h, _| n += h.spf());
+        n
+    }
+    /// La riserva di bit arriva a mezzo kilobyte indietro, più la coda della sintesi.
+    fn warm(&self) -> (usize, usize) {
+        (0, 3)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        let ch = self.channels as usize;
+        Mp3Packets::each(p, |h, f| {
+            let (nch, spf) = (h.nch(), h.spf());
+            let mut pcm = vec![0f32; spf * nch];
+            let mut sb = [[[0f32; 32]; 36]; 2];
+            if h.layer == 3 {
+                self.st.layer3(h, f, &mut sb, &mut pcm);
+            } else {
+                let n = layer12(h, f, &mut sb);
+                synth_all(&mut self.st, &sb, n, nch, &mut pcm);
+            }
+            out.extend(pcm.chunks_exact(nch).flat_map(|s| (0..ch).map(move |c| (pcm16(s[c.min(nch - 1)]) as i32) << 16)));
+        });
+        Ok(())
+    }
+    fn reset(&mut self) {
+        self.st = State::new();
+    }
+}
+
 /// Decodificatore a fotogrammi: `next_frame` dà i campioni i16 interlacciati del
 /// fotogramma successivo, già senza il ritardo e il riempimento dell'encoder.
 /// `B` è chi tiene i byte: `&[u8]` in prestito o `Vec<u8>` per un flusso che vive da solo.

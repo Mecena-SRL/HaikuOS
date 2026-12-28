@@ -8,9 +8,12 @@ use haiku_memcore::heap::Heap;
 /// 128 KB; 1 MB con la funzione `heap-big` dell'app (Testo: file lunghi e la storia); 4 MB con
 /// `heap-huge` (Studio: il progetto del gioco e i passi per annullare, le bitmap stanno a parte); 8 MB con
 /// `heap-largo` (Testo: file di 1 MB con la storia e il salvataggio); 48 MB con
-/// `heap-enorme` (Archivi: l'archivio, il file aperto e il compressore).
+/// `heap-enorme` (Archivi: l'archivio, il file aperto e il compressore); 96 MB con `heap-film` (Proiettore: i fotogrammi
+/// di riferimento di un video 4K). Il sistema dà le pagine solo quando si toccano.
 #[allow(unexpected_cfgs)]
-const SIZE: usize = if cfg!(all(feature = "heap-enorme", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
+const SIZE: usize = if cfg!(feature = "heap-film") {
+    96 << 20
+} else if cfg!(all(feature = "heap-enorme", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
     48 << 20
 } else if cfg!(feature = "heap-largo") {
     8 << 20
@@ -29,6 +32,13 @@ static mut READY: bool = false;
 #[allow(unexpected_cfgs)]
 const FILI: bool = cfg!(feature = "heap-thread");
 static CHIUSO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Byte liberi, per chi vuole sapere prima se una cosa ci sta (`prisma::mem::set_free`).
+static LIBERI: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(SIZE);
+#[allow(dead_code)]
+pub fn liberi() -> &'static core::sync::atomic::AtomicUsize {
+    &LIBERI
+}
 
 struct Dentro;
 
@@ -57,7 +67,9 @@ unsafe impl GlobalAlloc for A {
             h.init(core::ptr::addr_of_mut!(ARENA) as usize, SIZE);
             READY = true;
         }
-        h.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
+        let Some(a) = h.alloc(l.size(), l.align()) else { return core::ptr::null_mut() };
+        LIBERI.fetch_sub(l.size().next_multiple_of(16), core::sync::atomic::Ordering::Relaxed);
+        a as *mut u8
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         {
@@ -76,6 +88,7 @@ unsafe impl GlobalAlloc for A {
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let _d = entra();
         (*core::ptr::addr_of_mut!(H)).dealloc(p as usize, l.size());
+        LIBERI.fetch_add(l.size().next_multiple_of(16), core::sync::atomic::Ordering::Relaxed);
     }
 }
 

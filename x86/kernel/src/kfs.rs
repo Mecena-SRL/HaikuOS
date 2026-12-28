@@ -10,7 +10,9 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::usbvol;
-use crate::{ata, blkdev, rtc, timer};
+use crate::atadisk::{blank, AtaDisk};
+use crate::carta::{self, name_ok as carta_name, CARTA, CARTA_MAX};
+use crate::{blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
 use kintsugi::service::Mode;
 use alloc::boxed::Box;
@@ -30,7 +32,6 @@ use core::cell::{Cell, RefCell};
 use haiku_cushion::files::{Item, Stat, Store, What};
 use alloc::rc::Rc;
 
-const SPB: u64 = (BS / 512) as u64;
 /// Cartella dei documenti dell'utente mostrata nel file manager.
 pub const DOCS: &str = "/documenti";
 pub const PREFS: &str = "/sistema/impostazioni";
@@ -145,55 +146,6 @@ pub fn disks() -> &'static [Entry] {
 }
 
 /// Disco ATA (canale primario) visto a blocchi da 4 KB.
-pub struct AtaDisk {
-    slave: bool,
-    blocks: u64,
-    rotational: bool,
-    pub model: String,
-}
-
-impl AtaDisk {
-    pub fn probe(slave: bool) -> Option<AtaDisk> {
-        let sectors = ata::sectors(slave)?;
-        // Classe SSD/HDD dalla parola 217 di IDENTIFY (non dichiarata: come SSD).
-        let id = ata::identify(slave).map(|id| haiku_blk::ata::identify(&id));
-        let rotational = id.as_ref().map(|i| i.rotational == Some(true)).unwrap_or(false);
-        let model = id.map(|i| String::from(i.model.as_str().trim())).unwrap_or_else(|| String::from("Disco IDE"));
-        Some(AtaDisk { slave, blocks: sectors as u64 / SPB, rotational, model })
-    }
-}
-
-impl BlockDevice for AtaDisk {
-    fn blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
-        for (i, sec) in buf.chunks_mut(512).enumerate() {
-            let s: &mut [u8; 512] = sec.try_into().map_err(|_| DevError)?;
-            if !ata::read_sector_on(self.slave, (lba * SPB) as u32 + i as u32, s) {
-                return Err(DevError);
-            }
-        }
-        Ok(())
-    }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
-        for (i, sec) in buf.chunks(512).enumerate() {
-            let s: &[u8; 512] = sec.try_into().map_err(|_| DevError)?;
-            if !ata::write_sector_on(self.slave, (lba * SPB) as u32 + i as u32, s) {
-                return Err(DevError);
-            }
-        }
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), DevError> {
-        // Ogni scrittura PIO termina già con FLUSH CACHE.
-        Ok(())
-    }
-    fn rotational(&self) -> bool {
-        self.rotational
-    }
-}
-
 /// Un disco del registro `blkdev` (NVMe, AHCI) come dispositivo di Kintsugi: blocchi da 4 KiB
 /// tradotti in settori logici (512 o 4096 byte), TRIM se il disco lo dichiara.
 pub struct BlkDisk {
@@ -244,21 +196,6 @@ fn seed() -> Vec<u8> {
     s.push(h);
     s.push(m);
     s
-}
-
-/// Un disco è vuoto se le aree delle etichette (inizio e fine) sono tutte a zero.
-fn blank(d: &mut dyn BlockDevice) -> bool {
-    let n = d.blocks();
-    if n < 128 {
-        return false;
-    }
-    let mut b = alloc::vec![0u8; BS];
-    for lba in (0..16).chain(n - 16..n) {
-        if d.read(lba, &mut b).is_err() || b.iter().any(|x| *x != 0) {
-            return false;
-        }
-    }
-    true
 }
 
 /// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
@@ -1300,22 +1237,6 @@ fn in_casa(rel: &str) -> String {
     resto.map_or_else(|| base.clone(), |r| format!("{base}/{r}"))
 }
 
-/// Un intervallo di un file di casa lasciato sul disco (`Casa`).
-pub fn casa_pezzo(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
-    if h & (DI_FOTO | DI_SEGUI) != DI_SEGUI {
-        let b = casa_leggi(h)?;
-        out.copy_from_slice(b.get(at as usize..at as usize + out.len()).ok_or("File rovinato")?);
-        return Ok(());
-    }
-    let path = st().segui.get((h & !(DI_CASA | DI_SEGUI)) as usize).ok_or("Il disco non risponde")?.clone();
-    let s = st();
-    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
-    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
-    let d = p.read(s.fs, ino, at, out.len()).map_err(|_| "Il disco non risponde")?;
-    out.copy_from_slice(d.get(..out.len()).ok_or("File rovinato")?);
-    Ok(())
-}
-
 /// Il file di casa numero `h`, intero, se in memoria c'è posto.
 pub fn casa_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     if h & DI_FOTO != 0 {
@@ -1727,19 +1648,6 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
 /// Spazio della suite Office, separato dal ponte legacy a 8 KiB di /documenti.
 /// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
-const CARTA: &str = "/carta";
-const CARTA_MAX: u64 = 4 << 20;
-const CARTA_FILES: usize = 64;
-
-/// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
-fn carta_name(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').collect();
-    let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
-    parts.len() <= 4
-        && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
-}
-
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
 fn carta_dir() -> String {
     st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
@@ -1834,41 +1742,9 @@ pub fn carta_copies(name: &str) -> Vec<(u32, Vec<u8>)> {
 }
 
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
-    if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
-    let (dir, name) = match name.rsplit_once('/') {
-        Some((a, b)) => (format!("{}/{}", carta_dir(), a), b),
-        None => (carta_dir(), name),
-    };
+    let root = carta_dir();
     let s = st();
-    let Some(p) = s.pool.as_mut() else { return false };
-    // Un carattere scritto vuoto è tolto (Caratteri → Rimuovi).
-    if data.is_empty() && replace && dir.ends_with("/Caratteri") {
-        return p.unlink(s.fs, &format!("{}/{}", dir, name)).and_then(|_| p.sync()).is_ok();
-    }
-    if p.mkdir_all(s.fs, &dir).is_err() { return false; }
-    let Ok(list) = p.readdir(s.fs, &dir) else { return false };
-    match list.iter().find(|e| e.name == name) {
-        Some(e) if !replace || e.ftype != kintsugi::FileType::File => return false,
-        None if list.len() >= CARTA_FILES => return false,
-        _ => {}
-    }
-    let path = format!("{}/{}", dir, name);
-    let Some(temp_name) = (0..CARTA_FILES)
-        .map(|n| format!(".carta-salvataggio-{}", n))
-        .find(|n| !list.iter().any(|e| e.name == *n))
-    else { return false };
-    let temp = format!("{}/{}", dir, temp_name);
-    // Non troncare il documento precedente: scrittura completa su un inode
-    // temporaneo, commit, poi sostituzione atomica del nome e commit.
-    if p.write_file(s.fs, &temp, data).and_then(|_| p.save()).is_err() {
-        let _ = p.unlink(s.fs, &temp);
-        return false;
-    }
-    if p.rename(s.fs, &temp, &path).is_err() {
-        let _ = p.unlink(s.fs, &temp);
-        return false;
-    }
-    p.save().is_ok()
+    s.pool.as_mut().is_some_and(|p| carta::write(p, s.fs, &root, name, data, replace))
 }
 
 /// Un file di `~/Library` dell'utente della sessione, nella casa cifrata: `Tables` (i tavoli: nomi e fogli aperti),
@@ -1945,27 +1821,7 @@ impl web::vault::Disk for Siti {
 pub fn carta_files() -> Vec<(String, Vec<u8>)> {
     let root = carta_dir();
     let s = st();
-    let Some(p) = s.pool.as_mut() else { return Vec::new() };
-    let (mut out, mut todo, mut bytes) = (Vec::new(), alloc::vec![String::new()], 0u64);
-    while let Some(rel) = todo.pop() {
-        let dir = if rel.is_empty() { root.clone() } else { format!("{}/{}", root, rel) };
-        let Ok(list) = p.readdir(s.fs, &dir) else { continue };
-        for e in list.into_iter().take(CARTA_FILES) {
-            let name = if rel.is_empty() { e.name.clone() } else { format!("{}/{}", rel, e.name) };
-            if e.ftype == kintsugi::FileType::Dir {
-                if !e.name.starts_with('.') && name.matches('/').count() < 3 { todo.push(name); }
-                continue;
-            }
-            if e.ftype != kintsugi::FileType::File || !carta_name(&name) || out.len() >= 512 { continue; }
-            let Ok(size) = p.stat(s.fs, e.ino).map(|f| f.size) else { continue };
-            if size > CARTA_MAX || bytes + size > 16 << 20 { continue; }
-            if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
-                bytes += size;
-                out.push((name, b));
-            }
-        }
-    }
-    out
+    s.pool.as_mut().map_or_else(Vec::new, |p| carta::files(p, s.fs, &root))
 }
 
 /// Le foto in `Pictures` di chi ha la casa aperta: nome, numero (`Fs::fetch`) e grandezza.
@@ -1985,6 +1841,25 @@ pub fn photo_files() -> Vec<(String, u64, u64)> {
         if out.len() == FOTO_MAX { break; }
     }
     out
+}
+
+/// Riempie `o` dal byte `at` del file di casa numero `h`.
+pub fn casa_pezzo(h: u64, at: u64, o: &mut [u8]) -> Result<(), &'static str> {
+    let n = (h & !(DI_CASA | DI_FOTO | DI_SEGUI)) as usize;
+    let path = if h & (DI_FOTO | DI_SEGUI) == DI_SEGUI {
+        st().segui.get(n).cloned()
+    } else if h & DI_FOTO != 0 {
+        foto_path(h)
+    } else {
+        st().brani.get(n).map(|n| in_musica(n))
+    };
+    let path = path.ok_or("Il file non c'è più")?;
+    let s = st();
+    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
+    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
+    let b = p.read(s.fs, ino, at, o.len()).ok().filter(|b| b.len() == o.len()).ok_or("Il disco non risponde")?;
+    o.copy_from_slice(&b);
+    Ok(())
 }
 
 fn foto_path(h: u64) -> Option<String> {

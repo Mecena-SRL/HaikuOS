@@ -667,6 +667,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
+- 2026-12-23 Prove del pittore: `hdraw/tests/conti.rs` (operazioni per pixel, con un tetto) e `scrivania` in `gpudrv/tests/banco` (le schede finte dipingono la scrivania; `gpudrv` usa `hdraw` e `hvideo` solo per le prove).
 - 2026-12-28 VLC per Mac: nuovi `apps/hmac/src/{sound.rs,pdf.rs,table/outline.rs}` (CoreAudio in uscita, icone PDF, `NSOutlineView`), `gl.rs` (video YUV e sottotitoli), `view::night` (aspetto scuro per vista), `knobs::fitted`; `haiku_pkg::{datato,data}` (data dei file nel flag), `scarta::mac::Cosa::File { byte, segni }`, `thread::point` (attese che `pthread_cancel` interrompe); `linux::Root::mostra` e `Officina::nuova(fs, cosa, Option<Id>)` (un file grande si legge da dov'è); docs/compat-layer.md §0.4.
 - Processo isolato per i driver: `x86/kernel/src/{processo,driver}.rs`, `drv/abi.rs`, `paging::big_space` (anche registri a 4 KB), `user::run_driver`, `apps/driver-prova/`, `x86/scripts/test-driver.sh`, `docs/driver-processo.md`.
 - APFS controllo/formato/scrittura (`fs/mac/src/apfs_*.rs`), XFS formato e riparazione (`fs/linux/src/xfs/`), Btrfs riparazione, ext2/3 `format_as`.
@@ -735,6 +736,7 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
 - 28/12 Anteprima: togliendo un'annotazione il PDF si riscrive senza versioni precedenti (`pages::clean`).
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
+- 2026-12-28 Proiettore nel sistema avviabile: nuovo `apps/proiettore` (anche in `sistema/lista.txt`) (app isolata, prog 27 di `iso::PROGS`), `prisma/src/film.rs` (`Film`, `Pictures`, `Sound`), `App::sotto_testa` e `Desk::velata` (intestazione sopra al contenuto), `Fs::a_tratti`, `Media::chi`, `kfs::{film_files, film_segui, casa_pezzo}`, `MAX_SPACE` 128 MB; prove `desk/tests/proiettore.rs`, `x86/scripts/test-proiettore.sh`.
 - 28/12 Microfono delle webcam: `Arc<Dev>` in comune fra `uvc.rs` e `usbsnd.rs` (`Dev::request`, `Dev::broken`, `Hc::mend`, `Hc::leave`), `snd::hold`, `uvc::test`, `x86/scripts/usb-webcam-finta.py`. App isolate: `IDLE` in `user.rs` ha tre stati (`BUSY`, `REST`, `BACK`).
 - 2026-12-28 Browser, rete che non ferma la scrivania: `web/src/client.rs` (`Client::{start, poll, cancel}`, `Stream::{ready, send, recv, quiet}`), `h2.rs` con più richieste per collegamento; crate nuovo `conn/` (`Conn` nome → gara IPv6/IPv4 → `tls::Tls`, `names::Names` DNS cifrato su un collegamento solo); `x86/kernel/src/netio.rs` (`KStream`, `KSys`, `KWay`, `KConnector::{svelto, posta}`), `tlsio::Uso`, `flussi.rs` (Posta: risponde l'app quando è fatto, `giro`), `update::auto` a passi. `browser.rs` `Tab.coming` (la pagina di prima resta viva), `sw.rs` a passi.
 - Ramo claude/project-thread-459o1y (sveglia): `desk/src/squillo.rs` (suoni, ripetizione), `cfg.sveglia_vol/suono`, `Desk::volume_uscita`, Impostazioni › Suono.
@@ -763,6 +765,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
 - 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
+- 28/12 Anteprima: nuovo desk/src/ritocca.rs (copia ritoccata di un'immagine, File op 19 di apps/anteprima); corretto il blocco del visore con più immagini nella cartella.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/user.rs` (app in ring 3), `elfload` (`parse_app`, DT_REL), `apps/bin/ciao-i686.elf`.
 - 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.
 - 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.
@@ -775,3 +778,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
+- 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
