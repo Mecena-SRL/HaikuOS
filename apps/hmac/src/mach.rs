@@ -12,8 +12,9 @@ const DARWIN: &str = "25.0.0";
 
 /// Chi prenota molto stack prima tocca le pagine in fila: qui ci sono già tutte. Non deve cambiare nessun registro.
 #[unsafe(naked)]
-unsafe extern "C" fn stack_ok() { core::arch::naked_asm!("ret") }
+pub unsafe extern "C" fn stack_ok() { core::arch::naked_asm!("ret") }
 export!("___chkstk_darwin" => stack_ok);
+export!("__chkstk_darwin" => stack_ok);
 
 pub unsafe fn cores() -> i32 {
     let mut m = [0u64; 16];

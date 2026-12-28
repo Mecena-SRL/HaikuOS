@@ -60,9 +60,9 @@ unsafe fn kind(t: &str) -> *mut Kind {
     let t = t.rsplit("::").next().filter(|_| !t.contains(['<', '(', '*'])).unwrap_or(t);
     ffi::of(match t {
         "" | "()" | "!" => b"v", "f64" => b"d", "f32" => b"f", "bool" | "u8" => b"C", "i8" => b"c", "u16" => b"S", "i16" => b"s", "i32" => b"i", "u32" => b"I",
-        "Range" => b"{_NSRange=QQ}", "Point" | "Size" | "Pair" => b"{CGPoint=dd}", "Rect" | "Edges" => b"{CGRect=dddd}", "Affine" => b"{CGAffineTransform=dddddd}", "u128" | "i128" | "Two" => b"{q=QQ}",
+        "Range" => b"{_NSRange=QQ}", "Point" | "Size" | "Pair" => b"{CGPoint=dd}", "Rect" | "Edges" | "[f64; 4]" => b"{CGRect=dddd}", "[f64; 16]" => b"{m=dddddddddddddddd}", "Affine" => b"{CGAffineTransform=dddddd}", "Version" => b"{v=qqq}", "u128" | "i128" | "Two" => b"{q=QQ}",
         "Ref" | "Sel" | "usize" | "isize" | "u64" | "i64" | "Va" => b"Q",
-        _ => { if !t.starts_with(['*', '&']) && !t.starts_with("Option") && !t.contains("extern") && !matches!(t, "Ptr" | "[u32; 2]" | "Cmp" | "Drop" | "By" | "Io" | "Render" | "Proc") { say!("arm: che tipo è «{}»?\n", t); } b"Q" }
+        _ => { if !t.starts_with(['*', '&']) && !t.starts_with("Option") && !t.contains("extern") && !matches!(t, "Ptr" | "[u32; 2]" | "Cmp" | "Out" | "Drop" | "By" | "Io" | "Render" | "Proc") { say!("arm: che tipo è «{}»?\n", t); } b"Q" }
     })
 }
 unsafe fn shape(ret: *mut Kind, args: Vec<*mut Kind>, list: bool) -> &'static Shape {
@@ -415,6 +415,11 @@ pub unsafe fn tell(regs: *const u64, at: u64) {
     if me().cpu.is_null() { return; }
     let c = &*me().cpu;
     if c.busy != 0 { say!("spia: con step, {:08x} a {}\n", *(c.busy as *const u32), dyld::where_is(c.busy as usize)); }
+    let m = context(regs, at);
+    for r in 0..31 { say!("x{r} {:x}{}", m[2 + r], if r % 8 == 7 { "\n" } else { "  " }); }
+    say!("\n");
+    for k in 0..12 { if raw!(21, m[33] + k * 8, 0) != -14 { say!("[sp+{:x}] {:x}  ", k * 8, *((m[33] + k * 8) as *const u64)); } }
+    say!("\n");
     if let Some(pc) = jit::origin(*regs.add(16)) { say!("spia: nel programma a {}\n", dyld::where_is(pc as usize)); }
     say!("spia: ultima chiamata a noi da {}\n", dyld::where_is((*c).x[30] as usize));
     let mut f = (*c).x[29] as *const u64;
@@ -496,7 +501,8 @@ struct Word(*const u8);
 unsafe impl Sync for Word {}
 static MESSAGE: Word = Word(message as *const u8);
 static VARIABLE: Word = Word(variable as *const u8);
-static OWNS: [Own; 13] = [
+static OWNS: [Own; 14] = [
+    Own(mach::stack_ok as *const u8, What::Raw(|_| {})),
     Own(objc::forward as *const u8, What::Raw(|c| unsafe { stray(c) })),
     Own(objc::objc_msgSend as *const u8, What::Slot(&raw const MESSAGE as *const usize)), Own(dyld::variable as *const u8, What::Slot(&raw const VARIABLE as *const usize)),
     Own(objc::objc_msgSendSuper2 as *const u8, What::Raw(|c| unsafe { above(c, true) })), Own(objc::objc_msgSendSuper as *const u8, What::Raw(|c| unsafe { above(c, false) })),
@@ -588,4 +594,5 @@ pub unsafe fn start(own: impl Iterator<Item = (usize, &'static str)>) {
     (*&raw mut TYPED).sort_unstable_by_key(|e| e.0);
     ON.store(true, Release);
     sys::catch();
+    if cfg!(feature = "spia") && !stdlib::getenv(c"TIPI".as_ptr().cast()).is_null() { for e in &*&raw const TYPED { meet(e.0); } for e in dyld::exports().iter().filter(|e| e.2.is_empty() && special(e.1 as usize).is_none()) { say!("spia: senza tipi {}\n", e.0); } }
 }

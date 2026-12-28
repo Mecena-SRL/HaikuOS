@@ -7,7 +7,7 @@
 //! chiamata lascia l'indirizzo a cui tornare: se il ritorno è quello giusto basta un `ret`.
 use crate::x86::{Code, Hole, Rm, Rm::*, AX, BP, CX, DX};
 use crate::{bits, int, sext, step, Cpu, Stop, C, N, NEAR, V, Z};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::arch::{asm, naked_asm};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
@@ -20,6 +20,7 @@ const MID: i32 = 128;
 /// Istruzioni tradotte per volta: di un file, e di codice scritto mentre il programma gira, che cambia a pezzetti.
 const PART: usize = 1024;
 const FRESH: usize = 256;
+const RET: u32 = 0xD65F_03C0;
 /// Un indirizzo che non esiste: chi ci torna ha finito, e si torna a chi aveva chiamato `enter`.
 pub const EXIT: u64 = 0x7FFF_FFFF_F000;
 
@@ -44,6 +45,8 @@ pub struct Area {
     done: Vec<AtomicBool>,
     /// Le strade per ritradurre un pezzo cambiato, dieci byte per istruzione.
     again: BTreeMap<usize, u64>,
+    /// I `ret` di cui qualcuno legge i segni.
+    loud: BTreeSet<usize>,
     /// Quanto era lungo il testo, se non c'è più.
     size: u64,
 }
@@ -291,7 +294,7 @@ unsafe fn lay(start: u64, len: u64, part: usize) {
     system(10, p as usize, room, 3, 0);
     let a = p as *mut Area;
     let code = p as u64 + room as u64;
-    a.write(Area { start, len, ways: [miss as *const () as usize, once as *const () as usize, walk as *const () as usize], consts: crate::vec::CONSTS, next: code, end: p as u64 + all as u64, leap: 0, step: 0, walk: 0, far: 0, table: p as u64 + table as u64, part, done: (0..(len as usize / 4).div_ceil(part)).map(|_| AtomicBool::new(false)).collect(), again: BTreeMap::new(), size: 0 });
+    a.write(Area { start, len, ways: [miss as *const () as usize, once as *const () as usize, walk as *const () as usize], consts: crate::vec::CONSTS, next: code, end: p as u64 + all as u64, leap: 0, step: 0, walk: 0, far: 0, table: p as u64 + table as u64, part, done: (0..(len as usize / 4).div_ceil(part)).map(|_| AtomicBool::new(false)).collect(), again: BTreeMap::new(), loud: BTreeSet::new(), size: 0 });
     let a = &mut *a;
     let mut c = Code { buf: Vec::new(), base: code };
     let way = |k: usize| P(&a.ways[k] as *const usize as u64);
@@ -402,6 +405,7 @@ impl Area {
         let from = part * self.part;
         let to = (from + self.part).min(text.len());
         let mut g = Gen { a: self, text, from, to, x: Code { buf: Vec::with_capacity(self.part * 12), base: self.next }, at: Vec::with_capacity(self.part), join: alloc::vec![false; self.part + 1], fix: Vec::new(), later: Vec::new(), hot: None, until: 0, skip: 0, k: 0 };
+        g.listen();
         g.run();
         let Gen { x, at, .. } = g;
         let base = self.next;
@@ -538,19 +542,46 @@ impl Gen<'_> {
         Some((k as u64).wrapping_add(off) as usize).filter(|&t| t < self.text.len())
     }
     /// I segni servono ancora a chi comincia da `k`?
-    fn live(&self, mut k: usize, fuel: u32) -> bool {
+    /// Un compilatore che accorcia fa funzioni di due istruzioni che prendono o danno i segni: `fresh` dice che nessuno li ha
+    /// ancora letti, e allora chi torna li sta portando a chi l'ha chiamato; gli altri casi li sa `loud`.
+    fn live(&self, mut k: usize, fuel: u32, fresh: bool) -> bool {
         for f in (0..fuel).rev() {
             let Some(&i) = self.text.get(k) else { return true };
-            match use_of(i) { Use::Reads => return true, Use::Writes | Use::Ends => return false, Use::No => {} }
+            match use_of(i) {
+                Use::Reads => return true,
+                Use::Ends if i == RET => return fresh || unsafe { (*self.a).loud.contains(&k) },
+                // Chi è chiamato li legge?
+                Use::Ends if i >> 26 == 0x25 && f > 0 => return self.target(k).is_some_and(|t| self.touch(t) == Some(Use::Reads)),
+                Use::Writes | Use::Ends => return false,
+                Use::No => {}
+            }
             match self.target(k) {
                 Some(t) if i >> 26 == 5 => { k = t; continue; }
-                Some(t) => if self.live(t, f / 2) { return true; },
+                Some(t) => if self.live(t, f / 2, fresh) { return true; },
                 None if i >> 26 == 5 => return false,
                 None => {}
             }
             k += 1;
         }
         true
+    }
+    /// Chi tocca per primo i segni in una fila di istruzioni senza salti.
+    fn touch(&self, k: usize) -> Option<Use> { self.text.get(k..)?.iter().take(16).take_while(|i| *i >> 26 != 5).map(|i| use_of(*i)).find(|u| *u != Use::No) }
+    /// Chi in questo pezzo legge i segni appena tornato da una chiamata: il ritorno di quella funzione li deve portare.
+    fn listen(&mut self) {
+        for k in self.from..self.to {
+            if self.text[k] >> 26 != 0x25 || self.touch(k + 1) != Some(Use::Reads) { continue; }
+            let Some(mut t) = self.target(k) else { continue };
+            for _ in 0..48 {
+                match self.text.get(t) {
+                    // SAFETY: si traduce uno per volta.
+                    Some(&RET) => unsafe { let a = &mut *self.a; if a.loud.insert(t) { a.lose(t / a.part..t / a.part + 1); self.x.base = a.next; } break },
+                    Some(i) if i >> 26 == 5 => match self.target(t) { Some(to) => t = to, None => break },
+                    Some(_) => t += 1,
+                    None => break,
+                }
+            }
+        }
     }
     /// L'istruzione di adesso ha lasciato i suoi segni nel processore. Chi li legge subito dopo li trova lì; se servono
     /// anche a qualcun altro si salvano.
@@ -564,12 +595,12 @@ impl Gen<'_> {
             let pick = known && (i & 0x3FE0_0800 == 0x1A80_0000 && i & 31 != 31 || i & 0xFFA0_0C00 == 0x1E20_0C00);
             let last = known && i & 0x3FE0_0410 == 0x3A40_0000 || i & 0x1FE0_FC00 == 0x1A00_0000;
             let jump = jump && self.target(j).is_some();
-            if last && kind != Kind::Float { j += 1; if i & 0x1FE0_FC00 == 0x1A00_0000 && i >> 29 & 1 == 0 { need |= self.live(j, 40); } self.keep(kind, need, j); return; }
+            if last && kind != Kind::Float { j += 1; if i & 0x1FE0_FC00 == 0x1A00_0000 && i >> 29 & 1 == 0 { need |= self.live(j, 40, false); } self.keep(kind, need, j); return; }
             if !jump && !pick { break; }
-            if jump { need |= self.target(j).is_none_or(|t| self.live(t, 24)); }
+            if jump { need |= self.target(j).is_none_or(|t| self.live(t, 24, false)); }
             j += 1;
         }
-        need |= self.live(j, 40);
+        need |= self.live(j, 40, j == self.k + 1);
         self.keep(kind, need, j);
     }
     fn keep(&mut self, kind: Kind, need: bool, j: usize) {

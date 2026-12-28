@@ -91,7 +91,7 @@ unsafe fn ours(name: &str) -> Option<usize> {
     let get = |n: &str| t.binary_search_by(|e| e.0.cmp(n)).ok().map(|i| t[i].1);
     match n { "ffi_type_longdouble" if arm::on() => get("ffi_type_double"), "stat" | "lstat" | "fstat" | "readdir" if !arm::on() => get(&alloc::format!("{n}$32")), _ => get(n).or_else(|| get(n.split_once('$')?.0)).or_else(|| arm::named(n)) }
 }
-unsafe fn exports() -> &'static [Export] {
+pub unsafe fn exports() -> &'static [Export] {
     #[allow(improper_ctypes)]
     extern "C" { static __start_elenco: Export; static __stop_elenco: Export; }
     let (a, b) = (&raw const __start_elenco, &raw const __stop_elenco);
@@ -370,7 +370,7 @@ unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
         let step = if h[3] == 0xBF { 32 } else { 20 };
         // La parte per Intel se c'è; se no quella per Apple Silicon, e da lì in poi solo quella.
         let part = |k: usize| (0..be(&h, 4).min(20)).map(|i| 8 + i * step).find(|&e| be(&h, e) == k);
-        let Some(e) = (if arm::on() { None } else { part(INTEL) }).or_else(|| part(ARM)) else { return done(bad("non è per questo computer")) };
+        let Some(e) = (if arm::on() || cfg!(feature = "spia") && !stdlib::getenv(c"SOLO_ARM".as_ptr().cast()).is_null() { None } else { part(INTEL) }).or_else(|| part(ARM)) else { return done(bad("non è per questo computer")) };
         off = if step == 20 { be(&h, e + 8) } else { be(&h, e + 8) << 32 | be(&h, e + 12) };
         raw!(17, fd, h.as_mut_ptr(), 4096, off);
     }
