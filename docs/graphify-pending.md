@@ -609,4 +609,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
