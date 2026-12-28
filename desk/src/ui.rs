@@ -307,14 +307,21 @@ pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, foc
 }
 
 pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
+    toggle_moto(p, r, on, 1024, th)
+}
+
+/// L'interruttore mentre scatta: `t` 0..=1024 porta il pomo dall'altra parte al posto suo.
+pub fn toggle_moto(p: &mut Painter, r: Rect, on: bool, t: i32, th: &Theme) {
     let r = Rect::new(r.r() - 34, r.y + (r.h - 20) / 2, 34, 20);
+    let caldo = i32::from(p.tocco(r) > 0);
     // Piatto, senza ombre: spento carta col filo e pomo grigio, acceso luce piena e pomo bianco.
     p.rrect(r, 10, if on { th.accent } else { th.control });
     if !on {
         p.stroke(r, 10, 1, th.sep);
     }
-    let kx = if on { r.r() - 16 } else { r.x + 4 };
-    p.circle(kx + 6, r.y + 10, 6, if on { th.on(th.accent) } else { th.text3 });
+    let (da, a) = if on { (r.x + 4, r.r() - 16) } else { (r.r() - 16, r.x + 4) };
+    let kx = da + (a - da) * t / 1024;
+    p.circle(kx + 6, r.y + 10, 6 + caldo, if on { th.on(th.accent) } else { th.text3 });
 }
 
 /// Il cursore del sistema: `v` 0..=1000.

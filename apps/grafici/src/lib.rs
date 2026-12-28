@@ -102,7 +102,10 @@ pub fn disegna(t: &mut dyn Tela, (x, y, w, h): (i32, i32, i32, i32), titolo: &st
             if a > 0.45 {
                 let g = da + a / 2.0;
                 let pc = alloc::format!("{}%", libm::round(q / tot * 100.0) as i64);
-                t.testo((cx + r * 0.65 * libm::cosf(g)) as i32, (cy + r * 0.65 * libm::sinf(g)) as i32 - riga / 2, 0, r as i32, &pc, 0xFFFFFF);
+                // Scritta scura sulle fette chiare.
+                let v = st.tinte[i % 6];
+                let chiara = (v >> 16 & 255) * 3 + (v >> 8 & 255) * 6 + (v & 255) > 1280;
+                t.testo((cx + r * 0.65 * libm::cosf(g)) as i32, (cy + r * 0.65 * libm::sinf(g)) as i32 - riga / 2, 0, r as i32, &pc, if chiara { 0x1A1A1A } else { 0xFFFFFF });
             }
             da += a;
         }

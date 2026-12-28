@@ -176,7 +176,11 @@ dependencies = [
  "haiku-accounts",
  "haiku-alloc-sim",
  "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
  "haiku-gui",
+ "haiku-ntfs",
+ "haiku-vol",
  "kintsugi",
 ]
 
@@ -187,6 +191,20 @@ version = "0.1.0"
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-fatfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-gui"
@@ -212,6 +230,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
 name = "haiku-phonecore"
 version = "0.1.0"
 
@@ -230,6 +255,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-vol"
+version = "0.1.0"
 
 [[package]]
 name = "hash32"
