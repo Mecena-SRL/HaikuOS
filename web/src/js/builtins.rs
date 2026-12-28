@@ -622,10 +622,11 @@ impl Interp {
     }
     /// Esegue il timer che scade per primo, se scade entro `limit`; con `skip` l'orologio salta alla scadenza.
     pub fn fire(&mut self, limit: f64, skip: bool) -> bool {
-        // un'altra pagina del sito ha cambiato qualcosa che questa può aspettare
-        if self.host.seat.as_mut().is_some_and(|s| s.news()) {
-            self.said(crate::host::window::JS_TABS, "tabNews", &[]);
-            self.said(crate::host::window::JS_IDB, "idbNews", &[]);
+        // è successo qualcosa che la pagina aspettava, qui o in un'altra scheda del sito
+        if let Some(v) = self.host.seat.as_ref().and_then(|s| s.news()) {
+            let v = self.new_array(v.as_flattened().iter().map(|n| Value::num(*n)).collect());
+            self.said(crate::host::window::JS_TABS, "tabNews", &[v.clone()]);
+            self.said(crate::host::window::JS_IDB, "idbNews", &[v]);
             return true;
         }
         let Some(i) = (0..self.timers.len()).min_by(|a, b| {

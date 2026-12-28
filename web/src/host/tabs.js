@@ -53,8 +53,8 @@ class Lock {
     read(this, { name, mode });
   }
 }
-/** Le serrature chieste da questa pagina, per numero: che cosa fare quando tocca a lei, e quando gliela tolgono. */
-const claims = new Map();
+/** Le serrature chieste da questa pagina, per numero: che cosa fare quando sono sue, e quando gliele tolgono. */
+const claims = new Map(), GONE = -2;
 class LockManager {
   constructor(k) {
     own(k, LockManager);
@@ -81,8 +81,8 @@ class LockManager {
         claims.delete(id);
         $.idbEnd(id, true);
       };
-      const run = async (lock) => f(lock);
-      if (ifAvailable && !$.idbFree(id)) {
+      const run = async (lock) => f(lock), mine = $.idbFree(id);
+      if (ifAvailable && !mine) {
         leave();
         return task(() => run(null).then(ok, bad));
       }
@@ -92,16 +92,17 @@ class LockManager {
       };
       signal?.addEventListener("abort", stop, { once: true });
       claims.set(id, {
-        on: false,
-        give() {
+        give: () => task(() => {
+          if (!claims.has(id)) return;
           signal?.removeEventListener("abort", stop);
           run(new Lock(NEW, name, mode)).finally(leave).then(ok, bad);
-        },
+        }),
         lose() {
           claims.delete(id);
           bad(new DOMException("Lock broken by another request with the 'steal' option.", "AbortError"));
         },
       });
+      if (mine) claims.get(id).give();
     });
   }
   async query() {
@@ -133,25 +134,18 @@ $.locks = new LockManager(NEW);
 $.depot = new StorageManager(NEW);
 give({ BroadcastChannel, Lock, LockManager, StorageManager });
 return {
-  /** È arrivata posta, o si è liberato qualcosa. */
-  tabNews() {
-    const v = $.roomMail();
-    for (let i = 0; i < v.length; i += 2) {
-      if (v[i] !== "s") {
-        tell(v[i].slice(1), v[i + 1]);
+  /** È arrivata posta, o si è liberato qualcosa: le note di `common.rs`. */
+  tabNews(notes) {
+    const p = $.roomMail();
+    for (let i = 0; i < p.length; i += 2) {
+      if (p[i] !== "s") {
+        tell(p[i].slice(1), p[i + 1]);
         continue;
       }
-      const [key, oldValue, newValue, url] = $.unpack(v[i + 1], []);
+      const [key, oldValue, newValue, url] = $.unpack(p[i + 1], []);
       task(emit, globalThis, "StorageEvent", "storage", { key, oldValue, newValue, url, storageArea: localStorage }, 0);
     }
-    for (const [id, c] of claims) {
-      const mine = $.idbFree(id);
-      if (mine === undefined) c.lose();
-      else if (mine && !c.on) {
-        c.on = true;
-        task(() => claims.has(id) && c.give());
-      }
-    }
+    for (let i = 0; i < notes.length; i += 3) claims.get(notes[i])?.[notes[i + 1] === GONE ? "lose" : "give"]();
   },
 };
 })

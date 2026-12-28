@@ -108,12 +108,15 @@ pub(super) fn store(it: &mut Interp) -> Result<Shared, Value> {
 }
 /// L'archivio del sito e il posto della pagina, che lo prende la prima volta.
 pub(super) fn seat(it: &mut Interp) -> Result<(Shared, u32), Value> {
-    let st = store(it)?;
-    // con tante cose aperte anche cercare costa
-    it.host.doc.toil(st.borrow().common.len() / 8);
-    let page = it.host.worker == 0;
+    let (st, page) = (store(it)?, it.host.worker == 0);
     let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone(), page));
     Ok((st, s.id))
+}
+/// L'archivio, per chi ne guarda tutte le connessioni o tutte le file: con tante, costa.
+pub(super) fn crowd(it: &mut Interp) -> Result<Shared, Value> {
+    let st = seat(it)?.0;
+    it.host.doc.toil(st.borrow().common.crowd());
+    Ok(st)
 }
 /// Qualcuno ascolta un evento `ty`: `storage` arriva dalle altre schede.
 pub(super) fn keen(it: &mut Interp, ty: &str) {
@@ -258,8 +261,9 @@ pub static TOOLS: &[Def] = &[
     }),
     // ognuna: nome, se si può tenere in tanti, di chi è, se ce l'ha già
     Def("lockList", 0, |it, _, _| {
-        let (st, _) = seat(it)?;
-        let v = st.borrow().common.locks().flat_map(|l| [Value::from(l.1), l.2.into(), Value::from(&*l.3.to_string()), l.4.into()]).collect();
+        let st = crowd(it)?;
+        it.room(st.borrow().common.locks().map(|l| l.0.len() + 256).sum(), FULL)?;
+        let v = st.borrow().common.locks().flat_map(|l| [Value::from(l.0), l.1.into(), Value::from(&*l.2.to_string()), l.3.into()]).collect();
         Ok(it.new_array(v))
     }),
     Def("controlled", 0, |it, _, _| Ok(it.host.ruled.into())),

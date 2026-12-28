@@ -1,6 +1,6 @@
 //! IndexedDB, la parte vicina ai dati: le chiavi come byte che stanno in ordine, i valori lungo un percorso, gli indici, gli
 //! intervalli. Le classi e l'ordine delle richieste sono in `idb.js`; chi aspetta chi, in `crate::common`.
-use super::storage::{done, seat, store};
+use super::storage::{crowd, done, seat, store};
 use super::*;
 use crate::common::DATA;
 use crate::storage::{Origin, Shared};
@@ -285,8 +285,16 @@ impl Interp {
 }
 
 /// I byte di un argomento (una chiave, un valore già copiato).
-fn raw(it: &Interp, a: &[Value], i: usize) -> Vec<u8> {
-    it.bytes_of(arg(a, i)).map_or(Vec::new(), |b| b.to_vec())
+/// I byte di un argomento, se ce ne stanno due copie: una qui, una per chi li scrive o li rilegge.
+fn raw(it: &mut Interp, a: &[Value], i: usize) -> Result<Vec<u8>, Value> {
+    it.room(it.bytes_of(arg(a, i)).map_or(0, |b| b.len() * 2), FULL)?;
+    Ok(it.bytes_of(arg(a, i)).map_or(Vec::new(), |b| b.to_vec()))
+}
+/// Il nome di una base di dati.
+fn named(it: &mut Interp, a: &[Value]) -> Result<Str, Value> {
+    let n = it.arg_str(a, 0)?;
+    it.room(n.bytes() + 256, FULL)?;
+    Ok(n)
 }
 fn int(it: &mut Interp, a: &[Value], i: usize) -> Result<u32, Value> {
     Ok(it.to_num(arg(a, i))? as u32)
@@ -342,7 +350,7 @@ fn clash(st: &Shared, e: &[u8], k: &[u8]) -> bool {
 
 /// Mette una voce: transazione, base di dati, magazzino, chiave, valore, solo se non c'è, indici.
 fn put(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
-    let (db, mag, k, v) = (int(it, a, 1)?, int(it, a, 2)?, raw(it, a, 3), raw(it, a, 4));
+    let (db, mag, k, v) = (int(it, a, 1)?, int(it, a, 2)?, raw(it, a, 3)?, raw(it, a, 4)?);
     let ix = indexes(it, arg(a, 6))?;
     let st = store(it)?;
     let rec = [head(&[db, mag, RECORDS]), k.clone()].concat();
@@ -404,7 +412,7 @@ const RAW: u32 = 8;
 fn scan(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let (mut w, n, what, st) = (window(it, arg(a, 0))?, it.to_num(arg(a, 1))? as usize, int(it, a, 2)?, store(it)?);
     if it.bytes_of(arg(a, 3)).is_some() {
-        let mut at = [&w.lo[..HEAD.min(w.lo.len())], &raw(it, a, 3), &raw(it, a, 4)].concat();
+        let mut at = [&w.lo[..HEAD.min(w.lo.len())], &raw(it, a, 3)?, &raw(it, a, 4)?].concat();
         if w.back {
             at.push(PAST);
             w.hi = w.hi.min(at);
@@ -454,9 +462,10 @@ fn scan(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 /// Una finestra: base di dati, magazzino, parte, chiave più bassa e più alta, e se restano fuori.
 fn open(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let h = head(&[int(it, a, 0)?, int(it, a, 1)?, int(it, a, 2)?]);
-    let end = |it: &Interp, i: usize, past: bool| [&h[..], &raw(it, a, i), if past { &[PAST] } else { &[] }].concat();
+    let end = |k: &[u8], past: bool| [&h[..], k, if past { &[PAST] } else { &[] }].concat();
     let none = |i: usize| arg(a, i).is_undef();
-    let (lo, hi) = (end(it, 3, !none(3) && truthy(arg(a, 5))), end(it, 4, none(4) || !truthy(arg(a, 6))));
+    let (lo, hi) = (raw(it, a, 3)?, raw(it, a, 4)?);
+    let (lo, hi) = (end(&lo, !none(3) && truthy(arg(a, 5))), end(&hi, none(4) || !truthy(arg(a, 6))));
     let o = it.new_obj();
     for (k, b) in [("lo", lo), ("hi", hi)] {
         let b = it.new_view(U8, b);
@@ -467,7 +476,7 @@ fn open(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 /// Il contatore di un magazzino: dà una chiave nuova; se la chiave l'ha scelta la pagina, le prossime vengono dopo.
 fn count(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     const MOST: u64 = 1 << 53;
-    let (at, given, st) = (head(&[int(it, a, 1)?, int(it, a, 2)?, COUNTER]), raw(it, a, 3), store(it)?);
+    let (at, given, st) = (head(&[int(it, a, 1)?, int(it, a, 2)?, COUNTER]), raw(it, a, 3)?, store(it)?);
     let n = st.borrow().vault.get(&at).and_then(|b| take_num(&mut &b[..])).unwrap_or(1);
     let (next, mut k) = (if given.is_empty() { n } else { take_f64(&mut &given[1..]).filter(|_| given[0] == NUMBER).map_or(0, |x| (x as u64).min(MOST)) }, Vec::new());
     if next < n {
@@ -486,11 +495,11 @@ fn count(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 pub static TOOLS: &[Def] = &[
     // chiavi
     Def("idbKey", 1, |it, _, a| Ok(it.key_of_value(arg(a, 0))?.map_or(Value::Undef, |b| it.new_view(U8, b)))),
-    Def("idbVal", 1, |it, _, a| { let b = raw(it, a, 0); Ok(it.key_out(&mut &b[..]).unwrap_or_default()) }),
+    Def("idbVal", 1, |it, _, a| { let b = raw(it, a, 0)?; Ok(it.key_out(&mut &b[..]).unwrap_or_default()) }),
     Def("idbCmp", 2, |it, _, a| Ok(Value::Int(it.bytes_of(arg(a, 0)).cmp(&it.bytes_of(arg(a, 1))) as i32))),
     // la chiave dentro un valore copiato: `null` = non è valida, niente = non c'è
     Def("idbAt", 2, |it, _, a| {
-        let b = raw(it, a, 0);
+        let b = raw(it, a, 0)?;
         let v = it.thaw(&b, &[])?;
         it.hold(&v);
         Ok(match it.keys_at(&v, arg(a, 1), false)? {
@@ -516,39 +525,41 @@ pub static TOOLS: &[Def] = &[
         Ok(it.new_array(v.into_iter().flat_map(|b| [Value::num(b.0 as f64), b.1.into()]).collect()))
     }),
     Def("idbMeta", 1, |it, _, a| {
-        let (id, st) = (int(it, a, 0)?, store(it)?);
-        let s = st.borrow().bases().find(|b| b.0 == id).map(|b| b.2);
+        let st = store(it)?;
+        // per nome si guardano tutte
+        let s = if let Value::Str(n) = arg(a, 0) {
+            let (n, mut seen) = (n.as_str(), 0);
+            let s = st.borrow().bases().inspect(|_| seen += 1).find(|b| b.1 == n).map(|b| b.2);
+            it.host.doc.toil(seen);
+            s
+        } else {
+            let id = int(it, a, 0)?;
+            st.borrow().base(id)
+        };
         let Some(s) = s else { return Ok(Value::Undef) };
         let b = read(it, &st, s)?;
         it.thaw(&b, &[])
     }),
     Def("idbNew", 0, |it, _, _| { let st = store(it)?; let n = st.borrow_mut().new_base(); Ok(Value::num(n as f64)) }),
     Def("idbKeep", 4, |it, _, a| {
-        let (id, name, b) = (int(it, a, 1)?, it.arg_str(a, 2)?, raw(it, a, 3));
+        let (id, name, b) = (int(it, a, 1)?, it.arg_str(a, 2)?, raw(it, a, 3)?);
         let k = Origin::base_key(id, name.as_str());
         change(it, a, |vault, undo| if b.is_empty() { Ok(vault.del(&k, undo)) } else { vault.put(&k, &b, undo) })
     }),
     // chi aspetta chi
-    Def("idbAsk", 1, |it, _, a| { let (n, (st, me)) = (it.arg_str(a, 0)?, seat(it)?); let id = st.borrow_mut().common.ask(me, n.as_str()); Ok(Value::num(id as f64)) }),
-    Def("idbFirst", 1, |it, _, a| { let (id, (st, _)) = (int(it, a, 0)?, seat(it)?); let r = st.borrow().common.first(id); Ok(r.into()) }),
-    Def("idbServed", 1, |it, _, a| { let (id, (st, _)) = (int(it, a, 0)?, seat(it)?); st.borrow_mut().common.served(id); Ok(Value::Undef) }),
-    Def("idbConn", 1, |it, _, a| { let (n, (st, me)) = (it.arg_str(a, 0)?, seat(it)?); let id = st.borrow_mut().common.connect(me, n.as_str()); Ok(Value::num(id as f64)) }),
-    Def("idbLives", 1, |it, _, a| { let (id, (st, _)) = (int(it, a, 0)?, seat(it)?); let r = st.borrow().common.connected(id); Ok(r.into()) }),
+    Def("idbAsk", 1, |it, _, a| { let (n, (st, me)) = (named(it, a)?, seat(it)?); let id = st.borrow_mut().common.ask(me, n.as_str()); Ok(Value::num(id as f64)) }),
+    Def("idbConn", 1, |it, _, a| { let (n, (st, me)) = (named(it, a)?, seat(it)?); let id = st.borrow_mut().common.connect(me, n.as_str()); Ok(Value::num(id as f64)) }),
     Def("idbShut", 1, |it, _, a| { let (id, (st, _)) = (int(it, a, 0)?, seat(it)?); st.borrow_mut().common.close(id); Ok(Value::Undef) }),
     Def("idbCall", 3, |it, _, a| {
         let (n, old, new) = (it.arg_str(a, 0)?, it.to_num(arg(a, 1))?, it.to_num(arg(a, 2))?);
-        seat(it)?.0.borrow_mut().common.call(n.as_str(), old as u64, new as u64);
+        crowd(it)?.borrow_mut().common.call(n.as_str(), old as u64, new as u64);
         Ok(Value::Undef)
     }),
-    Def("idbCalls", 0, |it, _, _| {
-        let (st, me) = seat(it)?;
-        let v = st.borrow_mut().common.calls(me);
-        Ok(it.new_array(v.into_iter().flat_map(|c| [c.0 as f64, c.1 as f64, c.2 as f64].map(Value::num)).collect()))
-    }),
     Def("idbTold", 1, |it, _, a| { let (id, (st, _)) = (int(it, a, 0)?, seat(it)?); st.borrow_mut().common.told(id); Ok(Value::Undef) }),
-    Def("idbLeft", 1, |it, _, a| { let (n, (st, _)) = (it.arg_str(a, 0)?, seat(it)?); let r = st.borrow().common.left(n.as_str()); Ok(Value::Int(r as i32)) }),
+    Def("idbLeft", 1, |it, _, a| { let (n, st) = (it.arg_str(a, 0)?, crowd(it)?); let r = st.borrow().common.left(n.as_str()); Ok(Value::Int(r as i32)) }),
     Def("idbBegin", 3, |it, _, a| {
         let (conn, scope, (st, _)) = (int(it, a, 0)?, it.list(arg(a, 1))?, seat(it)?);
+        it.room(scope.len() * 128 + 256, FULL)?;
         let scope = scope.iter().filter_map(|v| v.as_num().map(|n| n as u32)).collect();
         // a fine giro smette di essere attiva
         it.host.born = true;

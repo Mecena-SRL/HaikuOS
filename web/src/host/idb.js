@@ -5,6 +5,8 @@
 const { give, ons, task, DOMException } = ($.use(1), $);
 const { defineProperty, freeze } = Object, T = TypeError, EventTarget = $.face("EventTarget").constructor;
 const BUBBLES = 1, CANCEL = 2, NEW = {}, MORE = {}, CHANGE = "IDBVersionChangeEvent";
+/** Nelle note di `common.rs`: quel numero non c'è più. */
+const GONE = -2;
 /** Le parti di un magazzino nell'archivio: le voci, e da qui in su gli indici. Quante voci per volta. */
 const RECORDS = 1, INDEXES = 2, SLICE = 100;
 /** Che cosa si legge di una voce. */
@@ -117,9 +119,25 @@ const inject = (v, path, k) => {
 
 // ── Una cosa alla volta ─────────────────────────────────────────────────────────────────────────
 
-/** Le transazioni vive della pagina, quelle nate in questo giro, gli eventi da consegnare. */
-const live = new Set(), mail = [];
-let born = [], busy = false, due = false;
+/** Le transazioni vive della pagina, per numero; quelle che possono lavorare, dalla più vecchia; gli eventi da consegnare; le
+    transazioni nate in questo giro. */
+const live = new Map(), can = [], mail = [];
+let born = [], busy = false, due = false, ages = 0;
+const enter = (x) => {
+  if (x.in || !x.free || !x.queue.length) return;
+  let a = 0, b = can.length;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (can[m].age > x.age) b = m;
+    else a = m + 1;
+  }
+  can.splice(a, 0, x);
+  x.in = true;
+};
+const quit = (x) => {
+  if (x.in) can.splice(can.indexOf(x), 1);
+  x.in = false;
+};
 const soon = () => {
   if (due || busy) return;
   due = true;
@@ -148,13 +166,16 @@ const go = () => {
   }
   soon();
 };
-/** La prossima richiesta, della transazione più vecchia che può andare avanti. */
+/** La prossima richiesta, della prima transazione che può andare avanti. */
 const next = () => {
-  let x;
-  for (const t of live) if (!x && t.queue.length && ready(t)) x = t;
+  const x = can.find((x) => x.queue.length);
   if (!x) return;
   // chi ne fa tante di fila lascia passare le altre
-  if (++x.turns % 100 === 0) live.delete(x), live.add(x);
+  if (++x.turns % 100 === 0) {
+    quit(x);
+    x.age = ++ages;
+    enter(x);
+  }
   const { r, run } = x.queue[0];
   let v, wrong = null;
   try {
@@ -170,13 +191,6 @@ const next = () => {
   [r.done, r.result, r.error, x.now] = [true, v, wrong, r];
   return { path: [r.obj, x.obj, x.d.obj], type: wrong ? "error" : "success", flags: wrong ? BUBBLES | CANCEL : 0, on: () => (x.active = !x.last), after: (kept, threw) => heard(x, threw, wrong && kept ? wrong : null) };
 };
-/** Può partire? Una nata prima può tenerle il posto. */
-const ready = (x) => {
-  if (x.free) return true;
-  const f = $.idbFree(x.id);
-  if (f === undefined) abort(x, new DOMException("The transaction was aborted.", "AbortError"));
-  return (x.free = !!f);
-};
 /** Chi ascoltava ha finito: la transazione continua, si chiude o torna indietro. */
 const heard = (x, threw, wrong) => {
   [x.active, x.now] = [false, null];
@@ -185,10 +199,12 @@ const heard = (x, threw, wrong) => {
   else close(x);
 };
 const begin = (d, scope, mode, strict) => {
-  const x = { d, scope, mode, strict, queue: [], turns: 0, made: new Map(), active: true, error: null };
+  const x = { d, scope, mode, strict, queue: [], turns: 0, age: ++ages, in: false, made: new Map(), active: true, error: null };
   x.id = $.idbBegin(d.id, scope.map((n) => d.meta.stores.get(n).id), mode !== "readonly");
+  // una nata prima può tenerle il posto
+  x.free = $.idbFree(x.id);
   x.obj = new IDBTransaction(NEW, x);
-  live.add(x);
+  live.set(x.id ?? x, x);
   born.push(x);
   d.live++;
   return x;
@@ -196,7 +212,7 @@ const begin = (d, scope, mode, strict) => {
 /** Se non c'è più niente da fare, quello che ha cambiato vale. */
 const close = (x) => {
   if (x.done || x.now || x.queue.length) return;
-  if (!ready(x)) return ask(x, null, () => {}, null);
+  if (!x.free) return ask(x, null, () => {}, null);
   try {
     if (x.up && x.d.meta.id) $.idbKeep(x.id, x.d.meta.id, x.d.name, $.pack(x.d.meta, [], [], ""));
   } catch (e) {
@@ -221,7 +237,8 @@ const abort = (x, e) => {
 const refuse = (r, e, ...up) => mail.push({ path: [r.obj, ...up], type: "error", flags: BUBBLES | CANCEL, on: () => ([r.done, r.result, r.error] = [true, undefined, e]) });
 const over = (x) => {
   [x.done, x.active, x.now] = [true, false, null];
-  live.delete(x);
+  live.delete(x.id ?? x);
+  quit(x);
   x.d.live--;
   if (x.d.closing) shut(x.d);
 };
@@ -230,6 +247,7 @@ const ask = (x, source, run, r = { source, x }) => {
   if (r && !r.obj) new IDBRequest(NEW, r);
   if (r) r.done = false;
   x.queue.push({ r, run });
+  enter(x);
   soon();
   return r?.obj;
 };
@@ -666,7 +684,7 @@ class IDBTransaction extends EventTarget {
 ons(IDBTransaction.prototype, "abort complete error");
 
 /** Le connessioni aperte della pagina, e chi vuole aprire o cancellare. */
-const conns = new Map(), asks = new Set();
+const conns = new Map(), asks = new Map();
 /** Chiude una connessione, quando le sue transazioni sono finite. */
 const shut = (d) => {
   d.closing = true;
@@ -733,21 +751,17 @@ ons(IDBDatabase.prototype, "abort close error versionchange");
 
 // ── Aprire e cancellare ─────────────────────────────────────────────────────────────────────────
 
-const find = (name) => {
-  const v = $.idbBases(), i = v.indexOf(name);
-  return i > 0 ? $.idbMeta(v[i - 1]) : undefined;
-};
 const want = (name, version) => {
   const r = {}, a = { r, name, version, id: $.idbAsk(name) };
   new IDBOpenDBRequest(NEW, r);
-  asks.add(a);
+  asks.set(a.id, a);
   task(advance, a);
   return r.obj;
 };
 /** Un'apertura è finita: bene, o male. */
 const served = (a, v, e, event) => {
-  asks.delete(a);
-  $.idbServed(a.id);
+  asks.delete(a.id);
+  $.idbEnd(a.id, true);
   if (e) return refuse(a.r, e), soon();
   [a.r.done, a.r.result, a.r.error] = [true, v, null];
   mail.push({ path: [a.r.obj], type: "success", ...event });
@@ -755,11 +769,11 @@ const served = (a, v, e, event) => {
 };
 /** Porta avanti chi vuole aprire (`version`) o cancellare (0) una base di dati, fin dove può. */
 const advance = (a) => {
-  if (!asks.has(a) || a.up) return;
+  if (!asks.has(a.id) || a.up) return;
   const { r, name } = a;
   if (!a.meta) {
-    if (!$.idbFirst(a.id)) return;
-    a.meta = find(name) ?? { version: 0, next: INDEXES, stores: new Map() };
+    if (!$.idbFree(a.id)) return;
+    a.meta = $.idbMeta(name) ?? { version: 0, next: INDEXES, stores: new Map() };
     a.old = a.meta.version;
     a.version ??= a.old || 1;
     a.init = { oldVersion: a.old, newVersion: a.version || null };
@@ -794,7 +808,7 @@ const advance = (a) => {
     d.up = r.x = null;
     const why = ok ? d.closing && "The connection was closed." : "Version change transaction was aborted in upgradeneeded event handler.";
     if (!ok) {
-      d.meta = find(name) ?? { version: 0, stores: new Map() };
+      d.meta = $.idbMeta(name) ?? { version: 0, stores: new Map() };
       shut(d);
     }
     served(a, d.obj, why && new DOMException(why, "AbortError"));
@@ -840,23 +854,26 @@ return {
       close(x);
     }
   },
-  /** Qualcosa è cambiato, qui o in un'altra scheda. */
-  idbNews() {
-    const v = $.idbCalls();
+  /** Qualcosa è cambiato, qui o in un'altra scheda: le note di `common.rs`. */
+  idbNews(v) {
     for (let i = 0; i < v.length; i += 3) {
-      const [id, oldVersion, to] = v.slice(i, i + 3), d = conns.get(id), after = () => $.idbTold(id);
-      if (!d || d.closing) after();
-      else mail.push({ path: [d.obj], class: CHANGE, type: "versionchange", init: { oldVersion, newVersion: to || null }, after });
+      const [id, old, to] = v.slice(i, i + 3), d = conns.get(id), x = live.get(id), a = asks.get(id);
+      if (a) advance(a);
+      else if (x) {
+        x.free = true;
+        enter(x);
+      } else if (old > 0) {
+        const after = () => $.idbTold(id);
+        if (!d || d.closing) after();
+        else mail.push({ path: [d.obj], class: CHANGE, type: "versionchange", init: { oldVersion: old, newVersion: to || null }, after });
+      } else if (d && old === GONE) {
+        // chiusa da fuori: i dati sono stati cancellati, o la pagina dormiva
+        conns.delete(id);
+        d.closing = true;
+        for (const x of live.values()) if (x.d === d) abort(x, new DOMException("The connection was closed.", "AbortError"));
+        mail.push({ path: [d.obj], type: "close" });
+      }
     }
-    for (const d of conns.values()) {
-      if ($.idbLives(d.id)) continue;
-      // chiusa da fuori: i dati sono stati cancellati, o la pagina dormiva
-      conns.delete(d.id);
-      d.closing = true;
-      for (const x of live) if (x.d === d) abort(x, new DOMException("The connection was closed.", "AbortError"));
-      mail.push({ path: [d.obj], type: "close" });
-    }
-    for (const a of asks) advance(a);
     soon();
   },
 };
