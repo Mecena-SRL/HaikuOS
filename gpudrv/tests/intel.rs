@@ -28,8 +28,12 @@ use sim::{read, Ins, Ram, Thread, SYNC};
 banco!(Fake);
 
 const PAGE: u64 = 4096;
-/// Lo schermo del firmware: dove sta nella tabella globale, e la sua misura.
-const FRAME: Frame = Frame { at: 0x20_0100, pitch: PITCH, w: WIDE, h: HIGH };
+
+/// Lo schermo del firmware: dove sta nella tabella globale (su una scheda oltre i primi 256 MB), e la sua
+/// misura.
+fn frame(k: &Kind) -> Frame {
+    Frame { at: if k.name == "Haswell GT2" { 0x1800_0100 } else { 0x20_0100 }, pitch: PITCH, w: WIDE, h: HIGH }
+}
 
 /// Una scheda da imitare e ciò che il driver ne deve capire.
 struct Kind {
@@ -353,7 +357,7 @@ impl Dev {
     }
 
     fn write(&mut self, what: &str, w: &[u32]) {
-        let ver = self.k.ver;
+        let ver = if self.k.ver == 7 { 75 - 5 * seven::ivy(self.k) as u32 } else { self.k.ver };
         if let Some(f) = &mut self.trace {
             let line = format!("{ver} {what} {}\n", w.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" "));
             f.write_all(line.as_bytes()).unwrap();
@@ -1058,7 +1062,7 @@ impl banco::Fake for Fake {
         px.fill(7);
         let bus = self.bus(px.as_ptr() as usize, 4).unwrap();
         for i in 0..px.len() / 1024 {
-            let (at, v) = (FRAME.at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
+            let (at, v) = (frame(k).at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
             let t = &mut self.0.borrow_mut().table;
             if k.ver == 7 {
                 t[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(k) { 2 } else { 0 };
@@ -1068,7 +1072,7 @@ impl banco::Fake for Fake {
         }
         self.0.borrow_mut().px = px;
         let bar = self.0.borrow().bar();
-        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar, screen: Some(FRAME) })?;
+        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
         assert_eq!((g.info().units as u32, g.info().tick_ps), (k.eus, k.tick));
         Ok(g)
     }
@@ -1084,7 +1088,8 @@ impl banco::Fake for Fake {
     }
 
     fn pixels(&self) -> Vec<u32> {
-        self.0.borrow().px[FRAME.at as usize % 4096 / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
+        let d = self.0.borrow();
+        d.px[frame(d.k).at as usize % 4096 / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
     }
 
     fn fuse(&self, n: u32) {
@@ -1152,4 +1157,23 @@ fn frequenza_e_silenzio() {
     let card = Card { name: BIG.name, gmch: BIG.gmch, bar: 16 << 20, screen: None };
     assert_eq!(G::new(f.clone(), f.clone(), lines(), card).err(), Some(Error::Lost));
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
+}
+
+/// Ciò che il firmware ha messo nella tabella globale per il suo schermo resta com'è. Se lo tiene a
+/// piastrelle, la scheda non ci disegna.
+#[test]
+fn schermo_del_firmware() {
+    for k in &KINDS {
+        let (from, to) = (frame(k).at as u32 & !0xfff, (frame(k).at as u32 + PITCH * HIGH as u32 - 1) & !0xfff);
+        // Zone a piastrelle: una che finisce subito prima, una spenta, una che comincia nell'ultima pagina.
+        for (lo, hi, screens) in [(1, from - 4096, 1), (from, to, 1), (to | 1, to + 4096, 0)] {
+            let f = Fake::new(k);
+            f.0.borrow_mut().regs.extend([(0x10_0018, lo), (0x10_001c, hi | (PITCH / 128 - 1))]);
+            let g = banco::Fake::power(&f, lines()).unwrap();
+            assert_eq!(g.screens().len(), screens, "{}", k.name);
+            let bus = f.bus(f.0.borrow().px.as_ptr() as usize, 4).unwrap();
+            let n = if k.ver == 7 { 1 } else { 2 };
+            assert_eq!(f.0.borrow().table[n * (from / 4096) as usize] & !0xfff, bus as u32, "{}", k.name);
+        }
+    }
 }
