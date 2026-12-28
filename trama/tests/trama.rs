@@ -383,12 +383,12 @@ fn relay_sopravvive_al_riavvio_e_frena_il_traffico() {
     assert!(!Relay::default().load(b"niente"));
     // Troppo grande per il limite: non si salva.
     assert!(r.to_bytes(10).is_none());
-    // Freno: dopo 240 datagrammi in un minuto da uno stesso mittente non risponde più; un altro sì.
+    // Freno: dopo 2400 datagrammi (una foto ne fa decine) in un minuto da uno stesso mittente non risponde più; un altro sì.
     let bob = Identity::new(s(2));
     let mut r = Relay::default();
     let req = bob.get_request(100);
-    let ok = (0..300).filter(|_| !r.serve(7, 100, &req).is_empty()).count();
-    assert_eq!(ok, 240);
+    let ok = (0..2500).filter(|_| !r.serve(7, 100, &req).is_empty()).count();
+    assert_eq!(ok, 2400);
     assert!(!r.serve(8, 100, &req).is_empty());
     assert!(!r.serve(7, 101, &req).is_empty(), "il minuto dopo si riparte");
 }

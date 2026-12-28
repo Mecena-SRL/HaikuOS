@@ -14,7 +14,7 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use haiku_cushion::Fpu;
 use haiku_mk::ledger::Res;
@@ -358,8 +358,13 @@ pub const PREEMPTED: u64 = u64::MAX - 1;
 pub const WAITING: u64 = u64::MAX - 3;
 /// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
 static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
-/// Il thread ha detto `Idle` e da allora non ha avuto da fare: lascia il core al prossimo tick.
-static IDLE: [[AtomicBool; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicBool::new(false) }; MAX_THREADS] }; MAX_APPS];
+/// `REST`: il thread ha detto `Idle` e da allora non ha avuto da fare, lascia il core al prossimo tick. `BACK`: è
+/// ripartito da lì, magari fra lo sguardo a un tubo ancora pieno e l'`Idle` che ne segue. Quell'`Idle` non vale, se no
+/// dormirebbe sulla sveglia che ha appena avuto.
+static IDLE: [[AtomicU8; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicU8::new(BUSY) }; MAX_THREADS] }; MAX_APPS];
+const BUSY: u8 = 0;
+const REST: u8 = 1;
+const BACK: u8 = 2;
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
 static mut SLICE_LEFT: u32 = 0;
@@ -422,7 +427,7 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
             }
         } else {
             let asked = crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst);
-            if !asked && !(TURN[c].load(Ordering::Relaxed) && IDLE[a][t].load(Ordering::Relaxed)) {
+            if !asked && !(TURN[c].load(Ordering::Relaxed) && IDLE[a][t].load(Ordering::Relaxed) == REST) {
                 return;
             }
         }
@@ -498,9 +503,13 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
     if op == 2 || busy {
         // SAFETY: numero del thread scritto da `run_slice` in cima a questo stack.
         let t = unsafe { *((ktop_here() - 24) as *const u64) } as usize;
-        IDLE[app as usize][t].store(op == 2, Ordering::Relaxed);
+        let idle = &IDLE[app as usize][t];
+        let back = idle.load(Ordering::Relaxed) == BACK;
+        if op == 2 || !back {
+            idle.store(if op == 2 && !back { REST } else { BUSY }, Ordering::Relaxed);
+        }
         // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
-        if c == 0 && op == 2 {
+        if c == 0 && op == 2 && !back {
             // SAFETY: SLICE_LEFT è solo del core 0.
             unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
         }
@@ -682,7 +691,7 @@ fn in_driver() -> bool {
 /// nulla da fare.
 pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
     let (c, idle) = (idt::cpu(), &IDLE[app as usize][t.min(MAX_THREADS - 1)]);
-    idle.store(false, Ordering::Relaxed);
+    idle.store(if idle.load(Ordering::Relaxed) == BUSY { BUSY } else { BACK }, Ordering::Relaxed);
     TURN[c].store(true, Ordering::Relaxed);
     let r = run_slice(app, t, rip);
     TURN[c].store(false, Ordering::Relaxed);
@@ -691,7 +700,7 @@ pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
         with_mono(|m| m.thread_end(app, t));
         crate::cpumk::wake(app);
     }
-    if r == PREEMPTED && idle.load(Ordering::Relaxed) { WAITING } else { r }
+    if r == PREEMPTED && idle.load(Ordering::Relaxed) == REST { WAITING } else { r }
 }
 
 /// Chiude l'app: thread interrotti dimenticati, quote restituite (subito se nessun thread gira).

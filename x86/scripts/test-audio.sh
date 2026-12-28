@@ -38,12 +38,13 @@ finto() { # nome, programma che fa il dispositivo e le sue opzioni
   python3 scripts/$prog.py build/finta.sock "$@" >build/audio-$nome-usb.log 2>&1 &
   local pid=$!
   for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
-  one $nome -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f -device ich9-intel-hda ${con:-}
+  one $nome -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f ${con:-}
   wait $pid
 }
 fine="[usb] staccato" finto studio usb-finta build/audio-studio-usb.wav --attacca 25 --stacca 42
 # La Fotocamera e il motore audio sullo stesso dispositivo: insieme, uno alla volta, staccato con tutti e due accesi, tornato.
-con="-device hda-output,audiodev=muta" fine="webcam 2, immagine e microfono" finto webcam usb-webcam-finta
+# Un core solo: l'app isolata, che registra dalla webcam, lo divide con la scrivania.
+con="-device ich9-intel-hda -device hda-output,audiodev=muta" fine="webcam 2, immagine e microfono" finto webcam usb-webcam-finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
 grep -a "calcolato da un altro core" build/audio-core.log | tr -d '\r'

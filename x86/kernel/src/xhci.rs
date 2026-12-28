@@ -421,10 +421,11 @@ impl Hc {
         // Con ISP il dato corto genera un evento a parte: si aspetta quello dello stato.
         let slot = d.slot;
         let mut got = len as usize;
+        let end = crate::timer::now_us() + 500_000;
         loop {
-            let Some(e) = self.wait(500_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == 1) else {
+            let Some(e) = self.wait(5_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == 1) else {
                 // Forse è ferma dietro una del motore audio, rifiutata.
-                if self.mend(d) {
+                if self.mend(d) || crate::timer::now_us() < end {
                     continue;
                 }
                 return None;
@@ -596,6 +597,7 @@ impl Hc {
     /// Aggiunge gli endpoint `add` e toglie quelli in `drop` (indirizzi), senza toccare la
     /// configurazione: per le impostazioni alternative (webcam). Il pacchetto max è quello del
     /// descrittore: i bit 11-12 sono le transazioni in più per micro-frame (isocrono high speed).
+    /// I bit 16-19 sono la raffica SuperSpeed (pacchetti in più senza conferma, `ss_burst`).
     pub fn endpoints(&mut self, d: &Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
         for &e in drop {
@@ -616,7 +618,7 @@ impl Hc {
         let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
         self.in_ctx(1, [(slot0 & !(0x1F << 27)) | hub | last << 27, slot1 | ports, slot2 | think, 0, 0, 0, 0, 0]);
         for &(addr, kind, w, interval, ring) in add {
-            let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
+            let (mps, burst) = (w & 0x7FF, (w >> 11 & 3).max(w >> 16 & 0xF));
             let iso = kind & 3 == 1;
             let avg = match kind & 3 {
                 3 => 8 | mps << 16,

@@ -52,7 +52,7 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
-    Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Ottone", w: 640, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
     Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
     Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
@@ -295,6 +295,8 @@ pub struct Iso {
     doc: usize,
     mio: u64,
     resto: alloc::vec::Vec<u8>,
+    /// L'allegato di Posta che arriva a pezzi (op 42).
+    allegato: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// «Manda a…»: le conversazioni del menu aperto.
@@ -348,7 +350,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -705,6 +707,21 @@ impl Iso {
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
+        if op == 42 {
+            // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
+            if self.info().kind != AppKind::Mail || off > 32 << 20 {
+                return None;
+            }
+            let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
+            self.allegato.extend_from_slice(d.get(1 + name.len()..)?);
+            if self.allegato.len() >= off as usize {
+                let dati = core::mem::take(&mut self.allegato);
+                let (dir, n) = (cx.fs.downloads, dati.len() as u64);
+                let libero = cx.fs.free_name(dir, name);
+                cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
+            }
+            return Some(alloc::vec::Vec::new());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
@@ -1229,6 +1246,12 @@ impl App for Iso {
                 }
                 _ => {}
             }
+        }
+        // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
+        if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
+            let riga = cx.clip.lines().next().unwrap_or("").replace('\t', " ");
+            riga.chars().filter(|c| !c.is_control()).take(500).for_each(|c| self.send(c as u32));
+            return true;
         }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();

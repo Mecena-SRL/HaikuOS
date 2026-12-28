@@ -15,6 +15,7 @@ macro_rules! fixture {
 pub mod bmp;
 pub mod gif;
 pub mod ico;
+pub mod exr;
 pub mod jpeg;
 pub mod ops;
 pub mod png;

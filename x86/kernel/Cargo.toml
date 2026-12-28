@@ -72,6 +72,7 @@ haiku-macfs = { path = "../../fs/mac" }
 haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
+haiku-adb = { path = "../../adb", features = ["rsa"] }
 haiku-touch = { path = "../../touch" }
 haiku-hid = { path = "../../hid" }
 haiku-serial = { path = "../../serial" }
@@ -83,6 +84,8 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 [features]
 # La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
 scrivania-fuori = []
+# Messaggi fra più HaikuOS in QEMU (`scripts/duo.py`).
+duo-test = []
 # Prova del processo isolato per i driver col dispositivo `edu` di QEMU (`scripts/test-driver.sh`).
 driver-prova = []
 # Il driver Broadcom nel processo isolato, con `edu` al posto della scheda (`scripts/test-wl.sh`).

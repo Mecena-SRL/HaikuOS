@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Una webcam USB che non esiste, attaccata a QEMU col protocollo usbredir: immagine (UVC 1.0, 160x120 a 15 al
 secondo, ognuna di un grigio solo e più chiara della precedente) e microfono (USB Audio 1, mono a 16 kHz: un 1 kHz) sullo
-stesso dispositivo. Come certe vere rifiuta la negoziazione lunga e il comando della frequenza. La terza volta che
+stesso dispositivo. Come certe vere rifiuta la negoziazione lunga e il comando della frequenza, e per dirlo ci mette 20 millesimi: chi
+chiede intanto resta in fila dietro. La terza volta che
 immagine e microfono vanno insieme si stacca, e torna dopo due secondi.
 
     usb-webcam-finta.py presa.sock
@@ -37,6 +38,7 @@ io = srv.accept()[0]
 ready, here, buf, alts, asked = False, False, b"", [0] * 4, bytes(26)
 streams = {}  # endpoint: quando è partito, pacchetti mandati
 part, shot = b"", 0
+late = []  # rifiuti da mandare, e quando
 both, out = 0, 1e9  # volte che vanno insieme, e quando si stacca
 t0 = time.monotonic(); now = lambda: time.monotonic() - t0
 
@@ -89,6 +91,7 @@ def tick():
     if here and not on:
         send(2, 0); say("staccata con accesi", *(hex(e) for e in streams)); streams.clear()
     here = on
+    while late and late[0][0] <= t: send(*late.pop(0)[1])
     for ep, s in streams.items():
         while s[0] + s[1] * 0.001 <= t:
             b = packet(ep, s[1]); s[1] += 1
@@ -111,7 +114,8 @@ def told(kind, id, b):
         r = control(req, typ, val, idx, n, b[10:])
         r = None if r is None else r[:n]
         size = n if typ < 0x80 and r is not None else len(r or b"")
-        send(100, id, struct.pack("<BBBBHHH", ep, req, typ, 4 if r is None else 0, val, idx, size), r or b"")
+        r = (100, id, struct.pack("<BBBBHHH", ep, req, typ, 4 if r is None else 0, val, idx, size), r)
+        late.append((now() + 0.02, r[:3])) if r[3] is None else send(*r)
 
 try:
     while True:

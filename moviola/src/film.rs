@@ -464,6 +464,20 @@ impl Film {
         }
     }
 
+    /// Le righe che portano da questo film a `f`.
+    pub fn verso(&self, f: &Film) -> String {
+        let mut o = String::new();
+        for (id, c) in &f.cose {
+            if self.cose.get(id) != Some(c) {
+                let _ = writeln!(o, "+{}", c.riga(*id));
+            }
+        }
+        for id in self.cose.keys().filter(|i| !f.cose.contains_key(i)) {
+            let _ = writeln!(o, "-{id}");
+        }
+        o
+    }
+
     /// Le righe di un gesto, già finito: non se ne ricorda. Una riga che non si capisce si salta.
     pub fn applica(&mut self, corpo: &str) {
         self.versione += 1;
