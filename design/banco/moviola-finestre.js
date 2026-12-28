@@ -122,7 +122,7 @@ function arrivaB(k, i, da) { // mandato su un altro tavolo: se è vuoto lo riemp
   if (!base(i) && senzaF(i) || base(i)?.s?.length === 0) { ora().a[i] = nudo(k); V.att = prima1(k); } else { const [W, H] = areaT(i), w = Math.min(V.misF[idDi(k)[0]]?.[0] || 520, W * .7), h = Math.min(V.misF[idDi(k)[0]]?.[1] || 360, H * .7), s = liberi().filter(f => f.i === i).length * 24; libera(k, i, [(W - w) / 2 + s, (H - h) / 2 + s, w, h], da); } if (schermoDi(i) < 0) V.tav = i;
 }
 const manda = (k, i) => banco1(() => { if (liberi().includes(k)) { k.i = i; davanti(k); if (schermoDi(i) < 0) V.tav = i; return; } const da = daDove(k, k.s); if (k.R) V.misF[k.s[k.q]] = [k.R[2], k.R[3]]; togli(k); arrivaB(k, i, da); });
-const stacca = (ids, w = 380, h = 300) => { const [W, H] = areaT(foglioDi(0)), s = liberi().length * 24; return libera(ids, foglioDi(0), [Math.round((W - w) / 2 + s), Math.round((H - h) / 2 + s), w, h]); };
+const stacca = (ids, w = 380, h = 300, u = .5) => { const [W, H] = areaT(foglioDi(0)), s = liberi().length * 24; return libera(ids, foglioDi(0), [Math.round((W - w) * u + s), Math.round((H - h) / 2 + s), w, h]); };
 
 // ---- Comandi e menu dei blocchi.
 const rigaM = i => '<div class="riga-v"><span>' + (V.schermi > 1 ? 'Schermo' : 'Tavolo') + '</span><span class="segmenti">' + [0, 1, 2].map(k => '<span data-manda="' + k + '" class="' + (k === i ? 'si' : '') + '">' + (k + 1) + '</span>').join('') + '</span></div>';

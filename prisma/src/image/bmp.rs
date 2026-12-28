@@ -1,15 +1,15 @@
 //! BMP/DIB: 1/4/8/16/24/32 bit, RLE4/RLE8, bitfield, header OS/2 e V1..V5.
 //! Scrive 24 bit se opaca, altrimenti 32 bit con header V4 e canale alfa.
-use super::{argb, check_dims, u16le, u32le};
+use super::{argb, shrink, u16le, u32le, Room};
 use crate::{Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
-pub fn decode(b: &[u8]) -> Result<Image> {
+pub(crate) fn decode(b: &[u8], room: Room) -> Result<Image> {
     if b.get(..2) != Some(b"BM") {
         return Err(Error::Format);
     }
     let off = u32le(b, 10)? as usize;
-    dib(b.get(14..).ok_or(Error::Eof)?, Some(off.checked_sub(14).ok_or(Error::Corrupt)?), false)
+    dib(b.get(14..).ok_or(Error::Eof)?, Some(off.checked_sub(14).ok_or(Error::Corrupt)?), false, room)
 }
 
 /// Valore di un campo a maschera scalato a 8 bit.
@@ -25,7 +25,7 @@ fn field(v: u32, m: u32) -> u8 {
 
 /// Decodifica un DIB (header + palette + pixel). `off` = inizio dei pixel rispetto al
 /// DIB (se noto); `ico` = altezza doppia con maschera AND in coda.
-pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
+pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool, room: Room) -> Result<Image> {
     let hs = u32le(d, 0)? as usize;
     let (w, h, bpp, comp, used) = if hs == 12 {
         (u16le(d, 4)? as i32, u16le(d, 6)? as i16 as i32, u16le(d, 10)?, 0, 0)
@@ -37,7 +37,8 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
     let top_down = h < 0;
     let h = if ico { h.unsigned_abs() / 2 } else { h.unsigned_abs() };
     let w = w.unsigned_abs();
-    check_dims(w, h)?;
+    // coi salti (RLE) servono anche due byte per pixel di indici
+    let k = room.fit(w, h, |k, px| (if comp == 0 { 4 } else { 6 }) * w as u64 * h as u64 + if k > 0 { 4 * px } else { 0 })?;
     let mut p = hs;
     let mut masks = match bpp {
         16 => [0x7C00, 0x3E0, 0x1F, 0],
@@ -82,7 +83,7 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
                 img.px[row_y(r) * wu + x] = if i == u16::MAX { 0 } else { pal.get(i as usize).copied().unwrap_or(0xFF00_0000) };
             }
         }
-        return Ok(img);
+        return Ok(shrink(img, k));
     }
     for r in 0..hu {
         let row = &data[r * stride..r * stride + stride];
@@ -119,7 +120,7 @@ pub(crate) fn dib(d: &[u8], off: Option<usize>, ico: bool) -> Result<Image> {
             }
         }
     }
-    Ok(img)
+    Ok(shrink(img, k))
 }
 
 /// Espande RLE8/RLE4 in indici (riga 0 = prima nel file); u16::MAX = non scritto.
@@ -202,6 +203,7 @@ pub fn encode(img: &Image) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::decode;
     use crate::image::testutil::{maxdiff, pattern};
 
     #[test]

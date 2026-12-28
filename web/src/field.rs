@@ -174,6 +174,9 @@ impl Document {
     }
     /// Scrive un valore in un campo.
     pub fn set_value(&mut self, n: NodeId, v: &str) {
+        if !self.fits(v.len()) {
+            return;
+        }
         let k = self.element(n).map_or("", |e| if e.is_html("input") { kind(e) } else { "" });
         let v = String::from(clean(k, v.into()));
         let end = v.encode_utf16().count() as u32;
@@ -203,7 +206,7 @@ impl Document {
         let radio = |e: &Element| e.is_html("input") && kind(e) == "radio";
         let Some(name) = self.element(n).filter(|e| radio(e)).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()) else { return Vec::new() };
         let form = self.form_of(n);
-        self.walk(self.root(n)).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
+        self.walk(self.root(n)).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && self.toil(3) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
     }
     /// Le voci di un menu a scelta.
     pub fn options(&self, select: NodeId) -> Vec<NodeId> {
@@ -269,7 +272,7 @@ impl Document {
         self.walk(self.root(form)).filter(|k| self.element(*k).is_some_and(ours) && self.form_of(*k) == Some(form)).collect()
     }
     /// La cima dell'albero in cui sta un nodo: il documento, o un pezzo ancora staccato.
-    fn root(&self, mut n: NodeId) -> NodeId {
+    pub fn root(&self, mut n: NodeId) -> NodeId {
         while let Some(p) = self.parent(n) {
             n = p;
         }
@@ -358,10 +361,15 @@ impl Document {
             }
         }
         if let (true, Some(p)) = (typed(e) && e.name == "input", e.attr("pattern")) {
-            let re = crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "v").or_else(|_| crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "u"));
-            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Str::from(&*v), 0), Ok(None))) {
+            let (p, lim) = (alloc::format!("^(?:{p})$"), crate::mem::Limit::new(0, self.free));
+            let re = crate::js::regex::Regex::new(&p, "v", lim).or_else(|_| crate::js::regex::Regex::new(&p, "u", lim));
+            // un modello che esplode qui vale come giusto
+            const MOST: usize = 1 << 20;
+            let mut steps = MOST;
+            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Str::from(&*v), 0, &mut steps), Ok(None))) {
                 out |= PATTERN;
             }
+            self.toil(p.len() + v.len() + MOST - steps);
         }
         if let Some(x) = number(k, &v) {
             let lim = |a| e.attr(a).and_then(|v| number(k, v));
@@ -406,13 +414,23 @@ impl Document {
     /// li ha.
     pub fn entries(&self, form: NodeId, by: Option<NodeId>) -> Vec<(String, String, NodeId)> {
         let mut out = Vec::new();
+        // ne fa più copie chi li riceve, e un nome lungo può valere per mille scelte
+        let mut size = 0;
+        let mut fits = |k: &str, v: &str| {
+            size += k.len() + v.len() + 100;
+            self.toil(8 + (k.len() + v.len()) / 16) && self.fits(size * 12)
+        };
         for n in self.controls(form) {
             let Some(e) = self.element(n).filter(|_| !self.disabled(n)) else { continue };
             let k = if e.is_html("input") { kind(e) } else { "" };
-            let name = String::from(e.attr("name").unwrap_or(""));
+            let name = e.attr("name").unwrap_or("");
             if name.is_empty() && k != "image" {
                 continue;
             }
+            if !fits(name, &self.value(n)) {
+                break;
+            }
+            let name = String::from(name);
             match (&*e.name, k) {
                 ("input", "submit" | "image" | "reset" | "button") | ("button", _) if by != Some(n) => {}
                 ("input", "image") => {
@@ -421,7 +439,7 @@ impl Document {
                     out.push((p + "y", "0".into(), n));
                 }
                 ("input", "checkbox" | "radio") if !self.checked(n) => {}
-                ("select", _) => out.extend(self.chosen(n).into_iter().filter(|o| !self.disabled(*o)).map(|o| (name.clone(), self.value(o).into(), n))),
+                ("select", _) => out.extend(self.chosen(n).into_iter().filter(|o| !self.disabled(*o)).take_while(|o| fits(&name, &self.value(*o))).map(|o| (name.clone(), self.value(o).into(), n))),
                 ("textarea", _) => out.push((name, self.value(n).replace("\r\n", "\n"), n)),
                 ("input" | "button", _) => out.push((name, self.value(n).into(), n)),
                 _ => {}

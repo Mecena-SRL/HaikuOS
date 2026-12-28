@@ -14,7 +14,7 @@ struct Pane { top: u32, xdg: u32, role: u32, popup: bool, ready: bool, bufs: Vec
 #[derive(Default)] struct Way {
     fd: i32, last: u32, ids: BTreeMap<u32, Kind>, globals: Vec<(u32, String, u32)>, input: Vec<u8>, fds: VecDeque<i32>, out: Vec<u8>, send: Vec<i32>, panes: BTreeMap<usize, Pane>, made: usize, events: VecDeque<Ev>,
     comp: u32, shm: u32, seat: u32, base: u32, deco: u32, shapes: u32, data: u32, menus: u32, pointer: u32, keyboard: u32, shape: u32, device: u32, serial: u32, enter: u32, over: usize, front: usize, cursor: u32, done: u32,
-    pub screen: (i32, i32), pub mods: u32, pub keys: BTreeMap<u32, Vec<char>>, pub repeat: (i32, i32), clip: String, source: u32, offers: Vec<(u32, bool)>, offer: u32,
+    pub screen: (i32, i32), pub keys: BTreeMap<u32, Vec<char>>, pub repeat: (i32, i32), clip: String, source: u32, offers: Vec<(u32, bool)>, offer: u32,
 }
 static mut WAY: Option<Way> = None;
 unsafe fn way() -> &'static mut Way { (*&raw mut WAY).get_or_insert_with(Way::default) }
@@ -101,9 +101,10 @@ impl Way {
             (Kind::Keyboard, 0) => { let (_, n) = (a.u(), a.u() as usize); if let Some(f) = self.fds.pop_front() { let mut b = alloc::vec![0u8; n]; let k = raw!(17, f, b.as_mut_ptr(), n, 0); raw!(3, f); b.truncate(k.max(0) as usize); self.keys = keymap(&String::from_utf8_lossy(&b)); } }
             (Kind::Keyboard, 1 | 2) => { self.serial = a.u(); let p = pane(self, a.u()); self.front = if op == 1 { p } else { 0 }; self.events.push_back(Ev::Focus(p, op == 1)); }
             (Kind::Keyboard, 3) => { self.serial = a.u(); a.u(); let e = Ev::Key(a.u(), a.u() != 0); self.events.push_back(e); }
-            (Kind::Keyboard, 4) => { a.u(); let v = [a.u(), a.u(), a.u()]; self.mods = v[0] | v[1] | v[2]; self.events.push_back(Ev::Mods(self.mods)); }
+            (Kind::Keyboard, 4) => { a.u(); let v = [a.u(), a.u(), a.u()]; self.events.push_back(Ev::Mods(v[0] | v[1] | v[2])); }
             (Kind::Keyboard, 5) => self.repeat = (a.u() as i32, a.u() as i32),
-            (Kind::Xdg(p), 0) => { let n = a.u(); self.say(id, 4, &[n]); if let Some(p) = self.panes.get_mut(&p) { p.ready = true; } }
+            // Una finestra appena chiusa può ancora ricevere la sua misura: allo schermo non si risponde più.
+            (Kind::Xdg(p), 0) => { let n = a.u(); if let Some(p) = self.panes.get_mut(&p) { p.ready = true; self.say(id, 4, &[n]); } }
             // Gli stati: 1 ingrandita, 2 schermo intero, 3 la si sta allargando, 4 davanti.
             (Kind::Top(p), 0) => { let (w, h) = (a.u() as i32, a.u() as i32); let s = a.b().chunks_exact(4).fold(0, |o, c| o | 1 << c[0]); self.events.push_back(Ev::Size(p, w, h, s)); }
             (Kind::Top(p), 1) => self.events.push_back(Ev::Close(p)),
@@ -172,7 +173,6 @@ extern "C" fn came() { unsafe { way().read(false); } }
 /// Il prossimo fatto, se ce n'è uno.
 pub unsafe fn next() -> Option<Ev> { way().events.pop_front() }
 pub unsafe fn screen() -> (i32, i32) { way().screen }
-pub unsafe fn mods() -> u32 { way().mods }
 pub unsafe fn repeat() -> (i32, i32) { way().repeat }
 /// Il carattere del tasto `k` nel livello `l` (1 con Maiusc, 2 con AltGr).
 pub unsafe fn letter(k: u32, l: usize) -> char { way().keys.get(&k).and_then(|v| v.get(l).or(v.first())).copied().unwrap_or('\0') }

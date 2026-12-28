@@ -43,11 +43,12 @@ unsafe impl core::alloc::GlobalAlloc for K {
 #[global_allocator]
 static KALLOC: K = K;
 
-/// Dove chi prepara l'immagine mette i firmware, in un tar dopo il kernel: indirizzo e byte.
+/// Dove chi prepara l'immagine mette i firmware, in un tar dopo il kernel.
 #[cfg(feature = "flo")]
-pub fn fw_module() -> Option<(usize, usize)> {
+pub fn fw_module() -> Option<&'static [u8]> {
     extern "C" {
         static __firmware: u8;
     }
-    Some((core::ptr::addr_of!(__firmware) as usize, 64 << 10))
+    // SAFETY: dopo il kernel nessuno usa quei 64 KB di RAM.
+    Some(unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(__firmware), 64 << 10) })
 }

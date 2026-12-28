@@ -17,6 +17,8 @@ pub struct Coll {
     v: Vec<Entry>,
     map: Vec<u32>,
     dead: usize,
+    /// Le prime sono già state tolte: chi usa la tabella come una fila non le ripassa ogni volta.
+    low: usize,
     next: u32,
     /// Sono i gettoni di un `FinalizationRegistry`.
     reg: bool,
@@ -95,7 +97,7 @@ impl Coll {
     }
     fn index(&mut self) {
         self.v.retain(|e| !matches!(e.k, Value::Hole));
-        self.dead = 0;
+        (self.dead, self.low) = (0, 0);
         self.map = if self.v.len() > 8 { alloc::vec![0; (self.v.len() * 3).next_power_of_two()] } else { Vec::new() };
         if !self.map.is_empty() {
             self.v.iter().enumerate().for_each(|(i, e)| Self::link(&mut self.map, e.hash, i + 1));
@@ -108,16 +110,19 @@ impl Coll {
         if self.map.is_empty() || self.dead * 2 > self.v.len() {
             self.index();
         }
+        while self.v.get(self.low).is_some_and(|e| matches!(e.k, Value::Hole)) {
+            self.low += 1;
+        }
         true
     }
     pub fn clear(&mut self) {
         self.v.clear();
         self.map.clear();
-        self.dead = 0;
+        (self.dead, self.low) = (0, 0);
     }
     /// La prima coppia dal numero `seq` in poi, e il numero da cui ripartire.
     pub fn after(&self, seq: u32) -> Option<(u32, &Value, &Value)> {
-        let i = self.v.partition_point(|e| e.seq < seq);
+        let i = self.v.partition_point(|e| e.seq < seq).max(self.low);
         self.v[i..].iter().find(|e| !matches!(e.k, Value::Hole)).map(|e| (e.seq + 1, &e.k, &e.v))
     }
     pub fn pairs(&self) -> impl Iterator<Item = (&Value, &Value)> {
@@ -130,7 +135,7 @@ impl Coll {
             self.index();
         }
     }
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         for (k, v) in self.pairs() {
             vm::mark(k, st);
             vm::mark(v, st);
@@ -148,7 +153,7 @@ pub enum Iter {
 }
 
 impl Iter {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         if let Iter::Array(Some(o), ..) | Iter::Coll(Some(o), ..) | Iter::Match(Some(o), ..) = self {
             st.push(*o);
         }
@@ -248,7 +253,7 @@ fn table<'a>(it: &'a mut Interp, t: &Value, want: u8, name: &str) -> Result<&'a 
     if !ok {
         let s = it.show(t);
         let class = ["Map", "Set", "WeakMap", "WeakSet", "FinalizationRegistry"][want as usize];
-        return it.fail("TypeError", &format!("Method {class}.prototype.{name} called on incompatible receiver {s}"));
+        return it.fail("TypeError", &brief!("Method {class}.prototype.{name} called on incompatible receiver {s}"));
     }
     match t.obj().map(|o| &mut it.heap[o].kind) {
         Some(Kind::Map(c) | Kind::Set(c) | Kind::WeakMap(c) | Kind::WeakSet(c)) => Ok(c),
@@ -259,7 +264,7 @@ fn table<'a>(it: &'a mut Interp, t: &Value, want: u8, name: &str) -> Result<&'a 
 pub fn weak_ok(it: &Interp, v: &Value) -> bool {
     match v {
         Value::Obj(_) => true,
-        Value::Sym(s) => !it.registry.iter().any(|r| r.1.same(s)),
+        Value::Sym(s) => !it.registry.get(s.as_str()).is_some_and(|x| x.same(s)),
         _ => false,
     }
 }
@@ -268,7 +273,7 @@ fn weak(it: &mut Interp, v: &Value, what: &str) -> Result<(), Value> {
         return Ok(());
     }
     let s = it.show(v);
-    it.fail("TypeError", &format!("Invalid value {what}: {s}"))
+    it.fail("TypeError", &brief!("Invalid value {what}: {s}"))
 }
 
 macro_rules! construct {
@@ -297,7 +302,7 @@ macro_rules! construct {
                 }
                 if x.obj().is_none() {
                     let s = it.show(&x);
-                    return it.fail("TypeError", &format!("Iterator value {s} is not an entry object"));
+                    return it.fail("TypeError", &brief!("Iterator value {s} is not an entry object"));
                 }
                 let (k, y) = (it.get(&x, "0")?, it.get(&x, "1")?);
                 if fast && $want == 0 {
@@ -379,7 +384,7 @@ macro_rules! shared {
             let f = arg(a, 0);
             if !it.is_callable(f) {
                 let s = it.show(f);
-                return it.fail("TypeError", &format!("{s} is not a function"));
+                return it.fail("TypeError", &brief!("{s} is not a function"));
             }
             let mut at = 0;
             while let Some((n, k, v)) = table(it, t, $want, "forEach")?.after(at).map(|(n, k, v)| (n, k.clone(), v.clone())) {
@@ -420,7 +425,7 @@ macro_rules! nexts {
             let o = t.obj().filter(|o| matches!(&it.heap[*o].kind, Kind::Iter(i) if matches!((&**i, it.heap[*o].proto), $pat)));
             let Some(o) = o else {
                 let s = it.show(t);
-                return it.fail("TypeError", &format!(concat!($name, ".prototype.next called on incompatible receiver {}"), s));
+                return it.fail("TypeError", &brief!(concat!($name, ".prototype.next called on incompatible receiver {}"), s));
             };
             let v = it.iter_next(o)?;
             let done = v.is_none();

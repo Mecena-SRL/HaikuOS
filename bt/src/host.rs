@@ -18,6 +18,7 @@ use haiku_usb::hid::{self, KbdLayout, MouseLayout};
 
 use crate::classic::{self, Classic};
 pub use crate::classic::{Key, Sound};
+pub use crate::voice::Voice;
 use crate::smp::{self, rev, Pair};
 use crate::*;
 
@@ -187,7 +188,7 @@ pub(crate) struct Shared {
     pub(crate) step: Option<Step>,
     pub(crate) answer: Option<bool>,
     input: Vec<Input>,
-    battery: Option<u8>,
+    pub(crate) battery: Option<u8>,
     /// Pronto: tastiera o mouse in uso. Un abbinamento nuovo dà anche le chiavi.
     pub(crate) ready: Option<What>,
     pub(crate) bond: Option<Bond>,
@@ -360,7 +361,17 @@ impl Host {
         self.conns.iter().find(|c| c.who == *who).map_or((false, None), |c| {
             let c = &mut c.link.b.borrow_mut().classic;
             c.want = want;
-            (want && c.playing(), c.late.map(|l| l as u32 * 100))
+            (want && c.hears(), c.late.map(|l| l as u32 * 100))
+        })
+    }
+
+    /// Qualcuno ascolta (o non più) dal microfono di queste cuffie. Se ne hanno uno, e il collegamento della voce
+    /// quando c'è: intanto la musica tace, e chi suona suona lì.
+    pub fn talk(&mut self, who: &[u8; 6], want: bool) -> (bool, Option<Voice>) {
+        self.conns.iter().find(|c| c.who == *who).map_or((false, None), |c| {
+            let p = &mut c.link.b.borrow_mut().classic.phone;
+            p.want = want;
+            (p.ready, p.link.filter(|_| want))
         })
     }
 
@@ -504,6 +515,12 @@ impl Host {
                             *a = Some(status);
                         }
                     }),
+                    op::SETUP_SYNC => self.conns.iter().for_each(|c| {
+                        let p = &mut c.link.b.borrow_mut().classic.phone;
+                        if p.waits {
+                            p.asked = Some(Err(status));
+                        }
+                    }),
                     op::READ_KEY_SIZE => self.conns.iter().for_each(|c| _ = c.link.b.borrow_mut().classic.size.get_or_insert(16)),
                     op::LE_START_ENCRYPTION | op::ENCRYPT => self.conns.iter().for_each(|c| {
                         // Un collegamento solo può aver chiesto e non aver ancora saputo.
@@ -534,6 +551,13 @@ impl Host {
                 let ok = self.on && !self.busy_with(&addr) && self.bonds.iter().any(|b| b.kind == CLASSIC && b.addr == addr);
                 self.ask(if ok { op::ACCEPT_CONNECTION } else { op::REJECT_CONNECTION }, &[&addr[..], &[if ok { 1 } else { 0x0F }]].concat());
             }
+            // La voce la apriamo noi, quando qualcuno ascolta.
+            Event::VoiceCall(addr) => self.ask(op::REJECT_SYNC, &[&addr[..], &[0x0D]].concat()),
+            Event::Voice { status, handle, addr } => {
+                if let Some(c) = self.conns.iter().find(|c| c.link.kind == CLASSIC && c.link.addr == addr) {
+                    c.link.b.borrow_mut().classic.phone.asked = Some(if status == 0 { Ok(handle) } else { Err(status) });
+                }
+            }
             Event::Connected { status: 0, handle, addr } => self.linked(handle, CLASSIC, addr),
             // Quello che non è riuscito a collegarsi da sé non ci riguarda.
             Event::Connected { addr, .. } if self.air == Air::Connect(addr, true) => self.unreached(),
@@ -557,7 +581,15 @@ impl Host {
             Event::LeConnected { status: 0, handle, kind, addr } => self.linked(handle, kind, addr),
             Event::LeConnected { .. } => self.unreached(),
             Event::Disconnected { handle, reason } => {
-                let Some(k) = self.conns.iter().position(|c| c.handle == handle) else { return };
+                let Some(k) = self.conns.iter().position(|c| c.handle == handle) else {
+                    let now = self.now;
+                    return self.conns.iter().for_each(|c| {
+                        let p = &mut c.link.b.borrow_mut().classic.phone;
+                        if p.sco == Some(handle) {
+                            p.cut(now);
+                        }
+                    });
+                };
                 let c = self.conns.remove(k);
                 self.gone(&c, if reason == 0x3D { "la chiave non vale più: abbinalo di nuovo" } else { LOST });
             }

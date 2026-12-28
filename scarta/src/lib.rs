@@ -1,4 +1,4 @@
-//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS, Inno Setup e RAR. Se ne prendono
+//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS, Inno Setup, RAR e quelli fatti come Chrome. Se ne prendono
 //! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
 //! (servizi, driver, chiavi) non succede. In `mac` lo stesso per i pacchetti del Mac. Formati dai documenti pubblici, codice nostro.
 #![no_std]
@@ -8,12 +8,14 @@ extern crate alloc;
 mod bit;
 mod bz;
 mod cab;
+mod cromo;
 mod inno;
 pub mod lzma;
 pub mod mac;
 mod msi;
 mod nsis;
 mod rar;
+mod sette;
 pub mod app;
 
 use alloc::string::String;
@@ -34,6 +36,9 @@ struct Voce {
     menu: Vec<String>,
 }
 
+/// Così cominciano i caratteri che il programma vuole in quella di Windows.
+pub const CARATTERI: &str = "$Fonts/";
+
 /// Il programma, coi percorsi dalla sua cartella.
 #[derive(Debug, Default)]
 pub struct Dentro {
@@ -46,12 +51,16 @@ pub struct Dentro {
 
 /// È uno di quelli che si sanno aprire?
 pub fn riconosci(b: &[u8]) -> bool {
-    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b) || rar::inizio(b).is_some()
+    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b) || rar::inizio(b).is_some() || cromo::riconosci(b)
+}
+
+fn voce(b: &[u8], max: usize) -> Esito<Voce> {
+    if b.starts_with(msi::FIRMA) { msi::apri(b, max) } else if inno::riconosci(b) { inno::apri(b, max) } else if rar::inizio(b).is_some() { rar::apri(b, max) } else if cromo::riconosci(b) { cromo::apri(b, max) } else { nsis::apri(b, max) }
 }
 
 /// `max`: quanti byte possono uscirne.
 pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
-    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else if inno::riconosci(b) { inno::apri(b, max)? } else if rar::inizio(b).is_some() { rar::apri(b, max)? } else { nsis::apri(b, max)? };
+    let v = voce(b, max)?;
     let di_windows = |p: &str| !["$INSTDIR", "$TARGETDIR", "$ProgramFiles", "$LocalAppData"].iter().any(|s| p.starts_with(s));
     // La cartella del programma: quella comune a tutto quello che non va in una di Windows.
     let casa = |v: &[&str]| {
@@ -62,13 +71,20 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
         v.first().map_or(String::new(), |p| p[..c].into())
     };
     let radice = casa(&v.file.iter().map(|f| f.0.as_str()).filter(|p| !di_windows(p)).collect::<Vec<_>>());
-    // Una libreria che andrebbe in Windows sta bene accanto al programma.
-    let qui = |p: &str| match p.strip_prefix(&*radice) {
-        Some(r) if !di_windows(p) => Some(r.into()),
-        _ => p.rsplit('/').next().filter(|n| p.starts_with("$System") && n.to_lowercase().ends_with(".dll")).map(String::from),
-    };
+    let suo = |p: &str| p.strip_prefix(&*radice).filter(|_| !di_windows(p)).map(String::from);
     let mut d = Dentro { nome: v.nome, versione: v.versione, ..Dentro::default() };
-    d.menu = v.menu.iter().filter_map(|p| qui(p)).collect();
+    d.menu = v.menu.iter().filter_map(|p| suo(p)).collect();
+    // Una libreria che andrebbe in Windows sta bene accanto al programma.
+    let accanto = d.menu.first().and_then(|p| Some(p[..=p.rfind('/')?].into())).unwrap_or(String::new());
+    let fuori = |p: &str| {
+        let n = p.rsplit('/').next()?;
+        match n.to_lowercase() {
+            l if p.starts_with("$System") && l.ends_with(".dll") => Some(giunta(&accanto, n)),
+            l if p.starts_with("$Font") && l.ends_with(".ttf") => Some(giunta(CARATTERI, n)),
+            _ => None,
+        }
+    };
+    let qui = |p: &str| suo(p).or_else(|| fuori(p));
     for (p, b) in v.file {
         let Some(p) = qui(&p) else { continue };
         // Due versioni dello stesso file: quella a 64 bit.

@@ -3,9 +3,14 @@ use haiku_bt::host::*;
 use haiku_bt::*;
 use std::collections::VecDeque;
 
+mod mani;
+use mani::*;
+
 const ME: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const HIM: [u8; 6] = [0xC1, 2, 3, 4, 5, 0x20];
 const H: u16 = 0x0B;
+/// Il collegamento della voce.
+const V: u16 = 0x101;
 /// SBC: che cosa legge la cuffia (tutto, fino a 53 bit) e che cosa ci si aspetta di scegliere.
 const CAN: [u8; 4] = [0xFF, 0xFF, 2, 53];
 const PICK: [u8; 4] = [0x21, 0x15, 53, 53];
@@ -30,11 +35,13 @@ struct Kind {
     volume: bool,
     /// Uscita già presa da un altro.
     busy: bool,
+    /// Il microfono.
+    mic: Option<Voci>,
 }
 
 impl Default for Kind {
     fn default() -> Kind {
-        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, volume: true, busy: false }
+        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, volume: true, busy: false, mic: None }
     }
 }
 
@@ -70,6 +77,10 @@ struct World {
     /// Etichetta di chi vuole sapere del volume.
     told: Option<u8>,
     pairings: usize,
+    mic: Option<Mani>,
+    /// La voce: a 16 kHz o no; e quante volte è stata chiesta.
+    sco: Option<bool>,
+    asked: usize,
 }
 
 fn le(w: &[u16]) -> Vec<u8> {
@@ -86,7 +97,7 @@ impl World {
         (i.addr, i.acl, i.le_acl) = (ME, (310, 4), Some((27, 2)));
         World {
             h: Host::new(&i, rnd, bonds), flow: Flow::new(&i), k, now: 0, awake: true, up: false, crypt: false, listens: false, events: VecDeque::new(), paging: None, chans: Vec::new(),
-            part: Vec::new(), id: 0, log: Vec::new(), set: None, replies: Vec::new(), keys: Vec::new(), vol: 64, told: None, pairings: 0,
+            part: Vec::new(), id: 0, log: Vec::new(), set: None, replies: Vec::new(), keys: Vec::new(), vol: 64, told: None, pairings: 0, mic: None, sco: None, asked: 0,
         }
     }
 
@@ -97,6 +108,7 @@ impl World {
 
     fn connected(&mut self) {
         (self.up, self.crypt, self.log) = (true, false, Vec::new());
+        (self.mic, self.sco) = (self.k.mic.clone().map(Mani::new), None);
         self.chans.clear();
         self.ev(3, &[&[0], &H.to_le_bytes(), &HIM, &[1, 0]]);
     }
@@ -104,8 +116,16 @@ impl World {
     /// La cuffia se ne va, o la si spegne.
     fn leave(&mut self) {
         self.up = false;
+        self.hangup(0x13);
         self.chans.clear();
         self.ev(5, &[&[0], &H.to_le_bytes(), &[0x13]]);
+    }
+
+    /// Il collegamento della voce finisce.
+    fn hangup(&mut self, why: u8) {
+        if self.sco.take().is_some() {
+            self.ev(5, &[&[0], &V.to_le_bytes(), &[why]]);
+        }
     }
 
     fn call(&mut self) {
@@ -117,7 +137,7 @@ impl World {
         let (op, p) = (at(c, 0), c[3..].to_vec());
         assert_eq!(p.len(), c[2] as usize);
         let o = op.to_le_bytes();
-        if matches!(op, op::INQUIRY | op::REMOTE_NAME | op::CREATE_CONNECTION | op::ACCEPT_CONNECTION | op::REJECT_CONNECTION | op::AUTHENTICATE | op::ENCRYPT | op::DISCONNECT) {
+        if matches!(op, op::INQUIRY | op::REMOTE_NAME | op::CREATE_CONNECTION | op::ACCEPT_CONNECTION | op::REJECT_CONNECTION | op::AUTHENTICATE | op::ENCRYPT | op::DISCONNECT | op::SETUP_SYNC | op::REJECT_SYNC) {
             self.ev(0x0F, &[&[0, 1], &o]);
         } else if op == op::READ_KEY_SIZE {
             self.ev(0x0E, &[&[1], &o, &[0], &p, &[self.k.key_size]]);
@@ -167,7 +187,24 @@ impl World {
                 self.crypt = true;
                 self.ev(8, &[&[0], &H.to_le_bytes(), &[1]]);
             }
+            op::DISCONNECT if at(&p, 0) == V => self.hangup(0x16),
             op::DISCONNECT => self.leave(),
+            op::SETUP_SYNC => {
+                let m = self.mic.as_mut().unwrap();
+                assert_eq!((at(&p, 0), &p[2..10], p.len()), (H, &[0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0][..], 17));
+                assert!(m.call && self.sco.is_none(), "voce senza telefonata");
+                assert_ne!(self.log.last(), Some(&"suona"), "musica e voce insieme");
+                let wide = match at(&p, 12) {
+                    3 => true,
+                    0x60 => false,
+                    x => panic!("{x:x}"),
+                };
+                assert_eq!(m.codec, if m.k.can & 128 == 0 { 0 } else { 1 + wide as u8 });
+                self.asked += 1;
+                let bad = m.k.fails >= self.asked;
+                self.sco = (!bad).then_some(wide);
+                self.ev(0x2C, &[&[if bad { 0x1F } else { 0 }], &V.to_le_bytes(), &HIM, &[2, 12, 2, 60, 0, 60, 0, 3]]);
+            }
             _ => {}
         }
     }
@@ -316,6 +353,9 @@ impl World {
             }
         }
         self.settle();
+        if self.mic.is_some() && self.chan(3, 0).is_some() {
+            self.serial(Mani::later);
+        }
     }
 
     fn settle(&mut self) {
@@ -352,11 +392,38 @@ impl World {
                     match psm {
                         0x19 => self.avdtp(ours, &m[4..]),
                         0x17 => self.avctp(ours, &m[4..]),
+                        3 => self.serial(|s| s.hear(&m[4..])),
+                        // Il suo cartellino, in due pezzi.
+                        1 if m[4] == 6 => {
+                            assert_eq!(m[9..], [&[0x35, 3, 0x19, 0x11, 0x1E, 2, 0, 0x35, 3, 9, 0, 4][..], if m[21] == 0 { &[0] } else { &[1, 0x77] }].concat());
+                            let port = if self.k.mic.is_some() { PORT } else { 0 };
+                            let all = [0x35, 0x13, 0x35, 0x11, 9, 0, 4, 0x35, 0x0C, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8, port];
+                            let (d, more) = if m[21] == 0 { (&all[..17], &[1, 0x77][..]) } else { (&all[17..], &[0][..]) };
+                            let b = [&[0, d.len() as u8][..], d, more].concat();
+                            self.say(ours, &[&[7, m[5], m[6], 0, b.len() as u8][..], &b].concat());
+                        }
                         _ => self.replies.push(m[4..].to_vec()),
                     }
                 }
             }
         }
+    }
+
+    /// La cuffia manda qualcosa sulla sua porta seriale.
+    fn serial(&mut self, f: impl FnOnce(&mut Mani) -> Vec<Vec<u8>>) {
+        let out = f(self.mic.as_mut().unwrap());
+        for m in out {
+            let c = self.chans.iter().find(|c| c.psm == 3).expect("seriale").ours;
+            self.say(c, &m);
+        }
+    }
+
+    /// Chiama lei anche per il microfono.
+    fn ring(&mut self) {
+        self.open(3);
+        assert!(self.chan(3, 0).is_some());
+        self.serial(Mani::start);
+        self.until("mani libere", |w| w.mic.as_ref().unwrap().done);
     }
 
     fn until(&mut self, what: &str, mut f: impl FnMut(&mut World) -> bool) {
@@ -554,6 +621,11 @@ fn cartellino() {
         }
     }
     assert_eq!(got, whole);
+    // Il telefono che siamo per il suo microfono: la porta 1.
+    let m = [6, 0, 9, 0, 15, 0x35, 3, 0x19, 0x11, 0x1F, 2, 0, 0x35, 6, 9, 0, 4, 9, 3, 0x11];
+    w.on(1, &[&m[..], &[0]].concat());
+    let r = w.replies.pop().unwrap();
+    assert_eq!(r[7..], [0x35, 25, 0x35, 23, 9, 0, 4, 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8, 1, 9, 3, 0x11, 9, 0, 0x20, 0]);
     // Per nome lungo (128 bit), e uno che non abbiamo.
     let base = [0x1C, 0, 0, 0x11, 0x0A, 0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
     w.on(1, &[&[2, 0, 1, 0, 22, 0x35, 17], &base[..], &[0, 5, 0]].concat());
@@ -630,4 +702,149 @@ fn guasti() {
         w.h.tick(w.now);
         while w.h.out().is_some() {}
     }
+}
+
+/// Ascolta dal microfono: la musica tace, la voce arriva, e dopo tutto torna.
+fn listens(w: &mut World, wide: bool) {
+    w.until("suona", |w| w.h.play(&HIM, true).0);
+    assert_eq!(w.h.talk(&HIM, false), (true, None));
+    let mut last = w.now;
+    w.until("voce", |w| {
+        // Da ben prima della pausa non parte più niente (un giro sono 10 ms).
+        if w.h.play(&HIM, true).0 {
+            last = w.now;
+        }
+        assert!(w.log.last() != Some(&"ferma") || w.now >= last + 20, "musica a {last}, pausa a {}", w.now);
+        w.h.talk(&HIM, true).1.is_some()
+    });
+    assert_eq!(w.h.talk(&HIM, true), (true, Some(Voice { handle: V, wide })));
+    assert_eq!((w.sco, w.h.play(&HIM, true).0, w.log.last()), (Some(wide), false, Some(&"ferma")));
+    w.h.talk(&HIM, false);
+    w.until("musica", |w| w.h.play(&HIM, true).0);
+    assert!(w.sco.is_none() && !w.mic.as_ref().unwrap().call);
+}
+
+#[test]
+fn microfono() {
+    let base = Voci::default();
+    for (v, wide) in [
+        (base.clone(), true),
+        (Voci { calls: false, ..base.clone() }, true),
+        // Solo 8 kHz: non sa scegliere, o sceglie quello.
+        (Voci { can: 16, credits: false, ..base.clone() }, false),
+        (Voci { calls: false, can: 0, credits: false, ..base.clone() }, false),
+        (Voci { calls: false, codecs: "1", ..base.clone() }, false),
+        // La voce larga riesce alla seconda, o non riesce affatto.
+        (Voci { fails: 1, ..base.clone() }, true),
+        (Voci { fails: 2, ..base.clone() }, false),
+    ] {
+        let calls = v.calls;
+        let mut w = World::new(Kind { mic: Some(v), ..Kind::default() }, Vec::new());
+        assert_eq!(w.pair(), Step::Done);
+        if calls {
+            w.ring();
+        } else {
+            w.until("la si chiama", |w| w.mic.as_ref().unwrap().done);
+        }
+        w.turn();
+        listens(&mut w, wide);
+        listens(&mut w, wide);
+        // Riaccesa, si ricomincia da capo.
+        w.leave();
+        w.until("sparita", |w| w.sound().is_none());
+        assert_eq!(w.h.talk(&HIM, false), (false, None));
+        w.call();
+        w.until("tornata", |w| w.sound().is_some());
+        w.asked = 0;
+        w.until("mani libere", |w| w.mic.as_ref().unwrap().done);
+        listens(&mut w, wide);
+    }
+}
+
+/// Una cassa senza microfono non lo promette.
+#[test]
+fn senza_microfono() {
+    let mut w = paired(Kind::default());
+    for _ in 0..1000 {
+        w.turn();
+    }
+    assert_eq!(w.h.talk(&HIM, true), (false, None));
+    assert!(w.h.play(&HIM, true).0 || { w.until("suona", |w| w.h.play(&HIM, true).0); true });
+}
+
+/// Che cosa dice e chiede la cuffia: batteria, volume, comandi che non conosciamo, e una telefonata vera altrove.
+#[test]
+fn comandi_della_cuffia() {
+    let mut w = paired(Kind { mic: Some(Voci::default()), ..Kind::default() });
+    w.ring();
+    w.until("volume", |w| w.h.volume(&HIM, None) == Some(64));
+    for c in ["AT+CHLD=?", "AT+BIND=1,2", "AT+BIND=?", "AT+BIND?", "AT+BIEV=2,80", "AT+VGS=3", "ATD123;", "AT+NREC=0", "AT+BRSF", "at+clcc"] {
+        w.serial(|m| m.type_(c));
+        for _ in 0..5 {
+            w.turn();
+        }
+    }
+    let m = w.mic.as_ref().unwrap();
+    assert_eq!((&m.refused[..], w.h.state(&HIM).1), (&["ATD123;".to_string()][..], Some(80)));
+    for s in ["+BRSF: 1536", "+CIND: 1,0,0,0,5,0,5", "+BIND: 2,1"] {
+        assert!(m.said.iter().any(|x| x == s), "{s} {:?}", m.said);
+    }
+    // Il volume detto prima della voce è di un'altra volta.
+    assert_eq!(w.h.volume(&HIM, None), Some(64));
+    // La musica l'aveva fermata lei: non conta più.
+    w.until("suona", |w| w.h.play(&HIM, true).0);
+    w.on(0x19, &[0x60, 9, 4]);
+    w.log.push("ferma");
+    w.until("voce", |w| w.h.talk(&HIM, true).1.is_some());
+    (0..5).for_each(|_| w.turn());
+    assert_eq!(w.mic.as_ref().unwrap().said.last().unwrap(), "+VGS: 8");
+    w.serial(|m| m.type_("AT+VGS=15"));
+    w.serial(|m| m.type_("AT+XAPL=ABCD-1234-0100,10"));
+    w.serial(|m| m.type_("AT+IPHONEACCEV=2,1,6,2,0"));
+    (0..9).for_each(|_| w.turn());
+    assert_eq!((w.h.volume(&HIM, None), w.h.state(&HIM).1, w.vol), (Some(127), Some(70), 64));
+    w.h.volume(&HIM, Some(60));
+    (0..5).for_each(|_| w.turn());
+    assert_eq!((w.mic.as_ref().unwrap().said.last().unwrap().as_str(), w.vol), ("+VGS: 7", 64));
+    // Le arriva una telefonata: chiude lei, e per un po' non si insiste. Intanto la musica può suonare.
+    w.hangup(0x13);
+    w.turn();
+    assert_eq!(w.h.talk(&HIM, true), (true, None));
+    let t = w.now;
+    w.until("musica", |w| w.h.play(&HIM, true).0);
+    assert!(w.now - t < 1000 && w.vol == 60);
+    w.until("di nuovo voce", |w| w.h.talk(&HIM, true).1.is_some());
+    assert!(w.now - t >= 5_000);
+    // Vuole aprire lei la voce: no, si apre quando serve.
+    w.ev(4, &[&HIM, &[4, 4, 0x24, 2]]);
+    w.turn();
+    // Si spegne mentre si ascolta.
+    w.leave();
+    w.until("sparita", |w| w.sound().is_none());
+    assert_eq!(w.h.talk(&HIM, true), (false, None));
+}
+
+/// Pezzi a caso, giusti solo nel controllo: niente si rompe, e la musica va avanti.
+#[test]
+fn rumore() {
+    let (mut w, mut c) = (paired(Kind::default()), 0);
+    let mut x = 1u32;
+    let mut any = |n: u32| (x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223), (x >> 16) % n).1;
+    for k in 0..20_000 {
+        if k % 500 == 0 {
+            w = paired(Kind { mic: Some(Voci::default()), ..Kind::default() });
+            w.ring();
+            c = w.chans.iter().find(|c| c.psm == 3).unwrap().ours;
+        }
+        let mut m = vec![[1, 3, 9, 11, 13, any(256) as u8][any(6) as usize], [0xEF, 0xFF, 0x3F, 0x73, 0x1F, any(256) as u8][any(6) as usize]];
+        let n = any(12);
+        m.push((n << 1 | 1) as u8);
+        let s = sum(if m[1] & 0xEF == 0xEF { &m[..2] } else { &m });
+        m.extend((0..n + (m[1] == 0xFF) as u32).map(|_| any(256) as u8));
+        m.push(s);
+        w.say(c, &m);
+        w.h.tick(w.now);
+        while w.h.out().is_some() {}
+    }
+    w.h.talk(&HIM, true);
 }

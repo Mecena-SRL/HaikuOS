@@ -131,6 +131,8 @@ pub struct Link<N: Nic> {
     dhcp: Option<SocketHandle>,
     dns: Option<SocketHandle>,
     pub lease: Option<Lease>,
+    /// L'indirizzo scritto a mano: finché c'è, il DHCP non conta.
+    pub manual: Option<Lease>,
 }
 
 fn v4(a: [u8; 4]) -> Ipv4Address {
@@ -153,7 +155,7 @@ impl<N: Nic> Link<N> {
                 let _ = a.push(IpCidr::Ipv6(ll));
             });
         }
-        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None }
+        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None, manual: None }
     }
 
     /// Chiede un indirizzo con DHCP (il risultato arriva con `poll`).
@@ -185,11 +187,23 @@ impl<N: Nic> Link<N> {
         if let Some(h) = self.dhcp {
             self.sockets.get_mut::<dhcpv4::Socket>(h).reset();
         }
+        if self.manual.is_some() {
+            self.apply(self.manual);
+        }
     }
 
     /// Indirizzo statico.
     pub fn set_static(&mut self, l: Lease) {
         self.apply(Some(l));
+    }
+
+    /// Indirizzo scritto a mano, che vince sul DHCP; `None` lo richiede da capo.
+    pub fn set_manual(&mut self, l: Option<Lease>) {
+        self.manual = l;
+        self.apply(l);
+        if let (None, Some(h)) = (l, self.dhcp) {
+            self.sockets.get_mut::<dhcpv4::Socket>(h).reset();
+        }
     }
 
     /// Tunnel di un client VPN: indirizzo, DNS e tutto il traffico della scheda dentro il tunnel.
@@ -294,7 +308,7 @@ impl<N: Nic> Link<N> {
                 }),
                 dhcpv4::Event::Deconfigured => None,
             });
-            if let Some(l) = ev {
+            if let Some(l) = ev.filter(|_| self.manual.is_none()) {
                 self.apply(l);
                 return true;
             }

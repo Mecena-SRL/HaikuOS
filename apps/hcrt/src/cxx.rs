@@ -329,6 +329,7 @@ c! {
             None => 0,
         }
     }
+    fn __AdjustPointer(p: usize, d: *const [i32; 3]) -> usize { shift(p, *d) }
     fn __std_type_info_compare(a: usize, b: usize) -> i32 { string::strcmp((a + 9) as *const u8, (b + 9) as *const u8) }
     fn __std_type_info_hash(a: usize) -> usize { bytes((a + 9) as *const u8).iter().fold(0xCBF2_9CE4_8422_2325, |h, &c| (h ^ c as usize).wrapping_mul(0x100_0000_01B3)) }
     /// Il nome leggibile: per ora senza sciogliere i modelli (`.?AVnome@spazio@@` → `class spazio::nome`).

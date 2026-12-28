@@ -1,4 +1,4 @@
-# Browser: com'è fatto, cosa sa, cosa manca (23/12/2026)
+# Browser: com'è fatto, cosa sa, cosa manca (28/12/2026)
 
 > Obiettivo di Ivan: «al pari dei migliori browser moderni». Il confronto è sempre con Chromium, sulle stesse pagine.
 > Non ci siamo ancora: in fondo c'è l'elenco onesto di ciò che manca.
@@ -15,12 +15,13 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 | Pubblicità e traccianti | `adblock.rs` | regole in stile EasyList, prima di ogni richiesta |
 | Documento | `html/`, `dom.rs`, `field.rs`, `charset.rs` | HTML5 com'è nella specifica, stato vero dei campi, codifiche a un byte |
 | Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, animazioni e transizioni (`motion.rs`, `play.rs`) |
-| Impaginazione | `layout.rs`, `layout/` | blocchi, righe, float, flex, griglie, tabelle, posizioni fisse e adesive, scorrimenti interni |
+| Impaginazione | `layout.rs`, `layout/` | blocchi, righe, float, flex, griglie (fino a 10.000 righe, come Firefox), tabelle, posizioni fisse e adesive, scorrimenti interni |
 | Caratteri | `font/` | TrueType, CFF, WOFF2, assi variabili, legature, emoji a strati |
 | Disegni e immagini | `svg/`, `image/`, `raster.rs`, crate `prisma` | SVG vettoriale, PNG, JPEG, GIF, WebP; video e audio ([video.md](video.md)) |
 | JavaScript | `js/` | compilato in bytecode ed eseguito da una macchina a registri; raccolta della memoria a segni |
 | Pagina viva | `host/` | l'aggancio fra JavaScript e documento: eventi, campi, rete, archivi, puntatore e tastiera, film |
-| Browser | `browser.rs`, `storage.rs`, `sw.rs` | schede, cronologia, segnalibri, archivi per sito, web app offline |
+| Browser | `browser.rs`, `sw.rs` | schede, cronologia, segnalibri, web app offline |
+| Dati dei siti | `vault.rs`, `storage.rs`, `common.rs` | cookie, `localStorage`, `Cache`, service worker, IndexedDB, sul disco; quello che le schede di un sito si dividono |
 
 ## Come vive una pagina
 
@@ -36,35 +37,65 @@ regola è un intervallo, e selettori e dichiarazioni si preparano quando un elem
 YouTube: script da 10 MB, da 199 a 61 MB di picco; pagina ferma con 4 MB di stili, da 98 a 35 MB. Nei 160 MB del kernel
 la prima pagina ora si apre viva.
 
-**Limiti di sicurezza.** Il motore JavaScript non ha `unsafe`. Passi, profondità e memoria hanno un tetto: chi ospita dà
-al motore il contatore dei byte liberi (`Interp::free`), chi cresce con la pagina chiede prima se c'è posto (`mem.rs`:
-16 MB restano sempre), e uno script o un foglio che non ci sta fallisce da solo, con l'errore nella console. La pila è
-misurata (`set_stack`). Nel kernel la memoria la distribuisce `memcore/src/arena.rs`, a tempo costante.
+**Nessuna pagina ferma il sistema.** Nel kernel una richiesta di memoria che non entra, la pila finita o un `panic`
+fermano tutto, e la scrivania ha un filo solo. Il motore JavaScript non ha `unsafe`, e ogni fase ha due tetti:
+
+- **Memoria.** Chi ospita dà il contatore dei byte liberi (`Interp::free`, il pezzo più lungo che resta); chi cresce con
+  la pagina chiede **prima** se c'è posto (`mem.rs`: 16 MB restano sempre). Ciò che non ci sta fallisce da solo, con
+  l'errore nella console. La pila è misurata (`set_stack`). Le foto grandi si leggono già rimpicciolite.
+- **Lavoro.** Documento, stili e script bevono dallo stesso serbatoio di passi (`Document::toil`, `Interp::tick`);
+  impaginazione, SVG e disegno (`Meter`) hanno il loro. Un compito oltre 10 secondi o 400 milioni di passi ferma la
+  pagina, che resta a schermo; se ci ricasca i tetti si dimezzano. Chi impagina a lungo poi riposa altrettanto, e le
+  altre finestre rispondono.
+- **Filmati e suoni.** I contenitori e i codec di `prisma` chiedono la memoria di ogni pacchetto e di ogni fotogramma, anche
+  se il flusso si dice più grande del contenitore; i pixel di un pacchetto hanno un tetto ([video.md](video.md)).
+
+Regole per chi scrive nel motore: niente ciclo su lunghezze scelte dalla pagina senza `tick()` o `toil()`, niente lista
+che cresce senza `more()`, `lim.add` o `room()`, niente ricorsione senza un fondo, niente ricerca lineare dentro un ciclo.
+
+**I dati dei siti restano.** Ogni sito ha un archivio suo (`vault.rs`): chiavi in ordine, in memoria solo le chiavi e il
+posto dei valori. Sul disco c'è un registro a cui si aggiunge in fondo, e i valori in pezzi da 1 MB; ogni blocco ha la
+sua somma di controllo e un gruppo di modifiche vale solo se c'è tutto, quindi la corrente può andare via in ogni
+momento. Si scrive ogni 2 secondi, solo ciò che è cambiato, e i pezzi vecchi si buttano strada facendo. Un sito può
+avere un quarto dello spazio libero (al massimo 1 GB); metà del disco non si tocca mai. Chi ospita il motore dà un
+`vault::Disk`: nel kernel è `~/Library/Web`, nella casa cifrata della persona (`kfs::siti`), e tutte le finestre del
+Browser hanno gli stessi dati e gli stessi cookie. Senza disco, e nelle schede private, resta tutto in memoria.
+
+**Le web app offline.** Un valore di JavaScript diventa byte e torna com'era (`js/clone.rs`): così passa da una pagina a un
+service worker, da una scheda all'altra, sul disco. Di IndexedDB, `host/idb.js` ha le classi e l'ordine degli eventi,
+`host/idb.rs` le chiavi (byte che in ordine alfabetico stanno nell'ordine della norma), gli indici e i dati nell'archivio
+del sito. In `common.rs` transazioni, aperture e serrature stanno in fila per quello che toccano: quando una finisce, una
+nota arriva solo alla pagina a cui tocca. Canali e avvisi di `localStorage` sono lettere in byte (`host/tabs.js`): una
+pagina può averne da leggere 16 MB. Chi va nella cronologia ha 50 ms per finire quello che scriveva; se intanto gli
+cambiano i dati sotto, tornando si riapre da capo. I service worker rispondono in un colpo solo: se la pagina sta scrivendo
+sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
 
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
-- **Linguaggio**: `web/examples/test262.rs` sulla suite ufficiale. 43.138 prove passate, 3 no; saltate quelle di ciò
+- **Linguaggio**: `web/examples/test262.rs` sulla suite ufficiale. 43.136 prove passate, 5 no; saltate quelle di ciò
   che non c'è (Temporal, memoria condivisa, `eval` in altri mondi…). Di `intl402` ne passano 703 su 1.091.
+- **Web app offline**: `web/tests/offline.rs`. Contro Chromium: idb, idb-keyval, Dexie, localForage, PouchDB, e una web app
+  intera con Preact, Dexie, MiniSearch e Workbox (installata, senza rete, riavviata, in due schede): stesse righe.
+- **Pagine maligne**: `web/tests/limiti.rs`, 35 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
 - **Librerie vere**: 35 pacchetti npm (React, Vue, jQuery, D3, Lodash, Day.js…) danno gli stessi risultati di Node.
 - **Pagine a confronto con Chromium**: stessa pagina, stessi gesti, console riga per riga (`web/examples/viva.rs`,
   `naviga.rs`); riquadro di ogni elemento e foto affiancate (`apps/browser/examples/foto.rs`, `SALVA=1`). A Chromium
   vanno dati gli stessi caratteri nostri, se no i testi vanno a capo altrove.
 - **Nella scrivania**: `HAIKU_SITES="pypi.org nodejs.org/en" cargo run --release --example preview 1280 800 DIR siti`.
-- **Nel kernel**: `x86/scripts/test-web.sh SITO`.
+- **Nel kernel**: `x86/scripts/test-web.sh SITO`; i dati dei siti dopo un'interruzione di corrente, `x86/scripts/test-siti.sh` (1 minuto).
 
 Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su 666, pkg.go.dev 4 su 378,
 nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 ## Cosa manca, in ordine
 
-1. **Pagine fatte per esaurire la memoria.** Script e fogli hanno il loro tetto; mancano documento, stili calcolati e
-   impaginazione (centinaia di migliaia di elementi, migliaia uno dentro l'altro).
-2. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
-3. **Interfacce che le app usano**: IndexedDB, AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
-   (oggi i figli stanno in chiaro), `contenteditable`, scegliere e copiare il testo della pagina col mouse.
-4. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
+1. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
+   Uno script lungo va sospeso e ripreso, non lasciato finire.
+2. **Interfacce che le app usano**: AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
+   (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
+3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
    giapponese (nessun carattere di sistema, nessuna codifica a più byte).
-5. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.
-6. **Film**: comandi sopra il filmato, HLS e MediaSource.
-7. **Il resto**: HTTP/3, `zstd`, multicolonna, `writing-mode`, animazioni SMIL, `feTurbulence`, WPT come suite.
+4. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.
+5. **Film**: comandi sopra il filmato, HLS e MediaSource.
+6. **Il resto**: HTTP/3, `zstd`, multicolonna, `writing-mode`, animazioni SMIL, `feTurbulence`, WPT come suite.

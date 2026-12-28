@@ -73,15 +73,20 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 59] = [
+    const S: [&str; 62] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
-        "cryptui", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
-        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wevtapi", "winhttp", "winusb",
+        "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
+        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
     ];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
+}
+
+/// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
+fn con_finestre(dll: &str) -> bool {
+    ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32"].iter().any(|d| dll.starts_with(d))
 }
 
 /// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.
@@ -106,6 +111,8 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         },
         ("oleaut32", 2..=27) => AUT[ord as usize - 2],
         ("oleaut32", _) => match ord {
+            33 => "RegisterActiveObject",
+            35 => "GetActiveObject",
             40 => "SafeArrayRedim",
             77 => "SafeArrayGetVartype",
             114 => "VarBstrFromDate",
@@ -128,6 +135,7 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             314 => "VarCmp",
             _ => return None,
         },
+        ("shlwapi", 14) => "GetAcceptLanguagesW",
         ("shlwapi", 12) => "SHCreateMemStream",
         ("shlwapi", 176) => "IUnknown_QueryService",
         ("shlwapi", 219) => "QISearch",
@@ -137,6 +145,8 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("shell32", 190) => "SHILCreateFromPath",
         ("mmdevapi", 17) => "ActivateAudioInterfaceAsync",
         ("winspool", 203) => "GetDefaultPrinterW",
+        ("d2d1", 1) => "D2D1CreateFactory",
+        ("d2d1", 2) => "D2D1MakeRotateMatrix",
         ("d3d12", 101) => "D3D12CreateDevice",
         ("comctl32", 6) => "CreateStatusWindowA",
         ("comctl32", 8) => "CreateMappedBitmap",
@@ -203,7 +213,9 @@ impl Win {
     /// Maniglia di una libreria già caricata, o di una di sistema.
     pub(crate) fn handle(&mut self, w: &World, mem: &mut Mem, name: &str) -> Option<u64> {
         let n = dll_name(name);
-        self.module(name).map(|m| m.base).or_else(|| if is_system(&n) { self.system(w, mem, n).ok() } else { None })
+        // Se mezza sta in `huser`, e `huser` non c'è, non è caricata: chi la vuole la chieda (`load`).
+        let pronta = is_system(&n) && (!con_finestre(&n) || self.modules.iter().any(|m| m.name == "huser.dll") || self.system.iter().any(|d| d.0 == n));
+        self.module(name).map(|m| m.base).or_else(|| if pronta { self.system(w, mem, n).ok() } else { None })
     }
 
     /// Una libreria di sistema non è un file: ha una pagina sua, con la testata del programma e niente dentro. Così ognuna ha la
@@ -237,6 +249,7 @@ impl Win {
     pub(crate) fn load(&mut self, w: &World, mem: &mut Mem, cwd: u64, name: &str, data: bool, order: &mut Vec<usize>) -> Result<u64, u64> {
         let n = dll_name(name);
         if is_system(&n) {
+            if con_finestre(&n) { self.need(w, mem, "user32.dll", order, 0).map_err(code)?; }
             return self.system(w, mem, n).map_err(code);
         }
         // Un percorso intero dice dov'è il file, e lì accanto stanno anche le sue librerie.
@@ -344,7 +357,8 @@ impl Win {
             Some(i) => i,
             None => {
                 let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= 1 << 39) && mem.is_free(want, len);
-                let base = if fits { want } else if relocs.0 != 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
+                // Senza elenco dei punti da correggere si sposta lo stesso, se non dice di averlo tolto (`RELOCS_STRIPPED`).
+                let base = if fits { want } else if get(pe + 22, 2)? & 1 == 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
                 let i = Rc::new(Image::new(w, src, (base, len, want), parts, relocs)?);
                 self.images.borrow_mut().push(Rc::downgrade(&i));
                 i
@@ -470,6 +484,7 @@ impl Win {
             }
             let dll = String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + le(&e, 12, 4), 256))?).into_owned();
             let from = self.need(w, mem, &dll, order, depth + 1)?;
+            if con_finestre(&dll_name(&dll)) { self.system(w, mem, dll_name(&dll))?; }
             // A programma avviato, una libreria che manca è una risposta: chi la chiede sa farne a meno.
             if from.is_none() && self.peb != 0 && !is_system(&dll_name(&dll)) {
                 return Err(ENOENT);
@@ -493,14 +508,21 @@ impl Win {
                 let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
                     // Quello che ha bisogno di finestre è nell'altra (`apps/huser/src/shell.rs`).
                     Some(m) if ours => match self.export(w, mem, m, &format!("k_{name}"), 0, 0)? {
-                        None if ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
+                        None if con_finestre(&dll.to_lowercase()) => {
                             let g = self.need(w, mem, "user32.dll", order, depth + 1)?.ok_or(ENOEXEC)?;
                             self.export(w, mem, g, &name, 0, 0)?
                         }
                         r => r,
                     },
                     Some(_) if name.is_empty() && own => None,
-                    Some(m) => self.export(w, mem, m, &name, ord, 0)?,
+                    Some(m) => match self.export(w, mem, m, &name, ord, 0)? {
+                        // Quello che di finestre e disegno non facciamo risponde «no» da `apps/hcrt/src/poi.rs`.
+                        None if own && is_gui(&dll_name(&dll)) => match self.need(w, mem, "msvcrt.dll", order, depth + 1)? {
+                            Some(c) => self.export(w, mem, c, &format!("k_{name}"), 0, 0)?,
+                            None => None,
+                        },
+                        r => r,
+                    },
                     None => None,
                 };
                 let to = match hit {

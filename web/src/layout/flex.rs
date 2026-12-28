@@ -7,6 +7,9 @@ use crate::dom::NodeId;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+/// Giri per dividere lo spazio fra chi ha un limite.
+pub(super) const TURNS: usize = 100;
+
 /// Elemento di un contenitore flex o griglia: un nodo, o il testo diretto in una casella anonima.
 #[derive(Clone)]
 pub(super) enum Unit {
@@ -198,6 +201,9 @@ impl<'a> Layout<'a> {
             out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y, ax, ay });
         }
         let own = out.oof.len();
+        if !self.room(units.len() * size_of::<It>()) {
+            return;
+        }
         // Fila 1: basi e limiti.
         let mut items: Vec<It> = Vec::with_capacity(units.len());
         for u in units {
@@ -439,7 +445,8 @@ fn resolve(line: &mut [It], avail: f32) {
     }
     let free = |line: &[It]| avail - margins - line.iter().map(|i| if i.frozen { i.size } else { i.base }).sum::<f32>();
     let first = free(line);
-    for _ in 0..=line.len() {
+    // Ogni giro ne ferma almeno uno; bastano pochi giri, se non li si fa apposta.
+    for _ in 0..=line.len().min(TURNS) {
         if line.iter().all(|i| i.frozen) {
             return;
         }

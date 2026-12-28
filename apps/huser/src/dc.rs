@@ -133,11 +133,13 @@ pub struct Job {
     pub brush_org: (i32, i32),
     /// Stile, spessore, colore.
     pub pen: (u32, i32, u32),
+    /// Vedi `Pen::keep`.
+    pub keep: bool,
 }
 
 impl Job {
     pub fn pen(&self) -> Pen<'_> {
-        Pen { s: self.s, clip: &self.clip, rop: self.rop, org: self.brush_org }
+        Pen { s: self.s, clip: &self.clip, rop: self.rop, org: self.brush_org, keep: self.keep }
     }
 }
 
@@ -171,7 +173,7 @@ impl State {
             Some(Gdi::Pen(st, w, c)) => (*st, d.len(*w), *c),
             _ => (5, 0, 0),
         };
-        Some(Job { s, clip, org: d.org, rop: d.a.rop as u8, brush, brush_org: (d.org.0 + d.a.brush_org.0, d.org.1 + d.a.brush_org.1), pen })
+        Some(Job { s, clip, org: d.org, rop: d.a.rop as u8, brush, brush_org: (d.org.0 + d.a.brush_org.0, d.org.1 + d.a.brush_org.1), pen, keep: false })
     }
 
     /// Ha disegnato in `r` (punti del contesto): se è una finestra, quel pezzo va mostrato.

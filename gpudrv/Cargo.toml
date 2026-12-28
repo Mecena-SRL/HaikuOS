@@ -17,3 +17,7 @@ h3d = { path = "../h3d" }
 blake2 = { version = "0.10", default-features = false }
 
 [workspace]
+
+# Le schede finte eseguono programmi veri: senza ottimizzare ci mettono minuti. I controlli sui conti restano.
+[profile.dev]
+opt-level = 2

@@ -58,9 +58,9 @@ scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un
   volta dopo le rifà insieme alle cambiate. Nessuno dei due ricomincia da capo.
 - **Se non va** (memoria finita, scheda persa) `dipingi_su` dà un errore e l'elenco resta: lo dipinge il processore, tutto da capo.
 
-Nel kernel (`x86/kernel/src/pittore.rs`) all'avvio ogni scheda fa una **gara** col processore: lo stesso foglio di prova, con un po' di tutto, prima
-quattro tessere e poi tutte. Se sbaglia anche un pixel solo non dipinge mai; se no resta la più svelta, e si sa da quante tessere in su conviene lei.
-Poi a ogni fotogramma dipinge chi ci mette meno: di solito il processore per una lettera, la scheda per una finestra che si muove.
+All'avvio (`hdraw::Pittore`: le schede gliele dà il sistema col tratto `Schede`, nel kernel `x86/kernel/src/desk.rs`) ogni scheda fa una **gara** col
+processore: lo stesso foglio di prova, con un po' di tutto, prima quattro tessere e poi tutte. Se sbaglia anche un pixel solo non dipinge mai; se no
+resta la più svelta, e si sa da quante tessere in su conviene lei. Poi a ogni fotogramma dipinge chi ci mette meno: di solito il processore per una lettera, la scheda per una finestra che si muove.
 
 ## Regole per chi disegna
 

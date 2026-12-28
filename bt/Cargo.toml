@@ -10,4 +10,8 @@ aes = { version = "0.8", default-features = false }
 cmac = { version = "0.7", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 
+[dev-dependencies]
+haiku-scarta = { path = "../scarta" }
+blake2 = { version = "0.10", default-features = false }
+
 [workspace]

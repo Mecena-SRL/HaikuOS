@@ -7,7 +7,7 @@ use crate::formati::{Formato, CASI, PAROLE};
 use crate::parola::{Caso, Parola};
 use crate::programmi::{B, F, I, U};
 use alloc::{vec, vec::Vec};
-use haiku_gpu::typed::{Buf, Word, Writer, V};
+use haiku_gpu::typed::{Arg, Buf, Word, Writer, V};
 
 /// Oltre il bordo di un'immagine. Il numero è quello di Vulkan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +227,7 @@ struct Asse<'a> {
     t: F<'a>,
     fuori: [Option<B<'a>>; 2],
 }
-/// Un pixel da leggere: da che parola, e se non c'è. Al suo posto si mette il colore del bordo; in un cubo la media degli altri tre.
+/// Un pixel da leggere: da che byte, e se non c'è. Al suo posto si mette il colore del bordo; in un cubo la media degli altri tre.
 type Pixel<'a> = (U<'a>, Option<B<'a>>);
 /// Che cosa si fa dei pixel letti.
 #[derive(Clone, Copy)]
@@ -245,7 +245,7 @@ fn oppure<'a>(a: Option<B<'a>>, b: Option<B<'a>>) -> Option<B<'a>> {
 }
 fn verso<'a>(a: U<'a>, b: U<'a>, t: F<'a>) -> U<'a> {
     let (a, b) = (a.bits::<f32>(), b.bits::<f32>());
-    (a + (b - a) * t).bits()
+    (b - a).mad(t, a).bits()
 }
 
 impl<'a> Vista<'a> {
@@ -301,7 +301,7 @@ impl<'a> Vista<'a> {
         let colorato = self.forma != Forma::Cubo && v.iter().any(|v| v.1.is_some());
         let bordo = if colorato { Some([0, 1, 2, 3].map(|j| lett.parola(self.g, self.come.pezzo(DRITTO + 2 * j, 2).v(self.g) + 4))) } else { None };
         let uno = |&(p, fuori): &Pixel<'a>| {
-            let w: Vec<_> = (0..f.parole()).map(|k| self.mem.at(p + k)).collect();
+            let w: Vec<_> = (0..f.parole()).map(|k| self.mem.bytes().at(p + 4 * k)).collect();
             let c = f.leggi(self.g, &w);
             match (fuori, bordo) {
                 (Some(fuori), Some(b)) => core::array::from_fn(|j| fuori.sel(b[j], c[j])),
@@ -354,7 +354,7 @@ impl<'a> Vista<'a> {
                     let campo = |j: u32| (lett.parola(g, self.come.pezzo(DRITTO + 2 * j, 2).v(g) + 4).bits::<f32>().clamp(0.0, 1.0) * 255.0).round().u() << (8 * j);
                     campo(0) | campo(1) | campo(2) | campo(3)
                 });
-                let w: Vec<_> = v.iter().map(|(p, fuori)| (self.mem.at(*p), fuori)).map(|(w, fuori)| if let (Some(f), Some(b)) = (fuori, bordo) { vec![f.sel(b, w)] } else { vec![w] }).collect();
+                let w: Vec<_> = v.iter().map(|(p, fuori)| (self.mem.bytes().at(*p), fuori)).map(|(w, fuori)| if let (Some(f), Some(b)) = (fuori, bordo) { vec![f.sel(b, w)] } else { vec![w] }).collect();
                 let w = self.angoli(v, w, &|v| {
                     // Un terzo, senza uscire da 16 bit: 85/256, per eccesso.
                     let due = |s: u32| v.map(|v| v >> s & 0xFF_00FF).into_iter().reduce(|a, b| a + b).unwrap() * 85 + 0xFF_00FF >> 8 & 0xFF_00FF;
@@ -405,53 +405,48 @@ impl<'a> Vista<'a> {
     /// Un lato. `s` va da 0 a 1, o in pixel.
     fn asse(&self, lett: &Lettore<'a>, k: u32, d: &Posto<'a>, lato: U<'a>, sfuma: bool) -> Asse<'a> {
         let (g, s, sposta) = (self.g, d.p[k as usize], d.sposta.map(|s| s[k as usize]));
-        let (n, ultimo) = (lato.f(), lato.bits::<i32>() - 1);
+        let (n, ultimo) = (lato.f(), lato - 1);
         let in_pixel = lett.stato.bit(IN_PIXEL);
         // Spostarsi prima di fare il giro dell'immagine è come farlo dopo.
         let s = sposta.map_or(s, |d| s + in_pixel.sel(d.f(), d.f() / n));
-        let meta = |x: F<'a>| {
-            let x = if sfuma { x - 0.5 } else { x };
-            (x.floor().i(), x - x.floor())
-        };
-        if self.forma == Forma::Cubo {
-            // Oltre il bordo c'è la faccia accanto.
-            let (i, t) = meta(s * n);
-            let i = if sfuma { [i, i + 1] } else { [i.clamp(0, ultimo); 2] };
-            return Asse { i: i.map(|i| i.bits()), t, fuori: [None; 2] };
-        }
-        let modo = lett.stato.pezzo(BORDI + 3 * k, 3);
-        let giro = s - (s * 0.5).round() * 2.0;
-        let u = modo.scegli(g, &[0, 1, 2, 3, 4], 1, &|m| {
-            let largo = in_pixel.sel(s, s * n);
+        // Oltre il bordo di un cubo c'è la faccia accanto: ci pensa chi legge i pixel.
+        let cubo = self.forma == Forma::Cubo;
+        let modo = if cubo { Parola::Nota(Bordo::Fermo as u32) } else { lett.stato.pezzo(BORDI + 3 * k, 3) };
+        let (ripete, colore) = (modo.e(0), modo.e(3));
+        let (giro, largo) = (s - (s * 0.5).round() * 2.0, in_pixel.sel(g.k(1.0), n));
+        // Sfumando si cade fra il pixel prima di `x` e quello dopo, se no dentro uno. Il conto resta sempre fra zero e la fine, anche per
+        // un punto che non è un numero: così l'intero si trova in un'operazione. Chi ha un bordo colorato conta da uno in più.
+        let (mezzo, fine) = if sfuma { (0.5, n + 0.5) } else { (0.0, n - 1.0) };
+        let per = |a: F<'a>, b: F<'a>| if sfuma { a.mad(b, mezzo) } else { a * b };
+        let x = modo.scegli(g, &[0, 1, 2, 3, 4], 1, &|m| {
             vec![match m {
-                0 => (s - s.floor()) * n,
-                1 => giro.abs() * n,
-                2 => largo.clamp(0.0, n),
-                3 => largo.clamp(-1.0, n + 1.0),
-                _ => largo.abs().min(n),
+                0 => per(s - s.floor(), n).min(fine),
+                1 => per(giro.abs(), n).min(fine),
+                2 => per(s, largo).clamp(0.0, fine),
+                3 => s.mad(largo, 1.0 + mezzo).clamp(0.0, n + if sfuma { 2.0 } else { 1.0 }),
+                _ => ((s * largo).abs() + mezzo).min(fine),
             }
             .bits()]
         })[0]
             .bits::<f32>();
-        let (i, t) = meta(u);
+        let i = x.u();
+        let t = x - i.f();
+        let dopo = colore.sel(i - 1, i);
+        let prima = dopo - 1;
+        let fuori = |i: U<'a>| if let Caso::Certo(false) = colore { None } else { Some(colore.b(g) & i.gt(ultimo)) };
+        if cubo || !sfuma {
+            let uno = if fuori(dopo).is_some() { dopo.min(ultimo) } else { dopo };
+            return Asse { i: if sfuma { [prima, dopo] } else { [uno; 2] }, t, fuori: [fuori(dopo); 2] };
+        }
         // Se l'immagine si ripete, prima del primo c'è l'ultimo e dopo l'ultimo il primo.
-        let (ripete, colore, zero) = (modo.e(0), modo.e(3), g.k(0i32));
-        let prima = |i: I<'a>| if let Caso::Certo(false) = ripete { i.max(0) } else { i.lt(0).sel(ripete.sel(ultimo, zero), i) };
-        let dopo = |i: I<'a>| if let Caso::Certo(false) = ripete { i.min(ultimo) } else { i.gt(ultimo).sel(ripete.sel(zero, ultimo), i) };
-        let uno = |i: I<'a>, secondo: bool| {
-            if let Caso::Certo(false) = colore {
-                // Il punto era già dentro: si esce al più di uno, il primo prima dell'inizio e il secondo dopo la fine.
-                return (if secondo || !sfuma { dopo(i) } else { prima(i) }.bits::<u32>(), None);
-            }
-            (prima(dopo(i)).bits(), Some(colore.b(g) & (i.lt(0) | i.gt(ultimo))))
-        };
-        let a = uno(i, false);
-        let b = if sfuma { uno(i + 1, true) } else { a };
+        let a = ripete.o(colore).sel(prima.min(ultimo), prima.bits::<i32>().max(0).bits());
+        let b = ripete.sel(dopo.le(ultimo).sel(dopo, g.k(0)), dopo.min(ultimo));
+        let fuori = [fuori(prima), fuori(dopo)];
         if d.ordine {
             let gira = modo.e(1).b(g) & giro.lt(0.0) | modo.e(4).b(g) & s.lt(0.0);
-            return Asse { i: [gira.sel(b.0, a.0), gira.sel(a.0, b.0)], t, fuori: [a.1, b.1] };
+            return Asse { i: [gira.sel(b, a), gira.sel(a, b)], t, fuori };
         }
-        Asse { i: [a.0, b.0], t, fuori: [a.1, b.1] }
+        Asse { i: [a, b], t, fuori }
     }
 
     /// I pixel attorno a un punto di un livello, con quanto si è vicini al secondo di ogni lato.
@@ -466,14 +461,18 @@ impl<'a> Vista<'a> {
             return (self.cubo(&l, d, &assi), pesi);
         }
         // Prima le righe di ogni fetta, poi i pixel di ogni riga.
-        let zero = [(g.k(0u32), None)];
-        let lato = |k: usize| assi.get(k).map_or(zero.to_vec(), |a| quali.iter().map(|q| (a.i[*q], a.fuori[*q])).collect());
-        let (righe, colonne) = (lato(1).into_iter().map(|(y, f)| (riga(y, l.lati[0]), f)).collect::<Vec<_>>(), lato(0).into_iter().map(|(x, f)| (colonna(x), f)).collect::<Vec<_>>());
+        let lato = |k: usize, uno: u32, otto: U<'a>| -> Vec<Pixel<'a>> {
+            let [uno, otto] = [g.k(uno), otto].map(|v| self.come.pezzo(BYTE, 3).volte(v));
+            assi.get(k).map_or(vec![(g.k(0), None)], |a| quali.iter().map(|q| (passi(a.i[*q], uno, otto), a.fuori[*q])).collect())
+        };
+        let (righe, colonne) = (lato(1, 8, salto(l.lati[0])), lato(0, 1, g.k(56)));
         let mut v = Vec::new();
-        for (z, fz) in lato(2) {
-            let da = self.fetta(&l, if n == 3 { Some(z) } else { d.fetta });
+        for q in 0..if n == 3 { quali.len() } else { 1 } {
+            let (z, fz) = assi.get(2).map_or((d.fetta, None), |a| (Some(a.i[q]), a.fuori[q]));
+            let da = self.fetta(&l, z) << 2;
             for (y, fy) in &righe {
-                v.extend(colonne.iter().map(|(x, fx)| (da + self.larga().volte(*x + *y), oppure(oppure(*fx, *fy), fz))));
+                let da = da + *y;
+                v.extend(colonne.iter().map(|(x, fx)| (da + *x, oppure(oppure(*fx, *fy), fz))));
             }
         }
         (v, pesi)
@@ -498,7 +497,7 @@ impl<'a> Vista<'a> {
                     (x1.set(dentro(s)), y1.set(dentro(t)), f1.set(q.numero(g)));
                 });
                 let da = self.fetta(l, Some(fetta - faccia + f1.get()));
-                v.push((da + self.larga().volte(colonna(x1.get()) + riga(y1.get(), lato)), Some(x.ge(lato) & y.ge(lato))));
+                v.push((da + self.larga().volte(colonna(x1.get()) + riga(y1.get(), lato)) << 2, Some(x.ge(lato) & y.ge(lato))));
             }
         }
         v
@@ -743,10 +742,18 @@ fn tre<'a, T: Word>(x: B<'a>, z: B<'a>, v: [V<'a, T>; 3]) -> V<'a, T> {
     x.sel(v[0], z.sel(v[2], v[1]))
 }
 
-/// Dove sta un pixel nei blocchi: la parte che dipende da `x`, e quella da `y`.
+/// Dove sta un pixel nei blocchi: ogni passo vale `uno`, e ogni blocco lasciato indietro `otto` in più.
+fn passi<'a>(x: U<'a>, uno: impl Arg<'a, u32>, otto: impl Arg<'a, u32>) -> U<'a> {
+    x * uno + (x >> 3) * otto
+}
+/// Da una riga di blocchi alla riga sotto, oltre alle otto righe di un blocco.
+fn salto<'a>(larga: U<'a>) -> U<'a> {
+    ((larga + 7) >> 3).max(2) - 1 << 6
+}
+/// La parte che dipende da `x`, e quella che dipende da `y`.
 pub fn colonna<'a>(x: U<'a>) -> U<'a> {
-    x + (x >> 3) * 56
+    passi(x, 1, 56)
 }
 pub fn riga<'a>(y: U<'a>, larga: U<'a>) -> U<'a> {
-    (y << 3) + (y >> 3) * (((larga + 7) >> 3).max(2) - 1 << 6)
+    passi(y, 8, salto(larga))
 }

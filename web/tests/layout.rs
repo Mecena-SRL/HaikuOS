@@ -111,7 +111,7 @@ fn inline_styles_links_and_br() {
     let t = texts(&p);
     assert!(t[3].2 > t[0].2, "<br> manda a capo");
     let link = &p.links[0];
-    assert_eq!(link.href, "https://example.org/x.html");
+    assert_eq!(p.hrefs[link.link as usize - 1], "https://example.org/x.html");
     assert_eq!(p.link_at(link.rect.x + 1.0, link.rect.y + 1.0), Some("https://example.org/x.html"));
     assert_eq!(p.link_at(0.0, 0.0), None);
 }
@@ -214,7 +214,7 @@ fn realistic_page_does_not_panic_and_fits() {
     for vp in [PSP, (1280.0, 800.0), (1920.0, 1080.0)] {
         let p = page(html, vp);
         assert!(p.text().contains("Testata") && p.text().contains("2026"));
-        assert!(p.links.iter().any(|l| l.href == "https://example.org/sport"));
+        assert!(p.hrefs.iter().any(|h| h == "https://example.org/sport"));
         // A 480 px il titolo va su più righe; niente deve sbordare oltre la larghezza a destra
         // tranne parole singole più lunghe della riga.
         assert!(p.width <= vp.0 + 1.0, "pagina più larga della finestra a {vp:?}: {}", p.width);
@@ -393,4 +393,16 @@ fn larghezza_percentuale_non_gonfia_la_misura() {
 fn campo_vuoto_mostra_il_testo_guida() {
     let p = page("<input value='' placeholder='Cerca'><input type=password value='abc'>", (800.0, 600.0));
     assert!(p.text().contains("Cerca") && p.text().contains("•••"), "{}", p.text());
+}
+
+#[test]
+fn titolo_sul_bordo_del_riquadro_e_campi_stirati() {
+    // il titolo sta sul bordo di sopra: il bordo gli passa a metà altezza, e quello che c'è dentro comincia sotto di lui
+    let css = "body{margin:0} fieldset{margin:0;padding:10px;border:4px solid #0f0;width:200px} legend{padding:0;width:50px;height:20px;background:#f00}";
+    let p = page(&format!("<style>{css}</style><fieldset><legend></legend><div style='height:30px;background:#00f'></div></fieldset>"), PSP);
+    assert_eq!(rects(&p, RED), [Rect { x: 14.0, y: 0.0, w: 50.0, h: 20.0 }]);
+    assert_eq!(rects(&p, BLUE), [Rect { x: 14.0, y: 30.0, w: 200.0, h: 30.0 }]);
+    // in una griglia un campo prende tutta la casella, un'immagine no
+    let p = grid_page("grid-template-columns:300px", "<input style='background:#f00;border:0;border-radius:0;padding:0'><img src=x width=30 height=20 style='background:#00f'>");
+    assert_eq!((rects(&p, RED)[0].w, rects(&p, BLUE)[0].w), (300.0, 30.0));
 }

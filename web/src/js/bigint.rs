@@ -43,19 +43,28 @@ fn minus(a: &[u32], b: &[u32]) -> Vec<u32> {
         })
         .collect()
 }
-/// Divide per una cifra sola; torna il resto.
+/// Divide per una cifra sola; torna il resto. Moltiplicare per l'inverso costa molto meno che dividere.
 fn div1(m: &mut [u32], d: u32) -> u32 {
-    let mut r = 0u64;
+    let (d, mut r) = (d as u64, 0u64);
+    let inv = u64::MAX / d;
     for x in m.iter_mut().rev() {
         r = r << 32 | *x as u64;
-        *x = (r / d as u64) as u32;
-        r %= d as u64;
+        let mut q = (r as u128 * inv as u128 >> 64) as u64;
+        r -= q * d;
+        if r >= d {
+            (q, r) = (q + 1, r - d);
+        }
+        *x = q as u32;
     }
     r as u32
 }
 
 impl Big {
-    fn of(neg: bool, mut m: Vec<u32>) -> Big {
+    /// Segno e cifre in base 2^32.
+    pub fn limbs(&self) -> (bool, &[u32]) {
+        (self.neg, &self.m)
+    }
+    pub fn of(neg: bool, mut m: Vec<u32>) -> Big {
         while m.last() == Some(&0) {
             m.pop();
         }
@@ -136,9 +145,15 @@ impl Big {
         };
         Big::digits(d, r)
     }
+    /// Quante cifre in base 2^32.
+    pub fn size(&self) -> usize {
+        self.m.len()
+    }
     /// Cifre in base `r`.
     pub fn digits(d: &str, r: u32) -> Option<Big> {
-        if d.is_empty() || d.len() > MAX * 32 {
+        let ok = !d.is_empty() && d.bytes().all(|c| (c as char).is_digit(r));
+        let d = d.trim_start_matches('0');
+        if !ok || d.len() * r.ilog2() as usize > MAX * 32 {
             return None;
         }
         // a gruppi di cifre che stanno in 32 bit
@@ -149,10 +164,7 @@ impl Big {
         let mut at = 0;
         while at < d.len() {
             let to = if at == 0 && head > 0 { head } else { at + n };
-            let g = d.get(at..to)?;
-            if !g.chars().all(|c| c.is_digit(r)) {
-                return None;
-            }
+            let g = &d[at..to];
             let mut c = u32::from_str_radix(g, r).ok()? as u64;
             let by = (r as u64).pow(g.len() as u32);
             for x in &mut m {

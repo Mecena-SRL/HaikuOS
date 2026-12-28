@@ -2,11 +2,12 @@
 //! tutto da capo, una cosa dopo l'altra.
 use hdraw::geom::Rect;
 use hdraw::raster::{Mask, Seg};
-use haiku_gpu::hal::{Gpu, Lines, Part, Point};
+use haiku_gpu::hal::{Error, Gpu, Lines, Part, Point};
 use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{Code, Op};
-use hdraw::{Bitmap, Come, Cosa, Costo, Dove, Lista, Scheda};
+use hdraw::{Bitmap, Come, Cosa, Costo, Dove, Lista, Pittore, Scheda, Schede};
 use hvideo::Team;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -255,7 +256,7 @@ pub fn prova(seme: u64, vetri: bool, mut scheda: Option<(&mut dyn Gpu, &Lines)>)
     sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
     let mut fogli: Vec<Foglio> = Vec::new();
     let (mut l, mut a, mut dipinte) = (Lista::default(), vec![0u32; passo * h as usize], 0);
-    let aspetta = |linee: &Lines, p: Point| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
+    let aspetta = |linee: &Lines, p: Point| if linee.reached(p) { Ok(()) } else { Err(Error::Lost) };
     let mut card = scheda.as_mut().map(|(gpu, linee)| {
         let mut ram = vec![0u32; (w * h) as usize];
         // SAFETY: `ram` vive più della memoria che la mostra.
@@ -391,7 +392,7 @@ fn due_pittori(giri: i32, disegna: impl Fn(&mut Lista, i32)) {
         if giro % 2 == 0 {
             sue.dipingi(&mut b, 320, &hvideo::Solo);
         } else {
-            let aspetta = |_: &mut dyn Gpu, p| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
+            let aspetta = |_: &mut dyn Gpu, p| if linee.reached(p) { Ok(()) } else { Err(Error::Lost) };
             sue.dipingi_su(&mut s, &mut gpu, &aspetta, Some(uscita)).unwrap();
             s.consegna(&mut gpu, &aspetta, &mut sue).unwrap();
         }
@@ -445,11 +446,96 @@ fn la_gara_guarda_anche_i_pixel() {
         let (linee, mut ram, mut ops, ora) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096], AtomicUsize::new(0));
         let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
         let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
-        let r = s.gara(&mut gpu, &|_, p| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) }, &Quattro, &|| ora.fetch_add(500, Ordering::Relaxed) as u64);
+        let r = s.gara(&mut gpu, &|_, p| if linee.reached(p) { Ok(()) } else { Err(Error::Lost) }, &Quattro, &|| ora.fetch_add(500, Ordering::Relaxed) as u64);
         s.libera(&mut gpu);
         r.unwrap()
     };
     // L'orologio finto fa durare tutto uguale.
     assert_eq!(gara(compila), Some([Costo { fisso: 500, tessera: 0 }; 2]));
     assert_eq!(gara(|_| Some(Box::new(|_, _, _, _| Ok(())))), None);
+}
+
+/// Le schede di un sistema finto: una sola, lenta o svelta quanto si vuole, che si può guastare.
+struct Finte {
+    gpu: RefCell<Soft<'static, 16, 4>>,
+    linee: &'static Lines,
+    /// L'orologio, quante volte l'hanno guardato, e quanto ci mette la scheda; il processore 1000.
+    ora: Cell<[u64; 3]>,
+    /// Quante attese vanno ancora a buon fine.
+    salute: Cell<u32>,
+    righe: RefCell<Vec<String>>,
+}
+
+impl Schede for Finte {
+    fn quali(&self) -> Vec<(usize, &'static str)> {
+        vec![(3, "finta")]
+    }
+    fn con(&self, k: usize, f: &mut dyn FnMut(&mut dyn Gpu)) {
+        assert_eq!(k, 3);
+        f(&mut *self.gpu.borrow_mut())
+    }
+    fn da(&self) -> Point {
+        Point { line: 0, value: self.linee.next(0).value - 1 }
+    }
+    fn aspetta(&self, _: &mut dyn Gpu, p: Point) -> Result<(), Error> {
+        let bene = self.salute.replace(self.salute.get().saturating_sub(1)) > 0;
+        (bene && self.linee.reached(p)).then_some(()).ok_or(Error::Lost)
+    }
+    fn ora(&self) -> u64 {
+        // Nella gara si guarda prima del processore, prima della scheda, e dopo.
+        let [t, n, lei] = self.ora.get();
+        let t = t + [1, 1000, lei][n as usize % 3];
+        self.ora.set([t, n + 1, lei]);
+        t
+    }
+    fn scrivi(&self, riga: &str) {
+        self.righe.borrow_mut().push(riga.into());
+    }
+}
+
+/// Dipinge la scheda se è più svelta, solo sulla sua tela; se si guasta, il processore rimette a posto lo schermo.
+#[test]
+fn il_pittore_e_chi_lo_sostituisce() {
+    let linee: &'static Lines = Box::leak(Box::default());
+    let gpu = Soft::new("finta", vec![0u32; 1 << 24].leak(), vec![Op::Barrier; 4096].leak(), linee, || 0).with(1, compila);
+    let s: &'static Finte = Box::leak(Box::new(Finte { gpu: gpu.into(), linee, ora: [0, 0, 2000].into(), salute: u32::MAX.into(), righe: Default::default() }));
+    let detto = |fine: &str| s.righe.borrow_mut().pop().is_some_and(|r| r.ends_with(fine));
+    let n = 320 * 192;
+    let (vera, altra) = (vec![0u32; n].leak(), vec![0u32; n].leak());
+    let tela = Part { addr: vera.as_ptr() as usize, len: 4 * n };
+    // Chi perde la gara rende tutto: la scheda finta ha solo quattro posti per i programmi.
+    for _ in 0..5 {
+        // SAFETY: `vera` c'è per sempre.
+        assert!(unsafe { Pittore::scegli(s, tela) }.is_none() && detto("dipinge sempre il processore"));
+    }
+    s.ora.set([0, 0, 10]);
+    // Si guasta prima di dipingere l'ottavo fotogramma, o appena dopo.
+    for (attese, suoi) in [(0, 7), (1, 8)] {
+        s.salute.set(u32::MAX);
+        // SAFETY: come sopra.
+        let mut p = unsafe { Pittore::scegli(s, tela) }.unwrap();
+        assert!(detto("dipinge da 1 tessere in su"));
+        vera.fill(0);
+        let (mut giusti, mut mia, mut sua) = (vec![0u32; n], Lista::default(), Lista::default());
+        for giro in 0..12 {
+            for l in [&mut mia, &mut sua] {
+                let tutto = Rect::new(0, 0, 320, 192);
+                l.comincia(320, 192);
+                l.metti(tutto, 255, Cosa::Piena { r: tutto, rad: 0, c: [0xFF10_2030, 0xFFE0_A040] });
+                l.metti(tutto, 200, Cosa::Piena { r: Rect::new(9 * giro, 20, 90, 70), rad: 9, c: [0xFF00_80FF + giro as u32; 2] });
+            }
+            mia.dipingi(&mut giusti, 320, &hvideo::Solo);
+            if giro == 7 {
+                s.salute.set(attese);
+            }
+            assert!(p.dipingi(&mut sua, altra, 320).is_none() && p.dipingi(&mut sua, vera, 319).is_none(), "non è la sua tela");
+            if p.dipingi(&mut sua, vera, 320).is_none() {
+                assert!(giro >= suoi);
+                sua.dipingi(vera, 320, &hvideo::Solo);
+            }
+            assert_eq!((p.fatti() as i32, s.righe.borrow().len()), ((giro + 1).min(suoi), (giro >= 7) as usize), "giro {giro}");
+            assert!(*vera == giusti, "giro {giro}");
+        }
+        assert!(detto("errore Lost, da ora dipinge il processore"));
+    }
 }

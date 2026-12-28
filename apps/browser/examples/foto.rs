@@ -128,7 +128,7 @@ fn main() {
             save("html", e.source.clone().unwrap_or_default().into_bytes());
             let doc = &it.host.doc;
             let sheets = doc.descendants(0).into_iter().filter(|n| doc.element(*n).is_some_and(|e| matches!(&*e.name, "style" | "link"))).filter_map(|n| it.host.sheet_text(n));
-            save("css", sheets.collect::<Vec<_>>().join("\n").into_bytes());
+            save("css", sheets.map(|s| format!("{s}\n")).collect::<String>().into_bytes());
             save("txt", page.items.iter().map(|i| format!("{:.600}\n", format!("{i:?}"))).collect::<String>().into_bytes());
         }
         // il picco di memoria di tutto il programma, dove il sistema lo dice

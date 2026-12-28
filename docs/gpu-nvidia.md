@@ -6,7 +6,7 @@
 
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
-| Traduttore dei nostri programmi (`hgpu/src/sm50.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
+| Traduttore dei nostri programmi (`hgpu/src/nv.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/nvidia.rs`) | Pascal: GT 1030 (GP108), GTX 1050 (GP107), 1060 (GP106), 1070 e 1080 (GP104), 1080 Ti (GP102), e le Titan X, Quadro P e MX con gli stessi chip | fatto, provato su una scheda finta |
 | Lo stesso driver | Maxwell 2: GTX 950 e 960 (GM206), 970 e 980 (GM204), 980 Ti e Titan X (GM200), e le Quadro M e le schede dei portatili con gli stessi chip | fatto, provato su una scheda finta |
 | Driver | il Pascal dei server (GP100), le schede prima del 2014 e dopo il 2018 | da fare |
@@ -64,7 +64,7 @@ Da verificare sulla scheda:
 QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 8 modelli, uno per chip, con unità, memoria, uscite video, code e ROM diverse.
 
 - Vuole ogni pezzo dei firmware veri al suo posto, e i registri nell'ordine di Linux. Ciò che la CPU scrive nella memoria della scheda arriva tardi, e da ogni strada si vede solo il suo. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. I comandi si leggono dai bit, e i programmi girano nel simulatore del §2. I firmware non si eseguono: si guarda solo se sono quelli, e dove stanno.
-- Diciassette prove: le undici uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 36 casi), la ventola, una scheda senza schermo, due da 24 GB, la fila degli invii che gira, i firmware veri.
+- Diciannove prove: le tredici uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 36 casi), la ventola, una scheda senza schermo, due da 24 GB, la fila degli invii che gira, i firmware veri.
 - I registri scritti per accendere il motore sono gli stessi di nouveau, compilato a parte e fatto girare con le stesse letture: 60 disposizioni di unità per GP104 e GP106, tutte e 12 quelle di GP107 e GP108, 5 di GP102, 24 per i Maxwell (`nvgr/tests`).
 - 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie. Altri 64 su ciò che cambia da un chip all'altro: scoperti tutti tranne uno, che non cambia niente. E 137 sui Maxwell: 119 scoperti subito, gli altri dopo aver tolto due righe di troppo e reso più severa la scheda finta.
 - La scheda finta ha trovato tre errori veri del driver, corretti: un indirizzo sbagliato dato a SEC2, voci vecchie delle tabelle mai fatte dimenticare, e memoria presa oltre la fine se la scheda non dice bene quanta ne ha. Un quarto stava nel driver Intel ([gpu-intel.md](gpu-intel.md) §5).

@@ -178,7 +178,7 @@ impl Cam {
         let (k, w, h) = self.modo;
         match k {
             Codifica::Mjpeg => {
-                let img = prisma::image::jpeg::decode(&f).ok()?;
+                let img = prisma::video::mjpeg(&f).ok()?;
                 Some(Fotogramma { w: img.w as u16, h: img.h as u16, px: img.px, jpeg: f })
             }
             Codifica::Yuy2 => {

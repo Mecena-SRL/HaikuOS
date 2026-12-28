@@ -37,7 +37,7 @@ fn tag<'a>(s: &mut &'a str) -> Option<(&'a str, &'a str)> {
         return Some((before, t));
     }
 }
-fn plain(t: &str) -> String {
+pub fn plain(t: &str) -> String {
     let (mut o, mut r) = (String::new(), t);
     while let Some(i) = r.find('&') {
         o += &r[..i];

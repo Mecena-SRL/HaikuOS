@@ -1,13 +1,15 @@
 //! JPEG (JFIF, EXIF, Adobe). Decoder baseline e progressivo (Huffman), restart,
 //! campionamenti qualsiasi (4:4:4, 4:2:2, 4:2:0, 4:1:1, 4:4:0, grigio), CMYK e YCCK
-//! Adobe; IDCT intera a 32 bit e sovracampionamento bilineare ("fancy").
+//! Adobe; IDCT intera a 32 bit e sovracampionamento bilineare ("fancy"). Le foto grandi si
+//! possono leggere già dimezzate fino a 8 volte per lato, con IDCT più piccole.
 //! Encoder baseline 4:2:0 o 4:4:4 (grigio se l'immagine lo è), tabelle standard
 //! scalate per qualità 1..100, Huffman standard oppure ottimizzato.
 //! Lettura EXIF: orientamento, fotocamera, data, esposizione, ISO, focale, GPS.
 //! Non gestiti (Unsupported): codifica aritmetica, lossless, 12 bit, DNL.
 
+use super::{Room, Shrink};
 use crate::{Error, Image, Result};
-use alloc::{borrow::Cow, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 /// Posizione naturale (riga*8+colonna) dell'indice zigzag k.
 const ZZ: [u8; 64] = [
@@ -215,9 +217,31 @@ struct Comp {
     bw: usize, // blocchi per riga (fino al bordo dell'MCU)
     bh: usize,
     pred: i32,
+    n: usize,       // lato di un blocco nel piano: 8, o meno se la foto si legge ridotta
+    up: usize,      // quante volte il piano è dimezzato meno dell'immagine (era già più piccolo)
+    s: usize,       // lato dei coefficienti tenuti per ogni blocco
     coef: Vec<i16>, // coefficienti quantizzati in ordine naturale: tutti nel progressivo,
                     // una riga di MCU nel baseline (trasformata appena completa)
-    pl: Vec<u8>,    // piano decodificato, bw*8 × bh*8
+    seen: Vec<u64>, // progressivo ridotto: quali coefficienti non tenuti non sono zero
+    pl: Vec<u8>,    // piano decodificato, bw*n × bh*n
+}
+
+impl Comp {
+    /// Prende la memoria per leggere l'immagine dimezzata `k` volte (0..=3); con `dry` la conta soltanto:
+    /// byte dei coefficienti e del piano.
+    fn size(&mut self, k: u32, (hm, vm): (usize, usize), prog: bool, dry: bool) -> (u64, u64) {
+        // un piano già più piccolo dell'immagine, in tutte e due le direzioni, si dimezza meno
+        let up = (hm / self.h).ilog2().min((vm / self.v).ilog2()).min(k);
+        let n = 8 >> (k - up);
+        let (all, rows) = (self.bw * self.bh, if prog { self.bh } else { self.v });
+        let s = if prog { n } else { 8 };
+        let (coef, seen, pl) = (self.bw * rows * s * s, if s < 8 { all } else { 0 }, all * n * n);
+        if !dry {
+            (self.n, self.up, self.s) = (n, up as usize, s);
+            (self.coef, self.seen, self.pl) = (vec![0; coef], vec![0; seen], vec![128; pl]);
+        }
+        (2 * coef as u64 + 8 * seen as u64, pl as u64)
+    }
 }
 
 struct Dec {
@@ -233,11 +257,29 @@ struct Dec {
     scans: usize,
     adobe: Option<u8>,
     jfif: bool,
+    room: Room,
+    k: u32, // quante volte dimezzare
+}
+
+/// Larghezza e altezza, dall'intestazione del fotogramma.
+pub(crate) fn size(b: &[u8]) -> Option<(u32, u32)> {
+    let mut p = 2;
+    loop {
+        p += b.get(p..)?.iter().position(|&c| c == 0xFF)?;
+        p += b[p..].iter().position(|&c| c != 0xFF)?;
+        let m = b[p];
+        p += 1;
+        match m {
+            0x00 | 0x01 | 0xD0..=0xD8 => {}
+            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return Some((be16(b, p + 5).ok()? as u32, be16(b, p + 3).ok()? as u32)),
+            _ => p += be16(b, p).ok()?.max(2),
+        }
+    }
 }
 
 /// Decodifica un JPEG in un'immagine ARGB opaca. L'orientamento EXIF non è
 /// applicato: vedi [`orientation`].
-pub fn decode(d: &[u8]) -> Result<Image> {
+pub(crate) fn decode(d: &[u8], room: Room) -> Result<Image> {
     if !d.starts_with(&[0xFF, 0xD8]) {
         return Err(Error::Format);
     }
@@ -255,6 +297,8 @@ pub fn decode(d: &[u8]) -> Result<Image> {
         scans: 0,
         adobe: None,
         jfif: false,
+        room,
+        k: 0,
     };
     j.dht(&STD_DHT)?;
     let mut p = 2;
@@ -304,7 +348,6 @@ impl Dec {
             return Err(Error::Unsupported);
         }
         let (h, w, n) = (be16(s, 1)?, be16(s, 3)?, s[5] as usize);
-        super::check_dims(w as u32, h as u32)?;
         if n == 0 || n > 4 || s.len() < 6 + 3 * n {
             return Err(Error::Corrupt);
         }
@@ -315,14 +358,18 @@ impl Dec {
             }
             self.hm = self.hm.max(h);
             self.vm = self.vm.max(v);
-            self.comps.push(Comp { id: c[0], h, v, tq, td: 0, ta: 0, bw: 0, bh: 0, pred: 0, coef: Vec::new(), pl: Vec::new() });
+            let (coef, seen, pl) = (Vec::new(), Vec::new(), Vec::new());
+            self.comps.push(Comp { id: c[0], h, v, tq, td: 0, ta: 0, bw: 0, bh: 0, pred: 0, n: 8, up: 0, s: 8, coef, seen, pl });
         }
         let (mx, my) = (w.div_ceil(8 * self.hm), h.div_ceil(8 * self.vm));
-        for c in &mut self.comps {
-            (c.bw, c.bh) = (mx * c.h, my * c.v);
-            c.coef = vec![0; c.bw * if prog { c.bh } else { c.v } * 64];
-            c.pl = vec![128; c.bw * c.bh * 64];
-        }
+        self.comps.iter_mut().for_each(|c| (c.bw, c.bh) = (mx * c.h, my * c.v));
+        let (most, comps) = ((self.hm, self.vm), core::cell::RefCell::new(&mut self.comps));
+        self.k = self.room.fit(w as u32, h as u32, |k, px| {
+            // i coefficienti si buttano prima di fare posto ai pixel
+            let (coef, pl) = comps.borrow_mut().iter_mut().map(|c| c.size(k.min(3), most, prog, true)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            pl + coef.max(4 * px) + 100 * w as u64
+        })?;
+        self.comps.iter_mut().for_each(|c| _ = c.size(self.k.min(3), most, prog, false));
         (self.w, self.h, self.prog) = (w, h, prog);
         Ok(())
     }
@@ -409,9 +456,25 @@ impl Dec {
                     let (nh, nv) = if n == 1 { (1, 1) } else { (c.h, c.v) };
                     for j in 0..nv {
                         for i in 0..nh {
-                            let o = ((if self.prog { y * nv } else { 0 } + j) * c.bw + x * nh + i) * 64;
-                            let z = &mut c.coef[o..o + 64];
-                            bad = bad || block(&mut b, dc, ac, &mut c.pred, &mut eob, z, ss, se, ah, al).is_err();
+                            if bad {
+                                continue;
+                            }
+                            let o = (if self.prog { y * nv } else { 0 } + j) * c.bw + x * nh + i;
+                            if c.s == 8 {
+                                let z = &mut c.coef[o * 64..o * 64 + 64];
+                                bad = block(&mut b, dc, ac, &mut c.pred, &mut eob, z, ss, se, ah, al).is_err();
+                                continue;
+                            }
+                            // dei coefficienti che non servono si ricorda solo se sono zero: chi raffina deve saperlo
+                            let (s, mut t) = (c.s, [0i16; 64]);
+                            let kept = |i: usize| (i / 8 < s && i % 8 < s).then_some((o * s + i / 8) * s + i % 8);
+                            let band = ZZ[ss..=se].iter().map(|&i| i as usize);
+                            band.clone().for_each(|i| t[i] = kept(i).map_or((c.seen[o] >> i & 1) as i16, |k| c.coef[k]));
+                            bad = block(&mut b, dc, ac, &mut c.pred, &mut eob, &mut t, ss, se, ah, al).is_err();
+                            band.for_each(|i| match kept(i) {
+                                Some(k) => c.coef[k] = t[i],
+                                None => c.seen[o] |= ((t[i] != 0) as u64) << i,
+                            });
                         }
                     }
                 }
@@ -427,27 +490,23 @@ impl Dec {
     }
 
     fn output(mut self) -> Result<Image> {
-        let (w, h) = (self.w, self.h);
         if self.comps.is_empty() {
             return Err(Error::Format);
         }
         if self.scans == 0 {
             return Err(Error::Eof);
         }
-        if self.prog {
-            for c in &mut self.comps {
+        // oltre le 3 dimezzate dell'IDCT si riduce mediando i pixel
+        let k = self.k.min(3);
+        let (w, h) = (self.w.div_ceil(1 << k), self.h.div_ceil(1 << k));
+        for c in &mut self.comps {
+            if self.prog {
                 flush(c, &self.qt, 0, c.bh);
             }
+            (c.coef, c.seen) = (Vec::new(), Vec::new());
         }
-        // piani a piena risoluzione letti sul posto (con il loro passo), gli altri ricampionati
-        let full: Vec<(Cow<[u8]>, usize)> = self
-            .comps
-            .iter()
-            .map(|c| match (c.h, c.v) == (self.hm, self.vm) {
-                true => (Cow::Borrowed(&c.pl[..]), c.bw * 8),
-                false => (Cow::Owned(upsample(&c.pl, c.bw * 8, (c.h, self.hm), (c.v, self.vm), w, h)), w),
-            })
-            .collect();
+        // i piani più piccoli dell'immagine si ricampionano una riga per volta
+        let mut ups: Vec<Option<Up>> = self.comps.iter().map(|c| Up::new(c, (self.hm, self.vm), w, h)).collect();
         let ids: Vec<u8> = self.comps.iter().map(|c| c.id).collect();
         let rgb = self.adobe == Some(0) || (self.adobe.is_none() && !self.jfif && ids == b"RGB");
         let argb = |(r, g, b): (u8, u8, u8)| 0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32;
@@ -465,46 +524,51 @@ impl Dec {
             };
             argb((f(v[0]), f(v[1]), f(v[2])))
         };
-        let mut px = Vec::with_capacity(w * h);
+        let (mut out, mut px) = (Shrink::new(w as u32, h as u32, self.k - k), vec![0; w]);
         for y in 0..h {
-            let r = |k: usize| &full[k].0[y * full[k].1..][..w];
-            match full.len() {
-                3 => {
-                    let it = r(0).iter().zip(r(1)).zip(r(2));
-                    if rgb {
-                        px.extend(it.map(|((&r, &g), &b)| argb((r, g, b))));
-                    } else {
-                        px.extend(it.map(|((&y, &cb), &cr)| argb(ycc(y, cb, cr))));
-                    }
+            for (u, c) in ups.iter_mut().zip(&self.comps) {
+                if let Some(u) = u {
+                    u.row(c, y);
                 }
-                4 => px.extend(r(0).iter().zip(r(1)).zip(r(2)).zip(r(3)).map(|(((&c, &m), &y), &k)| cmyk(c, m, y, k))),
-                _ => px.extend(r(0).iter().map(|&g| argb((g, g, g)))),
             }
+            let r = |k: usize| match &ups[k] {
+                Some(u) => &u.out[..w],
+                None => &self.comps[k].pl[y * self.comps[k].bw * self.comps[k].n..][..w],
+            };
+            let to = px.iter_mut().zip(r(0));
+            match ups.len() {
+                3 if rgb => to.zip(r(1)).zip(r(2)).for_each(|(((p, &r), &g), &b)| *p = argb((r, g, b))),
+                3 => to.zip(r(1)).zip(r(2)).for_each(|(((p, &y), &cb), &cr)| *p = argb(ycc(y, cb, cr))),
+                4 => to.zip(r(1)).zip(r(2)).zip(r(3)).for_each(|((((p, &c), &m), &y), &k)| *p = cmyk(c, m, y, k)),
+                _ => to.for_each(|(p, &g)| *p = argb((g, g, g))),
+            }
+            out.row(&px);
         }
-        Ok(Image { w: w as u32, h: h as u32, px })
+        Ok(out.done())
     }
 }
 
 /// Dequantizza e trasforma `n` righe di blocchi del buffer, a partire dalla riga
 /// `r0` del piano; azzera il buffer per la riga successiva.
-fn flush(c: &mut Comp, qt: &[[u16; 64]; 4], r0: usize, n: usize) {
-    let (q, pw) = (&qt[c.tq], c.bw * 8);
+fn flush(c: &mut Comp, qt: &[[u16; 64]; 4], r0: usize, rows: usize) {
+    let (q, n, s, pw) = (&qt[c.tq], c.n, c.s, c.bw * c.n);
     let mut t = [0i32; 64];
-    for (i, z) in c.coef[..n * c.bw * 64].chunks_mut(64).enumerate() {
+    for (i, z) in c.coef[..rows * c.bw * s * s].chunks_mut(s * s).enumerate() {
         let (r, x) = (r0 + i / c.bw, i % c.bw);
         if r >= c.bh {
             break;
         }
-        let o = &mut c.pl[r * 8 * pw + x * 8..];
-        if z[1..].iter().all(|&v| v == 0) {
+        let o = &mut c.pl[(r * pw + x) * n..];
+        if n == 1 || z[1..].iter().all(|&v| v == 0) {
             // solo DC: blocco piatto, stesso risultato dell'IDCT completa
             let v = (((z[0] as i32 * q[0] as i32).clamp(-8191, 8191) + 4) >> 3) + 128;
-            (0..8).for_each(|r| o[r * pw..r * pw + 8].fill(v.clamp(0, 255) as u8));
+            (0..n).for_each(|r| o[r * pw..r * pw + n].fill(v.clamp(0, 255) as u8));
         } else {
-            for k in 0..64 {
-                t[k] = (z[k] as i32 * q[k] as i32).clamp(-32767, 32767);
+            for k in 0..n * n {
+                let (k, i) = (k / n * 8 + k % n, k / n * s + k % n);
+                t[k] = (z[i] as i32 * q[k] as i32).clamp(-32767, 32767);
             }
-            idct(&t, o, pw);
+            if n == 8 { idct(&t, o, pw) } else { idct_small(&t, n, o, pw) }
         }
         z.fill(0);
     }
@@ -648,6 +712,23 @@ fn idct(c: &[i32; 64], out: &mut [u8], stride: usize) {
     }
 }
 
+/// IDCT dei soli `n`×`n` coefficienti più bassi (n = 4 o 2): lo stesso blocco con `n` pixel per lato.
+fn idct_small(c: &[i32; 64], n: usize, out: &mut [u8], stride: usize) {
+    // 1/√8, cos(π/8)/2 e cos(3π/8)/2 in 12 bit
+    let one = |x: [i32; 4]| {
+        let (a, b) = ((x[0] + x[2]) * 1448, (x[0] - x[2]) * 1448);
+        let (c, d) = (x[1] * 1892 + x[3] * 784, x[1] * 784 - x[3] * 1892);
+        if n == 4 { [a + c, b + d, b - d, a - c] } else { [a + x[1] * 1448, a - x[1] * 1448, 0, 0] }
+    };
+    let col: [[i32; 4]; 4] = core::array::from_fn(|u| one(core::array::from_fn(|v| if u < n && v < n { c[v * 8 + u] } else { 0 })));
+    for y in 0..n {
+        let r = one(core::array::from_fn(|u| (col[u][y] + 512) >> 10));
+        for x in 0..n {
+            out[y * stride + x] = (((r[x] + (1 << 13)) >> 14) + 128).clamp(0, 255) as u8;
+        }
+    }
+}
+
 /// Per ogni coordinata d'uscita: i due campioni vicini e il peso del secondo
 /// (su 2*fm), con centri dei campioni allineati come in JFIF.
 fn axis(n: usize, f: usize, fm: usize, lim: usize) -> Vec<(usize, usize, u32)> {
@@ -662,27 +743,40 @@ fn axis(n: usize, f: usize, fm: usize, lim: usize) -> Vec<(usize, usize, u32)> {
         .collect()
 }
 
-/// Porta un piano (passo `pw`) alla risoluzione piena w×h, con interpolazione
-/// bilineare se il componente è sottocampionato.
-fn upsample(pl: &[u8], pw: usize, (fx, mx): (usize, usize), (fy, my): (usize, usize), w: usize, h: usize) -> Vec<u8> {
-    let xs = axis(w, fx, mx, (w * fx).div_ceil(mx));
-    let ys = axis(h, fy, my, (h * fy).div_ceil(my));
-    let (dx, dy) = (2 * mx as u32, 2 * my as u32);
-    let (den, sh) = (dx * dy, (dx * dy).trailing_zeros());
-    let pow2 = den.is_power_of_two();
-    let mut out = Vec::with_capacity(w * h);
-    let mut t = vec![0u32; xs.last().map_or(0, |x| x.1 + 1)];
-    for &(y0, y1, wy) in &ys {
-        // prima la media verticale di riga, poi l'orizzontale
-        for (x, v) in t.iter_mut().enumerate() {
-            *v = pl[y0 * pw + x] as u32 * (dy - wy) + pl[y1 * pw + x] as u32 * wy;
+/// Porta un piano più piccolo dell'immagine alla sua risoluzione, una riga per volta, con interpolazione
+/// bilineare.
+struct Up {
+    xs: Vec<(usize, usize, u32)>,
+    ys: Vec<(usize, usize, u32)>,
+    dx: u32,
+    dy: u32,
+    t: Vec<u32>,
+    out: Vec<u8>,
+}
+
+impl Up {
+    fn new(c: &Comp, (hm, vm): (usize, usize), w: usize, h: usize) -> Option<Up> {
+        let (fx, fy) = (c.h << c.up, c.v << c.up);
+        if (fx, fy) == (hm, vm) {
+            return None;
         }
-        out.extend(xs.iter().map(|&(x0, x1, wx)| {
-            let v = t[x0] * (dx - wx) + t[x1] * wx + den / 2;
-            (if pow2 { v >> sh } else { v / den }) as u8
-        }));
+        let xs = axis(w, fx, hm, (w * fx).div_ceil(hm));
+        let t = vec![0; xs.last().map_or(0, |x| x.1 + 1)];
+        Some(Up { xs, ys: axis(h, fy, vm, (h * fy).div_ceil(vm)), dx: 2 * hm as u32, dy: 2 * vm as u32, t, out: vec![0; w] })
     }
-    out
+
+    fn row(&mut self, c: &Comp, y: usize) {
+        let (dx, dy, (y0, y1, wy)) = (self.dx, self.dy, self.ys[y]);
+        // prima la media verticale di riga, poi l'orizzontale
+        let r = |y: usize| &c.pl[y * c.bw * c.n..];
+        self.t.iter_mut().zip(r(y0).iter().zip(r(y1))).for_each(|(v, (&a, &b))| *v = a as u32 * (dy - wy) + b as u32 * wy);
+        let (den, sh) = (dx * dy, (dx * dy).trailing_zeros());
+        let pow2 = den.is_power_of_two();
+        for (o, &(x0, x1, wx)) in self.out.iter_mut().zip(&self.xs) {
+            let v = self.t[x0] * (dx - wx) + self.t[x1] * wx + den / 2;
+            *o = (if pow2 { v >> sh } else { v / den }) as u8;
+        }
+    }
 }
 
 /// YCbCr (JFIF, pieno intervallo) → RGB in virgola fissa a 16 bit.
@@ -1182,6 +1276,7 @@ fn opt_table(freq: &[u32; 256]) -> Vec<u8> {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::image::decode;
 
     #[test]
     fn exif_scritto_si_rilegge() {

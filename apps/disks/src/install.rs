@@ -177,8 +177,7 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
 /// da togliere a un altro sistema se in «accanto» non c'è spazio libero (0 = il solito).
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
-    let files = untar(tar);
+pub fn install(d: &Dev, files: &[(&str, &[u8])], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
     }
@@ -207,7 +206,7 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take:
         on_efi.push((slots::ENV, &env));
     }
     fat32::write_files(d, esp, &on_efi).map_err(|e| format!("EFI: {e:?}"))?;
-    bios_boot(d, &v, &files)?;
+    bios_boot(d, &v, files)?;
     if auto {
         let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
         let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);

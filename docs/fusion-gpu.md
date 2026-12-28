@@ -25,20 +25,20 @@ Una scheda entra solo dopo la prova di conformità (`conform`). Se sbaglia resta
 
 Il monolite tiene i permessi: `grant` dice quali schede può usare chi calcola. Lo schermo resta sempre alla scheda che ce l'ha.
 
-**Se una scheda si ferma** `poll` risponde `Lost` una volta. Le altre vanno avanti, i lavori non finiti si rifanno sulle schede rimaste. Se era quella dello schermo si torna alla VRAM VBE. Un programma sbagliato (`Program`) non ferma nessuno.
+**Se una scheda si ferma** `poll` risponde `Lost` una volta. Le altre vanno avanti, i lavori non finiti si rifanno sulle schede rimaste. Se era quella dello schermo si torna alla VRAM VBE. Un programma sbagliato (`Program`) non ferma nessuno. Dopo una sospensione vale lo stesso per le schede che non si risvegliano.
 
 **Se la memoria di una scheda è piena** il lavoro va a un'altra; se non basta nessuna, l'invio torna indietro intero e niente è partito.
 
 ## 3. Il processore
 
-È una scheda come le altre (`hgpu/src/soft.rs`), coi programmi compilati in istruzioni vettoriali (`hgpu/src/jit.rs`) e divisi tra i core liberi (`x86/kernel/src/simd.rs`). Lavora in RAM, senza copie, e parte in pochi microsecondi: prende i lavori piccoli e aiuta in quelli grandi. Senza GPU riconosciute fa tutto lui.
+È una scheda come le altre (`hgpu/src/soft.rs`), coi programmi compilati in istruzioni vettoriali (`hgpu/src/jit.rs`) e divisi tra i core liberi (`jit::Prog`). Lavora in RAM, senza copie, e parte in pochi microsecondi: prende i lavori piccoli e aiuta in quelli grandi. Senza GPU riconosciute fa tutto lui.
 
 Oggi lavora dentro l'invio, quindi riceve i lotti per ultimo, quando le altre schede sono già partite.
 
 ## 4. Limiti fisici
 
 1. **I core di una GPU non si comandano uno per uno.** Il sistema manda comandi a una coda; li distribuisce la scheda.
-2. **Ogni GPU parla la propria lingua.** Lo stesso programma si traduce per ogni marca (`hgpu/src/tgsi.rs`, `sm50.rs`, `jit.rs`).
+2. **Ogni GPU parla la propria lingua.** Lo stesso programma si traduce per ogni marca (`hgpu/src/tgsi.rs`, `nv.rs`, `jit.rs`).
 3. **Tra due GPU i dati passano dalla RAM**, sul PCIe: decine di GB/s contro centinaia della memoria della scheda. Dividere conviene quando c'è molto calcolo per byte.
 4. **Una memoria video unica non esiste.** Ogni scheda ha la sua, `Team` tiene le copie in ordine.
 
@@ -55,7 +55,7 @@ Precedente reale: DirectX 12 *explicit multi-adapter*, con schede AMD e NVIDIA i
 | Due lavori che non si possono dividere, due schede uguali | tutti e due nel tempo di uno |
 | Una catena di lanci sugli stessi dati | ogni scheda tiene il suo pezzo, nessuna copia |
 | Una scheda 6 volte più lenta del previsto su un programma | dopo tre lanci riceve il giusto |
-| Scheda che muore a metà lavoro, memoria piena, permessi, schermo su un'altra scheda, programma sbagliato | come al punto 2 |
+| Scheda che muore a metà lavoro o non si risveglia, memoria piena, permessi, schermo su un'altra scheda, programma sbagliato | come al punto 2 |
 
 **In QEMU** (`x86/scripts/test-virtio-gpu.sh`, avvio 4): scheda virtuale 3D, una seconda senza calcolo e il processore. Lo sfondo della scrivania è uguale al pixel su ognuna da sola e con metà immagine a testa. A 2560x1600 lo calcola la GPU in 57-72 ms (120 prima di questo passo): il processore emulato è troppo lento per aiutare, e `Team` se ne accorge. Rompendo apposta la scheda a metà sfondo, l'immagine l'ha finita il processore e la scrivania è partita lo stesso.
 

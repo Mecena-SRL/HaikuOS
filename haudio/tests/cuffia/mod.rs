@@ -13,12 +13,12 @@ impl Reader {
 
     /// Un blocco: com'è fatto, i campioni alternati (±1) e quanti byte ha preso. `None` se è rovinato.
     pub fn frame(&mut self, b: &[u8]) -> Option<(Conf, Vec<f64>, usize)> {
-        if b.len() < 12 || b[0] != 0x9C || b[1] & 3 != 1 {
+        if b.len() < 12 || (b[0] != 0x9C || b[1] & 3 != 1) && b[..3] != [0xAD, 0, 0] {
             return None;
         }
         let rate = [16_000, 32_000, 44_100, 48_000][b[1] as usize >> 6];
         let mode = [Mode::Mono, Mode::Dual, Mode::Stereo, Mode::Joint][b[1] as usize >> 2 & 3];
-        let c = Conf { rate, mode, blocks: (b[1] >> 4 & 3) * 4 + 4, bitpool: b[2] };
+        let c = if b[0] == 0xAD { Conf::VOICE } else { Conf { rate, mode, blocks: (b[1] >> 4 & 3) * 4 + 4, bitpool: b[2] } };
         let b = b.get(..c.bytes())?;
         let mut at = 32;
         let mut get = |n: usize| (0..n).fold(0u32, |v, _| (at += 1, v << 1 | (b[(at - 1) / 8] >> (7 - (at - 1) % 8) & 1) as u32).1);

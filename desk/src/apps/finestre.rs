@@ -71,13 +71,18 @@ fn vuole(r: Rect, least: (i32, i32)) -> (i32, i32) {
 struct Programma {
     n: u8,
     dati: Vec<Id>,
+    /// Riaperto mentre gira, coi file da aprire: glieli porta un altro avvio, dentro la stessa app.
+    altri: Option<Vec<Id>>,
+    /// Quello che la persona ha scritto nel Terminale dopo il suo nome, per il prossimo avvio.
+    parole: Vec<String>,
     run: Option<Run>,
     /// Le finestre che hanno già il loro foglio.
     prese: Vec<u32>,
     /// Il fotogramma dell'ultimo turno: i fogli sono tanti, il turno uno.
     ora: Option<u32>,
-    /// Da quando non ha finestre.
+    /// Da quando non ha finestre, e se ne ha mai avuta una.
     senza: u32,
+    vista: bool,
     /// La sua finestra col fuoco (0: nessuna).
     davanti: u32,
     /// Dove la persona ha scelto l'ultimo file per lui.
@@ -95,7 +100,7 @@ struct Programma {
 /// Chi è fatto con Chromium (Chrome, Edge, WhatsApp): senza la sua sandbox (c'è la nostra) e senza l'avviso che lo dice
 /// (`--test-type`), disegnato dal processore dentro il processo che ha la finestra; e i suoi processi si aspettano a
 /// vicenda anche su un computer lento.
-const CROMO: &str = "--no-sandbox --test-type --disable-gpu --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
+const CROMO: &str = "--no-sandbox --test-type --disable-gpu --disable-software-rasterizer --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
@@ -109,6 +114,11 @@ impl Programma {
                 Ok(r) => self.run = Some(r),
                 Err(e) => self.fine = Some(e),
             }
+        }
+        if let Some((altri, a)) = self.altri.take().zip(crate::pacchetti::app(self.n)) {
+            let (args, altri) = self.argomenti(cx.fs, &a.entry, altri);
+            // Se non parte, l'app resta com'è: il file si può sempre aprire da lì.
+            let _ = self.run.as_mut().map(|r| r.ancora(cx.fs, &a.entry, &altri, &args));
         }
         let Some(r) = &mut self.run else { return };
         let s = r.screen();
@@ -158,16 +168,28 @@ impl Programma {
         }
     }
 
-    fn avvia(&self, cx: &mut Ctx) -> Result<Run, String> {
+    /// Quello che si scrive per avviare `entry` coi file `dati` e con le `parole`, e tutti i file che deve vedere.
+    fn argomenti(&mut self, fs: &Fs, entry: &str, mut dati: Vec<Id>) -> (Vec<String>, Vec<Id>) {
+        // Un programma Windows vuole i percorsi scritti a modo suo: `/Users/…` per VLC è una cartella dentro la sua.
+        let windows = crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows;
+        let nome = |i: Id| if windows { format!("C:{}", fs.path(i).replace('/', "\\")) } else { fs.path(i) };
+        let mut args: Vec<String> = entry.rsplit('/').next().map(Into::into).into_iter().chain(dati.iter().map(|&i| nome(i))).collect();
+        for p in core::mem::take(&mut self.parole) {
+            let file = fs.resolve(ROOT, &p).filter(|_| p.starts_with('/'));
+            dati.extend(file);
+            args.push(file.map_or(p, nome));
+        }
+        if ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e)) {
+            args.splice(1..1, CROMO.split(' ').map(Into::into));
+        }
+        (args, dati)
+    }
+
+    fn avvia(&mut self, cx: &mut Ctx) -> Result<Run, String> {
         let a = crate::pacchetti::app(self.n).ok_or("L'app non c'è più.")?;
         let origine = crate::pacchetti::origine(self.n);
         let windows = origine == haiku_pkg::Origin::Windows;
-        // Un programma Windows vuole i percorsi scritti a modo suo: `/Users/…` per VLC è una cartella dentro la sua.
-        let dati = self.dati.iter().map(|&i| cx.fs.path(i)).map(|p| if windows { format!("C:{}", p.replace('/', "\\")) } else { p });
-        let mut args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(dati).collect();
-        if a.entry.ends_with("chrome.exe") {
-            args.splice(1..1, CROMO.split(' ').map(Into::into));
-        }
+        let (args, dati) = self.argomenti(cx.fs, &a.entry, self.dati.clone());
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
         if matches!(origine, haiku_pkg::Origin::Linux | haiku_pkg::Origin::Mac) {
@@ -177,15 +199,15 @@ impl Programma {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
         }
-        if origine != haiku_pkg::Origin::Linux {
-            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        if origine == haiku_pkg::Origin::Mac {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema. Quelli di Windows chiedono a `theme.rs`.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
         let qui = if windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
-        Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))
+        Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))
     }
 
     fn tasto(&mut self, id: u32, code: u8, char: u32, down: bool, m: Mods) {
@@ -277,7 +299,7 @@ pub struct Finestra {
     /// Il programma ha aperto un menu e aspetta la scelta; vero da quando si vede.
     menu: Option<bool>,
     /// La finestra di File in cui la persona sceglie quello che il programma ha chiesto.
-    scelta: Option<Rc<RefCell<Filo>>>,
+    scelta: Option<(u32, Rc<RefCell<Filo>>)>,
     /// Il titolo che si disegna da sé è salito nel nostro (`App::riga_su`).
     su: bool,
     /// Il programma ha voluto tutto lo schermo.
@@ -287,11 +309,28 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
         Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), q: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None, su: false, intero: false }
+    }
+
+    /// Il file che il programma chiede, e la risposta della persona. Un foglio vuoto risponde a chi non ha finestre, o l'ha appena chiusa.
+    fn sceglie(&mut self, cx: &mut Ctx) {
+        let mut g = self.g.borrow_mut();
+        let mia = |s: &mut haiku_cushion::screen::Screen, id: u32| if self.id == 0 { s.get(id).is_none() } else { id == self.id };
+        if let Some((id, q)) = g.run.as_mut().map(|r| r.screen()).and_then(|s| s.pick.take().and_then(|p| if mia(s, p.0) { Some(p) } else { s.pick = Some(p); None })) {
+            // La cartella che dice lui vale solo se è una di quelle della persona.
+            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
+            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
+            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
+            self.scelta = Some((id, filo));
+            self.chiede.push(Chiede::Apri(Box::new(f)));
+        }
+        if let Some((id, f)) = self.scelta.take_if(|f| Rc::strong_count(&f.1) == 1 || f.1.borrow().scelto.is_some()) {
+            g.risponde(cx.fs, id, &f.borrow());
+        }
     }
 
     /// Quello che il programma scrive nel suo titolo senza il nome dell'app, e se ce l'aveva messo.
@@ -335,7 +374,7 @@ impl Finestra {
             g.manda(self.id, Event::Focus(on));
             if on {
                 g.manda(self.id, Event::Menu(0));
-                self.scelta.iter().for_each(|f| f.borrow_mut().davanti = true);
+                self.scelta.iter().for_each(|f| f.1.borrow_mut().davanti = true);
             }
             g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
         }
@@ -389,7 +428,12 @@ impl Finestra {
         let tr = crate::lang::tr;
         match &g.fine {
             Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
-            None if g.run.as_ref().is_some_and(|r| !r.asks_net()) && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+            None if self.scelta.is_none() && g.run.as_ref().is_some_and(|r| !r.asks_net()) => match (g.vista, ora.wrapping_sub(g.senza)) {
+                // Un programma grande su un computer lento ci mette un po'.
+                (false, 800..90_000) => tr("Si sta aprendo…").into(),
+                (_, 3000..) => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+                _ => String::new(),
+            },
             _ => String::new(),
         }
     }
@@ -404,6 +448,8 @@ fn tasto(k: Key, m: Mods) -> (u8, u32) {
             // Ctrl con una lettera scrive i caratteri da 1 a 26, con altro niente.
             (code, if !m.ctrl { c as u32 } else if su.is_ascii_uppercase() { su as u32 & 31 } else { 0 })
         }
+        // Il sistema li tiene per sé: non arrivano.
+        Key::Suono(_) => (0, 0),
         Key::Enter => (13, 13),
         Key::Esc => (27, 27),
         Key::Tab => (9, 9),
@@ -502,9 +548,10 @@ impl App for Finestra {
         g.prese.retain(|p| nuove.iter().any(|n| n.0 == *p));
         let nuove: Vec<_> = nuove.into_iter().filter(|n| !g.prese.contains(&n.0)).collect();
         g.prese.extend(nuove.iter().map(|n| n.0));
+        g.vista |= !nuove.is_empty();
         if self.id != 0 && g.finestra(self.id).is_none() {
-            (self.id, g.senza) = (0, cx.now_ms);
-            self.scelta = None;
+            // Il fuoco era suo: quella che prende il suo posto in questo foglio lo deve ancora sapere.
+            (self.id, self.fuoco, g.senza) = (0, false, cx.now_ms);
         }
         drop(g);
         for n in nuove {
@@ -517,6 +564,7 @@ impl App for Finestra {
             self.chiede.push(Chiede::Apri(Box::new(f)));
         }
         if self.id == 0 {
+            self.sceglie(cx);
             let t = self.testo(cx.now_ms).len() as u32;
             return core::mem::replace(&mut self.visto, t) != t;
         }
@@ -559,18 +607,8 @@ impl App for Finestra {
                 g.manda(self.id, Event::Menu(MENU_NONE));
             }
         }
-        if let Some((_, q)) = g.run.as_mut().and_then(|r| r.screen().pick.take_if(|p| p.0 == self.id)) {
-            // La cartella che dice lui vale solo se è una di quelle della persona.
-            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
-            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
-            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
-            self.scelta = Some(filo);
-            self.chiede.push(Chiede::Apri(Box::new(f)));
-        }
-        if let Some(f) = self.scelta.take_if(|f| Rc::strong_count(f) == 1 || f.borrow().scelto.is_some()) {
-            g.risponde(cx.fs, self.id, &f.borrow());
-        }
         drop(g);
+        self.sceglie(cx);
         // Il puntatore se n'è andato.
         let (x, y) = cx.mouse;
         if self.preso.is_none() && self.dove.0 != 0 && !self.r.contains(x, y) && !self.sopra().iter().any(|s| s.contains(x, y)) {
@@ -578,6 +616,29 @@ impl App for Finestra {
             self.dove = (0, 0, 0);
         }
         core::mem::replace(&mut self.visto, visto) != visto
+    }
+
+    fn give(&mut self, f: Id) -> bool {
+        let mut g = self.g.borrow_mut();
+        // Solo i programmi Linux sanno di essere già aperti. Il file 0 è nessun file.
+        if g.fine.is_some() || crate::pacchetti::origine(g.n) != haiku_pkg::Origin::Linux {
+            return false;
+        }
+        let v = if g.run.is_none() { &mut g.dati } else { g.altri.get_or_insert_default() };
+        v.extend(Some(f).filter(|&f| f != 0));
+        true
+    }
+
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.g.borrow_mut().run.as_mut().is_some_and(|r| r.avanza(fs, ns))
+    }
+
+    fn go(&mut self, parole: &str) {
+        let mut g = self.g.borrow_mut();
+        g.parole = parole.split('\0').map(Into::into).collect();
+        if g.run.is_some() {
+            g.altri.get_or_insert_default();
+        }
     }
 
     fn background(&mut self, giu: bool) {
@@ -656,7 +717,10 @@ impl App for Finestra {
         let Some((Head { from: l, high: h, .. }, fondo)) = self.testata() else { return };
         let b = self.g.borrow_mut().finestra(self.id).map(|w| {
             let righe = w.px.chunks_exact(w.w as usize).take(h as usize);
-            righe.flat_map(|q| &q[l as usize..(l + r.w).min(w.w) as usize]).map(|&c| if c == fondo { 0 } else { c }).collect::<Vec<u32>>()
+            // Chromium si disegna anche il filo in cima alla finestra: qui non serve.
+            let filo = w.px[l as usize];
+            let pulita = |(y, q): (usize, &[u32])| q[l as usize..(l + r.w).min(w.w) as usize].iter().map(|&c| if c == fondo || y == 0 && c == filo { 0 } else { c }).collect::<Vec<u32>>();
+            righe.enumerate().flat_map(pulita).collect::<Vec<u32>>()
         });
         if let Some(px) = b.filter(|b| r.w > 0 && b.len() == (r.w * h) as usize) {
             p.image(&Bitmap { w: r.w, h, px: px.into() }, r, 0);
