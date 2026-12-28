@@ -1,5 +1,6 @@
 //! Le immagini di Word e Writer: leggendo, ogni disegno diventa il segno di Carta; esportando, il
 //! segno torna un disegno con il suo file nel pacchetto.
+use super::tabelle::metti as metti_in;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -107,11 +108,6 @@ pub fn scrivi(data: Vec<u8>, odt: bool, v: &[Immagine]) -> Option<Vec<u8>> {
     if !x.chars().any(|c| figura(c).is_some()) {
         return Some(data);
     }
-    let mut nomi: Vec<String> = Vec::new();
-    zip::voci(&data, |e| {
-        nomi.push(String::from_utf8_lossy(e.nome).into_owned());
-        false
-    })?;
     let cartella = if odt { "Pictures/" } else { "word/media/" };
     let (mut doc, mut usate) = (String::with_capacity(x.len()), Vec::new());
     for (k, c) in x.chars().enumerate() {
@@ -132,25 +128,38 @@ pub fn scrivi(data: Vec<u8>, odt: bool, v: &[Immagine]) -> Option<Vec<u8>> {
             usate.push(n);
         }
     }
-    let mut voci: Vec<(String, Vec<u8>)> = Vec::new();
-    for nome in nomi {
-        let mut b = if nome == testo { core::mem::take(&mut doc).into_bytes() } else { parte(&data, &nome)? };
+    let extra = usate.iter().map(|&n| (format!("{cartella}i{n}.jpg"), v[n].jpg.clone())).collect();
+    rifai(&data, extra, |nome, b| {
         // Cosa c'è nel pacchetto, detto anche nei suoi indici.
-        let mut dentro = |prima: &str, nuovo: String| {
-            if let Some(k) = trova(&b, prima) {
-                b.splice(k..k, nuovo.bytes());
-            }
-        };
-        match nome.as_str() {
-            "[Content_Types].xml" => dentro("</Types>", "<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>".into()),
-            "word/_rels/document.xml.rels" => dentro("</Relationships>", usate.iter().map(|n| format!("<Relationship Id=\"img{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/i{n}.jpg\"/>")).collect()),
-            "META-INF/manifest.xml" => dentro("</manifest:manifest>", usate.iter().map(|n| format!("<manifest:file-entry manifest:full-path=\"Pictures/i{n}.jpg\" manifest:media-type=\"image/jpeg\"/>")).collect()),
-            "content.xml" => dentro(" office:version", " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"".into()),
+        match nome {
+            "[Content_Types].xml" => metti_in(b, "</Types>", "<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>"),
+            "word/_rels/document.xml.rels" => metti_in(b, "</Relationships>", &usate.iter().map(|n| format!("<Relationship Id=\"img{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/i{n}.jpg\"/>")).collect::<String>()),
+            "META-INF/manifest.xml" => metti_in(b, "</manifest:manifest>", &usate.iter().map(|n| format!("<manifest:file-entry manifest:full-path=\"Pictures/i{n}.jpg\" manifest:media-type=\"image/jpeg\"/>")).collect::<String>()),
             _ => {}
         }
+        if nome == testo {
+            *b = core::mem::take(&mut doc).into_bytes();
+            if odt {
+                metti_in(b, " office:version", " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+            }
+        }
+    })
+}
+
+/// Riscrive il pacchetto zip: `cambia` ogni parte che c'è, `extra` quelle nuove.
+pub fn rifai(data: &[u8], extra: Vec<(String, Vec<u8>)>, mut cambia: impl FnMut(&str, &mut Vec<u8>)) -> Option<Vec<u8>> {
+    let mut nomi: Vec<String> = Vec::new();
+    zip::voci(data, |e| {
+        nomi.push(String::from_utf8_lossy(e.nome).into_owned());
+        false
+    })?;
+    let mut voci: Vec<(String, Vec<u8>)> = Vec::new();
+    for nome in nomi {
+        let mut b = parte(data, &nome)?;
+        cambia(&nome, &mut b);
         voci.push((nome, b));
     }
-    voci.extend(usate.iter().map(|&n| (format!("{cartella}i{n}.jpg"), v[n].jpg.clone())));
+    voci.extend(extra);
     let parti: Vec<(&[u8], &[u8])> = voci.iter().map(|(n, b)| (n.as_bytes(), &b[..])).collect();
     let mut o = alloc::vec![0u8; voci.iter().map(|(n, b)| b.len() + 2 * n.len() + 128).sum::<usize>() + 128];
     let n = zip::write(&parti, &mut o).ok()?;

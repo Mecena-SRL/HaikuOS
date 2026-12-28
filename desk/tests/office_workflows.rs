@@ -164,6 +164,7 @@ fn scena_come_impress_sposta_annulla_presenta_ed_esporta() {
 
     // Esporta come PDF: una pagina per diapositiva, il pptx resta.
     hamburger(&mut d, "Esporta come PDF");
+    d.frame(&mut a, 1080); // le pagine si disegnano al giro dopo il menu
     let pdf = package(&d, "Senza titolo.pdf").1;
     assert!(pdf.starts_with(b"%PDF") && pdf.windows(9).any(|w| w == b"/Count 3 "));
 }

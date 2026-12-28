@@ -89,6 +89,7 @@ const FASCIA: u32 = 64;
 enum Cosa {
     Doc(Box<Doc>),
     Foto(Bitmap),
+    Foglio(Box<crate::apps::griglia_carta::Carta>),
 }
 
 impl Cosa {
@@ -105,6 +106,12 @@ impl Cosa {
             // La foto larga si gira: riempie il foglio in piedi.
             return Some(Cosa::Foto(if b.w > b.h { rotate(&b, 1) } else { b }));
         }
+        if let (Some(n), Some(crate::fs::Kind::Office(b))) = (fs.get(f), fs.get(f).map(|n| &n.kind)) {
+            let low = n.name.to_ascii_lowercase();
+            if [".xlsx", ".ods", ".csv"].iter().any(|e| low.ends_with(e)) {
+                return crate::apps::griglia_carta::Carta::new(&n.name, b).map(|c| Cosa::Foglio(Box::new(c)));
+            }
+        }
         Doc::load(fs, f).map(|d| Cosa::Doc(Box::new(d)))
     }
 
@@ -112,6 +119,7 @@ impl Cosa {
     fn pagine(&mut self, fonts: &mut Fonts) -> usize {
         match self {
             Cosa::Foto(_) => 1,
+            Cosa::Foglio(c) => c.pagine(),
             Cosa::Doc(d) => {
                 let mut px = [0u32; 1];
                 d.per_la_carta(&mut Painter::new(&mut px, 1, 1, 1, 256, Some(fonts)))
@@ -276,6 +284,7 @@ fn disegna(cosa: &Cosa, k: usize, y0: u32, f: &Page, px: &mut [u32], fonts: &mut
             let vista = Rect::new(0, y0 as i32 * 256 / s - 1, A4.0, h * 256 / s + 3);
             d.stampa(&mut p, th, vista, k);
         }
+        Cosa::Foglio(c) => c.stampa(&mut p, th, k),
         Cosa::Foto(b) => {
             let r = foglio.inset(BORDO);
             let z = (r.w * 1024 / b.w.max(1)).min(r.h * 1024 / b.h.max(1));

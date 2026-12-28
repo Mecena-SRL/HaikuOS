@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 
 pub use check::{check, repair};
 pub use mkfs::{exfat, fat};
-pub use part::volumes;
+pub use part::{parts, volumes};
 pub use rw::Vol;
 pub use vol::{Kind, Volume};
 

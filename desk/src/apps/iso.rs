@@ -396,7 +396,7 @@ impl Iso {
                 Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
                 _ => continue,
             };
-            let folder = cx.fs.node(n.parent).name.as_str();
+            let folder = cx.fs.label(n.parent);
             let mut r = alloc::vec::Vec::new();
             let h = match self.files.iter().position(|&f| f == id) {
                 Some(i) => i + 1,

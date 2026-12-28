@@ -1092,6 +1092,24 @@ fn main() {
         d.tick(d.now + 1600);
         d.settle();
         sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
+        d.menu_action(1284);
+        // Barre nel costo, scala di colori nei giorni, filtro sui titoli e il titolo unito.
+        go(&mut d, 2, 1);
+        d.menu_action(1295);
+        go(&mut d, 2, 2);
+        d.menu_action(1294);
+        go(&mut d, 1, 0);
+        d.menu_action(1286);
+        go(&mut d, 0, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.menu_action(1287);
+        go(&mut d, 3, 1);
+        shot(&mut d, &dir, "griglia_colori");
+        go(&mut d, 1, 0);
+        if let Some((x, y)) = d.frame_of(id).map(|f| (f.x, f.y)) {
+            d.click(x + 183, y + 132);
+        }
+        shot(&mut d, &dir, "griglia_filtro");
     }
     if want("lente") {
         // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
@@ -1342,6 +1360,12 @@ fn main() {
         d.key(Key::Char('s'), ctrl);
         d.settle();
         sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
+        // PDF con le note (1346), poi senza (1317): si disegnano al giro dopo.
+        for (id, nome, out) in [(1346, "Senza titolo.pdf", "Scena-note.pdf"), (1317, "Senza titolo 2.pdf", "Scena.pdf")] {
+            d.menu_action(id);
+            shot(&mut d, &dir, "scena_pdf");
+            sample(&d, &dir, nome, out);
+        }
         d.key(Key::Esc, Mods::NONE);
         let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").unwrap().0;
         d.right(r.cx() - 500, r.cy() + 150);

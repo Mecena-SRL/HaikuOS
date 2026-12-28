@@ -20,7 +20,7 @@ use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_griglia::file::{self, fits_csv};
 use haiku_griglia::formula::{self, cell_name, col_name, translate, Dir, Tok, FUNCS};
-use haiku_griglia::{numfmt, Align, Book, Cell, Fmt, Grafico, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
+use haiku_griglia::{numfmt, Align, Book, Cell, Extra, Filtro, Fmt, Grafico, Regola, REGOLE, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
 
 /// Area: prima riga, prima colonna, ultima riga, ultima colonna.
 type Area = (u32, u16, u32, u16);
@@ -97,6 +97,17 @@ const SUGG: u16 = 1300;
 const G_TIPO: u16 = 1280;
 const G_DEL: u16 = 1284;
 const GRAFICO: u16 = 1285;
+const FILTRO: u16 = 1286;
+const UNISCI: u16 = 1287;
+/// Il menu di una colonna del filtro, e le sue voci: ordina, tutto, poi un valore ognuna.
+const F_MENU: u16 = 1288;
+const F_TUTTI: u16 = 1289;
+const F_VAL: u16 = 1400;
+/// Le evidenziazioni, nell'ordine di `REGOLE`, poi toglierle e il tasto della barra.
+const E_REGOLA: u16 = 1290;
+const E_VIA: u16 = 1296;
+const EVIDENZIA: u16 = 1297;
+const REGOLE_NOMI: [&str; 6] = ["Negativi in rosso", "Sopra la media in verde", "Sotto la media in giallo", "Doppioni", "Scala di colori", "Barre nel valore"];
 
 const FORMATI: [(&str, Fmt); 8] = [
     ("Standard", Fmt::new(Formato::General, 0, false)),
@@ -110,9 +121,9 @@ const FORMATI: [(&str, Fmt); 8] = [
 ];
 
 /// La barra degli strumenti: voce e larghezza (0: un filo di separazione).
-const BARRA: [(u16, i32); 23] = [
+const BARRA: [(u16, i32); 26] = [
     (UNDO, 30), (REDO, 30), (0, 9), (BOLD, 30), (ITALIC, 30), (UNDER, 30), (0, 9), (A_LEFT, 30), (A_CENTER, 30), (A_RIGHT, 30), (0, 9),
-    (NUMERI, 46), (EURO, 30), (PERCENT, 30), (DEC_MENO, 34), (DEC_PIU, 34), (0, 9), (TINTA, 30), (FONDO, 30), (BORDI, 30), (0, 9), (GRAFICO, 30), (0, 4),
+    (NUMERI, 46), (EURO, 30), (PERCENT, 30), (DEC_MENO, 34), (DEC_PIU, 34), (0, 9), (TINTA, 30), (FONDO, 30), (BORDI, 30), (0, 9), (UNISCI, 30), (FILTRO, 30), (EVIDENZIA, 30), (GRAFICO, 30), (0, 4),
 ];
 const BARRA_H: i32 = 38;
 
@@ -177,6 +188,9 @@ pub struct Griglia {
     /// «Sostituisci con»: il campo, se ha i tasti, e dove stanno campo, Sostituisci, Tutti e ×.
     sost: Option<(TextField, bool)>,
     sost_r: [Rect; 4],
+    /// La colonna del filtro di cui si è aperto il menu, e i suoi valori.
+    fcol: u16,
+    fvalori: Vec<String>,
     /// La colonna da stringere al contenuto, al prossimo disegno.
     stringi: Option<u16>,
     /// Celle appena scritte o formattate: le loro colonne, se hanno la misura normale, si allargano ai numeri.
@@ -423,6 +437,8 @@ impl Griglia {
             sost: None,
             sost_r: Default::default(),
             stringi: None,
+            fcol: 0,
+            fvalori: Vec::new(),
             allarga: None,
             edit: None,
             errore: None,
@@ -469,7 +485,16 @@ impl Griglia {
     }
 
     fn go(&mut self, r: u32, c: u16, extend: bool) {
-        self.cur = (r.min(MAXR - 1), c.min(MAXC - 1));
+        let (mut r, mut c) = (r.min(MAXR - 1), c.min(MAXC - 1));
+        // Le righe filtrate si saltano, una cella unita si prende dal suo angolo.
+        let extra = &self.book.sheets[self.s].extra;
+        let su = r < self.cur.0;
+        while extra.hidden.contains(&r) && r < MAXR - 1 {
+            if su && r == 0 { break; }
+            r = if su { r - 1 } else { r + 1 };
+        }
+        if let Some(a) = extra.unita(r, c).filter(|_| !extend) { (r, c) = (a.0, a.1); }
+        self.cur = (r, c);
         if !extend { self.anchor = self.cur; }
         self.follow();
     }
@@ -482,7 +507,16 @@ impl Griglia {
     fn follow(&mut self) {
         let (r, c) = self.cur;
         let (fr, fc) = self.book.sheets[self.s].freeze;
-        if r >= fr { self.top = self.top.min(r).max((r + 1).saturating_sub(self.pagina())).max(fr); }
+        if r >= fr {
+            // La prima riga da cui `r` si vede ancora, contando solo quelle in vista.
+            let hidden = &self.book.sheets[self.s].extra.hidden;
+            let (mut t, mut n) = (r, 1);
+            while n < self.pagina() && t > fr {
+                t -= 1;
+                n += !hidden.contains(&t) as u32;
+            }
+            self.top = self.top.min(r).max(t).max(fr);
+        }
         if c >= fc {
             self.left = self.left.min(c).max(fc);
             let libero = (self.cells.w - (0..fc).map(|c| self.px(c)).sum::<i32>()).max(self.cw);
@@ -506,8 +540,11 @@ impl Griglia {
         let (mut y, mut r) = (g.y, 0u32);
         while y < g.b() && r < MAXR {
             if r == fr && self.top > r { r = self.top; }
-            rows.push((r, y));
-            (y, r) = (y + self.rh, r + 1);
+            if !self.book.sheets[self.s].extra.hidden.contains(&r) {
+                rows.push((r, y));
+                y += self.rh;
+            }
+            r += 1;
         }
         (self.cols, self.rows) = (cols, rows);
     }
@@ -527,7 +564,8 @@ impl Griglia {
         let (r, c) = g.pos;
         let largo = |a: u16, b: u16| (a..b).take(500).map(|c| self.px(c)).sum::<i32>();
         let x = self.cells.x + if c < fc { largo(0, c) } else { largo(0, fc) + if c >= self.left { largo(self.left, c) } else { -largo(c.max(fc), self.left) } };
-        let riga = if r < fr { r as i64 } else { fr as i64 + r as i64 - self.top as i64 };
+        let nascoste = if r > self.top { self.book.sheets[self.s].extra.hidden.range(self.top..r).count() as i64 } else { 0 };
+        let riga = if r < fr { r as i64 } else { fr as i64 + r as i64 - self.top as i64 - nascoste };
         let y = self.cells.y + riga.clamp(-10_000, 10_000) as i32 * self.rh;
         Rect::new(x, y, g.misura.0 as i32 * self.cw / 78, g.misura.1 as i32 * self.rh / 23)
     }
@@ -538,17 +576,8 @@ impl Griglia {
         if let Some(g) = self.grafico.and_then(|i| tutti.get_mut(i)) {
             g.tipo = tipo;
         } else {
-            let (mut r0, mut c0, mut r1, mut c1) = self.corta();
-            if r0 == r1 {
-                let cells = &self.book.sheets[self.s].cells;
-                let full = |r: u32| cells.range((r, 0)..=(r, MAXC - 1)).any(|x| !x.1.input.is_empty());
-                while r0 > 0 && full(r0 - 1) { r0 -= 1; }
-                while r1 + 1 < MAXR && full(r1 + 1) { r1 += 1; }
-                (c0, c1) = (0, self.book.sheets[self.s].used().1);
-                // La riga dei totali non è un dato.
-                if r1 > r0 && (c0..=c1).any(|c| self.book.input(self.s, r1, c).to_ascii_uppercase().starts_with("=SUM(")) { r1 -= 1; }
-            }
-            let area = (r0, c0, r1, c1);
+            let area = self.blocco();
+            let (r0, c0, r1, _) = area;
             if self.book.serie(self.s, area, it()).serie.is_empty() || tutti.len() >= 16 {
                 self.note = say("Scegli prima le celle coi numeri da mostrare.", "First select the cells with the numbers to show.").into();
                 return;
@@ -561,6 +590,101 @@ impl Griglia {
         }
         self.book.set_grafici(self.s, tutti);
         self.done();
+    }
+
+    /// Le celle scelte; con una riga sola, il blocco di righe piene attorno (senza la riga dei totali).
+    fn blocco(&self) -> Area {
+        let (mut r0, mut c0, mut r1, mut c1) = self.corta();
+        if r0 == r1 {
+            let cells = &self.book.sheets[self.s].cells;
+            let full = |r: u32| cells.range((r, 0)..=(r, MAXC - 1)).any(|x| !x.1.input.is_empty());
+            while r0 > 0 && full(r0 - 1) { r0 -= 1; }
+            while r1 + 1 < MAXR && full(r1 + 1) { r1 += 1; }
+            (c0, c1) = (0, self.book.sheets[self.s].used().1);
+            // Un titolo da solo sopra la tabella non ne fa parte.
+            let piene = |r: u32| cells.range((r, 0)..=(r, MAXC - 1)).filter(|x| !x.1.input.is_empty()).count();
+            while r0 < r1 && piene(r0) == 1 && piene(r0 + 1) > 1 { r0 += 1; }
+            if r1 > r0 && (c0..=c1).any(|c| self.book.input(self.s, r1, c).to_ascii_uppercase().starts_with("=SUM(")) { r1 -= 1; }
+        }
+        (r0, c0, r1, c1)
+    }
+
+    fn extra(&mut self, f: impl FnOnce(&Book, &mut Extra)) {
+        let mut e = self.book.sheets[self.s].extra.clone();
+        f(&self.book, &mut e);
+        self.book.set_extra(self.s, e);
+        self.done();
+    }
+
+    /// Mette il filtro sul blocco (la prima riga sono i titoli), o lo toglie.
+    fn filtro(&mut self) {
+        let area = self.blocco();
+        self.extra(|_, e| {
+            e.hidden.clear();
+            e.filtro = if e.filtro.is_some() { None } else { Some(Filtro { area, tieni: Default::default() }) };
+        });
+    }
+
+    /// Spunta o toglie un valore della colonna del filtro (`None`: tutti).
+    fn filtra(&mut self, k: Option<usize>) {
+        let (s, col, tutti) = (self.s, self.fcol, self.fvalori.clone());
+        let scelto = k.and_then(|k| tutti.get(k).cloned());
+        self.extra(|book, e| {
+            let Some(f) = &mut e.filtro else { return };
+            match scelto {
+                None => _ = f.tieni.remove(&col),
+                Some(v) => {
+                    let set = f.tieni.entry(col).or_insert_with(|| tutti.iter().cloned().collect());
+                    if !set.remove(&v) { set.insert(v); }
+                    if tutti.iter().all(|v| set.contains(v)) { f.tieni.remove(&col); }
+                }
+            }
+            book.filtra(s, e, it());
+        });
+        self.go(self.cur.0, self.cur.1, false);
+    }
+
+    fn unisci(&mut self) {
+        let sel = self.sel();
+        let tocca = |a: &Area| a.0 <= sel.2 && a.2 >= sel.0 && a.1 <= sel.3 && a.3 >= sel.1;
+        if self.book.sheets[self.s].extra.unite.iter().any(tocca) {
+            return self.extra(|_, e| e.unite.retain(|a| !tocca(a)));
+        }
+        let (r0, c0, r1, c1) = sel;
+        if (r0, c0) == (r1, c1) || r1 - r0 > 1000 || c1 - c0 > 100 {
+            self.note = say("Scegli prima le celle da unire.", "First select the cells to merge.").into();
+            return;
+        }
+        // Come Excel resta solo quel che c'è nell'angolo (o la prima cella piena), al centro.
+        let piene: Vec<(u32, u16)> = self.book.sheets[self.s].cells.range((r0, 0)..=(r1, MAXC - 1)).filter(|x| (c0..=c1).contains(&x.0 .1) && !x.1.input.is_empty()).map(|x| *x.0).collect();
+        let primo = piene.first().map(|&(r, c)| String::from(self.book.input(self.s, r, c))).unwrap_or_default();
+        for (r, c) in piene { self.book.set(self.s, r, c, ""); }
+        let style = Style { align: Align::Center, ..self.book.style(self.s, r0, c0) };
+        self.book.put(self.s, r0, c0, &primo, style);
+        self.extra(|_, e| e.unite.push(sel));
+        self.go(r0, c0, false);
+    }
+
+    fn evidenzia(&mut self, k: Option<Regola>) {
+        let (r0, c0, r1, c1) = self.corta();
+        // Con una cella sola: la sua colonna nel blocco.
+        let area = if (r0, c0) == (r1, c1) {
+            let b = self.blocco();
+            (b.0, c0, b.2.max(r0), c0)
+        } else {
+            (r0, c0, r1, c1)
+        };
+        self.extra(|_, e| {
+            e.regole.retain(|&(a, q)| !(a.0 <= area.2 && a.2 >= area.0 && a.1 <= area.3 && a.3 >= area.1 && k.is_none_or(|k| k == q)));
+            if let Some(k) = k { e.regole.push((area, k)); }
+        });
+    }
+
+    fn regole_menu(&self) -> Vec<MenuItem> {
+        let e = &self.book.sheets[self.s].extra;
+        let mut v: Vec<MenuItem> = REGOLE_NOMI.iter().enumerate().map(|(i, n)| MenuItem::new(n, "", E_REGOLA + i as u16).on(e.regole.iter().any(|x| x.1 == REGOLE[i])).enabled(!self.import_failed)).collect();
+        v.extend([MenuItem::sep(), MenuItem::new("Togli le evidenziazioni", "", E_VIA).enabled(!e.regole.is_empty())]);
+        v
     }
 
     fn grafico_via(&mut self) {
@@ -975,19 +1099,24 @@ impl Griglia {
     /// Ordina le righe scelte; con una cella sola, il blocco di righe piene attorno (la riga
     /// d'intestazione resta in cima, quella dei totali in fondo). Chiave: la colonna attiva.
     fn sort(&mut self, desc: bool) {
-        let (mut r0, mut c0, mut r1, mut c1) = self.corta();
         let key = self.cur.1;
-        if r0 == r1 {
-            let cells = &self.book.sheets[self.s].cells;
-            let full = |r: u32| cells.range((r, 0)..=(r, MAXC - 1)).any(|x| !x.1.input.is_empty());
-            while r0 > 0 && full(r0 - 1) { r0 -= 1; }
-            while r1 + 1 < MAXR && full(r1 + 1) { r1 += 1; }
-            while r1 > r0 && self.book.input(self.s, r1, key).starts_with('=') { r1 -= 1; }
-            (c0, c1) = (0, self.book.sheets[self.s].used().1);
+        let filtro = self.book.sheets[self.s].extra.filtro.as_ref().map(|f| f.area);
+        let (mut r0, c0, mut r1, c1) = match filtro {
+            // Col filtro si ordina la sua tabella, titoli e totali fermi.
+            Some(a) => (a.0 + 1, a.1, a.2.min(self.book.sheets[self.s].used().0), a.3),
+            None => self.blocco(),
+        };
+        if self.corta().0 == self.corta().2 {
+            let riga_somma = |r: u32| (c0..=c1).any(|c| self.book.input(self.s, r, c).to_ascii_uppercase().starts_with("=SUM("));
+            while r1 > r0 && riga_somma(r1) { r1 -= 1; }
             let text_row = |r: u32| (c0..=c1).all(|c| !matches!(self.book.value(self.s, r, c), Value::Num(_)));
-            if r1 > r0 && text_row(r0) && !text_row(r0 + 1) { r0 += 1; }
+            if filtro.is_none() && r1 > r0 && text_row(r0) && !text_row(r0 + 1) { r0 += 1; }
         }
         self.book.sort(self.s, (r0, c0, r1, c1), key, desc);
+        if filtro.is_some() {
+            let s = self.s;
+            self.extra(|book, e| book.filtra(s, e, it()));
+        }
         self.anchor = (r0, c0);
         self.cur = (r1, c1);
     }
@@ -1051,8 +1180,8 @@ impl Griglia {
         if let Some(t) = &typed { self.book.enter(self.s, r, c, t, it()); }
         let kind = match &*era_ext {
             "csv" if fits_csv(&self.book) => "csv",
-            // In ods non sappiamo scrivere i grafici: con un grafico il foglio si salva in xlsx.
-            "ods" if self.book.sheets.iter().all(|s| s.grafici.is_empty()) => "ods",
+            // In ods non scriviamo grafici, filtri, unioni ed evidenziazioni: con uno di questi si salva in xlsx.
+            "ods" if self.book.sheets.iter().all(|s| s.grafici.is_empty() && s.extra == Extra::default()) => "ods",
             _ => "xlsx",
         };
         let data = pacco(&self.book, &format!("x.{kind}"));
@@ -1130,6 +1259,12 @@ impl Griglia {
     fn nav(&mut self, k: Key, m: Mods) -> bool {
         let (r, c) = self.cur;
         let ctrl = m.cmd();
+        // Da una cella unita si esce dal lato giusto.
+        let (r, c) = match self.book.sheets[self.s].extra.unita(r, c) {
+            Some(a) if !ctrl && matches!(k, Key::Down | Key::Enter) && !m.shift => (a.2, c),
+            Some(a) if !ctrl && matches!(k, Key::Right | Key::Tab) && !m.shift => (r, a.3),
+            _ => (r, c),
+        };
         let start = if k == Key::Tab { *self.tab_col.get_or_insert(c) } else { self.tab_col.take().unwrap_or(c) };
         let to = match k {
             Key::Up | Key::Down | Key::Left | Key::Right if ctrl => self.edge(k),
@@ -1182,6 +1317,8 @@ impl Griglia {
                 PERCENT => st.fmt.kind == Formato::Percent,
                 BORDI => st.border,
                 GRAFICO => self.grafico.is_some(),
+                FILTRO => self.book.sheets[self.s].extra.filtro.is_some(),
+                UNISCI => self.book.sheets[self.s].extra.unita(self.cur.0, self.cur.1).is_some(),
                 _ => false,
             };
             let off = id == UNDO && !self.book.can_undo() || id == REDO && !self.book.can_redo();
@@ -1231,6 +1368,21 @@ impl Griglia {
                 GRAFICO => {
                     for (k, h) in [8, 14, 11].into_iter().enumerate() {
                         p.fill(Rect::new(r.cx() - 8 + k as i32 * 6, r.cy() + 7 - h, 4, h), ink);
+                    }
+                }
+                UNISCI => {
+                    p.stroke(Rect::new(r.cx() - 9, r.cy() - 6, 18, 12), 2, 1, ink);
+                    p.fill(Rect::new(r.cx() - 6, r.cy() - 1, 12, 2), ink);
+                }
+                // L'imbuto.
+                FILTRO => {
+                    for (k, w) in [16, 12, 8, 3, 3].into_iter().enumerate() {
+                        p.fill(Rect::new(r.cx() - w / 2, r.cy() - 7 + k as i32 * 3, w, 2), ink);
+                    }
+                }
+                EVIDENZIA => {
+                    for (k, c) in [0xF8696B, 0xFFCF40, 0x63BE7B].into_iter().enumerate() {
+                        p.rrect(Rect::new(r.cx() - 8, r.cy() - 8 + k as i32 * 6, 16, 4), 2, rgb(c));
                     }
                 }
                 _ => {
@@ -1292,7 +1444,7 @@ impl Griglia {
     /// Lo strumento premuto: quelli che chiedono un menu o un colore passano dal sistema.
     fn strumento(&mut self, cx: &mut Ctx, id: u16) {
         match id {
-            NUMERI | TINTA | FONDO | ALTRI | GRAFICO => {
+            NUMERI | TINTA | FONDO | ALTRI | GRAFICO | EVIDENZIA => {
                 self.commit();
                 self.ask = Some(id);
             }
@@ -1476,14 +1628,18 @@ impl App for Griglia {
         self.disponi();
         let oc = p.clip_to(a);
         p.fill(a, th.field);
-        let cur = self.span((self.cur.0, self.cur.1, self.cur.0, self.cur.1));
+        let unite = self.book.sheets[self.s].extra.unite.clone();
+        let cur = self.span(self.book.sheets[self.s].extra.unita(self.cur.0, self.cur.1).unwrap_or((self.cur.0, self.cur.1, self.cur.0, self.cur.1)));
+        let regole = self.book.condizioni(self.s);
         let (cols, rows) = (self.cols.clone(), self.rows.clone());
         // Il fondo delle celle: colori scelti, commenti, selezione.
         for &(row, y) in &rows {
             for &(col, x, w) in &cols {
                 let st = self.book.style(self.s, row, col);
                 let q = Rect::new(x, y, w, rh);
-                if st.fill != 0 { p.fill(q, rgb(st.fill & 0xFF_FFFF)); }
+                let tinta = self.book.tinta(self.s, row, col, &regole);
+                if let Some(f) = tinta.fondo.or((st.fill != 0).then_some(st.fill & 0xFF_FFFF)) { p.fill(q, rgb(f)); }
+                if let Some(n) = tinta.barra { p.rrect(Rect::new(x + 2, y + 2, (w - 5) * n as i32 / 1000, rh - 5), 3, crate::geom::rgba(0x4C86D8, 90)); }
                 if !self.book.note(self.s, row, col).is_empty() { p.fill(q, commenti::evidenza(th.field, &th)); }
             }
         }
@@ -1493,17 +1649,29 @@ impl App for Griglia {
         }
         for &(_, y) in &rows { p.fill(Rect::new(a.x, y + rh - 1, a.w, 1), th.sep); }
         for &(_, x, w) in &cols { p.fill(Rect::new(x + w - 1, a.y, 1, a.h), th.sep); }
+        // Le celle unite coprono le linee di mezzo.
+        for &u in &unite {
+            let q = self.span(u);
+            if q.w > 0 {
+                let st = self.book.style(self.s, u.0, u.1);
+                p.fill(Rect::new(q.x, q.y, q.w - 1, q.h - 1), if st.fill != 0 { rgb(st.fill & 0xFF_FFFF) } else { th.field });
+            }
+        }
+        let titoli = self.book.sheets[self.s].extra.filtro.as_ref().map(|f| (f.area, f.tieni.clone()));
         for &(row, y) in &rows {
             for (j, &(col, x, w)) in cols.iter().enumerate() {
                 if self.book.input(self.s, row, col).is_empty() && !self.book.style(self.s, row, col).border { continue; }
                 let st = self.book.style(self.s, row, col);
-                let c = Rect::new(x, y, w, rh);
+                let unita = unite.iter().find(|a| (a.0..=a.2).contains(&row) && (a.1..=a.3).contains(&col));
+                if unita.is_some_and(|a| (a.0, a.1) != (row, col)) { continue; }
+                let c = unita.map_or(Rect::new(x, y, w, rh), |&a| self.span(a));
+                let (w, x) = (c.w, c.x);
                 if st.border { p.stroke(Rect::new(x - 1, y - 1, w + 1, rh + 1), 0, 1, th.text); }
                 let (s, how) = self.shown(row, col);
                 if s.is_empty() { continue; }
-                let ink = if how == 2 { th.red } else if st.color != 0 { rgb(st.color & 0xFF_FFFF) } else if st.fill != 0 {
+                let fondo = self.book.tinta(self.s, row, col, &regole).fondo.or((st.fill != 0).then_some(st.fill));
+                let ink = if how == 2 { th.red } else if st.color != 0 { rgb(st.color & 0xFF_FFFF) } else if let Some(v) = fondo {
                     // Su un fondo chiaro il testo resta scuro anche la sera.
-                    let v = st.fill;
                     if ((v >> 16 & 255) * 3 + (v >> 8 & 255) * 6 + (v & 255)) > 1280 { rgb(0x1A1A1A) } else { rgb(0xF4F4F4) }
                 } else { th.text };
                 let wt = if st.bold { Weight::Bold } else { Weight::Regular };
@@ -1540,6 +1708,16 @@ impl App for Griglia {
                 p.slant = 0;
                 if st.underline { p.fill(Rect::new(tx, y + fs * 5 / 4, tw.min(room - 8), 1), ink); }
                 if how == 2 { crate::ui::onda(p, tx, y + fs * 5 / 4 + 1, tw.min(w - 8), th.red); }
+            }
+        }
+        // Le frecce dei titoli filtrati, piene se la colonna sta filtrando.
+        if let Some((a, tieni)) = &titoli {
+            for &(col, x, w) in cols.iter().filter(|k| (a.1..=a.3).contains(&k.0)) {
+                let Some(&(_, y)) = rows.iter().find(|r| r.0 == a.0) else { continue };
+                let q = Rect::new(x + w - 17, y + (rh - 15) / 2, 15, 15);
+                let on = tieni.contains_key(&col);
+                p.rrect(q, 4, if on { th.accent } else { th.control });
+                for k in 0..4 { p.fill(Rect::new(q.cx() - 4 + k, q.cy() - 2 + k, 8 - 2 * k, 1), if on { th.field } else { th.text2 }); }
             }
         }
         // La linea delle righe e colonne bloccate.
@@ -1688,6 +1866,16 @@ impl App for Griglia {
             return;
         }
         self.commit();
+        // La freccia di un titolo del filtro.
+        if let Some(a) = self.book.sheets[self.s].extra.filtro.as_ref().map(|f| f.area) {
+            let q = self.span((a.0, c, a.0, c));
+            if g.contains(x, y) && r == a.0 && (a.1..=a.3).contains(&c) && x >= q.r() - 18 {
+                self.go(r, c, false);
+                (self.fcol, self.fvalori) = (c, self.book.valori(self.s, c, it()));
+                self.ask = Some(F_MENU);
+                return;
+            }
+        }
         self.grafico = self.grafico_a(x, y);
         if let Some(i) = self.grafico {
             let q = self.grafici_r[i];
@@ -1866,6 +2054,7 @@ impl App for Griglia {
             Key::Char('b' | 'g') if ctrl => BOLD,
             Key::Char('i') if ctrl => ITALIC,
             Key::Char('u') if ctrl => UNDER,
+            Key::Char('l') if ctrl && m.shift => FILTRO,
             Key::Char('l') if ctrl => A_LEFT,
             Key::Char('e') if ctrl => A_CENTER,
             Key::Char('j') if ctrl => A_RIGHT,
@@ -1937,8 +2126,18 @@ impl App for Griglia {
             }
             NUMERI => Chiede::Menu(self.formato_menu(), r.x, r.b() + 4),
             GRAFICO => Chiede::Menu(self.tipi_menu(), r.x, r.b() + 4),
+            EVIDENZIA => Chiede::Menu(self.regole_menu(), r.x, r.b() + 4),
+            F_MENU => {
+                let tieni = self.book.sheets[self.s].extra.filtro.as_ref().and_then(|f| f.tieni.get(&self.fcol));
+                let mut v = vec![MenuItem::new("Ordina crescente", "", ASC), MenuItem::new("Ordina decrescente", "", DESC), MenuItem::sep(), MenuItem::new("Mostra tutto", "", F_TUTTI).on(tieni.is_none())];
+                v.extend(self.fvalori.iter().take(40).enumerate().map(|(i, t)| MenuItem::vera(if t.is_empty() { "(vuote)".into() } else { t.clone() }, F_VAL + i as u16).on(tieni.is_none_or(|s| s.contains(t)))));
+                v.push(MenuItem::sep());
+                v.push(MenuItem::new("Togli il filtro", "", FILTRO));
+                let q = self.span((self.cur.0, self.cur.1, self.cur.0, self.cur.1));
+                Chiede::Menu(v, q.x, q.b() + 2)
+            }
             _ => {
-                let mut v = vec![MenuItem::new("Grassetto", "Ctrl B", BOLD), MenuItem::new("Corsivo", "Ctrl I", ITALIC), MenuItem::new("Sottolineato", "Ctrl U", UNDER), MenuItem::sep(), MenuItem::new("Allinea a sinistra", "", A_LEFT), MenuItem::new("Al centro", "", A_CENTER), MenuItem::new("Allinea a destra", "", A_RIGHT), MenuItem::sep(), MenuItem::new("Valuta", "", EURO), MenuItem::new("Percentuale", "", PERCENT), MenuItem::new("Più decimali", "", DEC_PIU), MenuItem::new("Meno decimali", "", DEC_MENO), MenuItem::new("Bordi", "", BORDI), MenuItem::new("Grafico a colonne", "", G_TIPO)];
+                let mut v = vec![MenuItem::new("Grassetto", "Ctrl B", BOLD), MenuItem::new("Corsivo", "Ctrl I", ITALIC), MenuItem::new("Sottolineato", "Ctrl U", UNDER), MenuItem::sep(), MenuItem::new("Allinea a sinistra", "", A_LEFT), MenuItem::new("Al centro", "", A_CENTER), MenuItem::new("Allinea a destra", "", A_RIGHT), MenuItem::sep(), MenuItem::new("Valuta", "", EURO), MenuItem::new("Percentuale", "", PERCENT), MenuItem::new("Più decimali", "", DEC_PIU), MenuItem::new("Meno decimali", "", DEC_MENO), MenuItem::new("Bordi", "", BORDI), MenuItem::new("Grafico a colonne", "", G_TIPO), MenuItem::new("Unisci celle", "", UNISCI), MenuItem::new("Filtro", "", FILTRO), MenuItem::new("Negativi in rosso", "", E_REGOLA)];
                 v.retain(|i| !self.tools.iter().any(|t| t.0 == i.id));
                 Chiede::Menu(v, r.x, r.b() + 4)
             }
@@ -2120,6 +2319,7 @@ impl App for Griglia {
                     MenuItem::new("Più decimali", "", DEC_PIU).enabled(ok),
                     MenuItem::new("Meno decimali", "", DEC_MENO).enabled(ok),
                     MenuItem::new("Bordi", "", BORDI).on(st.border).enabled(ok),
+                    MenuItem::new("Unisci celle", "", UNISCI).enabled(ok),
                     MenuItem::new("Larghezza adatta al testo", "", AUTO_W).enabled(ok),
                     MenuItem::new("Togli la formattazione", "", NORMALE).enabled(ok),
                 ],
@@ -2141,6 +2341,7 @@ impl App for Griglia {
                     MenuItem::new("Elimina il foglio", "", S_DEL).enabled(ok && self.book.sheets.len() > 1),
                 ],
             ),
+            ("Evidenzia", self.regole_menu()),
             ("Grafico", {
                 let mut v = self.tipi_menu();
                 v.extend([MenuItem::sep(), MenuItem::new("Elimina il grafico", "", G_DEL).sym(Sym::Trash).enabled(self.grafico.is_some())]);
@@ -2152,6 +2353,7 @@ impl App for Griglia {
                     MenuItem::new("Somma automatica", "Alt =", SUM).sym(Sym::Plus).enabled(ok),
                     MenuItem::new("Ordina crescente", "", ASC).enabled(ok),
                     MenuItem::new("Ordina decrescente", "", DESC).enabled(ok),
+                    MenuItem::new("Filtro", "Ctrl Maiusc L", FILTRO).on(self.book.sheets[self.s].extra.filtro.is_some()).enabled(ok),
                     MenuItem::sep(),
                     MenuItem::new("Cerca", "Ctrl F", FIND).sym(Sym::Search),
                     MenuItem::new("Sostituisci", "Ctrl H", REPLACE).enabled(ok),
@@ -2268,6 +2470,12 @@ impl App for Griglia {
             NORMALE => self.stile(|s| *s = Style::default()),
             _ if (G_TIPO..G_TIPO + 4).contains(&id) => self.grafico_nuovo(TIPI[(id - G_TIPO) as usize]),
             G_DEL => self.grafico_via(),
+            FILTRO => self.filtro(),
+            UNISCI => self.unisci(),
+            F_TUTTI => self.filtra(None),
+            _ if (F_VAL..F_VAL + 40).contains(&id) => self.filtra(Some((id - F_VAL) as usize)),
+            _ if (E_REGOLA..E_REGOLA + 6).contains(&id) => self.evidenzia(Some(REGOLE[(id - E_REGOLA) as usize])),
+            E_VIA => self.evidenzia(None),
             AUTO_W => self.stringi = Some(c),
             _ if (F_BASE..F_BASE + 8).contains(&id) => {
                 let f = FORMATI[(id - F_BASE) as usize].1;
@@ -2413,5 +2621,37 @@ mod tests {
         assert_eq!(segue("Lunedì", 2).as_deref(), Some("Mercoledì"));
         assert_eq!(segue("Voce 9", 1).as_deref(), Some("Voce 10"));
         assert_eq!(segue("casa", 1), None);
+    }
+
+    #[test]
+    fn filtro_unione_e_ordine() {
+        let mut g = Griglia::new(&Fs::new(), None);
+        for (r, row) in [["Titolo", "", ""], ["Voce", "Zona", "Costo"], ["a", "Nord", "3"], ["b", "Sud", "1"], ["c", "Nord", "2"], ["Totale", "", "=SUM(C3:C5)"]].iter().enumerate() {
+            for (c, t) in row.iter().enumerate() {
+                g.book.set(0, r as u32, c as u16, t);
+            }
+        }
+        (g.cur, g.anchor) = ((2, 1), (2, 1));
+        g.filtro();
+        assert_eq!(g.book.sheets[0].extra.filtro.as_ref().unwrap().area, (1, 0, 4, 2));
+        (g.fcol, g.fvalori) = (1, g.book.valori(0, 1, false));
+        g.filtra(Some(1));
+        assert_eq!(g.book.sheets[0].extra.hidden.iter().copied().collect::<Vec<_>>(), [3]);
+        g.go(2, 0, false);
+        g.go(3, 0, false);
+        assert_eq!(g.cur.0, 4, "la riga nascosta si salta");
+        (g.cur, g.anchor) = ((2, 2), (2, 2));
+        g.sort(false);
+        assert_eq!([2, 3, 4, 5].map(|r| g.book.input(0, r, 0).to_string()), ["b", "c", "a", "Totale"]);
+        assert_eq!(g.book.sheets[0].extra.hidden.iter().copied().collect::<Vec<_>>(), [2]);
+        (g.cur, g.anchor) = ((0, 2), (0, 0));
+        g.unisci();
+        assert_eq!(g.book.sheets[0].extra.unite, [(0, 0, 0, 2)]);
+        let b = apri("x.xlsx", &pacco(&g.book, "x.xlsx").unwrap()).unwrap();
+        assert_eq!(b.sheets[0].extra, g.book.sheets[0].extra);
+        // Ctrl+P: il sistema ne sa le pagine.
+        let mut fs = Fs::new();
+        let f = fs.add(fs.docs, "Conti.xlsx", Kind::Office(pacco(&g.book, "x.xlsx").unwrap()), 0, 0);
+        assert_eq!(crate::stampa::pagine(&fs, f, &mut crate::text::Fonts::new()), Some(1));
     }
 }
