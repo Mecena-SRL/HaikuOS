@@ -102,7 +102,7 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | Coperchio | chiuso spegne schermo e luce dei tasti, senza sospendere |
 | Batteria | interprete AML, da provare |
 | Rete | Wi-Fi Broadcom (BCM4331 / BCM4360) senza driver: usare un adattatore Ethernet USB CDC (ECM/NCM) o la chiavetta AR9271 |
-| Sospensione | manca solo lo schermo al risveglio (serve il driver Intel); il resto si risveglia in QEMU ([power.md](power.md)) |
+| Sospensione | il driver Intel riaccende anche lo schermo, provato su un pannello finto dei due modelli; il resto si risveglia in QEMU. La scrivania non la offre ancora ([power.md](power.md)) |
 | Webcam | 10,2: USB UVC, c'è il driver, da provare; 11,1: Broadcom PCIe (14e4:1570), nessun driver |
 | Thunderbolt | dischi e schede attaccati all'accensione ([thunderbolt.md](thunderbolt.md)), mai provato; non a macchina accesa |
 | Wi-Fi interno | BCM4331 (10,2): driver nostro in corso, per ora legge solo l'indirizzo; BCM4360 (11,1): nessun driver |

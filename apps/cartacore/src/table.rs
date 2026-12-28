@@ -131,6 +131,49 @@ impl Carta {
         self.t.go(at(c.row, inizi[k.min(inizi.len() - 1)]), false);
     }
 
+    /// I dati della tabella del cursore per un grafico: il titolo (l'intestazione della colonna dei numeri)
+    /// e poi «nome numero» per riga. La colonna è la prima, dopo quella dei nomi, che ha dei numeri.
+    fn dati(&self) -> Option<String> {
+        let mut a = self.t.cur.row;
+        while a > 0 && self.e_riga(a - 1) {
+            a -= 1;
+        }
+        let righe: Vec<Vec<&str>> = (a..self.t.lines.len()).take_while(|&r| self.e_riga(r)).map(|r| self.t.lines[r].split(CELLA).skip(1).collect()).collect();
+        // «1.200,50 €» → «1200,50».
+        let numero = |s: &str| {
+            let n: String = s.chars().filter(|c| !c.is_whitespace() && !"€$£%".contains(*c)).collect();
+            let n = if n.contains(',') { n.replace('.', "") } else { n };
+            n.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()).map(|_| n)
+        };
+        let col = (1..16).find(|&c| righe.iter().any(|r| r.get(c).is_some_and(|s| numero(s).is_some())))?;
+        let mut s = String::new();
+        for (i, r) in righe.iter().enumerate() {
+            match r.get(col).and_then(|v| numero(v)) {
+                Some(v) => s += &format!("{} {v}\n", r[0]),
+                None if i == 0 => s += &format!("{}\n", r.get(col).unwrap_or(&"")),
+                None => {}
+            }
+        }
+        Some(s)
+    }
+
+    /// Il grafico va subito sotto la tabella: il cursore ci va.
+    pub fn chiedi_grafico(&mut self) -> Option<(u32, String)> {
+        let tipo = self.grafico.take()?;
+        let dati = self.dati()?;
+        let mut r = self.t.cur.row;
+        while self.e_riga(r + 1) {
+            r += 1;
+        }
+        if r + 1 == self.t.lines.len() {
+            self.t.go(at(r, chars(&self.t.lines[r])), false);
+            self.t.type_str("\n");
+        } else {
+            self.t.go(at(r + 1, 0), false);
+        }
+        Some((tipo, dati))
+    }
+
     /// Le voci del menu: 90 riga sotto, 91 togli riga, 92 colonna a destra, 93 togli colonna.
     pub(crate) fn act_tabella(&mut self, id: u16) {
         let r = self.t.cur.row;

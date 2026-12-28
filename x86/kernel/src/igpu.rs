@@ -7,7 +7,7 @@ use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_gpu::hal::Error;
-use haiku_gpudrv::intel::{Card, Intel, Regs};
+use haiku_gpudrv::intel::{Card, Intel, Panel, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::gpus::{self, Kern};
@@ -25,7 +25,7 @@ pub const MANIFEST: Manifest = Manifest {
 };
 
 /// I registri, nella BAR 0.
-struct Mmio(usize);
+pub struct Mmio(usize);
 
 impl Regs for Mmio {
     fn r32(&self, at: u32) -> u32 {
@@ -41,13 +41,22 @@ impl Regs for Mmio {
     }
 }
 
+/// Lo schermo del portatile, da spegnere prima di S3 e riaccendere dopo. Nessuno, se non lo si sa fare.
+pub fn panel() -> &'static mut Option<Panel<Kern, Mmio>> {
+    static mut PANEL: Option<Panel<Kern, Mmio>> = None;
+    // SAFETY: lo tocca solo il core di avvio, all'accensione e intorno a S3.
+    unsafe { &mut *core::ptr::addr_of_mut!(PANEL) }
+}
+
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x8086, "intel", |d, name| {
         let (regs, bytes) = pci::bar(d, 0);
         let regs = blkdev::window(regs, bytes).ok_or(Error::Unsupported)?;
         pci::wake(d);
-        let card = Card { name, gmch: pci::read(d.bus, d.dev, d.func, 0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
+        let cfg = |at| pci::read(d.bus, d.dev, d.func, at);
+        let card = Card { name, device: (cfg(0) >> 16) as u16, gmch: cfg(0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
+        *panel() = panel().take().or_else(|| Panel::find(Kern, Mmio(regs), card));
         Ok(Box::new(Intel::new(Kern, Mmio(regs), &gpus::LINES, card)?))
     })
 }

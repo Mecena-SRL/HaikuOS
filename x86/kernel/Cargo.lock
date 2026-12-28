@@ -669,6 +669,8 @@ dependencies = [
  "haiku-ext",
  "haiku-fatfs",
  "haiku-gui",
+ "haiku-linuxfs",
+ "haiku-macfs",
  "haiku-ntfs",
  "haiku-vol",
  "kintsugi",
@@ -796,6 +798,8 @@ dependencies = [
  "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
+ "haiku-linuxfs",
+ "haiku-macfs",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",
@@ -840,6 +844,20 @@ dependencies = [
  "web",
  "webpki-roots",
  "wilkanoid",
+]
+
+[[package]]
+name = "haiku-linuxfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-macfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]
