@@ -2,7 +2,7 @@
 //! Deflate, BZip2, PPMd, Zstd, Delta, BCJ, BCJ2, AES-256), intestazione anche compressa e cifrata.
 //! Si scrive LZMA2 a blocchi solidi e, con la password, AES-256 su dati e nomi.
 use crate::cripto::{cbc_apri, cbc_chiudi};
-use crate::{crc32, codec, fetta, pulito, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::{crc32, codec, fetta, leggi, pulito, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -244,7 +244,7 @@ fn chiave(pass: &str, sale: &[u8], giri: u8) -> Esito<[u8; 32]> {
 }
 
 /// L'uscita del coder `k` della cartella `c`.
-fn sciogli(b: &[u8], f: &Flussi, c: &Cartella, k: usize, pass: Option<&str>, max: usize, giro: usize) -> Esito<Vec<u8>> {
+fn sciogli(b: &Dati, f: &Flussi, c: &Cartella, k: usize, pass: Option<&str>, max: usize, giro: usize) -> Esito<Vec<u8>> {
     if giro > 8 {
         return Err(Errore::Rotto);
     }
@@ -257,7 +257,7 @@ fn sciogli(b: &[u8], f: &Flussi, c: &Cartella, k: usize, pass: Option<&str>, max
             None => {
                 let p = c.flussi.iter().position(|&x| x == i).ok_or(Errore::Rotto)?;
                 let &(da, n) = f.pacchi.get(c.primo + p).ok_or(Errore::Rotto)?;
-                fetta(b, da, n)?.to_vec()
+                leggi(b, da, n)?
             }
         });
     }
@@ -318,7 +318,7 @@ fn cifrata(c: &Cartella) -> bool {
     c.coder.iter().any(|x| x.id == 0x06F10701)
 }
 
-fn cartella(b: &[u8], f: &Flussi, i: usize, pass: Option<&str>, max: usize) -> Esito<Vec<u8>> {
+fn cartella(b: &Dati, f: &Flussi, i: usize, pass: Option<&str>, max: usize) -> Esito<Vec<u8>> {
     let c = f.cartelle.get(i).ok_or(Errore::Rotto)?;
     let chiusa = cifrata(c);
     // Con la password sbagliata il decompressore vede rumore: si dice «password».
@@ -341,9 +341,14 @@ pub struct SetteZ {
 
 impl SetteZ {
     pub fn apri(b: Dati, pass: Option<&str>) -> Esito<SetteZ> {
-        let da = 32u64.checked_add(u64le(&b, 12)?).ok_or(Errore::Rotto)?;
-        let mut testa = fetta(&b, da, u64le(&b, 20)?)?.to_vec();
-        if crc32(&testa) as u64 != u32le(&b, 28)? {
+        let h = leggi(&b, 0, 32)?;
+        let da = 32u64.checked_add(u64le(&h, 12)?).ok_or(Errore::Rotto)?;
+        let n = u64le(&h, 20)?;
+        if n > MAX_INDICE as u64 {
+            return Err(Errore::Troppo);
+        }
+        let mut testa = leggi(&b, da, n)?;
+        if crc32(&testa) as u64 != u32le(&h, 28)? {
             return Err(Errore::Rotto);
         }
         if testa.first() == Some(&0x17) {

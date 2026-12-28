@@ -442,10 +442,35 @@ impl Iso {
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let n = 1 + *d.first()? as usize;
         let name = core::str::from_utf8(d.get(1..n)?).ok()?;
-        let dir = cx.fs.node(f).parent;
+        // Accanto a un archivio su un volume in sola lettura non si scrive: si va in Download.
+        let dir = if cx.fs.read_only(f) { cx.fs.downloads } else { cx.fs.node(f).parent };
         let pulito = |s: &str| !matches!(s, "" | "." | "..") && !s.contains(['/', '\\']);
         match op {
             17 => Some(crate::archivi::byte_di(cx.fs, f)),
+            // A pezzi: `[at u64][cap u32]`. Con `cap` 0 la misura e se il volume è in sola lettura.
+            22 => {
+                let a = d.get(n..n + 12)?;
+                let at = u64::from_le_bytes(a[..8].try_into().ok()?);
+                let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
+                let lontano = cx.fs.a_pezzi(f);
+                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
+                if cap == 0 {
+                    let mut r = lungo.to_le_bytes().to_vec();
+                    r.push(lontano as u8);
+                    return Some(r);
+                }
+                let quanti = lungo.checked_sub(at)?.min(cap as u64) as usize;
+                match intero {
+                    Some(b) => b.get(at as usize..at as usize + quanti).map(|b| b.to_vec()),
+                    None => {
+                        let mut o = alloc::vec::Vec::new();
+                        o.try_reserve_exact(quanti).ok()?;
+                        o.resize(quanti, 0);
+                        cx.fs.pezzo(f, at, &mut o).ok().map(|()| o)
+                    }
+                }
+            }
             18 => {
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
@@ -521,7 +546,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=21).contains(&op) && self.prog == ARCHIVI {
+        if (17..=22).contains(&op) && self.prog == ARCHIVI {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -1651,9 +1676,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     // Grassetto battuto due volte: le colonne del monospazio restano dritte.
                     p.text_raw(x + 1, y, size, s, col(c[6]), face, Weight::Regular);
                 }
-                if let Some(f) = p.fonts.as_ref().filter(|f| st & 16 != 0 && f.celle.is_none()) {
+                // Sottolineato (bit 4) sotto la base, barrato (bit 6) a metà delle lettere.
+                if let Some(f) = p.fonts.as_ref().filter(|f| st & 80 != 0 && f.celle.is_none()) {
                     let base = y + size / 10 + f.ascent(face, size);
-                    p.fill(Rect::new(x, base + size / 12, w, (size / 14).max(1)), col(c[6]));
+                    for dy in [(16, size / 12), (64, -size * 3 / 10)].iter().filter(|x| st & x.0 != 0).map(|x| x.1) {
+                        p.fill(Rect::new(x, base + dy, w, (size / 14).max(1)), col(c[6]));
+                    }
                 }
                 if caret != 0xFFFF {
                     let pre: String = s.chars().take(caret as usize).collect();
