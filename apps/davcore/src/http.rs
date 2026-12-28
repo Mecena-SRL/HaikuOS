@@ -28,6 +28,18 @@ pub fn b64(d: &[u8]) -> String {
     o
 }
 
+pub fn unb64(s: &str) -> Vec<u8> {
+    let (mut o, mut n, mut bit) = (Vec::new(), 0u32, 0);
+    for v in s.bytes().filter_map(|c| B64.iter().position(|&x| x == c)) {
+        (n, bit) = (n << 6 | v as u32, bit + 6);
+        if bit >= 8 {
+            bit -= 8;
+            o.push((n >> bit) as u8);
+        }
+    }
+    o
+}
+
 fn trova(b: &[u8], x: &[u8]) -> Option<usize> {
     b.windows(x.len()).position(|w| w == x)
 }

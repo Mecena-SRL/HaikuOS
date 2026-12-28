@@ -119,33 +119,41 @@ impl Session {
         }
         let x = &mut self.tasks[t];
         let r = &mut x.cpu.regs;
+        let small = r[CS] == CODE32;
         if x.waiting {
             // SA_RESTART rifà la chiamata; attese e poll tornano sempre con EINTR.
-            if flags & 0x1000_0000 == 0 || [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441].contains(&r[RAX]) {
-                (r[RAX], r[RIP]) = (-EINTR as u64, r[RIP] + 2);
+            if flags & 0x1000_0000 == 0 || [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441].contains(&x.nr) {
+                (r[RAX], r[RIP]) = (if small { -EINTR as u32 as u64 } else { -EINTR as u64 }, r[RIP] + 2);
             }
             (x.waiting, x.until, x.futex) = (false, None, None);
         }
         let alt = x.alt;
         let on = alt[2] > 0 && r[RSP].wrapping_sub(alt[0]) < alt[2];
         let top = if flags & 0x0800_0000 != 0 && alt[2] > 0 && !on { alt[0] + alt[2] } else { r[RSP].wrapping_sub(128) };
-        let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
-        let mut f = alloc::vec![back, 0, 0, alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]];
-        f.extend(ORDER.map(|i| r[i]));
-        f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, x.held.take().unwrap_or(x.mask)]);
-        f.extend([sig, code, addr]);
-        f.resize(55, 0);
+        let (state, old) = ([alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]], x.held.take().unwrap_or(x.mask));
+        let (sp, f) = if small {
+            compat::frame(&mut x.cpu, top, [h, flags, back, mask], [sig, code, addr], state, old)
+        } else {
+            let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
+            let mut f = alloc::vec![back, 0, 0];
+            f.extend(state);
+            f.extend(ORDER.map(|i| r[i]));
+            f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, old]);
+            f.extend([sig, code, addr]);
+            f.resize(55, 0);
+            (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
+            (sp, words(&f))
+        };
         // Lo stato della FPU resta qui: il programma non può guastarlo e farlo ricaricare al kernel.
         x.saved.push((sp, Box::new(x.cpu.fpu.clone())));
         if x.saved.len() > 16 {
             x.saved.remove(0);
         }
-        (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
         x.mask = (x.mask | mask | if flags & 0x4000_0000 == 0 { 1 << (sig - 1) } else { 0 }) & !NEVER;
         if flags & 0x8000_0000 != 0 {
             p.actions.remove(&sig);
         }
-        if p.mem.write(sp, &words(&f)).is_err() {
+        if p.mem.write(sp, &f).is_err() {
             self.kill(pid, 11);
             return true;
         }
@@ -158,7 +166,14 @@ impl Session {
         let x = &mut self.tasks[t];
         ORDER.iter().enumerate().for_each(|(k, &i)| x.cpu.regs[i] = le(&b, 48 + k * 8, 8));
         x.cpu.regs[RFLAGS] = x.cpu.regs[RFLAGS] & 0xCD5 | 0x202;
-        x.mask = le(&b, 304, 8) & !NEVER;
+        x.mask = le(&b, 304, 8);
+        self.back_to(t, sp)
+    }
+
+    /// La fine di un ritorno da un gestore: la sua cornice era a `sp`.
+    pub(crate) fn back_to(&mut self, t: usize, sp: u64) -> Out {
+        let x = &mut self.tasks[t];
+        x.mask &= !NEVER;
         if let Some(i) = x.saved.iter().rposition(|s| s.0 == sp) {
             x.cpu.fpu = (*x.saved[i].1).clone();
             x.saved.truncate(i);
@@ -349,7 +364,8 @@ impl Session {
             "status" => txt(format!("Name:\t{}\nState:\t{st}\nTgid:\t{}\nPid:\t{tid}\nPPid:\t{}\nUid:\t{UID}\t{UID}\t{UID}\t{UID}\nGid:\t{UID}\t{UID}\t{UID}\t{UID}\nVmSize:\t{3} kB\nVmRSS:\t{3} kB\nThreads:\t{n}\n", p.name, p.pid, p.parent, p.mem.used() * 4)),
             "maps" => {
                 let top = p.mem.stack;
-                txt(p.mem.list().map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
+                // Il muro dei programmi a 32 bit non è roba loro (`compat.rs`).
+                txt(p.mem.list().filter(|x| p.mem.long() == 8 || x.1 <= 1 << 32).map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
             }
             _ if what.starts_with("fdinfo/") => {
                 let f = p.fds.get(fd(&what[7..])? as usize).and_then(|f| f.as_ref()).ok_or(ENOENT)?;
@@ -780,7 +796,7 @@ impl Session {
         if n > 1024 {
             return Err(EINVAL);
         }
-        Ok(self.m(t)?.get(a, n * 16)?.chunks(16).map(|c| (le(c, 0, 8), le(c, 8, 8))).collect())
+        Ok(self.m(t)?.nums(a, n * 2)?.chunks(2).map(|c| (c[0], c[1])).collect())
     }
 
     /// I byte letti, sparsi nei pezzi chiesti.
@@ -1297,7 +1313,7 @@ impl Session {
         for (v, a) in lists.iter_mut().zip([argv, envp]) {
             let m = self.m(t)?;
             while a != 0 && v.len() < 4096 {
-                match m.u64(a + v.len() as u64 * 8)? {
+                match m.nums(a + v.len() as u64 * m.long(), 1)?[0] {
                     0 => break,
                     s => v.push(m.cstr(s, 128 << 10)?),
                 }
@@ -1421,19 +1437,20 @@ impl Session {
             return Ok(());
         }
         let m = &mut self.procs.get_mut(&pid).ok_or(ESRCH)?.mem;
-        let (off, last) = (m.u64(head + 8)?, m.u64(head + 16)?);
-        let (mut at, mut free) = (m.u64(head)?, Vec::new());
+        // Il primo della lista, quanto dista il lucchetto, e quello che stava prendendo.
+        let (small, v) = (m.long() == 4, m.nums(head, 3)?);
+        let (mut at, off, last, mut free) = (v[0], v[1], v[2], Vec::new());
         // Un elenco guasto può girare in tondo.
         for _ in 0..2048 {
             if at & !1 == head {
                 break;
             }
             free.push(at);
-            at = m.u64(at & !1)?;
+            at = m.nums(at & !1, 1)?[0];
         }
         free.push(last);
         for e in free.into_iter().filter(|e| e & !1 != 0) {
-            let a = (e & !1).wrapping_add(off);
+            let a = (e & !1).wrapping_add(off) & if small { u32::MAX as u64 } else { u64::MAX };
             let m = &mut self.procs.get_mut(&pid).ok_or(ESRCH)?.mem;
             let v = m.u32(a)?;
             if v & 0x3FFF_FFFF == tid as u32 {
@@ -1594,7 +1611,8 @@ impl Session {
 
     fn uname(&mut self, t: usize, a: u64) -> Out {
         let mut b = [0u8; 390];
-        for (c, s) in b.chunks_mut(65).zip(["Linux", "haiku", "6.1.0", "#1 HaikuOS", "x86_64", "(none)"]) {
+        let cpu = if self.m(t)?.long() == 4 { "i686" } else { "x86_64" };
+        for (c, s) in b.chunks_mut(65).zip(["Linux", "haiku", "6.1.0", "#1 HaikuOS", cpu, "(none)"]) {
             c[..s.len()].copy_from_slice(s.as_bytes());
         }
         self.m(t)?.write(a, &b)?;

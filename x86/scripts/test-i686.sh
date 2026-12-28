@@ -19,7 +19,7 @@ run() { # $1 cpu, $2 log, [$3 screendump]
     -no-reboot -serial file:"$2" -qmp unix:build/qmp32.sock,server,nowait &
   local pid=$!
   # Il menu di avvio aspetta 5 secondi, poi si guarda finché il kernel ha detto la sua.
-  while kill -0 "$pid" 2>/dev/null && ! grep -Eqs 'pronto|NON SUPPORTATA' "$2"; do sleep 0.5; done
+  while kill -0 "$pid" 2>/dev/null && ! grep -Eqs 'primo fotogramma|NON SUPPORTATA' "$2"; do sleep 0.5; done
   [ -n "${3:-}" ] && python3 - "$3" <<'PY'
 import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect("build/qmp32.sock"); f = s.makefile("rw"); f.readline()
@@ -43,7 +43,8 @@ check build/i686_serial.log "\[ok\] monolite"
 check build/i686_serial.log "\[ok\] timer"
 check build/i686_serial.log "\[ok\] app in ring 3"
 check build/i686_serial.log "\[ok\] app cattive fermate"
-check build/i686_serial.log "\[ok\] tasto 0000001e"
+check build/i686_serial.log "\[ok\] primo fotogramma"
+check build/i686_serial.log "\[ok\] tasto 00000061"
 check build/i686_serial.log "pronto"
 check build/i686_old.log "CPU NON SUPPORTATA"
 exit $fail

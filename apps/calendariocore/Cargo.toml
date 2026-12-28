@@ -10,6 +10,9 @@ description = "Cuore del Calendario (come Merkuro e KOrganizer): Mese, Settimana
 haiku-testo = { path = "../testocore" }
 # Fusi delle città e ora legale.
 haiku-orologio = { path = "../orologiocore" }
+# CalDAV e account comuni.
+haiku-dav = { path = "../davcore" }
+haiku-account = { path = "../accountcore" }
 
 # Crate a sé, come apps/testocore: non fa parte del workspace principale.
 [workspace]
