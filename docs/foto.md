@@ -162,9 +162,9 @@ Provata nel sistema avviato (`x86/scripts/test-foto.sh`, `apps/foto`), di giorno
 
 **C'è:** mesi e Ricordi, griglia che tiene le proporzioni, rotella, viste nel titolo (Foto, Album, Preferiti, Raccolte),
 visore coi comandi nel titolo (Indietro, Preferito, Ritocca, Proprietà, Cestino), frecce ai lati, gesti (di lato cambia,
-in giù chiude), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
+in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spostare), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
 
-**Manca, in ordine:** ingrandire e spostare la foto (rotella, doppio tocco, pizzico); striscia delle vicine nel visore;
+**Manca, in ordine:** pizzico a due dita; striscia delle vicine nel visore;
 scorrimento continuo invece che a righe; scegliere la persona in «Manda a…»; volti raggruppati per persona;
 miniature in cache e prova con migliaia di foto (oggi l'app ne tiene 1024).
 
