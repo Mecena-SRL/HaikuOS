@@ -8,6 +8,7 @@ pub mod bidi;
 pub mod banco;
 pub mod brani;
 pub mod art_gpu;
+mod chiavette;
 pub mod celle;
 pub mod grafico;
 pub mod segni;

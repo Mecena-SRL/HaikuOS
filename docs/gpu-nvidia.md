@@ -1,15 +1,17 @@
-# GPU NVIDIA, Maxwell 2 e Pascal
+# GPU NVIDIA, da Maxwell 2 ad Ampere
 
-> Dal 2014 al 2018: GeForce GTX 900 e GTX 10, fra cui la GTX 1060 di Ivan (chip GP106). Le istruzioni sono le stesse per tutte. Contratto: [gpu-driver.md](gpu-driver.md). Mappa: [gpu-famiglie.md](gpu-famiglie.md).
+> Dal 2014 al 2021: GeForce GTX 900 e GTX 10, fra cui la GTX 1060 di Ivan (chip GP106), GTX 16, RTX 20 e RTX 30. Contratto: [gpu-driver.md](gpu-driver.md). Mappa: [gpu-famiglie.md](gpu-famiglie.md).
 
 ## 1. A che punto siamo
 
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
 | Traduttore dei nostri programmi (`hgpu/src/nv.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
+| Lo stesso, con le istruzioni nuove | Turing (GTX 16 e RTX 20, SM 7.5) e Ampere (RTX 30, SM 8.6) | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/nvidia.rs`) | Pascal: GT 1030 (GP108), GTX 1050 (GP107), 1060 (GP106), 1070 e 1080 (GP104), 1080 Ti (GP102), e le Titan X, Quadro P e MX con gli stessi chip | fatto, provato su una scheda finta |
 | Lo stesso driver | Maxwell 2: GTX 950 e 960 (GM206), 970 e 980 (GM204), 980 Ti e Titan X (GM200), e le Quadro M e le schede dei portatili con gli stessi chip | fatto, provato su una scheda finta |
-| Driver | il Pascal dei server (GP100), le schede prima del 2014 e dopo il 2018 | da fare |
+| Driver | GTX 16, RTX 20, RTX 30 | in corso |
+| Driver | il Pascal dei server (GP100), le schede prima del 2014 e dopo il 2021 | da fare |
 
 **Mai provato su una scheda vera.**
 
@@ -17,15 +19,32 @@
 
 ## 2. Il traduttore
 
-Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni della scheda.
+Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni della scheda. Ciò che è uguale per tutte sta in `hgpu/src/nv.rs`; le istruzioni sono di due generazioni.
 
-- **Attese.** La scheda non controlla se un dato è pronto: ogni istruzione porta scritto quanto aspettare. Sono 6 cicli per un calcolo semplice, 13 per una condizione, una di sei barriere per ciò che ha un tempo suo (memoria, moltiplicazioni intere, funzioni).
+| | Maxwell 2 e Pascal (`nv/sm50.rs`) | Turing e Ampere (`nv/sm70.rs`) |
+|---|---|---|
+| Un'istruzione | 64 bit, più un terzo di parola di attese | 128 bit, attese comprese |
+| A un ramo | trentadue fili vanno insieme, con una pila | ogni filo va per conto suo |
+| Moltiplicazione tra interi | tre pezzi da 16 bit | una |
+| Indirizzo di un buffer | somma a 64 bit a ogni accesso | registro del filo più una coppia uguale per tutti |
+
+- **Attese.** La scheda non controlla se un dato è pronto: ogni istruzione porta scritto quanto aspettare. Sono 6 cicli per un calcolo semplice, 13 per una condizione (5 da Turing, se la legge un calcolo), uno di sei gettoni per ciò che ha un tempo suo (memoria, funzioni).
+- **Incontri.** Da Turing chi si separa a un ramo si riunisce solo dove lo dice il programma. Uno di sedici registri tiene chi si aspetta (`BSSY`), alla fine ci si aspetta (`BSYNC`), chi salta altrove si toglie (`BREAK`), prima dagli incontri più dentro. Niente incontro dove si sa che i fili vanno insieme. Se i registri finiscono ci si riunisce all'incontro più fuori: più lento, ma giusto.
 - **Confini.** I limiti dei buffer li controlla il programma stesso: fuori legge zero e non scrive.
+- **Memoria.** Da Turing ciò che nessuno cambia si legge da una copia vicina ai fili, il resto passa dalla memoria di tutta la scheda; a ogni barriera le copie si buttano.
 - **Memoria del blocco** azzerata prima di usarla: la scheda ci lascia i dati di chi c'era prima.
-- **Argomenti** nel buffer costante 0: primo filo, primo blocco, parametri, numero dei fili, poi tre parole per ogni buffer (`buffer`). `Kernel::launch` scrive il descrittore del lancio (QMD 2.1, 1.7 per Maxwell).
+- **Argomenti** nel buffer costante 0: primo filo, primo blocco, parametri, numero dei fili, gli indirizzi dei buffer, quanti byte ha ognuno (`Kernel::args`). `Kernel::launch` scrive il descrittore del lancio (QMD 1.7 per Maxwell, 2.1 Pascal, 2.2 Turing, 3.0 Ampere).
 - **Precisione.** Gli interi sono esatti, divisioni comprese. La divisione tra float sbaglia al più l'ultimo bit, in meno di un caso su cento anche tra i numeri più difficili.
 
-Prove (`hgpu/tests/sm50.rs`): il simulatore `hgpu/tests/warp` esegue il codice macchina e si ferma se un'istruzione parte prima che un dato sia pronto, se un accesso esce dai limiti o se un bit non ha un significato. 400 programmi a caso danno gli stessi risultati dell'interprete (`SEMI=20000` ne prova di più). 256 forme di istruzione si leggono allo stesso modo nelle tavole di envytools. Di 116 guasti messi apposta le prove vedono tutti quelli che cambiano un risultato.
+**Prove.** Nove, uguali per le due generazioni (`hgpu/tests/nv`, lanciate da `sm50.rs` e `sm70.rs`). Un simulatore per generazione (`hgpu/tests/warp`) esegue il codice macchina e si ferma se un'istruzione parte prima che un dato sia pronto, se un accesso esce dai limiti o se un bit non ha un significato. Quello nuovo fa andare avanti ogni filo per conto suo, in un ordine a caso, e si ferma se un incontro non torna. 400 programmi a caso danno gli stessi risultati dell'interprete (`SEMI=20000` ne prova di più).
+
+- Istruzioni vecchie: 256 forme si leggono allo stesso modo nelle tavole di envytools. Di 116 guasti messi apposta le prove vedono tutti quelli che cambiano un risultato.
+- Istruzioni nuove: codifiche confrontate una per una con le sorgenti di Mesa. Dei 273 guasti messi apposta le prove ne vedono 265: gli altri otto cambiano solo la velocità, o un'attesa che un'altra copre già. Il simulatore ha trovato due errori veri: il registro di chi cambia la memoria del blocco senza volere il valore di prima, e l'ordine in cui chi salta lascia gli incontri (uno su seimila programmi a caso).
+
+Da verificare su una GTX 16 o una RTX:
+
+- `BREAK`: il compilatore di Mesa non lo usa mai (chi salta passa comunque dall'incontro e poi salta di nuovo). Che chi aspetta riparta quando gli altri si tolgono lo dicono uno [studio dei rami sulle GPU NVIDIA](https://arxiv.org/html/2407.02944v1) e il [brevetto](https://patents.google.com/patent/US10067768);
+- un float che non è un numero, convertito a intero, dà zero col bit 77 (`NTZ`): Mesa lo lascia spento, il compilatore di NVIDIA lo accende.
 
 ## 3. Il driver (`gpudrv/src/nvidia.rs`)
 
@@ -58,7 +77,7 @@ Da verificare sulla scheda:
 - che il firmware del computer lasci la finestra sulla memoria com'è all'accensione, e non usi altra memoria oltre a quella detta sopra;
 - la frequenza dell'avvio, quindi la velocità;
 - in un Maxwell, che la ventola riprenda a girare come prima;
-- radice, reciproco, seno e gli altri conti che il simulatore fa come il processore.
+- radice, reciproco, esponenziale e gli altri conti che il simulatore fa come il processore.
 
 ## 4. Prove del driver (`gpudrv/tests/nvidia.rs`)
 
