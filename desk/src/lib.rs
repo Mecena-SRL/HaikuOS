@@ -8,6 +8,7 @@ pub mod banco;
 pub mod brani;
 pub mod art_gpu;
 pub mod celle;
+pub mod grafico;
 pub mod segni;
 pub mod config;
 pub use haiku_testo::diff;

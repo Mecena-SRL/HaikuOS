@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod draw;
 pub mod note;
+mod pdf;
 pub mod rich;
 #[cfg(test)]
 mod tests;

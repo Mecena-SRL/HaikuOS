@@ -2249,6 +2249,7 @@ const EN: &[(&str, &str)] = &[
     ("rock, tanti tom", "rock, lots of toms"),
     ("ruvida", "rough"),
     ("sab", "Sat"),
+    ("salvato in Documenti", "saved to Documents"),
     ("scelti", "selected"),
     ("scelto", "selected"),
     ("schermate", "screenshots"),
