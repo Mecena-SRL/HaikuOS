@@ -425,6 +425,8 @@ fn glyph(c: u8) -> [u8; 5] {
         b'R' => [6, 5, 6, 5, 5],
         b'T' => [7, 2, 2, 2, 2],
         b'/' => [1, 1, 2, 4, 4],
+        b'N' => [6, 5, 5, 5, 5],
+        b'V' => [5, 5, 5, 5, 2],
         _ => [0; 5],
     }
 }
@@ -457,4 +459,15 @@ fn hud(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
     let x = w as i32 - pad - wb;
     text(buf, w, h, x + s, pad + s, s, &b, BLACK);
     text(buf, w, h, x, pad, s, &b, WHITE);
+    if race.karts[cam].finish.is_some() {
+        // Cartello d'arrivo: la gara è finita, il posto e come andare avanti.
+        let (cw, ch) = (60 * s, 30 * s);
+        let (cx, cy) = ((w as i32 - cw) / 2, (h as i32 - ch) / 2);
+        rect(buf, w, h, cx, cy, cw, ch, BLACK);
+        for (i, t) in [&b"ARRIVO"[..], &b, b"INVIO AVANTI"].into_iter().enumerate() {
+            let k = if i == 0 { 2 * s } else { s };
+            let y = cy + [3, 16, 23][i] * s;
+            text(buf, w, h, (w as i32 - (t.len() as i32 * 4 - 1) * k) / 2, y, k, t, WHITE);
+        }
+    }
 }
