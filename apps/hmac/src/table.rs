@@ -132,7 +132,7 @@ unsafe fn renew(o: Ref) { drop_rows(o, |_| true); fill(o); mark(o, bounds(o)); }
 unsafe fn keen(o: Ref) -> bool { let w = view(o).win(); w != 0 && view::KEY == w && { let f = write::owner_of(win(w).first); f == o || is_kind(f, &NSView.class) && send!(f, "isDescendantOf:", o => bool) } }
 /// Dice alle viste delle righe se sono scelte.
 unsafe fn shade(o: Ref) { let k = keen(o); for (i, v, kids) in grid(o).live.clone() { let on = grid(o).picked.contains(&i); send!(v, "setSelected:", on => ()); send!(v, "setEmphasized:", k => ()); for c in kids { if c != 0 { tone(c, (on && k) as isize); } } } }
-unsafe fn tone(v: Ref, s: isize) { if responds(v, sel!("setBackgroundStyle:")) { send!(v, "setBackgroundStyle:", s => ()); } else { for k in view(v).kids.clone() { tone(k, s); } } }
+unsafe fn tone(v: Ref, s: isize) { if responds(v, sel!("setBackgroundStyle:")) { send!(v, "setBackgroundStyle:", s => ()); } else { for &k in view::kids(v).iter() { tone(k, s); } } }
 
 /// Le righe scelte diventano queste; chi ascolta lo sa.
 unsafe fn pick(o: Ref, mut v: Vec<usize>) { count(o); let g = grid(o); v.retain(|i| *i < g.rows); v.sort(); v.dedup(); if g.picked == v { return; } for &i in g.picked.iter().chain(&v) { mark(o, line_of(o, i)); } grid(o).picked = v; shade(o); chose(o); }

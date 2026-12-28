@@ -75,8 +75,7 @@ c! {
         if h.kind == SKEW { return free(h.n as *mut u8); }
         if h.kind == BIG { raw!(11, h as *mut Head, h.n); return; }
         h.mark = 0;
-        // In ascolto niente si riusa: chi tocca una cosa già buttata si ferma lì, e si vede chi è.
-        #[cfg(feature = "spia")] { core::ptr::write_bytes(p.add(8), 0x5A, size(h.kind as usize & 127) - 8); *p.cast::<usize>() ^= 0x5A << 56; return; }
+        #[cfg(feature = "veleno")] { core::ptr::write_bytes(p.add(8), 0x5A, size(h.kind as usize & 127) - 8); *p.cast::<usize>() ^= 0x5A << 56; return; }
         let g = &mut GROUPS[(h.kind >> 8) as usize & 7];
         g.lock.take();
         let f = &mut g.free[h.kind as usize & 127];
