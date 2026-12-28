@@ -160,7 +160,7 @@ impl Posta {
             o.extend_from_slice(&(bx as u16).to_le_bytes());
             o.extend_from_slice(&(y as u16).to_le_bytes());
             o.extend_from_slice(&[fs as u8, S_ALLEGA, TEXT3]);
-            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso} · Salva"));
+            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &if *k == 0 { format!("{n} · Salva") } else { format!("{n} · {peso} · Salva") });
             self.hits.push(([bx, y, x + w - bx, fs * 3 / 2], Hit::Salva(j)));
             y += fs * 3 / 2;
         }
@@ -213,12 +213,23 @@ impl Posta {
             self.hits.push((fr, Hit::Field(k)));
         }
         let y = r[1] + 12 + 2 * (fh + 8);
-        let br = [x, y, w, r[1] + r[3] - y - fh - 24];
+        let n_att = self.compose.as_ref().map_or(0, |c| c.att.len()) as i32;
+        let br = [x, y, w, r[1] + r[3] - y - fh - 24 - n_att * (fs * 3 / 2)];
         self.field(o, br, &f[2], "Scrivi il messaggio", at == 2);
         self.hits.push((br, Hit::Field(2)));
         let sr = [x + w - fs * 11, r[1] + r[3] - fh - 12, fs * 11, fh];
         button(o, sr, true, "Metti in uscita");
         self.hits.push((sr, Hit::Send));
+        let ar = [x, sr[1], fs * 8, fh];
+        button(o, ar, false, "Allega");
+        self.hits.push((ar, Hit::Allega));
+        // I file allegati, sopra i pulsanti: un clic toglie.
+        let att: Vec<String> = self.compose.as_ref().map_or(Vec::new(), |c| c.att.iter().map(|a| format!("{} · {} KB · Togli", a.nome, a.dati.len().div_ceil(1024))).collect());
+        for (j, t) in att.iter().enumerate() {
+            let y = sr[1] - (att.len() - j) as i32 * (fs * 3 / 2) - 4;
+            fit(o, [x, y, w], fs as u8, TEXT2, false, t);
+            self.hits.push(([x, y, w, fs * 3 / 2], Hit::Togli(j)));
+        }
     }
 
     pub fn paint(&mut self, o: &mut Vec<u8>) {
@@ -287,6 +298,7 @@ impl Posta {
             menu(o, "Messaggio");
             item(o, 30, 0, "Ctrl Invio", "Metti in uscita");
             item(o, 31, 0, "Esc", "Tieni nelle Bozze");
+            item(o, 32, 0, "Ctrl M", "Allega un file…");
             if self.narrow() {
                 let how = self.compose.as_ref().map_or(0, |c| c.how as usize);
                 pagina(o, 31, ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);

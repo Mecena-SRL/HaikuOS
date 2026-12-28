@@ -25,6 +25,7 @@ FAT ed exFAT scrivono anche a pezzi (`create`/`append`/`close`), per il servizio
 
 Limiti della libreria:
 - Le prove con la corrente tolta seguono l'ordine delle scritture: un disco che le riordina tra un `flush` e l'altro non è simulato.
+- NTFS: una modifica rifiutata a metà («record troppo pieno») a volte non si riesce ad annullare: il volume resta sporco, con una voce doppia e nessun file perso (`fatfs/tests/modello.rs`, seme 1). **Da correggere.**
 - NTFS: compressi, cifrati, collegamenti, liste di attributi e file di sistema non si scrivono. `$UsnJrnl` non si aggiorna; la nostra `$UpCase` differisce da quella di Windows su 256 caratteri.
 - ext4: sola lettura con checksum del journal v2 o fast_commit, quota, casefold e simili. Scrivendo in una cartella con indice htree l'indice si perde (`e2fsck -D` lo rifà).
 - Btrfs: compressi, RAID e più dischi non si leggono; il controllo verifica le somme dei metadati, non quelle dei dati. XFS: solo la versione 5.

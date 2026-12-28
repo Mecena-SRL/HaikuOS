@@ -40,6 +40,13 @@ fn call(msg: &[u8; 12], reply: &mut [u8; 16]) -> u64 {
     unsafe {
         asm!("int 0x80", inlateout("rax") out => res, in("rdi") m, in("rsi") r, options(nostack))
     };
+    // A 32 bit: numero in eax, puntatori in ecx ed edx.
+    #[cfg(target_arch = "x86")]
+    unsafe {
+        let e: u32;
+        asm!("int 0x80", inlateout("eax") out as u32 => e, in("ecx") m, in("edx") r, options(nostack));
+        res = e as u64;
+    };
     #[cfg(target_arch = "aarch64")]
     unsafe {
         asm!("svc #0", inlateout("x0") m => res, in("x1") r, in("x8") out, options(nostack))

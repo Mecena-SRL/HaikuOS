@@ -291,6 +291,9 @@ pub struct Config {
     pub quiet: u32,
     /// Minuti senza toccare niente prima che lo schermo si blocchi (0 = mai; solo con la password).
     pub blocco: u32,
+    /// La sveglia: volume suo in percento (vale anche a computer muto) e suono (indice di `crate::squillo::SUONI`).
+    pub sveglia_vol: i32,
+    pub sveglia_suono: u32,
     /// Velocità del puntatore in percento.
     pub mouse_pct: i32,
     /// Ripetizione dei tasti: attesa in ms e quante volte al secondo.
@@ -302,6 +305,14 @@ pub struct Config {
     pub muti: u32,
     /// La rotella muove il foglio come un dito (scorrimento naturale).
     pub naturale: bool,
+    /// Il trackpad (solo dove ce n'è uno che conta le dita): velocità e gesti.
+    pub tp_pct: i32,
+    pub tp_tocco: bool,
+    pub tp_destro: bool,
+    pub tp_naturale: bool,
+    pub tp_inerzia: bool,
+    pub tp_zoom: bool,
+    pub tp_tre: bool,
 }
 
 impl Config {
@@ -528,12 +539,21 @@ impl Config {
             dia_facile: false,
             quiet: 0,
             blocco: 10,
+            sveglia_vol: 70,
+            sveglia_suono: 0,
             mouse_pct: 100,
             tasto_ritardo: 500,
             tasto_frequenza: 30,
             citta: 0,
             muti: 0,
             naturale: false,
+            tp_pct: 100,
+            tp_tocco: true,
+            tp_destro: true,
+            tp_naturale: true,
+            tp_inerzia: true,
+            tp_zoom: true,
+            tp_tre: true,
         }
     }
 
@@ -687,9 +707,12 @@ macro_rules! campi {
                 self.magnify = self.magnify.clamp(100, 200);
                 self.anim_ms = self.anim_ms.min(1000);
                 self.sotto = self.sotto.min(2);
+                self.sveglia_vol = self.sveglia_vol.clamp(10, 100);
+                self.sveglia_suono = self.sveglia_suono.min(crate::squillo::SUONI.len() as u32 - 1);
                 self.mouse_pct = self.mouse_pct.clamp(MOUSE.0, MOUSE.1);
                 self.tasto_ritardo = self.tasto_ritardo.clamp(250, 1000);
                 self.tasto_frequenza = self.tasto_frequenza.clamp(10, 30);
+                self.tp_pct = self.tp_pct.clamp(MOUSE.0, MOUSE.1);
                 self.citta = self.citta.min(haiku_orologio::CITIES.len() as u32 - 1);
             }
         }
@@ -698,7 +721,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale tasto_ritardo tasto_frequenza citta muti);
+    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale tp_pct tp_tocco tp_destro tp_naturale tp_inerzia tp_zoom tp_tre tasto_ritardo tasto_frequenza citta muti sveglia_vol sveglia_suono);
 
 #[cfg(test)]
 mod quiet_tests {

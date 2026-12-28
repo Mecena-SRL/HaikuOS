@@ -1,10 +1,10 @@
 //! ACPI → device tree, per i server Arm (SBBR) che danno solo ACPI. Dalla specifica ACPI 6.5:
 //! MADT (CPU e GIC), GTDT (timer), FADT (PSCI), SPCR (console, specifica Microsoft), SRAT (nodi NUMA),
-//! PPTT (processori, cluster, core, thread). I dispositivi del DSDT (AML) non si leggono.
+//! PPTT (processori, cluster, core, thread), MCFG (PCI Express). I dispositivi del DSDT (AML) non si leggono.
 use alloc::format;
 use alloc::vec::Vec;
 
-use crate::fdt::Fdt;
+use crate::fdt::{Fdt, Screen};
 
 /// Le tabelle trovate, ognuna intera; vuota se manca.
 #[derive(Clone, Copy, Default)]
@@ -15,6 +15,37 @@ pub struct Tables<'a> {
     pub spcr: &'a [u8],
     pub srat: &'a [u8],
     pub pptt: &'a [u8],
+    pub mcfg: &'a [u8],
+}
+
+/// Un bus PCI come lo ha preparato il firmware: segmento e finestre di memoria usate dalle schede
+/// (indirizzo sul bus, per la CPU, byte).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pci {
+    pub segment: u32,
+    pub mem: Vec<(u64, u64, u64)>,
+}
+
+/// Ciò che dice il firmware UEFI e non sta nelle tabelle. `ram`: zone (inizio, byte), in ordine.
+#[derive(Clone, Debug, Default)]
+pub struct Firmware {
+    pub ram: Vec<(u64, u64)>,
+    pub pci: Vec<Pci>,
+    pub screen: Option<Screen>,
+}
+
+/// Le finestre di memoria dai descrittori di risorse di `EFI_PCI_ROOT_BRIDGE_IO.Configuration()`
+/// (ACPI 6.5, 6.4.3.5.1: indirizzi a 64 bit; inizio visto dalla CPU, più `offset` dà quello sul bus).
+pub fn windows(mut b: &[u8]) -> Vec<(u64, u64, u64)> {
+    let mut v = Vec::new();
+    while let (Some(0x8A), Some(n)) = (b.first(), le(b, 1, 2)) {
+        let Some(next) = b.get(3 + n as usize..) else { break };
+        if let (Some(0), Some(cpu), Some(off), Some(len @ 1..)) = (le(b, 3, 1), le(b, 14, 8), le(b, 30, 8), le(b, 38, 8)) {
+            v.push((cpu.wrapping_add(off), cpu, len));
+        }
+        b = next;
+    }
+    v
 }
 
 fn le(b: &[u8], at: usize, n: usize) -> Option<u64> {
@@ -39,6 +70,7 @@ impl<'a> Tables<'a> {
             Some(b"SPCR") => self.spcr = t,
             Some(b"SRAT") => self.srat = t,
             Some(b"PPTT") => self.pptt = t,
+            Some(b"MCFG") => self.mcfg = t,
             _ => {}
         }
     }
@@ -141,9 +173,9 @@ const REDIST: u64 = 0x2_0000;
 /// Zone di RAM che il kernel tiene in conto (`haiku_mk::fdt::Board::ram`).
 const RAMS: usize = 16;
 
-/// Costruisce il device tree. `ram`: zone (inizio, byte) dalla mappa di memoria UEFI, in ordine.
+/// Costruisce il device tree dalle tabelle e da ciò che dice il firmware.
 /// `None` se dalle tabelle non escono CPU e GIC.
-pub fn device_tree(t: &Tables, ram: &[(u64, u64)]) -> Option<Vec<u8>> {
+pub fn device_tree(t: &Tables, fw: &Firmware) -> Option<Vec<u8>> {
     let cpus = cpus(t);
     if cpus.is_empty() {
         return None;
@@ -168,7 +200,7 @@ pub fn device_tree(t: &Tables, ram: &[(u64, u64)]) -> Option<Vec<u8>> {
     let v3 = !redist.is_empty() && !matches!(le(dist, 20, 1), Some(1 | 2));
 
     // Le zone più grandi, poi di nuovo in ordine di indirizzo.
-    let mut ram = ram.to_vec();
+    let mut ram = fw.ram.clone();
     ram.sort_unstable_by_key(|r| core::cmp::Reverse(r.1));
     ram.truncate(RAMS);
     ram.sort_unstable();
@@ -225,6 +257,8 @@ pub fn device_tree(t: &Tables, ram: &[(u64, u64)]) -> Option<Vec<u8>> {
             f.cells("interrupts", &v);
         });
         console(f, t.spcr);
+        pci(f, t.mcfg, &fw.pci);
+        fw.screen.iter().for_each(|s| f.screen(s));
     });
     Some(f.done())
 }
@@ -260,6 +294,30 @@ fn cpu_map(f: &mut Fdt, cpus: &[Cpu]) {
                 }
             });
         }
+    });
+}
+
+/// Il primo bus PCI che ha la configurazione in memoria (MCFG) dal bus 0 e schede con memoria. Sui
+/// server Arm il DMA passa dalle cache (SBSA).
+fn pci(f: &mut Fdt, mcfg: &[u8], all: &[Pci]) {
+    let ecam = |seg: u32| {
+        mcfg.get(44..)?.chunks_exact(16).find_map(|e| (le(e, 8, 2)? == seg as u64 && e[10] == 0).then_some((le(e, 0, 8)?, (e[11] as u64 + 1) << 20)))
+    };
+    let Some((p, (base, len))) = all.iter().filter(|p| !p.mem.is_empty()).find_map(|p| Some((p, ecam(p.segment)?))) else { return };
+    f.node(&format!("pcie@{base:x}"), |f| {
+        f.text("compatible", "pci-host-ecam-generic");
+        f.text("device_type", "pci");
+        f.bytes("dma-coherent", &[]);
+        f.cells("#address-cells", &[3]);
+        f.cells("#size-cells", &[2]);
+        f.wide("reg", &[base, len]);
+        let half = |v: u64| [(v >> 32) as u32, v as u32];
+        let cells = p.mem.iter().flat_map(|&(bus, cpu, len)| {
+            let kind = if bus.saturating_add(len) <= 1 << 32 { 0x0200_0000 } else { 0x0300_0000 };
+            let ([a, b], [c, d], [e, g]) = (half(bus), half(cpu), half(len));
+            [kind, a, b, c, d, e, g]
+        });
+        f.cells("ranges", &cells.collect::<Vec<u32>>());
     });
 }
 
@@ -313,6 +371,10 @@ mod tests {
     use haiku_cpu::dt::{cpus as dt_cpus, DtCpu};
     use haiku_mk::fdt::{board, Uart, UartKind};
 
+    fn ram(v: &[(u64, u64)]) -> Firmware {
+        Firmware { ram: v.to_vec(), ..Default::default() }
+    }
+
     /// Tabella con firma, corpo da `36`, lunghezza e somma giuste.
     fn table(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut t = vec![0u8; 36];
@@ -352,7 +414,7 @@ mod tests {
     }
 
     /// Server a due processori, due core con due thread l'uno, due nodi NUMA, 16550, una CPU spenta.
-    fn server() -> [Vec<u8>; 6] {
+    fn server() -> [Vec<u8>; 7] {
         let mut madt = vec![0u8; 8];
         for i in 0..8u32 {
             // Thread in Aff0, core in Aff1, processore in Aff3.
@@ -381,6 +443,10 @@ mod tests {
             put(&mut e, 10, 1, 4);
             srat.extend(e);
         }
+        // Segmento 1, bus 0-255; prima uno che non comincia dal bus 0.
+        let mut mcfg = vec![0u8; 8 + 32];
+        (mcfg[8 + 10], mcfg[8 + 11], mcfg[24 + 8], mcfg[24 + 11]) = (0x40, 0x7F, 1, 0xFF);
+        put(&mut mcfg, 24, 0x3BFF_F000_0000, 8);
         let mut pptt = Vec::new();
         for s in 0..2u32 {
             let sock = 36 + pptt.len() as u32;
@@ -393,7 +459,7 @@ mod tests {
                 }
             }
         }
-        [table(b"APIC", &madt), table(b"GTDT", &gtdt), table(b"FACP", &fadt), table(b"SPCR", &spcr), table(b"SRAT", &srat), table(b"PPTT", &pptt)]
+        [table(b"APIC", &madt), table(b"GTDT", &gtdt), table(b"FACP", &fadt), table(b"SPCR", &spcr), table(b"SRAT", &srat), table(b"PPTT", &pptt), table(b"MCFG", &mcfg)]
     }
 
     #[test]
@@ -401,7 +467,11 @@ mod tests {
         let raw = server();
         let mut t = Tables::default();
         raw.iter().for_each(|x| t.add(x));
-        let dt = device_tree(&t, &[(0x8000_0000, 1 << 30), (0x80_0000_0000, 1 << 35)]).unwrap();
+        let mut fw = ram(&[(0x8000_0000, 1 << 30), (0x80_0000_0000, 1 << 35)]);
+        let high = (0x3000_0000_0000, 0x3000_0000_0000, 1 << 32);
+        fw.pci = vec![Pci { segment: 0, mem: vec![high] }, Pci { segment: 1, mem: vec![(0x1000_0000, 0x5000_0000, 1 << 24), high] }];
+        fw.screen = Some(Screen { base: 0x5000_0000, w: 1024, h: 768, stride: 4096, rgb: false });
+        let dt = device_tree(&t, &fw).unwrap();
         // Lo leggono gli stessi lettori del kernel.
         let b = board(&dt).unwrap();
         assert_eq!(&b.ram[..], [(0x8000_0000, 1 << 30), (0x80_0000_0000, 1 << 35)]);
@@ -410,6 +480,9 @@ mod tests {
         assert_eq!(&g.cpu[..], [(0x4010_0000, 4 * REDIST), (0x5010_0000, 4 * REDIST)]);
         assert_eq!(b.uart, Some(Uart { kind: UartKind::Ns16550 { shift: 2, width: 4 }, base: 0x1260_0000, irq: 70 }));
         assert_eq!((b.timer, b.psci_smc), (Some(27), Some(true)));
+        let p = b.pci.unwrap();
+        assert_eq!((p.ecam, &p.mem[..]), ((0x3BFF_F000_0000, 256 << 20), &[(0x1000_0000, 0x5000_0000, 1 << 24), high][..]));
+        assert_eq!(b.screen.map(|s| (s.base, s.w, s.stride)), Some((0x5000_0000, 1024, 4096)));
         let mut c = [DtCpu::default(); 16];
         assert_eq!(dt_cpus(&dt, &mut c), 8); // quella spenta non c'è
         let l: Vec<_> = c[..8].iter().map(|c| (c.reg, c.node, c.loc.unwrap())).collect();
@@ -427,11 +500,11 @@ mod tests {
         let m = table(b"APIC", &m);
         let mut t = Tables::default();
         t.add(&m);
-        let b = board(&device_tree(&t, &[(0, 1 << 28)]).unwrap()).unwrap();
+        let b = board(&device_tree(&t, &ram(&[(0, 1 << 28)])).unwrap()).unwrap();
         let g = b.gic.unwrap();
         assert_eq!((g.v3, &g.cpu[..]), (false, &[(0x2C00_0000, 0x2000)][..]));
         assert_eq!((b.uart, b.timer, b.psci_smc), (None, Some(27), None));
-        assert!(device_tree(&Tables::default(), &[(0, 1 << 28)]).is_none());
+        assert!(device_tree(&Tables::default(), &ram(&[(0, 1 << 28)])).is_none());
         // Somma sbagliata: la tabella non si usa.
         let mut bad = m.clone();
         bad[50] ^= 1;
@@ -444,8 +517,8 @@ mod tests {
     fn tabelle_rotte() {
         // Tagliate o con un byte cambiato (somma saltata apposta): mai un panico, mai senza fine.
         let raw = server();
-        let all = |r: &[Vec<u8>]| Tables { madt: &r[0], gtdt: &r[1], fadt: &r[2], spcr: &r[3], srat: &r[4], pptt: &r[5] }.go();
-        for k in 0..6 {
+        let all = |r: &[Vec<u8>]| Tables { madt: &r[0], gtdt: &r[1], fadt: &r[2], spcr: &r[3], srat: &r[4], pptt: &r[5], mcfg: &r[6] }.go();
+        for k in 0..7 {
             for i in 0..raw[k].len() {
                 let mut r = raw.clone();
                 r[k].truncate(i);
@@ -459,10 +532,31 @@ mod tests {
 
     impl Tables<'_> {
         fn go(&self) {
-            if let Some(d) = device_tree(self, &[(0, 1 << 30)]) {
+            let fw = Firmware { pci: vec![Pci { segment: 1, mem: vec![(0, 0, 4096)] }], ..ram(&[(0, 1 << 30)]) };
+            if let Some(d) = device_tree(self, &fw) {
                 board(&d).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn finestre_pci() {
+        let one = |kind: u8, cpu: u64, off: u64, len: u64| {
+            let mut e = vec![0u8; 46];
+            (e[0], e[1], e[3]) = (0x8A, 43, kind);
+            put(&mut e, 6, 64, 8);
+            put(&mut e, 14, cpu, 8);
+            put(&mut e, 22, (cpu + len).wrapping_sub(1), 8);
+            put(&mut e, 30, off, 8);
+            put(&mut e, 38, len, 8);
+            e
+        };
+        // Porte, memoria spostata, memoria vuota, bus, memoria alta.
+        let mut b = [one(1, 0, 0, 0x100), one(0, 0x5000_0000, 0u64.wrapping_sub(0x4000_0000), 0x1000), one(0, 0, 0, 0), one(2, 0, 0, 2), one(0, 1 << 39, 0, 1 << 20)].concat();
+        b.extend([0x79, 0]);
+        let want = [(0x1000_0000, 0x5000_0000, 0x1000), (1 << 39, 1 << 39, 1 << 20)];
+        assert_eq!(windows(&b), want);
+        (0..b.len()).for_each(|i| assert!(want.starts_with(&windows(&b[..i]))));
     }
 
     #[test]

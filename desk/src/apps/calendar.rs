@@ -23,11 +23,13 @@ pub struct Calendar {
     d: iso::Decl,
     /// Eventi in arrivo già dati al sistema (`Req::Alarms`).
     told: Option<Vec<(u32, String)>>,
+    demo: bool,
 }
 
 impl Calendar {
     pub fn new(file: Option<Id>) -> Calendar {
-        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None };
+        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, demo: false };
+        // Qui (computer di prova e ARM64) gli eventi vivono con la finestra: si parte dagli esempi.
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -71,6 +73,10 @@ impl App for Calendar {
         self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         let t = cx.time;
         self.c.set_now(days(t.year as i32, t.month, t.day), (t.hour * 60 + t.min) as u16);
+        if !core::mem::replace(&mut self.demo, true) {
+            self.c.sample();
+            self.sync();
+        }
         for f in core::mem::take(&mut self.pending) {
             if let Some(Kind::Text(s)) = cx.fs.exists(f).then(|| &cx.fs.node(f).kind) {
                 self.c.import(s);

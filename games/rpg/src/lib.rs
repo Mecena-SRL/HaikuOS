@@ -290,7 +290,7 @@ impl Game {
                     self.balls += 3;
                     self.text = "HAI VINTO!|RICEVI 3 PALLE!";
                 } else {
-                    self.text = "HAI VINTO!|FINE DELLA DEMO!";
+                    self.text = "HAI VINTO!|LA VIA E LIBERA.";
                 }
                 self.page = 0;
                 self.mode = Mode::Talk;

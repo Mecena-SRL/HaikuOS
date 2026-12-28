@@ -22,6 +22,7 @@ pub use capo::Capo;
 pub use manifest::{Manifest, Origin};
 
 use ed25519_compact::{PublicKey, Signature};
+use haiku_caps::Caps;
 use sha2::{Digest, Sha256};
 
 pub const MAGIC: &[u8; 4] = b"HPK1";
@@ -184,6 +185,22 @@ impl<'a> Package<'a> {
             let flags = r.u32().unwrap();
             File { path, data: d.take(size).unwrap(), sha256, flags }
         })
+    }
+
+    /// Un gioco di Haiku Studio: solo dati, li esegue il programma del sistema. Senza programma
+    /// non serve la firma di nessuno: si controllano digest e descrizione, e che non chieda permessi.
+    pub fn gioco(&self) -> Option<Manifest<'a>> {
+        let m = Manifest::parse(self.manifest).ok()?;
+        let dati = m.id.starts_with("gioco.") && m.entry.ends_with(".hgame") && m.origin == Origin::Haiku && m.caps.bits() & !Caps::FREE.bits() == 0;
+        (dati && self.files().all(|f| Sha256::digest(f.data).as_slice() == f.sha256)).then_some(m)
+    }
+
+    /// Un sito come app: nessun programma, solo l'indirizzo (`site`) e l'icona. Come un gioco di soli dati
+    /// non ha codice da garantire: niente firma, niente permessi, lo apre il Browser.
+    pub fn sito(&self) -> Option<Manifest<'a>> {
+        let m = Manifest::parse(self.manifest).ok()?;
+        let dati = m.id.starts_with("sito.") && m.entry == "sito" && m.site.is_some() && m.origin == Origin::Haiku && m.caps.bits() == 0;
+        (dati && self.files().count() <= 1 && self.files().all(|f| Sha256::digest(f.data).as_slice() == f.sha256)).then_some(m)
     }
 
     /// Catena (radice → sviluppatore), firma del pacchetto, digest di ogni file, manifest.

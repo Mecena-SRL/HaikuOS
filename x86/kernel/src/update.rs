@@ -7,10 +7,12 @@ use alloc::string::String;
 use haiku_desk::updates::{self, Hooks};
 use haiku_disks::sector::Dev;
 use haiku_disks::slots;
-use haiku_updfetch::{fetch, manifest, release_key, IMAGE_MAX};
+use haiku_updfetch::{fetch, manifest, release_key, signed_manifest, Manifest, IMAGE_MAX};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use web::http::{Client, Connector, HttpError, Stream};
+use web::http::{Client, Connector, HttpError, Request, Stream, With};
+use web::net::Context;
+use web::url::Url;
 
 /// Batteria minima senza alimentatore.
 const BATT_MIN: u8 = 40;
@@ -25,7 +27,7 @@ fn disk() -> Option<Dev> {
     let ide0 = || {
         // SAFETY: kernel a thread singolo.
         unsafe { &mut *core::ptr::addr_of_mut!(IDE0) }
-            .get_or_insert_with(|| crate::kfs::AtaDisk::probe(false).map(|d| haiku_disks::sector::share(Box::new(d))))
+            .get_or_insert_with(|| crate::atadisk::AtaDisk::probe(false).map(|d| haiku_disks::sector::share(Box::new(d))))
             .clone()
     };
     let has = |d: &Dev| slots::read(d).is_some();
@@ -94,8 +96,12 @@ fn base(anteprima: bool) -> &'static str {
 fn check(anteprima: bool) -> Result<u32, String> {
     crate::nic::uplink().ok_or("nessuna rete")?;
     let m = manifest(&mut crate::netio::client(), &format!("{}/manifest.txt", base(anteprima)), &key()?).map_err(|e| format!("{e:?}"))?;
+    Ok(found(&m))
+}
+
+fn found(m: &Manifest) -> u32 {
     log(&format!("controllo: pubblicata la build {} (in uso {})", m.build, updates::build()));
-    Ok(m.build)
+    m.build
 }
 
 fn power_ok() -> bool {
@@ -153,18 +159,25 @@ struct Counted<C>(C);
 struct Count(Box<dyn Stream>);
 
 impl Stream for Count {
-    fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        self.0.write_all(data)
+    fn ready(&mut self) -> Result<bool, HttpError> {
+        self.0.ready()
     }
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        let n = self.0.read(buf)?;
+    fn send(&mut self, data: &[u8]) -> Result<usize, HttpError> {
+        self.0.send(data)
+    }
+    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, HttpError> {
+        let r = self.0.recv(buf)?;
         // SAFETY: kernel a thread singolo.
         let before = unsafe { GOT };
-        unsafe { GOT = before + n };
-        if before / 65536 != (before + n) / 65536 {
+        let now = before + r.unwrap_or(0);
+        unsafe { GOT = now };
+        if before / 65536 != now / 65536 {
             bar(false);
         }
-        Ok(n)
+        Ok(r)
+    }
+    fn quiet(&mut self) -> bool {
+        self.0.quiet()
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.0.alpn()
@@ -239,8 +252,20 @@ pub fn confirm() -> Option<u32> {
     None
 }
 
-/// Controllo automatico: build più nuova pubblicata, solo su disco con gli slot.
-pub fn auto(anteprima: bool) -> Option<u32> {
-    info()?;
-    check(anteprima).ok().filter(|b| *b > updates::build())
+/// Controllo automatico, che non ferma la scrivania: `start` lo comincia (solo su disco con gli slot), e un giro dopo l'altro si
+/// sa se è uscita una build più nuova.
+pub fn auto(start: Option<bool>) -> Option<u32> {
+    static mut C: Option<Client<crate::netio::KConnector>> = None;
+    // SAFETY: kernel a thread singolo.
+    let c = unsafe { &mut *core::ptr::addr_of_mut!(C) };
+    if let Some(anteprima) = start.filter(|_| info().is_some()) {
+        let url = Url::parse(&format!("{}/manifest.txt", base(anteprima))).ok()?;
+        let with = With { cookies: None, cache: None, context: Context::SameSite, route: 0 };
+        c.insert(Client::new(crate::netio::connector().svelto())).start(Request::get(url), 0, with);
+    }
+    let (_, r) = c.as_mut()?.poll().pop()?;
+    *c = None;
+    let r = r.ok().filter(|r| r.status == 200)?;
+    let b = found(&signed_manifest(&r.body, &key().ok()?).ok()?);
+    (b > updates::build()).then_some(b)
 }

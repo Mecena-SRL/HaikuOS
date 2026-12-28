@@ -16,15 +16,27 @@ use web::raster::{Mask, Raster};
 pub struct Faces(pub &'static [Family]);
 
 /// Il solo carattere di `gui`.
-pub static UI: Faces = Faces(&[Family { names: &["serif"], files: &[(400, 400, false, haiku_gui::fonts::UI)] }]);
+pub static UI: Faces = Faces(&[Family { names: &["serif"], files: &[(400, 400, false, || haiku_gui::fonts::UI)] }]);
 
 // Anche l'interfaccia della scrivania scrive con questi: qui una volta sola.
-pub static MONO: &[u8] = include_bytes!("../../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
-pub static SERIF: &[u8] = include_bytes!("../../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
-pub static TYPEWRITER: &[u8] = include_bytes!("../../../fonts/CourierPrime/CourierPrime-Regular.ttf");
-pub static COMIC: &[u8] = include_bytes!("../../../fonts/ComicNeue/ComicNeue-Regular.ttf");
-pub static SCRIPT: &[u8] = include_bytes!("../../../fonts/Caveat/Caveat-Variable.ttf");
-static SIGNS: &[u8] = include_bytes!("../../../fonts/DejaVu/Segni.ttf");
+pub fn mono() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf")
+}
+pub fn serif() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/SourceSerif4/SourceSerif4-Regular.ttf")
+}
+pub fn typewriter() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/CourierPrime/CourierPrime-Regular.ttf")
+}
+pub fn comic() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/ComicNeue/ComicNeue-Regular.ttf")
+}
+pub fn script() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/Caveat/Caveat-Variable.ttf")
+}
+fn signs() -> &'static [u8] {
+    haiku_sistema::grande!("../../../fonts/DejaVu/Segni.ttf")
+}
 
 /// Le famiglie di HaikuOS: larghe quanto quelle per cui i siti sono disegnati (Arial, Times New
 /// Roman, Georgia, Courier New, Verdana), poi simboli ed emoji per i segni che mancano.
@@ -32,40 +44,40 @@ pub static SYSTEM: Faces = Faces(&[
     Family {
         names: &["sans-serif", "arial", "helvetica", "helvetica neue", "segoe ui", "tahoma", "liberation sans", "arimo"],
         files: &[
-            (400, 400, false, include_bytes!("../../../fonts/Liberation/Sans-Regular.ttf")),
-            (700, 700, false, include_bytes!("../../../fonts/Liberation/Sans-Bold.ttf")),
-            (400, 400, true, include_bytes!("../../../fonts/Liberation/Sans-Italic.ttf")),
-            (700, 700, true, include_bytes!("../../../fonts/Liberation/Sans-BoldItalic.ttf")),
+            (400, 400, false, || haiku_sistema::grande!("../../../fonts/Liberation/Sans-Regular.ttf")),
+            (700, 700, false, || haiku_sistema::grande!("../../../fonts/Liberation/Sans-Bold.ttf")),
+            (400, 400, true, || haiku_sistema::grande!("../../../fonts/Liberation/Sans-Italic.ttf")),
+            (700, 700, true, || haiku_sistema::grande!("../../../fonts/Liberation/Sans-BoldItalic.ttf")),
         ],
     },
     Family {
         names: &["serif", "times new roman", "times", "liberation serif", "tinos"],
         files: &[
-            (400, 400, false, include_bytes!("../../../fonts/Liberation/Serif-Regular.ttf")),
-            (700, 700, false, include_bytes!("../../../fonts/Liberation/Serif-Bold.ttf")),
-            (400, 400, true, include_bytes!("../../../fonts/Liberation/Serif-Italic.ttf")),
-            (700, 700, true, include_bytes!("../../../fonts/Liberation/Serif-BoldItalic.ttf")),
+            (400, 400, false, || haiku_sistema::grande!("../../../fonts/Liberation/Serif-Regular.ttf")),
+            (700, 700, false, || haiku_sistema::grande!("../../../fonts/Liberation/Serif-Bold.ttf")),
+            (400, 400, true, || haiku_sistema::grande!("../../../fonts/Liberation/Serif-Italic.ttf")),
+            (700, 700, true, || haiku_sistema::grande!("../../../fonts/Liberation/Serif-BoldItalic.ttf")),
         ],
     },
     Family {
         names: &["system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif", "ui-rounded", "inter"],
-        files: &[(100, 900, false, include_bytes!("../../../fonts/Inter/Inter-Pagine.ttf"))],
+        files: &[(100, 900, false, || haiku_sistema::grande!("../../../fonts/Inter/Inter-Pagine.ttf"))],
     },
-    Family { names: &["monospace", "ui-monospace", "sfmono-regular", "menlo", "monaco", "consolas", "jetbrains mono"], files: &[(400, 400, false, MONO)] },
-    Family { names: &["courier new", "courier", "courier prime"], files: &[(400, 400, false, TYPEWRITER)] },
+    Family { names: &["monospace", "ui-monospace", "sfmono-regular", "menlo", "monaco", "consolas", "jetbrains mono"], files: &[(400, 400, false, mono)] },
+    Family { names: &["courier new", "courier", "courier prime"], files: &[(400, 400, false, typewriter)] },
     Family {
         names: &["georgia", "gelasio"],
         files: &[
-            (400, 700, false, include_bytes!("../../../fonts/Gelasio/Gelasio-Roman.ttf")),
-            (400, 700, true, include_bytes!("../../../fonts/Gelasio/Gelasio-Italic.ttf")),
+            (400, 700, false, || haiku_sistema::grande!("../../../fonts/Gelasio/Gelasio-Roman.ttf")),
+            (400, 700, true, || haiku_sistema::grande!("../../../fonts/Gelasio/Gelasio-Italic.ttf")),
         ],
     },
-    Family { names: &["ui-serif", "source serif 4", "source serif pro"], files: &[(400, 400, false, SERIF)] },
-    Family { names: &["verdana", "dejavu sans"], files: &[(400, 400, false, SIGNS)] },
-    Family { names: &["cursive", "comic sans ms", "comic neue"], files: &[(400, 400, false, COMIC)] },
-    Family { names: &["fantasy", "caveat"], files: &[(400, 700, false, SCRIPT)] },
-    Family { names: &[], files: &[(400, 400, false, SIGNS)] },
-    Family { names: &[], files: &[(400, 400, false, include_bytes!("../../../fonts/Twemoji/Twemoji.ttf"))] },
+    Family { names: &["ui-serif", "source serif 4", "source serif pro"], files: &[(400, 400, false, serif)] },
+    Family { names: &["verdana", "dejavu sans"], files: &[(400, 400, false, signs)] },
+    Family { names: &["cursive", "comic sans ms", "comic neue"], files: &[(400, 400, false, comic)] },
+    Family { names: &["fantasy", "caveat"], files: &[(400, 700, false, script)] },
+    Family { names: &[], files: &[(400, 400, false, signs)] },
+    Family { names: &[], files: &[(400, 400, false, || haiku_sistema::grande!("../../../fonts/Twemoji/Twemoji.ttf"))] },
 ]);
 
 impl TextMeasure for Faces {
@@ -83,7 +95,7 @@ pub fn cjk() -> Option<&'static [u8]> {
     static SFNT: AtomicPtr<Vec<u8>> = AtomicPtr::new(null_mut());
     let mut p = SFNT.load(Acquire);
     if p.is_null() {
-        let file = include_bytes!("../../../fonts/CJK/Cjk.woff2");
+        let file = haiku_sistema::grande!("../../../fonts/CJK/Cjk.woff2");
         p = Box::into_raw(Box::new(web::font::sfnt(file, 16 << 20).unwrap_or_default()));
         if let Err(primo) = SFNT.compare_exchange(null_mut(), p, AcqRel, Acquire) {
             // Sicuro: questo non è mai uscito di qui.

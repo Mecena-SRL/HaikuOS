@@ -27,6 +27,9 @@ pub const PAGINA: u32 = 200;
 const OGNI: u32 = 60_000;
 /// Testi scaricati in anticipo per ogni cartella aperta.
 const ANTICIPO: u16 = 40;
+/// Quanto si scarica di un messaggio per leggerlo, e per salvarne un allegato: la memoria dell'app è finita.
+const ANTEPRIMA: u32 = 1 << 20;
+const TUTTO: u32 = 12 << 20;
 
 #[derive(Default)]
 pub struct Linea {
@@ -195,14 +198,19 @@ impl Posta {
                 self.totale.push((f, totale));
                 self.elenco(f, totale, testate);
             }
-            Evento::Corpo { cartella, uid, p } => {
+            Evento::Corpo { cartella, uid, p, letti } => {
                 let f = self.di_cartella(&cartella);
                 if let Some(i) = self.msgs.iter().position(|m| Some(m.srv.0) == f && m.uid == uid) {
                     let m = &mut self.msgs[i];
                     m.body = p.text;
-                    (m.att, m.pronto, self.dirty) = (p.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect(), true, true);
-                    if self.open == Some(i) {
-                        (self.allegati, self.allegati_di) = (p.att, (self.msgs[i].srv.0, uid));
+                    // Tagliato: le misure degli allegati non si sanno e i byte non si salvano.
+                    let tagliato = letti == ANTEPRIMA || letti == TUTTO;
+                    (m.att, m.pronto, self.dirty) = (p.att.iter().map(|a| (a.nome.clone(), if tagliato { 0 } else { a.dati.len() as u32 })).collect(), true, true);
+                    let chi = (m.srv.0, uid);
+                    if letti == TUTTO && self.da_salvare.is_some_and(|d| (d.0, d.1) == chi) {
+                        (self.da_salvare, self.note) = (None, "Allegato troppo grande per ora");
+                    } else if self.open == Some(i) && !tagliato {
+                        (self.allegati, self.allegati_di) = (p.att, chi);
                     }
                 }
             }
@@ -266,7 +274,7 @@ impl Posta {
         if let Some((f, uid, _)) = self.da_salvare {
             if self.allegati_di != (f, uid) && self.linea.corpo != Some((f, uid)) {
                 self.linea.corpo = Some((f, uid));
-                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
+                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid, max: TUTTO });
             }
         }
         if let Some((f, parola)) = self.linea.cerca.take() {
@@ -282,7 +290,7 @@ impl Posta {
             if !m.pronto && m.uid > 0 && self.linea.corpo != Some((m.srv.0, m.uid)) {
                 let (f, uid) = (m.srv.0, m.uid);
                 self.linea.corpo = Some((f, uid));
-                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
+                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid, max: ANTEPRIMA });
             }
         }
         if let Some(f) = self.linea.vecchie.pop() {
@@ -301,7 +309,7 @@ impl Posta {
             if self.linea.corpo != Some((f, uid)) {
                 self.linea.corpo = Some((f, uid));
                 self.linea.anticipati += 1;
-                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
+                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid, max: ANTEPRIMA });
             }
         }
         if self.linea.visto == 0 || ora.wrapping_sub(self.linea.visto) >= OGNI {
@@ -404,7 +412,7 @@ impl Posta {
             if m.mid.is_empty() {
                 m.mid = format!("<{}.{}.haiku@{}>", m.t, m.body.len() ^ m.subj.len() << 16, conto.indirizzo.rsplit('@').next().unwrap_or("haiku.local"));
             }
-            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: &[], quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
             let (host, porta) = capo(&conto.smtp, 465);
             let s = Smtp::new(&conto.indirizzo, &conto.segreto, false, conto.starttls(), &conto.indirizzo, &[&m.to], msg);
             if rete.apri(1, host, porta, !conto.starttls()) {
@@ -449,7 +457,7 @@ impl Posta {
     fn inviato(&mut self, conto: &Conto, i: usize) {
         let Some(m) = self.msgs.get_mut(i).filter(|m| m.folder == USCITA) else { return };
         (m.folder, m.srv, m.pronto, self.dirty) = (INVIATA, (INVIATA, READ), true, true);
-        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: &[], quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
         if let (false, Some(c), Some(imap)) = (conto.salva_da_se(), self.sul_server(INVIATA).map(String::from), self.linea.imap.take()) {
             let mut imap = imap;
             let mut out = Vec::new();
@@ -458,5 +466,9 @@ impl Posta {
             self.linea.imap = Some(imap);
         }
         self.linea.vecchie.push(INVIATA);
+        let mid = self.msgs[i].mid.clone();
+        let prima = self.uscite.len();
+        self.uscite.retain(|u| u.0 != mid);
+        self.uscite_nuove |= prima != self.uscite.len();
     }
 }

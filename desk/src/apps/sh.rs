@@ -22,7 +22,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | scollega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -57,6 +57,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("help", "help"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
+    ("ia", "ia <domanda>"),
     ("hostname", "hostname"),
     ("id", "id"),
     ("ip", "ip"),
@@ -244,6 +245,8 @@ pub struct Sh {
     pub wait: Option<Wait>,
     /// `wifi` in corso.
     pub radio: Option<Radio>,
+    /// L'IA sta rispondendo: la riga di stato, e se ha già scritto qualcosa.
+    pub ia: Option<(String, bool)>,
     /// `apt install` in corso, e gli altri nomi da installare dopo.
     pub officina: Option<Officina>,
     pub in_fila: Vec<String>,
@@ -582,7 +585,7 @@ pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, ia: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
     }
 
     /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
@@ -756,19 +759,18 @@ impl Sh {
                 b::rispondi(false);
                 return Ok(0);
             }
-            ["dimentica", nome] => {
+            [fai @ ("collega" | "scollega" | "dimentica"), nome] => {
                 let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::dimentica(&d.id);
-                return Ok(0);
-            }
-            ["collega", nome] => {
-                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::collega(&d.id);
+                match fai {
+                    "dimentica" => b::dimentica(&d.id),
+                    _ if !b::acceso() => return Err("è spento: «bluetooth accendi»".into()),
+                    _ => b::collega(&d.id, fai == "collega"),
+                }
                 return Ok(0);
             }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "collega" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "dimentica" | "collega" | "scollega"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {
@@ -1715,6 +1717,13 @@ impl Sh {
                     let i = self.at(cx, p)?;
                     cx.reqs.push(Req::Open(i));
                 }
+            }
+            "ia" => {
+                if a.is_empty() {
+                    return Err("uso: ia <domanda>".into());
+                }
+                crate::ia::chiedi(&a.join(" "))?;
+                self.ia = Some((String::new(), false));
             }
             "ls" => self.ls(cx, a, io)?,
             "tree" => {

@@ -19,7 +19,7 @@ pub const AR: &str = "wifi-ar9271";
 pub const BLUETOOTH: &str = "bluetooth";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 22] = [
+const LIST: [(&str, &str, usize, &str); 23] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -47,6 +47,7 @@ const LIST: [(&str, &str, usize, &str); 22] = [
     // Una generazione di schede per archivio (firmware/nvidia/SOURCE.md).
     (NVIDIA, "gm.tar.lzma", 22756, "7d8e0e5263612619477734da558078b90452f6f81fd610b2e231e0fc51b5fe21"),
     (NVIDIA, "gp.tar.lzma", 57519, "650e13a509559f22594d322daf55a7e1d2184c36717b2092e825c75a5e1ce961"),
+    (NVIDIA, "tu.tar.lzma", 99156, "f5a6e47f52511ba23744348db335e70ed4652ff90639824dd2849d0f39607a60"),
 ];
 
 /// Contenuto del file `name` nel tar (ustar, solo il campo nome da 100 byte, file regolari).

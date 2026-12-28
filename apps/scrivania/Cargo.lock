@@ -318,10 +318,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
  "haiku-setup",
+]
+
+[[package]]
+name = "haiku-adb"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
@@ -348,6 +359,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -362,6 +374,7 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-orologio",
  "haiku-testo",
 ]
 
@@ -390,6 +403,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
 
@@ -402,6 +416,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-adb",
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",
@@ -419,6 +434,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -440,6 +456,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -529,6 +546,14 @@ name = "haiku-hid"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
+
+[[package]]
 name = "haiku-linuxfs"
 version = "0.1.0"
 dependencies = [
@@ -613,6 +638,7 @@ dependencies = [
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 
@@ -653,6 +679,10 @@ dependencies = [
  "pbkdf2",
  "sha2 0.11.3",
 ]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-strumenti"
@@ -709,6 +739,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-voce"
 version = "0.1.0"
+dependencies = [
+ "haiku-sistema",
+]
 
 [[package]]
 name = "haiku-vol"
@@ -943,6 +976,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-desk",
  "haiku-memcore",
+ "web",
 ]
 
 [[package]]

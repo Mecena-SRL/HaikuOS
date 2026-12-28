@@ -79,6 +79,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -151,6 +152,10 @@ dependencies = [
  "pbkdf2",
  "sha2",
 ]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-strumenti"

@@ -164,8 +164,18 @@ Provata nel sistema avviato (`x86/scripts/test-foto.sh`, `apps/foto`), di giorno
 visore coi comandi nel titolo (Indietro, Preferito, Ritocca, Proprietà, Cestino), frecce ai lati, gesti (di lato cambia,
 in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spostare), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
 
-**Manca, in ordine:** striscia delle vicine nel visore;
-scorrimento continuo invece che a righe; volti raggruppati per persona.
+**Manca, in ordine:** scorrimento continuo invece che a righe.
+
+**Di proposito no:** la striscia delle vicine nel visore (come Loupe); i nomi delle persone (per ora «Persona 1, 2…»).
+
+**Persone (28/12):** Vista › Raggruppa per persona, spento finché non lo si accende (`desk/src/volti.rs`). Il sistema
+guarda una foto per volta a computer fermo: trova i volti (Prisma), ne fa l'impronta (`haiku_ia::volti`) e raggruppa quelli
+che si somigliano; in Vista › Persone ci sono le 16 più presenti, con almeno due foto. Le impronte sono dati delicati:
+stanno in `~/Library/Faces`, nella casa cifrata, non escono dal computer e spegnendo si cancellano. L'app non le vede.
+Serve il modello `volti-sface.onnx` (9,9 MB, `ia/scarica.sh`), un file grande della ISO (`docs/file-di-sistema.md`); senza, l'app dice che manca. Le foto aggiunte a computer acceso si guardano dal prossimo accesso.
+Provato in QEMU con due persone in tre varianti della stessa foto: due gruppi giusti, restano dopo il riavvio. Un volto
+piccolo non è stato trovato. Con foto vere diverse valgono le misure in `docs/ia-locale.md`. Mentre guarda una foto lo
+schermo si ferma per una frazione di secondo (stima: non misurato su un computer vero).
 
 **Miniature su disco (28/12):** le foto di `Pictures` restano sul disco (`desk/src/foto_casa.rs`). In memoria c'è una
 miniatura JPEG di 320 punti; la foto intera si legge solo quando si guarda grande, si manda o si ritocca. Le miniature stanno

@@ -8,6 +8,7 @@ use crate::icons::{Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
+use haiku_testo::draw::K_INCOLLA;
 
 /// Finestra massima di un'app isolata (come `haiku_mk::userland::WIN_W`/`WIN_H`).
 pub const W: usize = 160;
@@ -26,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 26] = [
+pub const PROGS: [Prog; 28] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -58,7 +59,14 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Il DOS (`apps/dos-finestra`): si apre con il file da eseguire.
+    Prog { title: "DOS", w: 800, h: 600, kind: AppKind::Dos, vec: true, pix: true },
+    // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
+/// Il DOS in finestra.
+pub const DOS: u8 = 26;
+pub const RAPIDA: u8 = 27;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -121,6 +129,8 @@ pub const APP_IDS: u16 = 4000;
 const GIU: u16 = APP_IDS - 1;
 /// Voci di «Manda a…»: 13 numeri da qui.
 const MANDA: u16 = 3800;
+/// Voci del menu «Allega» di Posta.
+const ALLEGA: u16 = 3820;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -204,6 +214,8 @@ pub struct Pacco<'a> {
     pub quota: haiku_pkg::manifest::Quota,
     /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
     pub prova: bool,
+    /// Un gioco di Haiku Studio (`elf` è vuoto): lo esegue Studio, che lo trova nella sua cartella.
+    pub gioco: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -297,8 +309,11 @@ pub struct Iso {
     resto: alloc::vec::Vec<u8>,
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
+    allegabili: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Archivi: i pezzi di un file che sta scrivendo (op 26).
+    pezzi: alloc::vec::Vec<u8>,
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
     /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
@@ -350,7 +365,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -370,7 +385,12 @@ impl Iso {
             let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
             let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
-            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
+            let gioco = a.entry.ends_with(".hgame").then_some(elf);
+            if gioco.is_some() {
+                (info.w, info.h, info.pix) = (960, 640, true);
+            }
+            let elf = if gioco.is_some() { &[][..] } else { elf };
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova, gioco })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
@@ -422,6 +442,8 @@ impl Iso {
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
+            // Solo a Foto: le persone nella foto.
+            let pers = if which == 1 { crate::volti::di(cx.fs, id) } else { 0 };
             let n = cx.fs.node(id);
             let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
                 Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
@@ -462,6 +484,9 @@ impl Iso {
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
             let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
             r.push(if t == 3 { 0 } else { cats });
+            if which == 1 {
+                r.extend_from_slice(&pers.to_le_bytes());
+            }
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
                 let b = cut(s, 120);
@@ -496,7 +521,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let intero = if lontano { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
@@ -514,7 +539,17 @@ impl Iso {
                     }
                 }
             }
+            // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            26 => {
+                if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
+                    self.pezzi = alloc::vec::Vec::new();
+                    return None;
+                }
+                self.pezzi.extend_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             18 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
                 if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
@@ -525,17 +560,18 @@ impl Iso {
                     return Some(alloc::vec![1]);
                 }
                 let nome = cx.fs.free_name(dove, ultimo);
-                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                crate::archivi::metti(cx.fs, dove, &nome, dati, None, if off == 0 { cx.now_min } else { off });
                 Some(nome.into_bytes())
             }
             19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
             20 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 if !pulito(name) {
                     return None;
                 }
                 let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
                 let nome = cx.fs.free_name(dove, name);
-                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, dati, None, cx.now_min);
                 cx.reqs.push(Req::Open(id));
                 Some(alloc::vec![1])
             }
@@ -654,12 +690,14 @@ impl Iso {
             let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
             let docs = cx.fs.docs;
             let n = cx.fs.free_name(docs, name);
-            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            // Un pacchetto (il gioco esportato da Studio) è fatto di byte, non di testo.
+            let vuoto = if n.ends_with(".hpk") { Kind::Office(alloc::vec::Vec::new()) } else { Kind::Text(String::new()) };
+            let f = cx.fs.add(docs, &n, vuoto, 0, cx.now_min);
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -667,6 +705,11 @@ impl Iso {
         }
         if (23..=24).contains(&op) && self.prog == MUSICA {
             return self.m3u(cx, op, h, &d);
+        }
+        if op == 19 && self.prog == 12 {
+            // Anteprima: salva una copia ritoccata dell'immagine `h` (`ritocca.rs`); risposta = il nome.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            return crate::ritocca::copia(cx.fs, f, d.get(1..)?, cx.now_min).map(String::into_bytes);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -697,6 +740,43 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 62 {
+            // Foto di una persona (solo Contatti): `h` = il file da cui prenderla, o a pezzi (`off` = byte in
+            // tutto, 0 = via); `off` = MAX: il nome nuovo di chi si chiamava come il pezzo.
+            if self.info().kind != AppKind::Contacts {
+                return None;
+            }
+            let nome = name?;
+            let pezzo = d.get(1 + nome.len()..)?;
+            if off == u32::MAX {
+                crate::rubrica_dati::rinomina_foto(core::str::from_utf8(pezzo).ok()?, nome);
+                return Some(alloc::vec::Vec::new());
+            }
+            let dati = if h != 0 {
+                let f = *self.files.get(h as usize - 1).filter(|&&f| cx.fs.exists(f))?;
+                crate::importa::jpeg_of(cx.fs, f)?.1
+            } else {
+                if off > 4 << 20 {
+                    return None;
+                }
+                self.allegato.extend_from_slice(pezzo);
+                if self.allegato.len() < off as usize {
+                    return Some(alloc::vec::Vec::new());
+                }
+                core::mem::take(&mut self.allegato)
+            };
+            return crate::rubrica_dati::metti_foto(nome, &dati).then(alloc::vec::Vec::new);
+        }
+        if matches!(op, 60 | 61) {
+            // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
+            // 61 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
+            let mia = self.info().kind == AppKind::Contacts;
+            if op == 60 {
+                return (mia || self.permessi().0 & haiku_caps::Caps::CONTACTS.bits() != 0).then(|| crate::rubrica_dati::read(off as usize, 4096));
+            }
+            let pezzo = d.get(1 + *d.first()? as usize..)?;
+            return (mia && crate::rubrica_dati::write(off as usize, pezzo)).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 40 | 41) {
             // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
             if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
@@ -722,6 +802,42 @@ impl Iso {
                 cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
             }
             return Some(alloc::vec::Vec::new());
+        }
+        if op == 43 {
+            // Posta, «Allega»: il file lo sceglie l'utente fra i più recenti; l'app vede solo quello.
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            let fs = &*cx.fs;
+            let mut v: alloc::vec::Vec<Id> = [fs.docs, fs.downloads, fs.pictures]
+                .into_iter()
+                .flat_map(|d| fs.sorted(d, crate::fs::Sort::Name, false))
+                .filter(|&f| matches!(fs.node(f).kind, Kind::Text(_) | Kind::Code(_) | Kind::Rich(_) | Kind::Office(_) | Kind::Image { .. }))
+                .collect();
+            v.sort_by_key(|&f| u32::MAX - fs.node(f).mtime);
+            v.truncate(12);
+            let voci = v.iter().enumerate().map(|(k, &f)| crate::app::MenuItem::vera(fs.node(f).name.clone(), ALLEGA + k as u16)).collect();
+            self.allegabili = v;
+            self.chiedi = Some(Chiede::Menu(voci, self.at.0 + 160, self.at.1 + 8));
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 44 {
+            // Il file scelto: nome e byte, un pezzo da `off`.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            if off == 0 {
+                let (nome, dati) = match &cx.fs.node(f).kind {
+                    Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => (cx.fs.node(f).name.clone(), t.clone().into_bytes()),
+                    Kind::Office(v) => (cx.fs.node(f).name.clone(), v.clone()),
+                    _ => crate::importa::jpeg_of(cx.fs, f)?,
+                };
+                let n = cut(&nome, 100);
+                self.allegato = [&[n.len() as u8][..], n, &dati].concat();
+            }
+            let resto = self.allegato.get(off as usize..)?;
+            return Some(resto[..resto.len().min(4096)].to_vec());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
@@ -780,6 +896,12 @@ impl Iso {
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
             // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 && h == 1 {
+                // Accende o spegne le persone: 1 accese, 0 spente, 2 manca il modello.
+                let si = !cx.fs.persone.acceso;
+                let r = if crate::volti::accendi(cx.fs, si) { si as u8 } else { 2 };
+                return Some(alloc::vec![r]);
+            }
             if op == 9 {
                 return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
             }
@@ -809,7 +931,7 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
-        if op == 18 && h == 0 && self.prog == PAGINE {
+        if op == 18 && h == 0 && matches!(self.prog, PAGINE | RAPIDA) {
             // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
             match d.get(1..)? {
                 [] => self.fogli = off as usize,
@@ -918,7 +1040,7 @@ impl Drop for Iso {
 
 impl App for Iso {
     fn fogli(&self) -> Option<usize> {
-        (self.prog == PAGINE).then_some(self.fogli)
+        matches!(self.prog, PAGINE | RAPIDA).then_some(self.fogli)
     }
     fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
         self.fascia = None;
@@ -944,7 +1066,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music | AppKind::Mail) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -1193,13 +1315,26 @@ impl App for Iso {
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(&f) = id.checked_sub(ALLEGA).and_then(|k| self.allegabili.get(k as usize)) {
+            if !self.files.contains(&f) {
+                self.files.push(f);
+            }
+            let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
+            self.told = self.told.max(h);
+            return self.send(KEY_OPEN | h as u32);
+        }
         if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
             if let Some(&chat) = self.persone.get(k as usize) {
                 crate::messaggi_dati::share_to(chat);
             }
             return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
         }
+        use haiku_testo::draw::{COPIA, INCOLLA};
         match id.checked_sub(APP_IDS) {
+            // Solo un'app col record 22: per le altre questi numeri sono suoi.
+            Some(c @ (COPIA | INCOLLA)) if self.d.copia.is_some() => {
+                appunti(&self.d, cx.clip, c == COPIA).into_iter().flatten().for_each(|c| self.send(c));
+            }
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
             None => {}
@@ -1246,6 +1381,10 @@ impl App for Iso {
                 }
                 _ => {}
             }
+        }
+        if let Some(v) = tasto_appunti(k, m).and_then(|c| appunti(&self.d, cx.clip, c)) {
+            v.into_iter().for_each(|c| self.send(c));
+            return true;
         }
         // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
         if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
@@ -1368,7 +1507,7 @@ impl App for Iso {
                 }
             }
         }
-        if self.prog == 2 && cx.cfg.citta != self.citta {
+        if matches!(self.prog, 2 | 4) && cx.cfg.citta != self.citta {
             self.citta = cx.cfg.citta;
             self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
@@ -2054,6 +2193,8 @@ pub struct Decl {
     verbi: alloc::vec::Vec<MenuItem>,
     /// Una cosa appena fatta che si annulla (record 17, `App::fatto`).
     pub fatto: Option<crate::app::Fatto>,
+    /// Quello che «Copia» prende adesso (record 22): l'app usa gli appunti (`incolla`).
+    pub copia: Option<String>,
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
@@ -2254,6 +2395,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
             }
+            22 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.copia = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
             21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
                 let n = 3 + 2 * c[2] as usize;
                 (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
@@ -2269,9 +2414,39 @@ pub fn decl(mut c: &[u8]) -> Decl {
     d
 }
 
+/// Ctrl+C e Ctrl+V (o le voci del ☰) di un'app che ha dichiarato il record 22: copia qui,
+/// o rende i tasti dell'incolla da mandarle. `None` se non è affare suo.
+pub fn appunti(d: &Decl, clip: &mut String, copia: bool) -> Option<alloc::vec::Vec<u32>> {
+    let t = d.copia.as_ref()?;
+    if copia {
+        if !t.is_empty() {
+            *clip = t.clone();
+        }
+        return Some(alloc::vec::Vec::new());
+    }
+    Some(clip.chars().take(320).map(|c| K_INCOLLA | c as u32).chain([K_INCOLLA]).collect())
+}
+
+/// Ctrl+C è copia (`Some(true)`), Ctrl+V incolla (`Some(false)`).
+pub fn tasto_appunti(k: Key, m: Mods) -> Option<bool> {
+    match k {
+        Key::Char('c' | 'C') if m.ctrl && !m.alt => Some(true),
+        Key::Char('v' | 'V') if m.ctrl && !m.alt => Some(false),
+        _ => None,
+    }
+}
+
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.
 pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
     Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
+}
+
+/// I pezzi arrivati con op 26 più l'ultimo; `None` se in memoria non c'è posto.
+fn intero(pezzi: &mut alloc::vec::Vec<u8>, coda: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut v = core::mem::take(pezzi);
+    v.try_reserve_exact(coda.len()).ok()?;
+    v.extend_from_slice(coda);
+    Some(v)
 }
 
 #[cfg(test)]

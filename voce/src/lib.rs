@@ -145,14 +145,16 @@ pub fn fonemi(testo: &str) -> Vec<Fono> {
 
 /// I pezzi di voce (vedi `strumenti/fai_voce.py`): intestazione, decodifica mu-law, tavola dei
 /// difoni (20 byte l'uno), segni dei periodi (u16, bit alto = voce), campioni.
-static VOCE: &[u8] = include_bytes!("../dati/voce.bin");
+fn voce() -> &'static [u8] {
+    haiku_sistema::grande!("../../voce/dati/voce.bin")
+}
 
 fn u16a(o: usize) -> u32 {
-    u16::from_le_bytes([VOCE[o], VOCE[o + 1]]) as u32
+    u16::from_le_bytes([voce()[o], voce()[o + 1]]) as u32
 }
 
 fn u32a(o: usize) -> u32 {
-    u32::from_le_bytes([VOCE[o], VOCE[o + 1], VOCE[o + 2], VOCE[o + 3]])
+    u32::from_le_bytes([voce()[o], voce()[o + 1], voce()[o + 2], voce()[o + 3]])
 }
 
 /// Un difone: dove stanno i campioni e quanti sono (con un margine ai lati per i grani), dove
@@ -182,7 +184,7 @@ struct Voce {
 
 impl Voce {
     fn new() -> Voce {
-        let n = VOCE[9] as usize;
+        let n = voce()[9] as usize;
         let o = 10 + n;
         let (ndif, nseg) = (u16a(o) as usize, u32a(o + 2) as usize);
         let mut lut = [0i16; 256];
@@ -193,10 +195,10 @@ impl Voce {
         let mut indice = alloc::vec![0u16; n * n];
         for d in 0..ndif {
             let e = tab + 20 * d;
-            indice[VOCE[e] as usize * n + VOCE[e + 1] as usize] = d as u16 + 1;
+            indice[voce()[e] as usize * n + voce()[e + 1] as usize] = d as u16 + 1;
         }
         let segni = tab + 20 * ndif;
-        Voce { foni: &VOCE[10..10 + n], indice, tab, segni, camp: segni + 2 * nseg, lut, f0: u16a(7) }
+        Voce { foni: &voce()[10..10 + n], indice, tab, segni, camp: segni + 2 * nseg, lut, f0: u16a(7) }
     }
     fn fono(&self, c: char) -> Option<usize> {
         self.foni.iter().position(|&f| f as char == c)
@@ -223,7 +225,7 @@ impl Voce {
         if i < 0 || i as u32 >= p.len {
             0
         } else {
-            self.lut[VOCE[self.camp + p.off + i as usize] as usize] as i32
+            self.lut[voce()[self.camp + p.off + i as usize] as usize] as i32
         }
     }
     /// Il segno k del pezzo: posizione e se è un periodo di voce.

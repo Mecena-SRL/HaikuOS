@@ -1,7 +1,7 @@
 //! Controller Bluetooth USB (classe E0/01/01) su xHCI: comandi HCI con richieste di controllo, eventi dalla
 //! pipe interrupt IN, dati ACL sulle pipe bulk. Il firmware del produttore, a chi lo vuole, lo dà
 //! `haiku_bt::vendor` (dalla sandbox, `fwbox`); poi l'avvio è `haiku_bt::Init`, e tutto il resto (ricerca,
-//! abbinamento, tastiere e mouse LE, cuffie) `haiku_bt::host::Host`: qui si spostano byte. Lavora in secondo piano
+//! abbinamento, tastiere, mouse, gamepad, cuffie) `haiku_bt::host::Host`: qui si spostano byte. Lavora in secondo piano
 //! (`tick`, dal ciclo principale) e non aspetta mai. I dispositivi abbinati restano in `Home` anche senza
 //! controller.
 //!
@@ -14,6 +14,7 @@ use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
 use haiku_bt::host::{self, Bond, Host, Key, Near, Out, Sound, Step, What};
+use haiku_bt::input::Input;
 use haiku_bt::vendor::{Ask, Done, Loader, INTEL};
 use haiku_bt::{Flow, Init, CMD, USB_CLASS, USB_CMD};
 use haiku_desk::bluetooth::{Cosa, Dispositivo, Id, Passo, Stato, Tasto};
@@ -686,11 +687,19 @@ impl BtUsb {
                 None => break,
             }
         }
-        for (mouse, r) in h.input.drain(..) {
+        for i in h.input.drain(..) {
             if cfg!(feature = "radio-test") {
-                puts(&format!("[bt] {}: rapporto {:02x?}\n", if mouse { "mouse" } else { "tastiera" }, &r[..4]));
+                puts(&match &i {
+                    Input::Keys(r) => format!("[bt] tastiera: rapporto {:02x?}\n", &r[..4]),
+                    Input::Mouse(r) => format!("[bt] mouse: rapporto {:02x?}\n", &r[..4]),
+                    Input::Media(u, on) => format!("[bt] tasto del suono {u:02x} {on}\n"),
+                });
             }
-            crate::usbhid::feed(mouse, &r);
+            match i {
+                Input::Keys(r) => crate::usbhid::feed(false, &r),
+                Input::Mouse(r) => crate::usbhid::feed(true, &r),
+                Input::Media(u, on) => crate::usbhid::feed_media(u, on),
+            }
         }
         if h.changed() {
             let m = home();
@@ -832,11 +841,19 @@ pub fn start(host: usize, d: Dev, cfg: &[u8], id: (u16, u16)) {
     }
 }
 
+/// Le luci delle tastiere (bit 1: Bloc Maiusc).
+pub fn leds(on: u8) {
+    if let Some(h) = host() {
+        h.leds(on);
+    }
+}
+
 /// Un giro, dal ciclo principale.
 pub fn tick() {
     if core::mem::take(&mut home().lift) {
         crate::usbhid::feed(false, &[0; 8]);
         crate::usbhid::feed(true, &[0; 4]);
+        [0xE9, 0xEA].into_iter().for_each(|u| crate::usbhid::feed_media(u, false));
     }
     let Some(b) = dev() else { return };
     if let Err(e) = b.turn() {
@@ -879,9 +896,9 @@ pub static HOOKS: haiku_desk::bluetooth::Radio = haiku_desk::bluetooth::Radio {
             h.answer(yes);
         }
     },
-    collega: |id| {
+    collega: |id, on| {
         if let Some(h) = host() {
-            h.connect(id);
+            h.connect(id, on);
         }
     },
     tasto: || home().keys.pop_front(),
@@ -914,6 +931,8 @@ fn what(w: What) -> Cosa {
         What::Mouse => Cosa::Mouse,
         What::Input => Cosa::Ingresso,
         What::Sound => Cosa::Suono,
+        What::Gamepad => Cosa::Gamepad,
+        What::Unsure => Cosa::Ignoto,
         What::Other => Cosa::Altro,
     }
 }
@@ -976,7 +995,8 @@ pub fn test() {
         }
     };
     let Some(s) = b::stato() else { return };
-    let all = s.abbinati.len() == 3 && s.abbinati.iter().all(|d| d.collegato);
+    const NAMES: [&str; 4] = ["Tastiera finta", "Mouse finto", "Tastiera classica", "Cuffie"];
+    let all = s.abbinati.len() == NAMES.len() && s.abbinati.iter().all(|d| d.collegato);
     let pair = |name: &str| s.vicini.iter().find(|d| d.nome == name).map(|d| b::abbina(&d.id));
     let next = match at.0 {
         0 if !s.abbinati.is_empty() => 20,
@@ -987,9 +1007,9 @@ pub fn test() {
         1 if !s.cerca => {
             let v: Vec<String> = s.vicini.iter().map(|d| format!("{} ({})", d.nome, d.cosa.nome())).collect();
             puts(&format!("[bt] prova trovati: {}\n", v.join(", ")));
-            pair("Tastiera finta").map_or(99, |_| 2)
+            pair(NAMES[0]).map_or(99, |_| 2)
         }
-        2..=4 => match s.abbina {
+        2 => match s.abbina {
             Some((_, Passo::Scrivi(n))) if n != at.2 => {
                 puts(&format!("[bt] prova scrivi {n:06}\n"));
                 at.2 = n;
@@ -998,7 +1018,7 @@ pub fn test() {
             Some((n, Passo::Fatto)) => {
                 puts(&format!("[bt] prova abbinato: {n}\n"));
                 b::rispondi(false);
-                ["Mouse finto", "Cuffie"].get(at.0 - 2).map_or(Some(5), |n| pair(n).map(|_| at.0 + 1)).unwrap_or(99)
+                NAMES.get(s.abbinati.len()).map_or(5, |n| pair(n).map_or(99, |_| 2))
             }
             Some((n, Passo::Fallito(e))) => {
                 puts(&format!("[ERRORE] bt {n}: {e}\n"));
@@ -1007,14 +1027,14 @@ pub fn test() {
             _ => at.0,
         },
         // Per ultime si sanno le batterie: quella delle cuffie viene dal microfono, che si collega dopo la musica.
-        5 if all && s.abbinati.iter().all(|d| d.batteria.is_some()) => {
+        5 if all && s.abbinati.iter().all(|d| d.batteria.is_some() || d.nome == NAMES[2]) => {
             let v: Vec<String> = s.abbinati.iter().map(|d| format!("{} {} {:?}", d.nome, d.cosa.nome(), d.batteria)).collect();
             puts(&format!("[bt] prova collegati: {}\n", v.join(", ")));
             *note = play(1300);
             8
         }
-        // La nota è partita: per un secondo nessuno passa di qui.
-        8 if note.as_ref().is_some_and(|(id, _)| with(|e| e.taken(*id)).is_some_and(|n| n > 0)) => {
+        // La nota si sente: più di quanto sta pronto prima che si sveglino. Per un secondo nessuno passa di qui.
+        8 if note.as_ref().is_some_and(|(id, _)| with(|e| e.taken(*id)).is_some_and(|n| n > RATE as u64 * 3 / 10)) => {
             let d = note.as_ref().and_then(|(id, _)| with(|e| e.status(*id))?).map_or(0, |s| s.delay_us / 1000);
             freeze(1000);
             puts(&format!("[bt] prova nota: ciclo fermo per un secondo, ritardo {d} ms\n"));

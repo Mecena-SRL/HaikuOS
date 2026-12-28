@@ -1,0 +1,18 @@
+[package]
+name = "ia-servizio"
+version = "0.1.0"
+edition = "2021"
+
+# Il servizio IA isolato (docs/ia-locale.md): il motore `ia/` in ring 3, chiamato un passo alla volta.
+[dependencies]
+haiku-ia = { path = "../../ia" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

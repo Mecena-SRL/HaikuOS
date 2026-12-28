@@ -10,6 +10,7 @@ SECTIONS {
     .text : { *(.text._start) *(.text .text.*) *(.rodata .rodata.*) } :text
     /* PIE: rilocazioni (le applica il kernel a indirizzo casuale) e tabelle dinamiche. */
     .rela.dyn : { *(.rela.dyn) } :text
+    .rel.dyn : { *(.rel.dyn) } :text
     .dynsym : { *(.dynsym) } :text
     .gnu.hash : { *(.gnu.hash) } :text
     .hash : { *(.hash) } :text
