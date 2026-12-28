@@ -130,6 +130,7 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
     const t = tela.transferControlToOffscreen();
     l.postMessage({ tela: t, mac, misura: misura() }, [t]);
     new ResizeObserver(() => di({ misura: misura() })).observe(tela);
+    addEventListener('visibilitychange', () => document.hidden && di({ lascia: 1 }));
     tela.focus();
   } catch (e) { ferma('Questo browser non regge Moviola: aprila con Chrome, Edge o Safari aggiornati.'); }
 }

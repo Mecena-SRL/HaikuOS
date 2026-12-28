@@ -13,6 +13,7 @@ extern "C" {
     fn aggiungi(carta: u32, b: *const u8, n: usize);
     fn riscrivi(carta: u32, b: *const u8, n: usize);
     fn grida(s: *const u8, n: usize);
+    fn film(n: usize);
 }
 
 struct Guscio {
@@ -195,6 +196,26 @@ pub extern "C" fn dice(n: usize) {
     })
 }
 
+/// Come si chiama il film e, dopo un a capo, com'è il banco: quanti byte dell'appoggio.
+#[no_mangle]
+pub extern "C" fn vista() -> usize {
+    let s = con(|g| format!("{}\n{}", g.m.film.titolo().nome, g.m.vista()));
+    let p = appoggio(s.len());
+    unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len()) };
+    s.len()
+}
+#[no_mangle]
+pub extern "C" fn riprendi(n: usize) {
+    let t = testo(n);
+    con(|g| g.m.riprendi(&t))
+}
+/// I nomi degli altri film, uno per riga.
+#[no_mangle]
+pub extern "C" fn altri(n: usize) {
+    let t = testo(n);
+    con(|g| g.m.altri = t.lines().map(Into::into).collect())
+}
+
 #[no_mangle]
 pub extern "C" fn ridisegna() {
     con(|g| g.m.ridisegna())
@@ -216,6 +237,7 @@ pub extern "C" fn giro(coda: f64, ms: f64) -> u32 {
                     Uscita::Scegli => scegli(),
                     Uscita::Salva(nome, b) => salva(nome.as_ptr(), nome.len(), b.as_ptr(), b.len()),
                     Uscita::Zitto => zitto(),
+                    Uscita::Film(n) => film(n),
                 }
             }
         }

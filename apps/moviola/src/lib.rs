@@ -17,6 +17,7 @@ pub mod pellicola;
 pub mod prova;
 #[cfg(test)]
 mod prove;
+mod ricorda;
 mod sala;
 mod sopra;
 mod visore;
@@ -51,6 +52,8 @@ pub enum Uscita {
     Salva(String, Vec<u8>),
     /// Buttare il suono già dato e non ancora sentito.
     Zitto,
+    /// Chiudere questo film e aprirne un altro: 0 uno nuovo, poi quelli di [`Moviola::altri`].
+    Film(usize),
 }
 
 /// Come si guarda il film: è di chi monta, non sta nel film.
@@ -115,6 +118,8 @@ pub struct Moviola {
     pub mac: bool,
     /// L'ultima cosa da dire, nella riga in fondo.
     pub dice: String,
+    /// Gli altri film di questa persona: li dice il guscio, che apre quello scelto.
+    pub altri: Vec<String>,
 
     pub px: Vec<u32>,
     pub largo: i32,
@@ -207,6 +212,7 @@ impl Moviola {
             titolo: true,
             mac: false,
             dice: String::new(),
+            altri: vec![],
             px: vec![],
             largo: 0,
             alto: 0,

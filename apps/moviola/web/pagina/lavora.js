@@ -6,29 +6,40 @@ const PROVA = [['onde', 'Onde'], ['spiaggia', 'Spiaggia 9'], ['tramonto', 'Tramo
   ['citta', 'Città che dorme'], ['sereno', 'Sereno'], ['gabbiani', 'Gabbiani'], ['vento', 'Vento']];
 const lettore = new FileReaderSync(), scrittore = new TextEncoder(), decodifica = new TextDecoder(), ora = () => performance.now();
 let w, modulo, tela, penna, mac = 0, misura = [1410, 870, 256], cursore = 0, grido = '', cadute = [];
-let file = [], eventi = [], atteso = false;
+let file = [], eventi = [], atteso = false, cambia = null;
 
 const mem = (p, n, T = Uint8Array) => new T(w.memory.buffer, p, n);
 const metti = b => { mem(w.appoggio(b.length), b.length).set(b); return b.length; };
 const testo = (p, n) => decodifica.decode(mem(p, n));
 const dice = s => w.dice(metti(scrittore.encode(s)));
 
-// ---- il deposito: il diario in due copie, un pezzo per gesto, e i filmati
+// ---- il deposito: di ogni film il diario in due copie, un pezzo per gesto, e com'era il banco; i filmati sono di tutti
 const deposito = {
-  db: null, quanti: [0, 0],
-  async apri() {
+  db: null, film: 1, elenco: [], quanti: [0, 0], visto: '', fra: 0,
+  /// Il film numero `n`, o l'ultimo aperto: le due copie del suo diario.
+  async apri(n) {
     try {
-      this.db = await new Promise((si, no) => {
+      this.db ??= await new Promise((si, no) => {
         const q = indexedDB.open('moviola', 1);
-        q.onupgradeneeded = () => { q.result.createObjectStore('carte'); q.result.createObjectStore('file'); };
+        q.onupgradeneeded = () => ['film', 'carte', 'file'].forEach(s => q.result.createObjectStore(s));
         q.onsuccess = () => si(q.result); q.onerror = () => no(q.error); q.onblocked = no;
       });
+      this.elenco = (await this.chiedi('film', s => s.getAll())).sort((a, b) => b.quando - a.quando);
+      this.film = n ?? this.elenco[0]?.id ?? 1;
       return await Promise.all([0, 1].map(async c => {
-        const v = await this.chiedi('carte', s => s.getAll(IDBKeyRange.bound([c, 0], [c, Infinity])));
+        const v = await this.chiedi('carte', s => s.getAll(this.tutto(c)));
         this.quanti[c] = v.length;
         return new Uint8Array(await new Blob(v).arrayBuffer());
       }));
     } catch (e) { console.warn('deposito', e); return [new Uint8Array(), new Uint8Array()]; }
+  },
+  tutto(c) { return IDBKeyRange.bound([this.film, c, 0], [this.film, c, Infinity]); },
+  /// Come si chiama il film e com'è il banco, se è cambiato.
+  ricorda() {
+    if (!this.db || !w) return;
+    const n = w.vista(), s = testo(w.appoggio(0), n), [nome, vista] = s.split('\n');
+    if (s !== this.visto) this.chiedi('film', t => { t.put({ id: this.film, nome, vista, quando: Date.now() }, this.film); }, 'readwrite').catch(e => console.warn('film', e));
+    this.visto = s;
   },
   chiedi(dove, f, come = 'readonly') {
     return new Promise((si, no) => {
@@ -41,8 +52,8 @@ const deposito = {
     this.chiedi('carte', f, 'readwrite').catch(e => { console.warn(e); this.guasto(); });
   },
   guasto() { setTimeout(() => { dice('Qui non riesco a salvare: tieni una copia del film col menu Moviola'); sveglia(); }); },
-  aggiungi(c, b) { this.scrivi(s => s.put(b, [c, this.quanti[c]++])); },
-  riscrivi(c, b) { this.scrivi(s => { s.delete(IDBKeyRange.bound([c, 0], [c, Infinity])); this.quanti[c] = 1; s.put(b, [c, 0]); }); },
+  aggiungi(c, b) { this.scrivi(s => s.put(b, [this.film, c, this.quanti[c]++])); },
+  riscrivi(c, b) { this.scrivi(s => { s.delete(this.tutto(c)); this.quanti[c] = 1; s.put(b, [this.film, c, 0]); }); },
   async tieni(f) {
     if (!this.db || f.size > 2 ** 31) return;
     const { quota = 0, usage = 0 } = await navigator.storage?.estimate?.() ?? {};
@@ -81,6 +92,7 @@ const guscio = {
   aggiungi: (c, p, n) => deposito.aggiungi(c, mem(p, n).slice()),
   riscrivi: (c, p, n) => deposito.riscrivi(c, mem(p, n).slice()),
   grida(p, n) { grido = testo(p, n); console.error(grido); },
+  film: n => { cambia = n; },
 };
 
 function arriva(f, ritrova = 0) {
@@ -97,7 +109,7 @@ const fa = {
   },
   scrive: s => w.scrive(metti(scrittore.encode(s))),
   file(v) { for (const f of v) if (arriva(f) === 1) deposito.tieni(f); },
-  dice,
+  dice, lascia: () => deposito.ricorda(),
   suono([p, r]) { if (p) suono.attacca(p); suono.ritardo = r; },
 };
 const canale = new MessageChannel();
@@ -125,7 +137,9 @@ function passo() {
     }
     const c = w.puntatore();
     if (c !== cursore) postMessage({ cursore: CURSORI[cursore = c] });
-    if (ancora) sveglia(ora() - t < quanto ? 6 : 0);
+    if (cambia !== null) return altro(cambia);
+    clearTimeout(deposito.fra);
+    if (ancora) sveglia(ora() - t < quanto ? 6 : 0); else deposito.fra = setTimeout(() => deposito.ricorda(), 700);
   } catch (e) { caduta(e); }
 }
 onmessage = ({ data }) => {
@@ -142,16 +156,27 @@ async function nasci(d) {
   modulo = await m;
   await accendi();
 }
-async function accendi() {
-  const carte = await deposito.apri(), nuovo = !carte[0].length && !carte[1].length;
+async function accendi(n) {
+  const carte = await deposito.apri(n), io = deposito.elenco.find(f => f.id === deposito.film);
+  cambia = null; file = [];
   w = (await WebAssembly.instantiate(modulo, { guscio })).exports;
   metti(new Uint8Array(await new Blob(carte).arrayBuffer()));
   w.apri(carte[0].length, carte[1].length, Date.now() / 1000, mac);
   fa.misura(misura);
+  if (io) w.riprendi(metti(scrittore.encode(io.vista)));
+  w.altri(metti(scrittore.encode(altri().map(f => f.nome).join('\n'))));
   passo();
-  if (nuovo) await prova();
+  if (!deposito.elenco.length && !carte[0].length) await prova();
   else if (deposito.db) for (const x of await deposito.chiedi('file', s => s.getAll())) arriva(x.b.name ? x.b : new File([x.b], x.nome), 1);
   sveglia();
+}
+const altri = () => deposito.elenco.filter(f => f.id !== deposito.film);
+/// Chiude questo film e apre l'`n`-esimo degli altri, o uno nuovo.
+function altro(n) {
+  deposito.ricorda(); suono.zitto();
+  const id = n ? altri()[n - 1].id : Math.max(deposito.film, ...deposito.elenco.map(f => f.id)) + 1;
+  w = null;
+  accendi(id);
 }
 async function prova() {
   dice('Preparo il film di prova…'); sveglia();
@@ -172,6 +197,6 @@ function caduta(e) {
   const che = grido || String(e);
   grido = '';
   if (cadute.length > 3) return postMessage({ caduta: che });
-  suono.zitto(); file = [];
-  accendi().then(() => { dice('Moviola si era fermata: ho riaperto il film da dov’era'); sveglia(); });
+  suono.zitto();
+  accendi(deposito.film).then(() => { dice('Moviola si era fermata: ho riaperto il film da dov’era'); sveglia(); });
 }
