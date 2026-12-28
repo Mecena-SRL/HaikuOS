@@ -1382,6 +1382,7 @@ impl Desk {
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
             AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
+            AppKind::Monitor if apps::iso::ready() && crate::misure::ganci().is_some() => Box::new(apps::iso::Iso::new(apps::iso::MONITOR)),
             AppKind::Monitor => Box::new(apps::monitor::Monitor::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),

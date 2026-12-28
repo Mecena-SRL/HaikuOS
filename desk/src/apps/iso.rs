@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 29] = [
+pub const PROGS: [Prog; 30] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -64,10 +64,12 @@ pub const PROGS: [Prog; 29] = [
     Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    Prog { title: "Monitor attività", w: 1180, h: 740, kind: AppKind::Monitor, vec: true, pix: false },
 ];
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
 pub const RAPIDA: u8 = 28;
+pub const MONITOR: u8 = 29;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -313,6 +315,8 @@ pub struct Iso {
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
     allegabili: alloc::vec::Vec<Id>,
+    /// Monitor attività: la lettura che sta prendendo a pezzi.
+    foto: Option<alloc::sync::Arc<str>>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// Archivi: i pezzi di un file che sta scrivendo (op 26).
@@ -370,7 +374,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -687,6 +691,37 @@ impl Iso {
         Some(out)
     }
 
+    /// Solo per il Monitor attività (docs/monitor.md): 50 l'ultima lettura, a pezzi da `off` (vuota = non è ancora
+    /// pronta), 51 chiude, ferma o porta davanti (`h`) la finestra `off`, 52 il rapporto nei Documenti, a pezzi (`off` =
+    /// quant'è lungo).
+    fn misure(&mut self, cx: &mut Ctx, op: u8, h: u16, off: u32, nome: Option<&str>, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        use haiku_monitor::Fai;
+        if self.info().kind != AppKind::Monitor {
+            return None;
+        }
+        match op {
+            50 => {
+                crate::misure::ganci()?;
+                if off == 0 {
+                    self.foto = crate::misure::testo();
+                }
+                let t = self.foto.as_deref().unwrap_or("").as_bytes();
+                let t = &t[t.len().min(off as usize)..];
+                return Some(t[..t.len().min(4096)].to_vec());
+            }
+            51 => super::monitor::esegui(cx, [Fai::Chiudi, Fai::Ferma, Fai::Mostra].get(h as usize)?(off)),
+            _ => {
+                let nome = nome.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.') && off < 1 << 20)?;
+                self.allegato.extend_from_slice(d.get(1 + nome.len()..)?);
+                if self.allegato.len() >= off as usize {
+                    let t = String::from_utf8(core::mem::take(&mut self.allegato)).ok()?;
+                    super::monitor::esegui(cx, Fai::Salva(nome.into(), t));
+                }
+            }
+        }
+        Some(alloc::vec::Vec::new())
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -707,6 +742,9 @@ impl Iso {
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if matches!(op, 50..=52) {
+            return self.misure(cx, op, h, off, name, &d);
         }
         if (23..=24).contains(&op) && self.prog == MUSICA {
             return self.m3u(cx, op, h, &d);
