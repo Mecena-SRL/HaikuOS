@@ -716,3 +716,4 @@ Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::s
 - 2026-12-28 AAC-LC in scrittura: `prisma/src/audio/aac/enc.rs` (`AacEncoder`); `Mdct::forward`; `esporta` scrive MP4 con H.264 e AAC.
 - 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`; prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
 - 2026-12-28 Consegne: `prisma/src/timecode.rs`, `image/exr.rs` (fotogrammi EXR), `audio::wav::broadcast` (WAV 24 bit con bext/iXML), `container::mp4::mov` (MOV con traccia timecode).
+- 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
