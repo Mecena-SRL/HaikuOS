@@ -20,6 +20,7 @@ struct Store {
     net_in: Vec<Dgram>,
     /// File che un'altra app vuole mandare (nome, byte): Messaggi lo prende e lo spedisce nella chat aperta.
     share: Option<(String, Vec<u8>)>,
+    share_to: Option<u32>,
     /// Indirizzo del relay (a.b.c.d:porta), se c'è.
     relay: Option<([u8; 4], u16)>,
     /// Intervallo delle finestre: quello in uso (Messaggi lo pubblica) e quello chiesto dalle Impostazioni.
@@ -30,16 +31,27 @@ struct Store {
     devices: u32,
     /// Nodi Fantasma: chiave di accordo e indirizzo.
     nodes: Vec<([u8; 32], ([u8; 4], u16))>,
+    /// Ora UTC (secondi dal 1/1/2000), dall'orologio della macchina.
+    now: u64,
 }
 
 /// (indirizzo IPv4, porta, dati)
 pub type Dgram = ([u8; 4], u16, Vec<u8>);
 
-static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, relay: None, sync: 0, sync_req: None, ghost: false, ghost_req: false, devices: 1, nodes: Vec::new() };
+static mut STORE: Store = Store { text: String::new(), random: None, dirty: false, out: Vec::new(), inbox: Vec::new(), mailbox: None, net_out: Vec::new(), net_in: Vec::new(), share: None, share_to: None, relay: None, sync: 0, sync_req: None, ghost: false, ghost_req: false, devices: 1, nodes: Vec::new(), now: 0 };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
     unsafe { &mut *addr_of_mut!(STORE) }
+}
+
+/// Il kernel dice l'ora UTC: relay e finestre la vogliono uguale su tutti, qualunque sia il fuso.
+pub fn set_now(s: u64) {
+    store().now = s;
+}
+
+pub fn now() -> u64 {
+    store().now
 }
 
 /// Testo di `/Library/Messages`.
@@ -117,7 +129,8 @@ pub fn take_net_out() -> Vec<Dgram> {
 
 pub fn net_recv(ip: [u8; 4], port: u16, d: Vec<u8>) {
     let s = store();
-    if s.net_in.len() < 64 {
+    // Un ritiro sono fino a 8 buste di 9 pezzi: con 64 posti una foto non si ricomponeva mai.
+    if s.net_in.len() < 512 {
         s.net_in.push((ip, port, d));
     }
 }
@@ -148,6 +161,29 @@ pub fn share(name: String, data: Vec<u8>) {
 
 pub fn take_share() -> Option<(String, Vec<u8>)> {
     store().share.take()
+}
+
+/// Le persone a cui si può mandare un file (conversazioni Trama): numero e nome, le prime `n`.
+pub fn persone(n: usize) -> Vec<(u32, String)> {
+    persone_di(&store().text).take(n).collect()
+}
+
+fn persone_di(testo: &str) -> impl Iterator<Item = (u32, String)> + '_ {
+    // La riga di `messaggicore`: C, numero, canale (0 = Trama), appunta, cartella, timer, verificato, non letti, nome…
+    testo.lines().filter_map(|l| {
+        let mut f = l.split('\t');
+        let (Some("C"), id, Some("0")) = (f.next(), f.next()?, f.next()) else { return None };
+        Some((id.parse().ok()?, f.nth(5)?.into()))
+    })
+}
+
+/// La conversazione scelta in «Manda a…», che Messaggi apre.
+pub fn share_to(id: u32) {
+    store().share_to = Some(id);
+}
+
+pub fn take_share_to() -> Option<u32> {
+    store().share_to.take()
 }
 
 pub fn has_share() -> bool {
@@ -218,4 +254,13 @@ pub fn load_nodes(text: &str) {
 
 pub fn nodes() -> &'static [([u8; 32], ([u8; 4], u16))] {
     &store().nodes
+}
+
+#[cfg(test)]
+mod test_persone {
+    #[test]
+    fn solo_le_conversazioni_trama() {
+        let t = "S\t0\nC\t3\t0\t0\t0\t0\t0\t0\tAnna\tabc\nM\t0\t1\t1\tciao\nC\t4\t1\t0\t0\t0\t0\t0\tSms\t+39\n";
+        assert_eq!(super::persone_di(t).collect::<Vec<_>>(), [(3, "Anna".into())]);
+    }
 }

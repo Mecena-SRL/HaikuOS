@@ -54,6 +54,15 @@ impl Build<'_> {
                 let a = word(&mut self.p, a, OWN - 1);
                 self.p.gload(a)
             }
+            // Un'immagine con le sue righe: il blocco dice dove comincia, il posto nel blocco quanto si va avanti.
+            3 | 4 if self.rows && !near => {
+                let (g, l, two) = (self.p.group(), self.p.lid(), self.p.konst(2));
+                let k = self.p.konst(self.rng.of(&[8, 40, 64, 71, 96]));
+                let at = self.p.mul(g, k);
+                let at = self.p.add(at, l);
+                let at = self.p.shl(at, two);
+                self.p.load(0, at)
+            }
             5 => {
                 let c = self.pick(near);
                 self.p.sel(c, a, b)
@@ -272,11 +281,21 @@ fn fai(seed: u64, rows: bool) -> Caso {
         out.push(sum);
     }
     out.resize_with(OUT, || b.pick(false));
-    let row = b.p.mul(gid, width);
+    // A volte un piano per ogni uscita, dove il filo va in fila cogli altri: e chi è lo dicono il blocco e il posto nel blocco.
+    let planes = rows && b.rng.below(2) == 0;
+    let block = b.p.block;
+    let row = if planes {
+        let (g, k, four) = (b.p.group(), b.p.konst(block), b.p.konst(4));
+        let at = b.p.mul(g, k);
+        let at = b.p.add(at, lid);
+        b.p.mul(at, four)
+    } else {
+        b.p.mul(gid, width)
+    };
     for (k, v) in out.into_iter().enumerate() {
-        let at = b.p.konst(4 * k as u32);
+        let at = b.p.konst(4 * k as u32 * if planes { 3 * block } else { 1 });
         let at = b.p.add(row, at);
         b.p.store(1, at, v);
     }
-    Caso { p: b.p, params, input, float: [false; OUT], planes: false }
+    Caso { p: b.p, params, input, float: [false; OUT], planes }
 }

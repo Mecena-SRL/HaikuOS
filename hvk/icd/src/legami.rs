@@ -1,5 +1,6 @@
 //! Descrittori: come sono fatti i gruppi, dove stanno, che cosa indicano. Un gruppo è un pezzo di memoria che i programmi leggono da sé:
 //! scriverci un descrittore è scrivere quattro parole.
+use crate::comandi::{ambiti, comandi};
 use crate::immagini::Vista;
 use crate::istanza::Dispositivo;
 use crate::memoria::Buffer;
@@ -52,6 +53,7 @@ pub unsafe extern "system" fn vkGetDescriptorSetLayoutSupport(_: VkDevice, i: *c
 
 /// Che gruppi vuole un programma, e quanti spostamenti ci sono prima di quelli di ogni gruppo.
 pub struct Disposizione {
+    strati: Vec<Option<Arc<Strato>>>,
     pub mobili: Vec<u32>,
     pub legami: Arc<Legami>,
 }
@@ -65,7 +67,7 @@ pub unsafe extern "system" fn vkCreatePipelineLayout(d: VkDevice, i: *const VkPi
         mobili.push(primo + s.as_ref().map_or(0, |s| s.mobili));
     }
     debug_assert!(mobili.len() <= GRUPPI as usize + 1 && *mobili.last().unwrap() <= MOBILI && COSTANTI == 256);
-    *p = nuovo(Disposizione { mobili, legami: Arc::new(legami) });
+    *p = nuovo(Disposizione { strati, mobili, legami: Arc::new(legami) });
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyPipelineLayout(_: VkDevice, p: VkPipelineLayout, _: Ali) {
@@ -77,6 +79,15 @@ pub struct Gruppo {
     pub da: u32,
     parole: u32,
     strato: Arc<Strato>,
+}
+impl Strato {
+    /// Un gruppo in cui nessuno ha ancora scritto. Un descrittore vuoto non porta da nessuna parte.
+    fn vuoto(&self, parole: &mut [u32]) {
+        parole.fill(0);
+        for l in self.legami.values() {
+            l.fissi.iter().enumerate().for_each(|(k, s)| parole[l.da as usize + k * DESCRITTORE as usize + 2] = *s);
+        }
+    }
 }
 /// Dove nascono i gruppi: un pezzo di memoria, e i gruppi in ordine di posto.
 struct Riserva {
@@ -130,13 +141,8 @@ pub unsafe extern "system" fn vkAllocateDescriptorSets(d: VkDevice, i: *const Vk
             (0..(*i).descriptorSetCount as usize).for_each(|k| *g.add(k) = 0);
             return VK_ERROR_OUT_OF_POOL_MEMORY;
         };
-        // Un descrittore mai scritto non porta da nessuna parte.
         let v2 = di::<Gruppo>(v);
-        let parole = di::<Dispositivo>(d as u64).parole(v2.da, v2.parole);
-        parole.fill(0);
-        for l in v2.strato.legami.values() {
-            l.fissi.iter().enumerate().for_each(|(k, s)| parole[l.da as usize + k * DESCRITTORE as usize + 2] = *s);
-        }
+        v2.strato.vuoto(di::<Dispositivo>(d as u64).parole(v2.da, v2.parole));
         *g.add(k) = v;
     }
     VK_SUCCESS
@@ -163,11 +169,11 @@ unsafe fn scrivi(d: &Dispositivo, g: &Gruppo, legame: u32, da: u32, n: u32, tipo
                 let (da, lungo) = if i.buffer == 0 { (0, 0) } else { (di::<Buffer>(i.buffer).da + i.offset, di::<Buffer>(i.buffer).resto(i.offset, i.range)) };
                 p[..2].copy_from_slice(&[da as u32, lungo as u32]);
             }
-            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => p[0] = (q as *const VkBufferView).as_ref().filter(|v| **v != 0).map_or(0, |v| *di::<u32>(*v)),
+            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => p[0] = (q as *const VkBufferView).as_ref().filter(|v| **v != 0).map_or(d.nulla, |v| *di::<u32>(*v)),
             VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER | VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE | VK_DESCRIPTOR_TYPE_STORAGE_IMAGE | VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT => {
                 let i = &*(q as *const VkDescriptorImageInfo);
                 if tipo != VK_DESCRIPTOR_TYPE_SAMPLER {
-                    p[0] = if i.imageView == 0 { 0 } else { di::<Vista>(i.imageView).posto };
+                    p[0] = if i.imageView == 0 { d.nulla } else { di::<Vista>(i.imageView).posto };
                 }
                 if matches!(tipo, VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) && l.fissi.is_empty() {
                     p[2] = if i.sampler == 0 { 0 } else { *di::<u32>(i.sampler) };
@@ -177,17 +183,18 @@ unsafe fn scrivi(d: &Dispositivo, g: &Gruppo, legame: u32, da: u32, n: u32, tipo
         }
     }
 }
+unsafe fn scrivi_uno(d: &Dispositivo, g: &Gruppo, w: &VkWriteDescriptorSet) {
+    scrivi(d, g, w.dstBinding, w.dstArrayElement, w.descriptorCount, w.descriptorType, |k| match w.descriptorType {
+        VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => w.pTexelBufferView.add(k as usize).cast(),
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER | VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC => {
+            w.pBufferInfo.add(k as usize).cast()
+        }
+        _ => w.pImageInfo.add(k as usize).cast(),
+    });
+}
 pub unsafe extern "system" fn vkUpdateDescriptorSets(d: VkDevice, n: u32, w: *const VkWriteDescriptorSet, m: u32, c: *const VkCopyDescriptorSet) {
     let d = di::<Dispositivo>(d as u64);
-    for w in fila(w, n) {
-        scrivi(d, di(w.dstSet), w.dstBinding, w.dstArrayElement, w.descriptorCount, w.descriptorType, |k| match w.descriptorType {
-            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => w.pTexelBufferView.add(k as usize).cast(),
-            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER | VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC => {
-                w.pBufferInfo.add(k as usize).cast()
-            }
-            _ => w.pImageInfo.add(k as usize).cast(),
-        });
-    }
+    fila(w, n).iter().for_each(|w| scrivi_uno(d, di(w.dstSet), w));
     for c in fila(c, m) {
         let posto = |g: u64, legame: u32, k: u32| {
             let g = di::<Gruppo>(g);
@@ -200,17 +207,50 @@ pub unsafe extern "system" fn vkUpdateDescriptorSets(d: VkDevice, n: u32, w: *co
     }
 }
 
-/// Un modello: che cosa scrivere, e dove l'app lo tiene.
-struct Modello(Vec<VkDescriptorUpdateTemplateEntry>);
+/// Un modello: che cosa scrivere, e dove l'app lo tiene. Poi se serve ai calcoli o ai disegni, quando lo dice un comando.
+struct Modello(Vec<VkDescriptorUpdateTemplateEntry>, VkPipelineBindPoint);
+impl Modello {
+    unsafe fn scrivi(&self, d: &Dispositivo, g: &Gruppo, dati: *const c_void) {
+        for e in &self.0 {
+            scrivi(d, g, e.dstBinding, e.dstArrayElement, e.descriptorCount, e.descriptorType, |k| dati.byte_add(e.offset + k as usize * e.stride));
+        }
+    }
+}
 pub unsafe extern "system" fn vkCreateDescriptorUpdateTemplate(_: VkDevice, i: *const VkDescriptorUpdateTemplateCreateInfo, _: Ali, m: *mut VkDescriptorUpdateTemplate) -> VkResult {
-    *m = nuovo(Modello(fila((*i).pDescriptorUpdateEntries, (*i).descriptorUpdateEntryCount).to_vec()));
+    *m = nuovo(Modello(fila((*i).pDescriptorUpdateEntries, (*i).descriptorUpdateEntryCount).to_vec(), (*i).pipelineBindPoint));
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyDescriptorUpdateTemplate(_: VkDevice, m: VkDescriptorUpdateTemplate, _: Ali) {
     butta::<Modello>(m);
 }
 pub unsafe extern "system" fn vkUpdateDescriptorSetWithTemplate(d: VkDevice, g: VkDescriptorSet, m: VkDescriptorUpdateTemplate, dati: *const c_void) {
-    for e in &di::<Modello>(m).0 {
-        scrivi(di(d as u64), di(g), e.dstBinding, e.dstArrayElement, e.descriptorCount, e.descriptorType, |k| dati.byte_add(e.offset + k as usize * e.stride));
+    di::<Modello>(m).scrivi(di(d as u64), di(g), dati);
+}
+
+/// Un gruppo che nasce dai comandi: ciò che non si dice resta com'era nell'ultimo uguale.
+unsafe fn spingi(c: VkCommandBuffer, quale: VkPipelineBindPoint, p: VkPipelineLayout, k: u32, f: impl FnOnce(&Dispositivo, &Gruppo)) {
+    let (c, Some(strato)) = (comandi(c), di::<Disposizione>(p).strati[k as usize].clone()) else { return };
+    let (d, mut parole) = (c.d(), vec![0; strato.parole as usize]);
+    match c.spinto(quale, k, &strato) {
+        Some(da) => parole.copy_from_slice(d.parole(da, strato.parole)),
+        None => strato.vuoto(&mut parole),
     }
+    let g = Gruppo { da: c.scrivi(&parole), parole: strato.parole, strato };
+    f(d, &g);
+    c.lega(quale, k, g.da, Arc::as_ptr(&g.strato));
+}
+pub unsafe extern "system" fn vkCmdPushDescriptorSetKHR(c: VkCommandBuffer, quale: VkPipelineBindPoint, p: VkPipelineLayout, k: u32, n: u32, w: *const VkWriteDescriptorSet) {
+    spingi(c, quale, p, k, |d, g| fila(w, n).iter().for_each(|w| scrivi_uno(d, g, w)));
+}
+pub unsafe extern "system" fn vkCmdPushDescriptorSetWithTemplateKHR(c: VkCommandBuffer, m: VkDescriptorUpdateTemplate, p: VkPipelineLayout, k: u32, dati: *const c_void) {
+    let m = di::<Modello>(m);
+    spingi(c, m.1, p, k, |d, g| m.scrivi(d, g, dati));
+}
+pub unsafe extern "system" fn vkCmdPushDescriptorSet2KHR(c: VkCommandBuffer, i: *const VkPushDescriptorSetInfoKHR) {
+    let i = &*i;
+    ambiti(i.stageFlags).for_each(|quale| vkCmdPushDescriptorSetKHR(c, quale, i.layout, i.set, i.descriptorWriteCount, i.pDescriptorWrites));
+}
+pub unsafe extern "system" fn vkCmdPushDescriptorSetWithTemplate2KHR(c: VkCommandBuffer, i: *const VkPushDescriptorSetWithTemplateInfoKHR) {
+    let i = &*i;
+    vkCmdPushDescriptorSetWithTemplateKHR(c, i.descriptorUpdateTemplate, i.layout, i.set, i.pData);
 }

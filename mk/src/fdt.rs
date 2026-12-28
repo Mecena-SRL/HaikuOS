@@ -69,6 +69,14 @@ pub struct Uart {
     pub irq: u32,
 }
 
+/// Bus PCI Express con la configurazione in memoria (ECAM) e il DMA che passa dalle cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pci {
+    pub ecam: Area,
+    /// Dove mettere i registri delle schede, sotto i 4 GB del bus: indirizzo sul bus, per la CPU, byte.
+    pub mem: (u64, u64, u64),
+}
+
 /// La scheda vista dal kernel ARM64: dove stanno RAM, GIC, seriale e il resto che serve all'avvio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Board {
@@ -84,6 +92,7 @@ pub struct Board {
     pub psci_smc: Option<bool>,
     pub virtio: Few<u64, 64>,
     pub fwcfg: Option<u64>,
+    pub pci: Option<Pci>,
 }
 
 impl Board {
@@ -97,6 +106,7 @@ impl Board {
             psci_smc: None,
             virtio: Few::new(0),
             fwcfg: None,
+            pci: None,
         }
     }
     pub fn ram_bytes(&self) -> u64 {
@@ -130,6 +140,7 @@ struct Node<'a> {
     width: Option<u8>,
     off: bool,
     no_map: bool,
+    coherent: bool,
     seen: bool,
 }
 
@@ -149,6 +160,7 @@ const NODE: Node = Node {
     width: None,
     off: false,
     no_map: false,
+    coherent: false,
     seen: false,
 };
 
@@ -173,7 +185,14 @@ impl Node<'_> {
 fn area(path: &[Node], at: usize, i: usize) -> Option<Area> {
     let up = path.get(at.checked_sub(1)?)?;
     let (n, v) = (up.ac + up.sc, path[at].reg);
-    let (mut a, len) = (cells(v, i * n, up.ac)?, cells(v, i * n + up.ac, up.sc)?);
+    let (a, len) = (cells(v, i * n, up.ac)?, cells(v, i * n + up.ac, up.sc)?);
+    let a = outside(path, at, a)?;
+    a.checked_add(len)?;
+    Some((a, len))
+}
+
+/// L'indirizzo per la CPU di `a`, scritto come nelle `reg` del nodo `at`.
+fn outside(path: &[Node], at: usize, mut a: u64) -> Option<u64> {
     for k in (1..at).rev() {
         let (bus, out) = (&path[k], &path[k - 1]);
         // Senza `ranges` gli indirizzi dei figli non sono della CPU.
@@ -188,8 +207,18 @@ fn area(path: &[Node], at: usize, i: usize) -> Option<Area> {
             (a >= from && a - from < size).then(|| to.checked_add(a - from))?
         })?;
     }
-    a.checked_add(len)?;
-    Some((a, len))
+    Some(a)
+}
+
+/// La finestra di memoria a 32 bit di un bus PCI, dalle sue `ranges`.
+fn pci_mem(path: &[Node], at: usize) -> Option<(u64, u64, u64)> {
+    let (n, up) = (&path[at], path.get(at.checked_sub(1)?)?);
+    let (r, e) = (n.ranges?, 3 + up.ac + n.sc);
+    // La prima cella dice che cos'è: 2 = memoria con indirizzi a 32 bit.
+    let i = (0..r.len() / (e * 4)).find(|i| be32(r, i * e * 4).is_some_and(|k| k >> 24 & 3 == 2)).filter(|_| n.ac == 3)?;
+    let (bus, cpu, len) = (cells(r, i * e + 1, 2)?, cells(r, i * e + 3, up.ac)?, cells(r, i * e + 3 + up.ac, n.sc)?);
+    let cpu = outside(path, at, cpu)?;
+    (len > 0 && bus.checked_add(len)? <= 1 << 32 && cpu.checked_add(len).is_some()).then_some((bus, cpu, len))
 }
 
 /// Il percorso `want` (`/soc/serial@1000`) è quello dei nodi aperti?
@@ -250,6 +279,7 @@ fn walk<'a>(b: &'a [u8], prop: &mut dyn FnMut(&[Node<'a>], &'a [u8], &'a [u8]), 
                     b"reg-io-width" => n.width = Some(if num == 4 { 4 } else { 1 }),
                     b"status" => n.off = !matches!(cstr(v), b"okay" | b"ok"),
                     b"no-map" => n.no_map = true,
+                    b"dma-coherent" => n.coherent = true,
                     _ => {}
                 }
                 prop(&path[..depth], name, v);
@@ -351,6 +381,8 @@ pub fn board(b: &[u8]) -> Option<Board> {
             }
         } else if n.is(&[b"qemu,fw-cfg-mmio"]) {
             r.fwcfg = area(p, at, 0).map(|a| a.0);
+        } else if n.is(&[b"pci-host-ecam-generic"]) && n.coherent && r.pci.is_none() {
+            r.pci = area(p, at, 0).zip(pci_mem(p, at)).map(|(ecam, mem)| Pci { ecam, mem });
         }
     })?;
     r.uart = uart.map(|(kind, base, i)| Uart { kind, base, irq: irq(i, 0, icells).unwrap_or(0) });
@@ -448,6 +480,15 @@ mod tests {
                 w.c("#address-cells", &[1]);
                 w.c("#size-cells", &[1]);
                 w.c("ranges", &[0, 0, 0xff00_0000, 0x100_0000]);
+                w.node("pcie@c00000", |w| {
+                    w.p("compatible", b"pci-host-ecam-generic\0");
+                    w.p("dma-coherent", b"");
+                    w.c("#address-cells", &[3]);
+                    w.c("#size-cells", &[2]);
+                    w.c("reg", &[0xc0_0000, 0x10_0000]);
+                    // Porte di I/O, memoria a 32 bit, memoria a 64 bit.
+                    w.c("ranges", &[0x100_0000, 0, 0, 0xd0_0000, 0, 0x1_0000, 0x200_0000, 0, 0x4000_0000, 0xe0_0000, 0, 0x10_0000, 0x300_0000, 8, 0, 0xf0_0000, 0, 0x1000]);
+                });
                 w.node("interrupt-controller@800000", |w| {
                     w.p("compatible", b"arm,gic-v3\0");
                     w.c("#interrupt-cells", &[4]);
@@ -481,6 +522,7 @@ mod tests {
         assert_eq!(r.uart, Some(Uart { kind: UartKind::Pl011, base: 0xff1a_0000, irq: 0x1a + 32 })); // quella dell'alias, non la prima
         assert_eq!((r.timer, r.psci_smc, r.fwcfg), (Some(27), Some(true), None));
         assert!(r.virtio.is_empty());
+        assert_eq!(r.pci, Some(Pci { ecam: (0xffc0_0000, 0x10_0000), mem: (0x4000_0000, 0xffe0_0000, 0x10_0000) }));
     }
 
     #[test]

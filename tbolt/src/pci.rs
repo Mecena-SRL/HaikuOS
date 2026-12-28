@@ -37,6 +37,17 @@ pub fn assign(c: &mut impl Cfg, top: u16) -> usize {
     s.done
 }
 
+/// Senza un firmware che l'abbia già fatto (macchine virtuali avviate senza UEFI): tutto il PCI, dal bus 0, con le BAR
+/// in `[base, end)` e i bus fino a `last`. Non tocca niente se il bus 0 ha già un indirizzo.
+pub fn root(c: &mut impl Cfg, (base, end): (u64, u64), last: u8) -> usize {
+    let given = (0..32u16).any(|s| c.read(s << 3, 0) & 0xFFFF != 0xFFFF && !bridge(c, s << 3) && (0x10..0x28).step_by(4).any(|r| c.read(s << 3, r) & !0xF != 0));
+    let mut s = Space { next: base, end, bus: 0, last, done: 0 };
+    if !given {
+        s.bus(c, 0, 0);
+    }
+    s.done
+}
+
 struct Space {
     next: u64,
     end: u64,

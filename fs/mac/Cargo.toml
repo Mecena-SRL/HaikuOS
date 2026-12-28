@@ -11,4 +11,11 @@ haiku-vol = { path = "../vol" }
 [dev-dependencies]
 haiku-vol = { path = "../vol", features = ["test"] }
 
+# Le prove con la corrente tolta rileggono un'immagine da 512 MiB a ogni settore.
+[profile.test]
+opt-level = 2
+
+[profile.test.package."*"]
+opt-level = 2
+
 [workspace]

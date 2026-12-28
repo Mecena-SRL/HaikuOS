@@ -7,8 +7,10 @@
 
 #[path = "../../kit.rs"]
 mod kit;
+mod liste;
 use core::cmp::Ordering::{Greater, Less};
 use kit::*;
+use liste::{l, CODA, FAV, NUOVA};
 
 /// Area in punti: all'inizio quella della finestra, poi quella che manda il sistema (`K_SYS`).
 static mut AREA: (u16, u16) = (880, 528);
@@ -32,10 +34,10 @@ const TESTA: u16 = 34;
 const COLONNE: [(&str, u16); 4] = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 100)];
 const MAX: usize = 4096;
 /// Viste nel titolo coi loro segni (`SEGNI` del sistema, più 12; 6 = la stella).
-const VIEWS: [(&str, u8); 5] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44), ("Preferiti", 6)];
+const VIEWS: [(&str, u8); 5] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44), ("Playlist", 39)];
 const ARTISTI: usize = 1;
 const VIDEO: usize = 3;
-const PREFERITI: usize = 4;
+const PLAYLIST: usize = 4;
 /// La casella di Cerca del titolo prende o lascia i tasti (`K_SYS`); la rotella.
 const SYS_CERCA: u32 = 1 << 28;
 const SYS_WHEEL: u32 = 1 << 25;
@@ -53,6 +55,15 @@ const M_BACK: u32 = 25;
 const M_DOPO: u32 = 26;
 const M_CODA: u32 = 27;
 const M_FAV: u32 = 28;
+const M_ADD: u32 = 29;
+const M_TOGLI: u32 = 30;
+const M_SU: u32 = 31;
+const M_GIU: u32 = 32;
+const M_RINOMINA: u32 = 33;
+const M_ELIMINA: u32 = 34;
+const M_ESPORTA: u32 = 35;
+const M_ANNULLA: u32 = 36;
+const M_NUOVA: u32 = 37;
 /// Vista, casuale e ripeti, brano e punto: si riprende da lì.
 const STATO: &[u8] = b"stato";
 // Tasti del player del sistema: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro, 4 casuale, 5 ripeti).
@@ -138,6 +149,25 @@ struct App {
     kbd: bool,
     /// Un file appena dato, da cercare nella raccolta riletta (0 = nessuno).
     open: u16,
+    /// Vista Playlist: quale è aperta (`liste::FAV`, `CODA`, 2 + numero), o l'elenco delle playlist.
+    aperta: Option<u8>,
+    /// Righe dell'elenco delle playlist.
+    voci: [u8; 20],
+    nv: usize,
+    /// Si sta scrivendo il nome di una playlist (`NUOVA` o il numero).
+    nome: Option<u8>,
+    buf: [u8; 48],
+    bn: usize,
+    /// Brani in attesa di una playlist: si sceglie dall'elenco, poi si torna alla vista di prima.
+    attesa: [u16; MAX],
+    na: usize,
+    prima: (usize, Option<Txt>),
+    /// Playlist eliminata, ancora da togliere davvero («Annulla»), e quante volte lo si è fatto.
+    via: Option<usize>,
+    volte: u8,
+    /// Da fare fuori dai tasti: salvare le playlist, esportare una lista.
+    scrivi: bool,
+    esporta: Option<usize>,
 }
 
 static mut APP: App = App {
@@ -171,6 +201,19 @@ static mut APP: App = App {
     watching: false,
     kbd: false,
     open: 0,
+    aperta: None,
+    voci: [0; 20],
+    nv: 0,
+    nome: None,
+    buf: [0; 48],
+    bn: 0,
+    attesa: [0; MAX],
+    na: 0,
+    prima: (0, None),
+    via: None,
+    volte: 0,
+    scrivi: false,
+    esporta: None,
 };
 
 /// Legge la raccolta a pezzi da 4 KB finché il sistema ne dà.
@@ -244,23 +287,48 @@ impl App {
         let ordine = self.ordine.filter(|_| self.tabella());
         let q = &self.q[..self.qn];
         let ha = |t: Txt| q.is_empty() || txt(t).windows(q.len()).any(|w| w.eq_ignore_ascii_case(q));
-        for i in 0..self.n {
-            let t = &tracks()[i];
-            let vista = match self.view {
-                PREFERITI => t.fav,
-                v => t.video == (v == VIDEO),
-            };
-            if !vista || self.album.is_some_and(|al| self.gruppo(t) != txt(al)) || !(ha(t.title) || ha(t.artist) || ha(t.album)) {
-                continue;
-            }
-            self.list[self.shown] = i as u16;
-            self.shown += 1;
-        }
+        let passa = |t: &Track| ha(t.title) || ha(t.artist) || ha(t.album);
         let v = self.view;
-        self.list[..self.shown].sort_unstable_by(|&x, &y| {
-            let (a, b) = (&tracks()[x as usize], &tracks()[y as usize]);
-            if before(v, ordine, a, b) { Less } else if before(v, ordine, b, a) { Greater } else { x.cmp(&y) }
-        });
+        if v == PLAYLIST {
+            let mut n = 0;
+            let mut metti = |i: u16| {
+                if n < MAX && passa(&tracks()[i as usize]) {
+                    self.list[n] = i;
+                    n += 1;
+                }
+            };
+            match self.aperta {
+                // I preferiti per album e titolo; la coda e le playlist nel loro ordine.
+                Some(FAV) => (0..self.n).filter(|&i| tracks()[i].fav).for_each(|i| metti(i as u16)),
+                Some(CODA) => self.queue[..self.nq].iter().for_each(|&i| metti(i)),
+                Some(k) => l().righe[..l().n].iter().filter(|r| r.0 == k - 2).for_each(|r| metti(r.1)),
+                None => {}
+            }
+            self.shown = n;
+            self.nv = 0;
+            let coda = (self.nq > 0).then_some(CODA);
+            let mie = (0..16).filter(|&k| l().lun[k] > 0 && Some(k) != self.via).map(|k| k as u8 + 2);
+            // Scegliendo dove aggiungere restano solo le playlist con un nome.
+            let fisse = if self.na > 0 { [None, None] } else { [Some(FAV), coda] };
+            for x in fisse.into_iter().flatten().chain(mie).chain([NUOVA]) {
+                self.voci[self.nv] = x;
+                self.nv += 1;
+            }
+        } else {
+            for i in 0..self.n {
+                let t = &tracks()[i];
+                if t.video == (v == VIDEO) && self.album.is_none_or(|al| self.gruppo(t) == txt(al)) && passa(t) {
+                    self.list[self.shown] = i as u16;
+                    self.shown += 1;
+                }
+            }
+        }
+        if v != PLAYLIST || self.aperta == Some(FAV) {
+            self.list[..self.shown].sort_unstable_by(|&x, &y| {
+                let (a, b) = (&tracks()[x as usize], &tracks()[y as usize]);
+                if before(v, ordine, a, b) { Less } else if before(v, ordine, b, a) { Greater } else { x.cmp(&y) }
+            });
+        }
         self.nh = 0;
         if self.cards() {
             for k in 0..self.shown {
@@ -282,13 +350,43 @@ impl App {
     fn cards(&self) -> bool {
         self.view <= ARTISTI && self.album.is_none()
     }
+    /// L'elenco delle playlist.
+    fn indice(&self) -> bool {
+        self.view == PLAYLIST && self.aperta.is_none()
+    }
+    /// Album, artista o playlist aperta, con la sua testata.
+    fn scheda(&self) -> bool {
+        self.album.is_some() || self.view == PLAYLIST && self.aperta.is_some()
+    }
+    /// La playlist con un nome aperta o scelta nell'elenco.
+    fn mia(&self) -> Option<usize> {
+        let x = match self.aperta {
+            _ if self.view != PLAYLIST => return None,
+            Some(x) => x,
+            None => *self.voci[..self.nv].get(self.sel)?,
+        };
+        (x >= 2 && x != NUOVA).then(|| x as usize - 2)
+    }
+    /// Il nome di una riga dell'elenco delle playlist.
+    fn titolo(x: u8) -> &'static [u8] {
+        match x {
+            FAV => b"Preferiti",
+            CODA => b"In coda",
+            NUOVA => b"Nuova playlist",
+            k => l().nome(k as usize - 2),
+        }
+    }
     /// Brani coi titoli delle colonne: fuori dalle copertine e dalle schede.
     fn tabella(&self) -> bool {
-        self.view > ARTISTI && self.album.is_none()
+        self.view > ARTISTI && self.view != PLAYLIST && self.album.is_none()
     }
     /// Voci visibili: copertine o brani.
     fn items(&self) -> usize {
-        if self.cards() { self.nh } else { self.shown }
+        match () {
+            _ if self.cards() => self.nh,
+            _ if self.indice() => self.nv,
+            _ => self.shown,
+        }
     }
     /// L'`i`-esima voce: indice in `list`.
     fn item(&self, i: usize) -> usize {
@@ -302,7 +400,10 @@ impl App {
     }
     /// Dove cominciano le voci: sotto l'intestazione dell'album, se è aperto.
     fn y0(&self) -> u16 {
-        match (self.cards(), self.album.is_some(), wh()) {
+        if self.indice() {
+            return 6;
+        }
+        match (self.cards(), self.scheda(), wh()) {
             (true, ..) => 12,
             (_, true, 420..) => ALBUM,
             (_, true, 160..) => BASSA,
@@ -337,7 +438,7 @@ impl App {
     }
     /// Il brano scelto subito dopo quello in corso, o in fondo alla coda.
     fn accoda(&mut self, subito: bool) {
-        if self.cards() || self.sel >= self.shown {
+        if self.cards() || self.indice() || self.sel >= self.shown {
             return;
         }
         if self.nq == 0 {
@@ -375,8 +476,9 @@ impl App {
         (self.playing, self.tell) = (!self.playing && self.nq > 0, true);
     }
     /// Ascolta (o guarda) il file dato dal sistema.
-    fn listen(&mut self, h: u16) {
-        if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
+    fn listen(&mut self, h: u16) -> bool {
+        let trovato = tracks()[..self.n].iter().position(|t| t.h == h);
+        if let Some(i) = trovato {
             (self.view, self.album, self.qn) = (if tracks()[i].video { VIDEO } else { 2 }, None, 0);
             self.filter();
             if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
@@ -385,6 +487,7 @@ impl App {
                 self.scroll();
             }
         }
+        trovato.is_some()
     }
     /// Un tasto o un comando del sistema.
     fn key(&mut self, k: u32) {
@@ -409,28 +512,27 @@ impl App {
         }
         if self.cerca && k < 0x11_0000 && k != 13 && k != 9 {
             // Si scrive nella casella: ⌫ toglie, Esc svuota e lascia.
-            match k {
-                27 => (self.qn, self.cerca) = (0, false),
-                8 => {
-                    while self.qn > 0 {
-                        self.qn -= 1;
-                        if self.q[self.qn] & 0xC0 != 0x80 {
-                            break;
-                        }
-                    }
-                }
-                K_PAROLA | K_TUTTO => self.qn = 0,
-                _ => match char::from_u32(k) {
-                    Some(c) if k >= 32 && self.qn + c.len_utf8() <= self.q.len() => self.qn += c.encode_utf8(&mut self.q[self.qn..]).len(),
-                    _ => return,
-                },
+            if k == 27 {
+                (self.qn, self.cerca) = (0, false);
+            } else {
+                batti(&mut self.q, &mut self.qn, k);
             }
             return self.filter();
         }
         const F: u32 = K_CTRL | b'f' as u32;
         const AVANTI: u32 = K_CTRL | K_RIGHT;
         const INDIETRO: u32 = K_CTRL | K_LEFT;
+        if let Some(x) = self.nome {
+            return self.battuta(x, k);
+        }
+        const SU: u32 = 0x0200_0000 | K_UP;
+        const GIU: u32 = 0x0200_0000 | K_DOWN;
         let k = match k {
+            SU => K_MENU | M_SU,
+            GIU => K_MENU | M_GIU,
+            K_DEL if self.view == PLAYLIST => K_MENU | if self.indice() { M_ELIMINA } else { M_TOGLI },
+            0x0012_0001 if self.indice() => K_MENU | M_RINOMINA,
+            108 => K_MENU | M_ADD,
             F => return (self.cerca, self.watching) = (true, false),
             AVANTI => K_MENU | M_NEXT,
             INDIETRO => K_MENU | M_PREV,
@@ -460,15 +562,32 @@ impl App {
             _ if k == K_MENU | M_SHUF => (self.shuffle, self.tell) = (!self.shuffle, true),
             _ if k == K_MENU | M_REP => (self.repeat, self.tell) = (!self.repeat, true),
             _ if k == K_MENU | M_BACK => self.back(),
-            _ if k == K_MENU | M_FAV => self.fav = !self.cards() && self.sel < self.shown,
+            _ if k == K_MENU | M_FAV => self.fav = !self.cards() && !self.indice() && self.sel < self.shown,
+            _ if k == K_MENU | M_ADD => self.scegli(),
+            _ if k == K_MENU | M_TOGLI => self.togli(),
+            _ if k == K_MENU | M_SU => self.sposta(false),
+            _ if k == K_MENU | M_GIU => self.sposta(true),
+            _ if k == K_MENU | M_NUOVA => self.chiedi(NUOVA, b""),
+            _ if k == K_MENU | M_RINOMINA => {
+                if let Some(m) = self.mia() {
+                    self.chiedi(m as u8, l().nome(m));
+                }
+            }
+            _ if k == K_MENU | M_ELIMINA => self.elimina(),
+            _ if k == K_MENU | M_ANNULLA => {
+                self.via = None;
+                self.filter();
+                self.scrivi = true;
+            }
+            _ if k == K_MENU | M_ESPORTA => self.esporta = self.mia(),
             _ if k == K_MENU | M_DOPO => self.accoda(true),
             _ if k == K_MENU | M_CODA => self.accoda(false),
             _ if k & K_MENU != 0 && (k & 0xFF) as usize <= VIEWS.len() && k & 0xFF > 0 => {
-                (self.view, self.album, self.watching) = ((k & 0xFF) as usize - 1, None, false);
+                (self.view, self.album, self.watching, self.aperta) = ((k & 0xFF) as usize - 1, None, false, None);
                 self.filter();
             }
             9 => {
-                (self.view, self.album) = ((self.view + 1) % VIEWS.len(), None);
+                (self.view, self.album, self.aperta) = ((self.view + 1) % VIEWS.len(), None, None);
                 self.filter();
             }
             13 if self.items() > 0 => {
@@ -497,6 +616,12 @@ impl App {
         } else if self.album.is_some() {
             self.album = None;
             self.filter();
+        } else if self.view == PLAYLIST && self.aperta.is_some() {
+            let x = self.aperta.take();
+            self.filter();
+            self.sel = self.voci[..self.nv].iter().position(|&v| Some(v) == x).unwrap_or(0);
+        } else if self.na > 0 {
+            self.fatto_scegliere();
         } else if self.qn > 0 {
             self.qn = 0;
             self.filter();
@@ -504,6 +629,18 @@ impl App {
     }
     /// Invio o clic: apre l'album, o suona il brano.
     fn pick(&mut self, i: usize) {
+        if self.indice() {
+            let x = self.voci[i];
+            match x {
+                NUOVA => self.chiedi(NUOVA, b""),
+                _ if self.na > 0 && x >= 2 => self.in_lista(x as usize - 2),
+                _ => {
+                    (self.aperta, self.qn) = (Some(x), 0);
+                    self.filter();
+                }
+            }
+            return;
+        }
         let k = self.item(i);
         if self.cards() {
             let t = self.tr(k);
@@ -536,7 +673,7 @@ impl App {
         if y < y0 {
             // I tondi della testata: Riproduci dal primo e in ordine, Casuale da uno a caso e mescola.
             let (da, passo) = if y0 == ALBUM { ((ww() / 2).saturating_sub(72), 72) } else { (ww().saturating_sub(16 + 2 * 54), 54) };
-            if y0 >= BASSA && self.shown > 0 && (y0 == BASSA || y > 180) && (da..da + 2 * passo).contains(&x) {
+            if self.scheda() && y0 >= BASSA && self.shown > 0 && (y0 == BASSA || y > 180) && (da..da + 2 * passo).contains(&x) {
                 self.shuffle = x >= da + passo;
                 self.play(if self.shuffle { self.clock as usize / 7 % self.shown } else { 0 });
             }
@@ -553,12 +690,151 @@ impl App {
         d.req16(12, tracks()[i].h, b"", 0, &[], reply);
         if d.file_wait(reply).is_some_and(|n| n > 0) {
             tracks()[i].fav = d.b[0] != 0;
-            if self.view == PREFERITI {
+            if self.view == PLAYLIST && self.aperta == Some(FAV) {
                 let (sel, top) = (self.sel, self.top);
                 self.filter();
                 (self.sel, self.top) = (sel.min(self.shown.saturating_sub(1)), top.min(self.shown.saturating_sub(1)));
             }
         }
+    }
+    /// Chiede il nome di una playlist (nuova, o da rinominare).
+    fn chiedi(&mut self, x: u8, ora: &[u8]) {
+        if x != NUOVA || l().libera().is_some() {
+            self.buf[..ora.len()].copy_from_slice(ora);
+            (self.nome, self.bn, self.cerca) = (Some(x), ora.len(), false);
+        }
+    }
+    /// Un tasto mentre si scrive il nome: Invio crea, Esc lascia.
+    fn battuta(&mut self, x: u8, k: u32) {
+        match k {
+            27 => self.nome = None,
+            13 => {
+                self.nome = None;
+                if self.bn == 0 {
+                    return;
+                }
+                let nuova = x == NUOVA;
+                let Some(m) = (if nuova { l().libera() } else { Some(x as usize) }) else { return };
+                l().chiama(m, &self.buf[..self.bn]);
+                self.scrivi = true;
+                if nuova && self.na > 0 {
+                    return self.in_lista(m);
+                }
+                self.filter();
+                self.sel = self.voci[..self.nv].iter().position(|&v| v == m as u8 + 2).unwrap_or(0);
+            }
+            _ => batti(&mut self.buf, &mut self.bn, k),
+        }
+    }
+    /// «Aggiungi a playlist»: mette da parte il brano (o tutto l'album o l'artista) e mostra le playlist.
+    fn scegli(&mut self) {
+        if self.indice() || self.sel >= self.items() {
+            return;
+        }
+        let da = self.item(self.sel);
+        let fino = if self.cards() { if self.sel + 1 < self.nh { self.item(self.sel + 1) } else { self.shown } } else { da + 1 };
+        self.na = fino - da;
+        self.attesa[..self.na].copy_from_slice(&self.list[da..fino]);
+        self.prima = (self.view, self.album);
+        (self.view, self.album, self.aperta, self.qn, self.kbd) = (PLAYLIST, None, None, 0, true);
+        self.filter();
+    }
+    fn fatto_scegliere(&mut self) {
+        self.na = 0;
+        (self.view, self.album, self.aperta) = (self.prima.0, self.prima.1, None);
+        self.filter();
+    }
+    fn in_lista(&mut self, m: usize) {
+        self.attesa[..self.na].iter().for_each(|&i| l().aggiungi(m, i));
+        self.scrivi = true;
+        self.fatto_scegliere();
+    }
+    /// Toglie il brano scelto dalla coda, dalla playlist o dai preferiti.
+    fn togli(&mut self) {
+        let (i, top) = (self.sel, self.top);
+        if self.qn > 0 || i >= self.shown {
+            return;
+        }
+        match self.aperta {
+            Some(FAV) => return self.fav = true,
+            Some(CODA) => {
+                self.queue.copy_within(i + 1..self.nq, i);
+                self.nq -= 1;
+                if i == self.qi {
+                    (self.pos, self.tell) = (0, true);
+                    self.playing &= self.nq > 0;
+                }
+                self.qi = if i < self.qi { self.qi - 1 } else { self.qi }.min(self.nq.saturating_sub(1));
+            }
+            Some(k) => {
+                l().togli(k as usize - 2, i);
+                self.scrivi = true;
+            }
+            None => return,
+        }
+        self.filter();
+        (self.sel, self.top) = (i.min(self.shown.saturating_sub(1)), top);
+    }
+    /// Alt ↑ e Alt ↓: cambia il posto del brano nella coda o nella playlist.
+    fn sposta(&mut self, giu: bool) {
+        let i = self.sel;
+        let j = if giu { i + 1 } else { i.wrapping_sub(1) };
+        if self.qn > 0 || i >= self.shown || j >= self.shown {
+            return;
+        }
+        match self.aperta {
+            Some(CODA) => {
+                self.queue.swap(i, j);
+                self.qi = if self.qi == i { j } else if self.qi == j { i } else { self.qi };
+            }
+            Some(k) if k >= 2 => {
+                l().scambia(k as usize - 2, i, j);
+                self.scrivi = true;
+            }
+            _ => return,
+        }
+        let top = self.top;
+        self.filter();
+        (self.sel, self.top, self.kbd) = (j, top, true);
+        self.scroll();
+    }
+    /// Elimina la playlist (con «Annulla»: quella di prima se ne va davvero).
+    fn elimina(&mut self) {
+        let Some(m) = self.mia() else { return };
+        if let Some(prima) = self.via.replace(m) {
+            l().elimina(prima);
+        }
+        self.volte = self.volte.wrapping_add(1);
+        let i = self.sel;
+        self.aperta = None;
+        self.filter();
+        (self.sel, self.scrivi) = (i.min(self.nv - 1), true);
+    }
+    /// M3U di una playlist, in Documenti: gli dà i brani, il sistema mette i percorsi.
+    fn m3u(&mut self, m: usize, d: &mut Cmds, reply: &mut [u8; 16]) {
+        let mut b = [0u8; 3800];
+        let mut n = 0;
+        for r in l().righe[..l().n].iter().filter(|r| r.0 as usize == m).take(1900) {
+            b[n..n + 2].copy_from_slice(&tracks()[r.1 as usize].h.to_le_bytes());
+            n += 2;
+        }
+        d.req16(23, 0, l().nome(m), 0, &b[..n], reply);
+        d.file_wait(reply);
+    }
+    /// Un M3U aperto con Musica diventa una playlist col suo nome.
+    fn importa(&mut self, h: u16, d: &mut Cmds, reply: &mut [u8; 16]) {
+        d.req16(24, h, b"", 0, &[], reply);
+        let Some(len) = d.file_wait(reply) else { return };
+        let (Some(m), Some((&n, resto))) = (l().libera(), d.b[..len].split_first()) else { return };
+        let Some((nome, brani)) = resto.split_at_checked(n as usize) else { return };
+        l().chiama(m, nome);
+        for h in brani.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])) {
+            if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
+                l().aggiungi(m, i as u16);
+            }
+        }
+        (self.view, self.album, self.aperta, self.scrivi) = (PLAYLIST, None, Some(m as u8 + 2), true);
+        self.filter();
     }
     /// Scrive vista, casuale, ripeti, brano e punto nella cartella dell'app.
     fn salva(&mut self, d: &mut Cmds, reply: &mut [u8; 16]) {
@@ -600,6 +876,26 @@ impl App {
     }
 }
 
+/// Un tasto in una casella: lettere in fondo, ⌫ toglie l'ultima, Ctrl ⌫ tutto.
+fn batti(b: &mut [u8], n: &mut usize, k: u32) {
+    match k {
+        8 => {
+            while *n > 0 {
+                *n -= 1;
+                if b[*n] & 0xC0 != 0x80 {
+                    break;
+                }
+            }
+        }
+        K_PAROLA | K_TUTTO => *n = 0,
+        _ => {
+            if let Some(c) = char::from_u32(k).filter(|c| (32..0x11_0000).contains(&k) && *n + c.len_utf8() <= b.len()) {
+                *n += c.encode_utf8(&mut b[*n..]).len();
+            }
+        }
+    }
+}
+
 /// Dove comincia la colonna `c`: la durata sta in fondo a destra.
 fn dove(c: usize) -> u16 {
     match c {
@@ -626,35 +922,64 @@ fn paint(d: &mut Cmds, a: &App) {
     if a.watching && a.now().is_some() {
         return; // Il video lo mostra il sistema.
     }
+    if let Some(x) = a.nome {
+        // Il nome di una playlist: un campo solo.
+        let titolo: &[u8] = if x == NUOVA { b"Nuova playlist" } else { b"Rinomina" };
+        d.text_st(24, 24, 0, 1, T_TEXT, 1, titolo);
+        d.field(24, 56, (ww() - 48).min(360), 32, &a.buf[..a.bn], b"Nome della playlist");
+        d.text_st(24, 100, 0, 12, T_TEXT2, 0, "Invio conferma, Esc annulla".as_bytes());
+        return;
+    }
     let y0 = a.y0();
-    if a.album.is_some() && y0 >= BASSA && a.shown > 0 {
+    if a.scheda() && y0 >= BASSA && a.shown > 0 {
         let (t, bassa) = (a.tr(0), y0 == BASSA);
         let [x, k] = if bassa { [16, 44] } else { [(ww() - 120) / 2, 120] };
         let artista = a.view == ARTISTI;
+        let lista = a.view == PLAYLIST;
         d.image(x, 12, k, k, t.h, if artista { (k / 2) as u8 } else { 6 }, false);
         // Una riga sola: artista, quanti brani, quanto durano.
         let secs: u32 = (0..a.shown).map(|k| a.tr(k).secs as u32).sum();
-        let (mut b, ar) = ([0u8; 160], if artista { b"" as &[u8] } else { txt(t.artist) });
+        let (mut b, ar) = ([0u8; 160], if artista || lista { b"" as &[u8] } else { txt(t.artist) });
         let mut i = ar.len().min(100);
         while i < ar.len() && ar[i] & 0xC0 == 0x80 {
             i -= 1;
         }
         b[..i].copy_from_slice(&ar[..i]);
-        if !artista {
+        if !artista && !lista {
             i = scrivi(&mut b, i, " · ");
         }
         i = num(&mut b, i, a.shown as u32, 1);
         i = scrivi(&mut b, i, " brani · ");
         i = num(&mut b, i, (secs + 30) / 60, 1);
         i = scrivi(&mut b, i, " min");
-        d.testata(16, 12, ww() - 32, bassa, a.gruppo(t), &b[..i], &[(26, b"Riproduci"), (51, b"Casuale")]);
+        let nome = if lista { App::titolo(a.aperta.unwrap_or(FAV)) } else { a.gruppo(t) };
+        d.testata(16, 12, ww() - 32, bassa, nome, &b[..i], &[(26, b"Riproduci"), (51, b"Casuale")]);
     }
     if a.denied {
         d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 25, "Musica non vede la tua musica", "Concedi «Musica» in Impostazioni › Privacy e permessi.");
+    } else if a.indice() {
+        for i in a.top..(a.top + a.fit()).min(a.nv) {
+            let (y, x) = (y0 + (i - a.top) as u16 * ROW, a.voci[i]);
+            d.pezzo(3, [6, y, ww() - 12, ROW - 2], 255, (i == a.sel && a.kbd) as u8);
+            // Stella, «più» o elenco.
+            d.sym(20, y + 11, 16, if x == FAV { 16 } else if x == NUOVA { 21 } else { 27 }, if x == NUOVA { T_TEXT2 } else { T_ACCENT });
+            d.text_st(ROW + 12, y + 10, ww() - ROW - 120, 0, T_TEXT, if x >= 2 && x != NUOVA { 4 | 8 } else { 8 }, App::titolo(x));
+            if x != NUOVA {
+                let quanti = match x {
+                    FAV => tracks()[..a.n].iter().filter(|t| t.fav).count(),
+                    CODA => a.nq,
+                    k => l().conta(k as usize - 2),
+                };
+                let mut b = [0u8; 16];
+                let e = num(&mut b, 0, quanti as u32, 1);
+                d.text_st(ww() - 56, y + 11, 0, 12, T_TEXT2, 0, &b[..e]);
+            }
+        }
     } else if a.items() == 0 {
         let (titolo, frase) = match a.view {
             _ if a.qn > 0 => ("Nessun risultato", ""),
-            PREFERITI => ("Nessun preferito", "Scegli un brano e premi il punto."),
+            PLAYLIST if a.aperta == Some(FAV) => ("Nessun preferito", "Scegli un brano e premi il punto."),
+            PLAYLIST => ("Playlist vuota", "Scegli un brano e premi L."),
             _ => ("Niente qui", ""),
         };
         d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 31, titolo, frase);
@@ -716,24 +1041,29 @@ fn declare(d: &mut Cmds, a: &App) {
         d.watch();
     }
     // Nel titolo quel che suona, o l'album aperto.
-    if let Some(t) = a.now().filter(|_| a.playing || a.watching) {
+    if a.na > 0 {
+        d.page(b"Scegli la playlist");
+    } else if let Some(t) = a.now().filter(|_| a.playing || a.watching) {
         d.page(txt(t.title));
     } else if let Some(al) = a.album {
         d.page(txt(al));
     }
     // Nel titolo le viste; dentro un album o un video, «Indietro».
-    if a.watching || a.album.is_some() {
+    if a.watching || a.scheda() || a.na > 0 {
         d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
     } else {
-        // Nel titolo ne stanno quattro: l'ultima è Preferiti, o Video mentre si guardano (Alt+4, ☰ › Vista).
-        for i in [0, 1, 2, if a.view == VIDEO { VIDEO } else { PREFERITI }] {
+        // Nel titolo ne stanno quattro: l'ultima è Playlist, o Video mentre si guardano (Alt+4, ☰ › Vista).
+        for i in [0, 1, 2, if a.view == VIDEO { VIDEO } else { PLAYLIST }] {
             let v = VIEWS[i];
             d.verb(i as u16 + 1, if i == a.view { 2 } else { 0 }, v.1, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
         }
     }
-    let (sel, coda) = (!a.cards() && a.sel < a.shown, a.nq == 0);
-    let fav = if sel && a.tr(a.sel).fav { 2 } else { (!sel) as u8 };
-    if !a.watching {
+    let brani = !a.cards() && !a.indice() && a.sel < a.shown;
+    let (no, coda) = ((!brani) as u8, a.nq == 0);
+    let fav = if brani && a.tr(a.sel).fav { 2 } else { no };
+    let in_lista = a.view == PLAYLIST && a.aperta.is_some_and(|x| x != FAV);
+    let mia = a.mia();
+    if !a.watching && a.nome.is_none() {
         // La casella di Cerca nel titolo.
         let mut b = [0u8; 24];
         let i = num(&mut b, 0, a.items() as u32, 1);
@@ -744,27 +1074,55 @@ fn declare(d: &mut Cmds, a: &App) {
             1 => b"1 trovato",
             _ => &b[..i],
         };
-        d.cerca(a.cerca, &a.q[..a.qn], stato);
+        if !a.indice() {
+            d.cerca(a.cerca, &a.q[..a.qn], stato);
+        }
     }
-    // Il menu del tasto destro (senza nome).
+    // Il menu del tasto destro (senza nome): quel che si fa con la voce scelta.
     d.menu(b"");
-    d.item(M_DOPO as u16, (!sel) as u8, b"D", b"Riproduci dopo");
-    d.item(M_CODA as u16, (!sel) as u8, b"A", b"Aggiungi alla coda");
-    d.item(M_FAV as u16, fav, b".", b"Preferito");
+    if a.indice() {
+        // Il sistema apre il menu prima che l'app ridisegni: le voci non dipendono dalla riga toccata.
+        if a.nv > 2 {
+            d.item(M_RINOMINA as u16, 0, b"F2", b"Rinomina");
+            d.item(M_ELIMINA as u16, 0, b"Canc", b"Elimina playlist");
+            d.item(M_ESPORTA as u16, 0, b"", b"Esporta come M3U");
+        }
+        d.item(M_NUOVA as u16, 0, b"", b"Nuova playlist");
+    } else {
+        d.item(M_DOPO as u16, no, b"D", b"Riproduci dopo");
+        d.item(M_CODA as u16, no, b"A", b"Aggiungi alla coda");
+        d.item(M_ADD as u16, (a.items() == 0) as u8, b"L", "Aggiungi a playlist…".as_bytes());
+        d.item(M_FAV as u16, fav, b".", b"Preferito");
+        if in_lista {
+            d.sep();
+            d.item(M_SU as u16, no, "Alt ↑".as_bytes(), b"Sposta su");
+            d.item(M_GIU as u16, no, "Alt ↓".as_bytes(), "Sposta giù".as_bytes());
+            d.item(M_TOGLI as u16, no, b"Canc", b"Togli");
+        }
+    }
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
         d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
     }
     d.sep();
     d.item(M_PLAY as u16, (a.shown == 0 && a.nq == 0) as u8, b"Spazio", if a.playing { b"Pausa" } else { b"Riproduci" });
-    d.item(M_NEXT as u16, (a.nq == 0) as u8, b"N", b"Successivo");
-    d.item(M_PREV as u16, (a.nq == 0) as u8, b"P", b"Precedente");
+    d.item(M_NEXT as u16, coda as u8, b"N", b"Successivo");
+    d.item(M_PREV as u16, coda as u8, b"P", b"Precedente");
     d.item(M_SHUF as u16, if a.shuffle { 2 } else { 0 }, b"S", b"Casuale");
     d.item(M_REP as u16, if a.repeat { 2 } else { 0 }, b"R", b"Ripeti");
     d.sep();
-    d.item(M_DOPO as u16, (!sel || coda) as u8, b"D", b"Riproduci dopo");
-    d.item(M_CODA as u16, (!sel || coda) as u8, b"A", b"Aggiungi alla coda");
-    d.item(M_FAV as u16, fav, b".", b"Preferito");
+    d.item(M_ADD as u16, (a.indice() || a.items() == 0) as u8, b"L", "Aggiungi a playlist…".as_bytes());
+    d.item(M_NUOVA as u16, 0, b"", b"Nuova playlist");
+    if mia.is_some() {
+        d.item(M_ESPORTA as u16, 0, b"", b"Esporta come M3U");
+    }
+    if let Some(m) = a.via {
+        let mut b = [0u8; 80];
+        let i = scrivi(&mut b, 0, "Playlist eliminata: ");
+        let n = l().nome(m);
+        b[i..i + n.len()].copy_from_slice(n);
+        d.fatto(M_ANNULLA as u16, a.volte, &b[..i + n.len()]);
+    }
     let mut b = [0u8; 24];
     let i = num(&mut b, 0, a.n as u32, 1);
     b[i..i + 6].copy_from_slice(b" brani");
@@ -780,6 +1138,7 @@ extern "C" fn _start() -> ! {
     let a = unsafe { &mut *core::ptr::addr_of_mut!(APP) };
     call(&WANT, &mut out.reply);
     load(a, out);
+    l().leggi(a.n, &mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
     a.riprendi(&mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
     a.filter();
     let mut dirty = true;
@@ -842,12 +1201,21 @@ extern "C" fn _start() -> ! {
         if core::mem::take(&mut a.fav) {
             a.preferito(&mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
         }
+        if core::mem::take(&mut a.scrivi) {
+            l().salva(a.via, &mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
+        }
+        if let Some(m) = a.esporta.take() {
+            a.m3u(m, &mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
+        }
         if a.open != 0 {
             // Può stare fuori dalla cartella Musica: la raccolta si rilegge con lui dentro.
             a.n = 0;
             load(a, out);
             let h = core::mem::take(&mut a.open);
-            a.listen(h);
+            l().leggi(a.n, &mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
+            if !a.listen(h) {
+                a.importa(h, &mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
+            }
         }
         dirty = true;
     }

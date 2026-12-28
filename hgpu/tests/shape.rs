@@ -132,6 +132,25 @@ fn memoria_del_blocco_ferma() {
     assert!(altrimenti(true) && !altrimenti(false), "la barriera di una metà non vale per l'altra");
 }
 
+/// Un vettore sta tutto in un gruppo di 8 fili, o di un suo multiplo: il posto nel gruppo cresce di uno, il numero del gruppo è lo stesso.
+#[test]
+fn un_vettore_in_un_gruppo() {
+    use haiku_gpu::BinOp::{And, Div, Rem, Shr};
+    let conti = [(And, 63, true), (And, 7, true), (Shr, 6, true), (Shr, 3, true), (Rem, 24, true), (Div, 24, true), (And, 3, false), (And, 40, false), (Shr, 2, false), (Rem, 12, false), (Div, 20, false)];
+    let mut p = Program::<64>::new();
+    let g = p.gid();
+    let fatti = conti.map(|(o, k, _)| (p.konst(k), o)).map(|(k, o)| p.bin(o, g, k));
+    let s = shape::of(p.code().unwrap(), Near::Vector(None));
+    for ((o, k, bene), r) in conti.into_iter().zip(fatti) {
+        let f = s.regs[r.0 as usize];
+        assert_eq!(f.same == Same::Near, bene, "{o:?} {k}: {f:?}");
+        for g in 0..256u32 {
+            let resto = |g: u32| o.eval(g, k).wrapping_sub(f.step.wrapping_mul(g));
+            assert!(o.eval(g, k) <= f.top && (!bene || resto(g) == resto(g & !7)), "{o:?} {k}, filo {g}: {f:?}");
+        }
+    }
+}
+
 /// Prende un programma a caso, ne scrive in memoria un registro e controlla che la forma non menta.
 #[test]
 fn le_forme_non_mentono() {

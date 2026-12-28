@@ -245,7 +245,7 @@ impl Font {
         // Il disegno comincia dove dicono le metriche, anche se i suoi punti stanno altrove.
         let (n, g, h) = (self.t(T::Hhea).u16(34).unwrap_or(0) as usize, gid as usize, self.t(T::Hmtx));
         let left = if g < n { h.i16(4 * g + 2) } else { h.i16(2 * n + 2 * g) };
-        let dx = self.raw(gid).and_then(|b| Some((left? - b.i16(2)?) as f32)).unwrap_or(0.0);
+        let dx = self.raw(gid).and_then(|b| Some((left? as i32 - b.i16(2)? as i32) as f32)).unwrap_or(0.0);
         let pt = |p: &(f32, f32, bool)| ((p.0 + dx) * k, -p.1 * k);
         let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         let mut s = 0;

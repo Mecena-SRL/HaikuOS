@@ -1,6 +1,7 @@
 //! WAV (RIFF): PCM intero 8–32 bit, float 32/64, WAVE_FORMAT_EXTENSIBLE.
 use super::stream::{Num, Raw};
 use super::{to_i16, Meta};
+use crate::timecode::Timecode;
 use crate::{Error, Pcm, Result};
 use alloc::vec::Vec;
 
@@ -93,6 +94,58 @@ pub fn head(rate: u32, channels: u16, bits: u16, n: u32) -> [u8; 44] {
     o
 }
 
+/// WAV da consegna (Broadcast Wave, EBU Tech 3285): 24 bit, con l'ora del primo campione scritta nel file, così un
+/// altro programma lo rimette al suo posto. `pcm` è Q31 interlacciato; `time` il timecode del primo campione.
+pub fn broadcast(rate: u32, channels: u16, pcm: &[i32], time: Option<Timecode>) -> Result<Vec<u8>> {
+    let frame = channels as usize * 3;
+    let n = pcm.len() / channels.max(1) as usize * frame;
+    if channels == 0 || rate == 0 || n > u32::MAX as usize - 4096 {
+        return Err(Error::Unsupported);
+    }
+    let mut bext = alloc::vec![0u8; 602];
+    bext[256..262].copy_from_slice(b"Prisma");
+    let mut ixml = Vec::new();
+    if let Some(t) = time {
+        // campioni da mezzanotte: è ciò che leggono Avid, Pro Tools, Resolve e Premiere
+        let at = t.frame as u64 * t.rate.1 as u64 * rate as u64 / t.rate.0.max(1) as u64;
+        bext[338..346].copy_from_slice(&at.to_le_bytes());
+        ixml = alloc::format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><BWFXML><IXML_VERSION>1.61</IXML_VERSION><SPEED><TIMECODE_RATE>{}/{}</TIMECODE_RATE><TIMECODE_FLAG>{}</TIMECODE_FLAG></SPEED></BWFXML>",
+            t.rate.0,
+            t.rate.1,
+            if t.drop { "DF" } else { "NDF" }
+        )
+        .into_bytes();
+        ixml.resize(ixml.len().next_multiple_of(2), b' ');
+    }
+    bext[346] = 1; // versione
+    let mut o = Vec::with_capacity(n + 1024);
+    o.extend(b"RIFF\0\0\0\0WAVE");
+    let mut chunk = |id: &[u8; 4], body: &[u8]| {
+        o.extend(id);
+        o.extend((body.len() as u32).to_le_bytes());
+        o.extend(body);
+    };
+    chunk(b"bext", &bext);
+    if !ixml.is_empty() {
+        chunk(b"iXML", &ixml);
+    }
+    let mut fmt = head(rate, channels, 24, 0)[20..36].to_vec();
+    fmt[..2].copy_from_slice(&1u16.to_le_bytes());
+    chunk(b"fmt ", &fmt);
+    o.extend(b"data");
+    o.extend((n as u32).to_le_bytes());
+    for &s in &pcm[..n / 3] {
+        o.extend(&(s.saturating_add(0x80) >> 8).to_le_bytes()[..3]);
+    }
+    if n % 2 == 1 {
+        o.push(0);
+    }
+    let size = o.len() as u32 - 8;
+    o[4..8].copy_from_slice(&size.to_le_bytes());
+    Ok(o)
+}
+
 /// WAV PCM 16 bit.
 pub fn encode(p: &Pcm) -> Vec<u8> {
     let n = p.data.len() * 2;
@@ -100,4 +153,21 @@ pub fn encode(p: &Pcm) -> Vec<u8> {
     o.extend_from_slice(&head(p.rate, p.channels, 16, n as u32));
     p.data.iter().for_each(|s| o.extend_from_slice(&s.to_le_bytes()));
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_wav_keeps_time_and_bits() {
+        let t = Timecode { frame: 10 * 3600 * 25, rate: (25, 1), drop: false };
+        let pcm: Vec<i32> = (0..301).map(|i| (i - 150) << 20).collect();
+        let w = broadcast(48000, 1, &pcm, Some(t)).unwrap();
+        assert_eq!(&w[12..16], b"bext");
+        assert_eq!(u64::from_le_bytes(w[20 + 338..][..8].try_into().unwrap()), 36000 * 48000);
+        let back = decode(&w).unwrap();
+        assert_eq!((back.rate, back.channels, back.data.len()), (48000, 1, 301));
+        assert_eq!(back.data[0], (-150i32 << 4) as i16);
+    }
 }

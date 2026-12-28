@@ -10,8 +10,9 @@ Il kernel (`arm64/`) non ha più gli indirizzi di QEMU `virt` scritti dentro: li
 ## Cosa succede
 1. `_start` (`main.rs`): da EL2 scende a EL1, applica le rilocazioni (il kernel è linkato a `0x40200000` ma gira dove lo mettono), azzera la `.bss`, toglie dalle cache le righe vecchie.
 2. `mmu::early`: una mappa di solo kernel e device tree.
-3. `haiku_mk::fdt::board` legge la scheda: RAM (`memory`), zone vietate (`/reserved-memory` con `no-map`), GIC v2 o v3, seriale PL011 o 16550 (quella di `stdout-path`, anche come alias), interrupt del timer virtuale, PSCI con `smc` o `hvc`, virtio-mmio, fw_cfg. Gli indirizzi dentro un bus passano dalle sue `ranges`; i nodi con `status = "disabled"` si saltano.
+3. `haiku_mk::fdt::board` legge la scheda: RAM (`memory`), zone vietate (`/reserved-memory` con `no-map`), GIC v2 o v3, seriale PL011 o 16550 (quella di `stdout-path`, anche come alias), interrupt del timer virtuale, PSCI con `smc` o `hvc`, virtio-mmio, fw_cfg, il PCI con la configurazione in memoria (`pci-host-ecam-generic` con `dma-coherent`). Gli indirizzi dentro un bus passano dalle sue `ranges`; i nodi con `status = "disabled"` si saltano.
 4. `mmu::enable`: la mappa vera. Solo la RAM e i dispositivi della scheda; il resto, zone vietate comprese, non è mappato.
+5. Con la scrivania, `ecam::init`: se il firmware non ha dato bus e indirizzi alle schede PCI li dà lui (`haiku_tbolt::pci::root`). L'elenco delle schede è `pci.rs` del kernel x86-64. Per ora lo usa solo il suono: Intel HDA, la scheda delle macchine virtuali sui Mac con chip Apple, e virtio-sound.
 
 La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. La RAM da lì in su non si usa.
 
@@ -33,8 +34,9 @@ La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. La RAM da
 ## Limiti
 - Mai provato su una scheda o un server veri.
 - Seriale PL011 o 16550. Sulla 16550 è provata solo la scrittura.
-- Con ACPI non si vedono i dispositivi descritti nel DSDT (codice AML): in QEMU niente virtio né schermo ramfb. I dischi e lo schermo dei server (PCI Express, GOP) sono da fare.
+- Con ACPI non si vedono i dispositivi descritti nel DSDT (codice AML): in QEMU niente virtio né schermo ramfb. Il PCI Express dalla MCFG e lo schermo del firmware (GOP) sono da fare.
 - Con ACPI non si leggono le classi di efficienza dei core (grandi e piccoli contano uguale).
 - Secure Boot va spento: il caricatore non è firmato.
 - Interrupt solo dal GIC: niente AIC dei Mac Apple né Raspberry Pi 3. Le Pi con U-Boot e senza PSCI userebbero un core solo; per le Pi c'è `rpi/`.
+- Mouse e tastiera solo virtio agli indirizzi fissi: in UTM passano dall'USB, che su ARM64 manca, e la scrivania non parte.
 - L'heap è ancora una zona fissa dentro l'immagine (1 MB, 96 MB con la scrivania), non tutta la RAM.
