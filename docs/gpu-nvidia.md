@@ -54,7 +54,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 |---|---|---|
 | Firmware | `nvidia/falcon.rs` | un piccolo processore della scheda (SEC2, nei Maxwell il PMU) controlla le firme, li chiude in un pezzo di memoria che nessuno può più riscrivere, e carica i due che servono al motore di calcolo |
 | Ventola | `nvidia/rom.rs` | solo Maxwell: legge dalla ROM della scheda il programma che la comanda |
-| Suono dei monitor | `nvidia/sound.rs` | da Kepler a Pascal, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
+| Suono dei monitor | `nvidia/sound.rs` | da Kepler ad Ampere, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
 | Memoria | `nvidia/pages.rs` | tabelle a 4 livelli (2 nei Maxwell) nella memoria della scheda: da 4 GB la RAM, da 16 GB la memoria della scheda |
 | Accensione, motore, coda | `nvidia/chip.rs`, crate `nvgr` | registri di fabbrica dagli elenchi di NVIDIA, unità spente lette dalla scheda, lo stato da cui parte un programma |
 | Comandi | `nvidia.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |

@@ -18,7 +18,7 @@ fn main() {
                     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                     std::fs::write(p, byte).unwrap();
                 }
-                (Cosa::File { byte, esegue }, _) => println!("{:9} {} {p}", byte.len(), if *esegue { 'x' } else { ' ' }),
+                (Cosa::File { byte, segni }, _) => println!("{:9} {} {p}", byte.len(), if segni & 1 != 0 { 'x' } else { ' ' }),
                 (Cosa::Link(l), _) => println!("{:>9}   {p} -> {l}", "link"),
             }
         }

@@ -1,4 +1,4 @@
-//! Una scheda NVIDIA finta, da Kepler a Pascal, nella parte che riguarda i monitor. Un registro che non conosce è un
+//! Una scheda NVIDIA finta, da Kepler ad Ampere, nella parte che riguarda i monitor. Un registro che non conosce è un
 //! errore.
 use core::fmt::Arguments;
 
@@ -43,6 +43,26 @@ impl Card {
     fn dp(&self, id: u32) -> bool {
         self.lit.iter().any(|o| o.id == id && o.proto >= 8)
     }
+    /// Come si chiamava prima di Volta un registro dei monitor; coi nomi di allora le schede nuove non rispondono.
+    fn old(&self, at: u32) -> u32 {
+        if self.boot >> 20 < 0x140 {
+            return at;
+        }
+        let pick = |base: u32, step: u32, names: &[(u32, u32)], to: u32, wide: u32| {
+            let (n, k) = ((at - base) / step, (at - base) % step);
+            to + wide * n + names.iter().find(|x| x.0 == k).unwrap_or_else(|| panic!("registro {at:#x}")).1
+        };
+        match at {
+            0x61_0060 => 0x61_2004,
+            0x68_8300..=0x68_83ff => at - 0x68_8300 + 0x64_0200,
+            0x68_a000..=0x68_afff => pick(0x68_a000, 0x400, &[(0x64, 0x14), (0x6c, 0x1c), (0x70, 0x20), (0x0c, 0x50)], 0x64_0400, 0x300),
+            0x61_6000..=0x61_7fff => pick(0x61_6000, 0x800, &[(0x528, 0x548), (0x560, 0x618), (0x568, 0x620), (0x56c, 0x624), (0x5c0, 0x798)], 0x61_6000, 0x800),
+            0x6f_0000..=0x6f_0fff => at - 0x6_0000,
+            0x11_8fb0 if self.boot >> 20 == 0x140 => 0x10_ebb0,
+            0x61_2004 | 0x64_0000..=0x69_ffff | 0x10_ebb0 => panic!("registro {at:#x} di una scheda vecchia"),
+            _ => at,
+        }
+    }
     /// La presa di quel canale parla la lingua giusta.
     fn pad(&self, ch: u32, dp: bool) {
         let at = |a| self.get(if self.new() { a } else { a + 0xb90 } + 0x50 * ch);
@@ -81,9 +101,11 @@ impl Regs for Io {
     fn r32(&self, at: u32) -> u32 {
         let mut c = self.0.borrow_mut();
         c.clock.tick(3);
+        let at = c.old(at);
         let near = c.near(at);
         match at {
             0 => c.boot,
+            0x2_1c04 if (0x110..0x170).contains(&(c.boot >> 20)) => c.get(at),
             0x61_2004 => 0x0f00,
             0x64_0200..=0x64_02e0 => c.lit.iter().find(|o| 0x64_0200 + 0x20 * o.id == at).map_or(0, |o| o.proto << 8 | 1 << o.head),
             0x61_2308..=0x61_26f8 if c.new() && at & 0x7f == 8 => {
@@ -100,12 +122,12 @@ impl Regs for Io {
                 0x14 => 1125 << 16 | 2200,
                 0x1c => 41 << 16 | 192,
                 0x20 => 1121 << 16 | 2112,
-                0x50 => 148_500_000,
+                0x50 => 1 << 31 | 148_500_000, // di una TV a 59,94 Hz
                 _ => panic!("lettura {at:#x}"),
             },
-            0x8_a15c if c.new() => 0,
+            0x8_a15c if c.new() => if c.boot >> 20 < 0x160 { 0 } else { 0b1011 },
             0x10_1034 if c.new() && c.boot >> 20 < 0x130 => 0b1011,
-            0x10_ebb0 if c.boot >> 20 >= 0x130 => 0b1011 << 8,
+            0x10_ebb0 if (0x130..=0x140).contains(&(c.boot >> 20)) => 0b1011 << 8,
             0xd014..=0xd0f4 if at % 0x20 == 0x14 => {
                 let v = c.get(at) & 7;
                 let ch = (at - 0xd014) / 0x20;
@@ -125,6 +147,7 @@ impl Regs for Io {
     fn w32(&mut self, at: u32, v: u32) {
         let mut c = self.0.borrow_mut();
         let now = c.clock.tick(3);
+        let at = c.old(at);
         let near = c.near(at);
         match at {
             0x8_8050 => {}
@@ -188,7 +211,9 @@ impl Regs for Io {
 }
 
 /// Una ROM con la tabella delle uscite: per ognuna presa, coppie di fili, canale; HDMI e DisplayPort su ogni presa.
-fn rom(new: bool, ports: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+/// Da Turing ha un'intestazione davanti, da Ampere un'altra.
+fn rom(chip: u32, ports: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+    let new = chip >= 0x120;
     let mut b = vec![0u8; 0x1000];
     let put = |b: &mut Vec<u8>, at: usize, v: u32, n: usize| b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
     put(&mut b, 0, 0xaa55, 2);
@@ -225,12 +250,28 @@ fn rom(new: bool, ports: &[(u32, u32, u32, u32)]) -> Vec<u8> {
         }
     }
     entry(&mut b, 0xe, 0);
-    b
+    let words: &[(usize, u32)] = match chip {
+        0x160..=0x16f => &[(0, 0x4947_564e), (4, 1 << 31 | 0x54 << 16 | 2 << 8), (0x58, 0x2400)],
+        0x170.. => &[(0, 0x4947_564e), (4, 1 << 31 | 0x54 << 16 | 3 << 8), (8, 0xabf0_0500), (0x58, 0x3000), (0x500, 0x1000), (0x2000, 0x4452_4652), (0x2008, 0x2400)],
+        _ => return b,
+    };
+    let mut all = vec![0; 0x2400];
+    words.iter().for_each(|&(at, v)| put(&mut all, at, v, 4));
+    all.extend(b);
+    all
 }
 
-/// Accende una scheda coi monitor dati: uscita, tabella, e se il firmware manda già i pacchetti.
-fn run(boot: u32, lit: &[(Lit, Vec<u8>)]) -> (usize, Rc<RefCell<Card>>, HashMap<u32, u32>) {
+type Run = (usize, Rc<RefCell<Card>>, HashMap<u32, u32>);
+
+/// Accende una scheda coi monitor dati: uscita e tabella.
+fn run(boot: u32, lit: &[(Lit, Vec<u8>)]) -> Run {
+    with(boot, lit, &[])
+}
+
+/// Lo stesso, con qualche registro già scritto.
+fn with(boot: u32, lit: &[(Lit, Vec<u8>)], more: &[(u32, u32)]) -> Run {
     let new = boot >> 20 >= 0x120;
+    let fast = if boot >> 20 < 0x170 { 0xa } else { 1 };
     let mut ports: Vec<(u32, u32, u32, u32)> = lit.iter().enumerate().map(|(i, (o, _))| (o.port, 1 << o.pair, 7 - i as u32, i as u32 + 1)).collect();
     ports.push((3, 3, 2, 6));
     let mut regs = HashMap::new();
@@ -239,10 +280,17 @@ fn run(boot: u32, lit: &[(Lit, Vec<u8>)]) -> (usize, Rc<RefCell<Card>>, HashMap<
         let base = if new { 0xd900 } else { 0xe490 } + 0x50 * (i as u32 + 1);
         regs.extend([(base + 0x70, 0x100), (base + 0x7c, 1)]);
         if o.proto >= 8 {
-            regs.extend([(0x61_c10c + 0x800 * o.id + 0x80 * o.pair, 0xf << 16 | 1 << 14), (0x61_2300 + 0x800 * o.id, 0xa << 18)]);
+            regs.extend([(0x61_c10c + 0x800 * o.id + 0x80 * o.pair, 0xf << 16 | 1 << 14), (0x61_2300 + 0x800 * o.id, fast << 18)]);
         }
     }
     regs.insert(0x8_8050, 1);
+    let mut rom = rom(boot >> 20, &ports);
+    for &(at, v) in more {
+        match at {
+            0x30_0000..=0x3f_ffff => rom[(at - 0x30_0000) as usize..][..4].copy_from_slice(&v.to_le_bytes()),
+            _ => drop(regs.insert(at, v)),
+        }
+    }
     let clock = Clock::default();
     clock.tick(1000);
     let c = Rc::new(RefCell::new(Card {
@@ -250,7 +298,7 @@ fn run(boot: u32, lit: &[(Lit, Vec<u8>)]) -> (usize, Rc<RefCell<Card>>, HashMap<
         boot,
         lit: lit.iter().map(|l| l.0).collect(),
         monitors: lit.iter().enumerate().map(|(i, l)| (7 - i as u32, i as u32 + 1, Monitor { lazy: 3, later: 2, ..Monitor::new(l.1.clone()) })).collect(),
-        rom: rom(new, &ports),
+        rom,
         regs: regs.clone(),
         tables: HashMap::new(),
         log: RefCell::default(),
@@ -262,6 +310,9 @@ fn run(boot: u32, lit: &[(Lit, Vec<u8>)]) -> (usize, Rc<RefCell<Card>>, HashMap<
 const GP106: u32 = 0x1360_00a1;
 const GM204: u32 = 0x1240_00a1;
 const GK106: u32 = 0x0e60_00a1;
+const GV100: u32 = 0x1400_00a1;
+const TU116: u32 = 0x1680_00a1;
+const GA104: u32 = 0x1740_00a1;
 
 fn eld(c: &Rc<RefCell<Card>>, o: Lit) -> Option<Eld> {
     let c = c.borrow();
@@ -272,7 +323,7 @@ fn eld(c: &Rc<RefCell<Card>>, o: Lit) -> Option<Eld> {
 /// Un monitor per volta, su ogni generazione e con ogni cavo: la scheda audio lo riconosce, e tutto il resto è com'era.
 #[test]
 fn ogni_scheda_e_ogni_cavo() {
-    for boot in [GP106, GM204, GK106] {
+    for boot in [GP106, GM204, GK106, GV100, TU116, GA104] {
         for proto in [1, 2, 8, 9] {
             for before in [0, 2] {
                 let pair = (proto & 1 == 0) as u32 ^ (proto >= 8) as u32;
@@ -315,16 +366,42 @@ fn due_monitor_e_uno_muto() {
     assert_eq!((n, eld(&c, a).unwrap().name, eld(&c, b).unwrap().name), (2, "Dell".into(), "Sony".into()));
     // Un DVI, uno senza suono, un'uscita senza la parte audio (la 2).
     let c2 = Lit { id: 2, head: 1, proto: 1, port: 0, pair: 0 };
-    for (o, e) in [(b, edid("DVI", &[AUDIO2], 0, true)), (b, edid("Muto", &[], 0, false)), (c2, edid("Sony", &[AUDIO8, HDMI], 0, true))] {
-        let (n, c, _) = run(GP106, &[(o, e)]);
-        assert_eq!((n, eld(&c, o), c.borrow().get(0x61_6f98)), (0, None, 0));
+    for boot in [GP106, GM204, GV100, TU116, GA104] {
+        for (o, e) in [(b, edid("DVI", &[AUDIO2], 0, true)), (b, edid("Muto", &[], 0, false)), (c2, edid("Sony", &[AUDIO8, HDMI], 0, true))] {
+            let (n, c, _) = run(boot, &[(o, e)]);
+            assert_eq!((n, eld(&c, o), c.borrow().get(0x61_6f98)), (0, None, 0));
+        }
     }
 }
 
-/// Le schede di altre generazioni non si toccano.
+/// Le velocità di un DisplayPort: fino a Turing è scritta quella, da Ampere un numero d'ordine.
+#[test]
+fn quanto_va_veloce_un_displayport() {
+    let speeds = [(0, 6), (1, 10), (2, 20), (3, 30), (4, 8), (5, 9), (6, 12), (7, 16)];
+    for (boot, code, speed) in speeds.iter().map(|x| (GA104, x.0, x.1)).chain([6, 10, 20, 30].map(|v| (TU116, v, v))) {
+        let o = Lit { id: 0, head: 3, proto: 8, port: 1, pair: 0 };
+        let (n, c, _) = with(boot, &[(o, edid("Dell", &[AUDIO2], 0, true))], &[(0x61_2300, code << 18)]);
+        assert_eq!((n, c.borrow().get(0x61_7e20)), (1, 273 * speed * 27_000 / 148_500 - 3 - 3), "{code}");
+    }
+}
+
+/// Le schede di altre generazioni non si toccano, e nemmeno quelle coi monitor spenti in fabbrica.
 #[test]
 fn le_altre_schede() {
-    for boot in [0x0c80_00a1, 0x0ea0_00a1, 0x1620_00a1, 0x1720_00a1, !0] {
-        assert_eq!(run(boot, &[]).0, 0);
+    let o = Lit { id: 0, head: 0, proto: 8, port: 1, pair: 0 };
+    assert_eq!(with(TU116, &[(o, edid("Dell", &[AUDIO2], 0, true))], &[(0x2_1c04, 1)]).0, 0);
+    for boot in [0x0c80_00a1, 0x0ea0_00a1, 0x15b0_00a1, 0x1700_00a1, 0x1920_00a1, !0] {
+        assert_eq!(run(boot, &[(o, edid("Dell", &[AUDIO2], 0, true))]).0, 0, "{boot:x}");
+    }
+}
+
+/// Una ROM che manda fuori dalla sua finestra, o dove non c'è l'indice: si dice, e non si tocca altro.
+#[test]
+fn una_rom_guasta() {
+    let o = Lit { id: 0, head: 0, proto: 8, port: 1, pair: 0 };
+    for (boot, at, v) in [(GA104, 0x500, 0xfff0_0000), (GA104, 0x500, 0x1001), (GA104, 0x2000, 0), (GA104, 4, 4 << 8), (GA104, 0x2008, 0xfff0_0000), (TU116, 0x58, 0xfff0_0000)] {
+        let (n, c, _) = with(boot, &[(o, edid("Dell", &[AUDIO2], 0, true))], &[(0x30_0000 + at, v)]);
+        let c = c.borrow();
+        assert_eq!((n, &c.log.borrow()[..], c.get(0x8_8050)), (0, &["suono dei monitor: la ROM non si legge".to_string()][..], 1));
     }
 }

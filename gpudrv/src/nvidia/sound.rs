@@ -1,10 +1,10 @@
-//! Il suono dei monitor collegati a una scheda NVIDIA, da Kepler a Pascal (dalla GTX 650 alla GTX 1080 Ti). Lo schermo
+//! Il suono dei monitor collegati a una scheda NVIDIA, da Kepler ad Ampere (dalla GTX 650 alla RTX 3090 Ti). Lo schermo
 //! resta come l'ha acceso il firmware: qui si chiede al monitor che cosa sa suonare, lo si scrive dove lo legge la parte
 //! audio della scheda (che è una Intel HDA), e si dice all'uscita di mandare anche i pacchetti del suono.
 //!
-//! Registri e ordine da nouveau (Linux, `nvkm/engine/disp/{gf119,gk104,gm200,gp100,nv50}.c`, `nvkm/subdev/i2c`,
-//! `dispnv50/disp.c`; Copyright 2012-2022 Red Hat Inc., licenza MIT). Mai provato su una scheda vera:
-//! `tests/sound/nvidia.rs` ne imita una.
+//! Registri e ordine da nouveau (Linux, `nvkm/engine/disp/{gf119,gk104,gm200,gp100,gv100,tu102,ga102,nv50}.c`,
+//! `nvkm/subdev/i2c`, `dispnv50/disp.c`; Copyright 2012-2022 Red Hat Inc., licenza MIT). Le RTX 40 le accende solo il
+//! programma chiuso di NVIDIA. Mai provato su una scheda vera: `tests/sound/nvidia.rs` ne imita una.
 
 use alloc::vec::Vec;
 
@@ -16,13 +16,51 @@ use crate::sound::{self, Reply, Sink, Wires};
 
 /// Byte del monitor che la scheda audio può leggere.
 const TABLE: u32 = 0x60;
-/// Lo stato di un'uscita, e quello di un'immagine: quello che si vede adesso.
-const OUT: u32 = 0x64_0200;
-const HEAD: u32 = 0x64_0400;
+
+/// Dove stanno i registri: con Volta la parte dei monitor è stata rifatta.
+struct Map {
+    /// Quali uscite ha la scheda.
+    have: u32,
+    /// Lo stato di un'uscita, e quello di un'immagine (e quanto dista la prossima): quello che si vede adesso.
+    out: u32,
+    head: (u32, u32),
+    /// Di un'immagine: punti e righe in tutto, dove finisce il nero, dove comincia, punti al secondo.
+    raster: [u32; 4],
+    /// I pacchetti HDMI, e che cosa c'è dentro.
+    hdmi: u32,
+    info: u32,
+    /// Il suono dentro un DisplayPort.
+    dp: u32,
+    /// A quale voce della scheda audio va un'immagine.
+    entry: u32,
+}
+
+const KEPLER: Map = Map {
+    have: 0x61_2004,
+    out: 0x64_0200,
+    head: (0x64_0400, 0x300),
+    raster: [0x14, 0x1c, 0x20, 0x50],
+    hdmi: 0x61_6798,
+    info: 0x69_0000,
+    dp: 0x61_6618,
+    entry: 0x61_6548,
+};
+const VOLTA: Map = Map {
+    have: 0x61_0060,
+    out: 0x68_8300,
+    head: (0x68_a000, 0x400),
+    raster: [0x64, 0x6c, 0x70, 0x0c],
+    hdmi: 0x61_65c0,
+    info: 0x6f_0000,
+    dp: 0x61_6560,
+    entry: 0x61_6528,
+};
 
 struct Hw<'a, H, R> {
     host: &'a H,
     io: &'a mut R,
+    chip: u32,
+    map: &'static Map,
     /// Da Maxwell 2: ogni uscita può andare su ogni presa, e i canali di servizio stanno altrove.
     new: bool,
 }
@@ -41,11 +79,12 @@ struct Out {
 /// Dà voce ai monitor accesi. Ritorna quanti ne ha trovati che suonano.
 pub fn sound<H: Host, R: Regs>(host: &H, io: &mut R) -> usize {
     let chip = io.r32(0) >> 20 & 0x1ff;
-    // Le altre generazioni si fanno in altro modo; la 0xea è quella dei tablet.
-    if !(0xe4..=0x138).contains(&chip) || chip == 0xea {
+    // Le altre generazioni si fanno in altro modo; la 0xea è quella dei tablet, la 0x170 non ha monitor, e
+    // qualche altra li ha spenti in fabbrica.
+    if !matches!(chip, 0xe4..=0x140 | 0x160..=0x17f) || matches!(chip, 0xea | 0x170) || matches!(chip, 0x110..=0x16f) && io.r32(0x2_1c04) & 1 == 1 {
         return 0;
     }
-    let mut hw = Hw { host, io, new: chip >= 0x120 };
+    let mut hw = Hw { host, io, chip, map: if chip < 0x140 { &KEPLER } else { &VOLTA }, new: chip >= 0x120 };
     let outs = hw.outs();
     if outs.is_empty() {
         return 0;
@@ -89,11 +128,11 @@ impl<H: Host, R: Regs> Hw<'_, H, R> {
 
     /// Le uscite accese che possono portare suono.
     fn outs(&mut self) -> Vec<Out> {
-        let have = self.io.r32(0x61_2004) >> 8 & 0xff;
+        let have = self.io.r32(self.map.have) >> 8 & 0xff;
         (0..8)
             .filter(|id| have >> id & 1 == 1)
             .filter_map(|id| {
-                let v = self.io.r32(OUT + 0x20 * id);
+                let v = self.io.r32(self.map.out + 0x20 * id);
                 let (dp, pair) = match v >> 8 & 15 {
                     1 => (false, 0),
                     2 => (false, 1),
@@ -136,11 +175,11 @@ impl<H: Host, R: Regs> Hw<'_, H, R> {
         if !self.new {
             return true;
         }
-        let chip = self.io.r32(0) >> 20 & 0x1ff;
         let have = match self.io.r32(0x8_a15c) {
-            v if v >> 30 & 1 == 1 => v,
-            _ if chip < 0x130 => self.io.r32(0x10_1034),
-            _ => self.io.r32(0x10_ebb0) >> 8,
+            v if v >> 30 & 1 == 1 || self.chip >= 0x160 => v,
+            _ if self.chip < 0x130 => self.io.r32(0x10_1034),
+            _ if self.chip < 0x140 => self.io.r32(0x10_ebb0) >> 8,
+            _ => self.io.r32(0x11_8fb0) >> 8,
         };
         have >> id & 1 == 1
     }
@@ -247,14 +286,15 @@ impl<H: Host, R: Regs> Hw<'_, H, R> {
     /// Le misure dell'immagine: punti di una riga e righe in tutto, dove finisce e comincia il nero, punti al
     /// millisecondo.
     fn raster(&self, head: u32) -> ([u32; 2], [u32; 2], [u32; 2], u32) {
-        let r = |at: u32| self.io.r32(HEAD + 0x300 * head + at);
+        let [total, end, start, hz] = self.map.raster.map(|at| self.io.r32(self.map.head.0 + self.map.head.1 * head + at));
         let two = |v: u32| [v & 0xffff, v >> 16];
-        (two(r(0x14)), two(r(0x1c)), two(r(0x20)), r(0x50) / 1000)
+        // Il bit più alto dice «meno un millesimo»: i 59,94 Hz delle TV.
+        (two(total), two(end), two(start), (hz & !(1 << 31)) / 1000)
     }
 
     /// HDMI: oltre all'immagine, i pacchetti. Se li manda già, l'ha deciso il firmware e non si tocca niente.
     fn packets(&mut self, o: Out, full: bool) {
-        let (ctl, at) = (0x61_6798 + 0x800 * o.head, 0x69_0000 + 0x400 * o.head);
+        let (ctl, at) = (self.map.hdmi + 0x800 * o.head, self.map.info + 0x400 * o.head);
         if self.io.r32(ctl) >> 30 & 1 == 1 {
             return;
         }
@@ -281,23 +321,26 @@ impl<H: Host, R: Regs> Hw<'_, H, R> {
     /// DisplayPort: quanto posto c'è per il suono nel nero di ogni riga e di ogni immagine, e il via.
     fn fill(&mut self, o: Out) {
         let link = self.io.r32(0x61_c10c + 0x800 * o.id + 0x80 * o.pair);
-        let speed = (self.io.r32(0x61_2300 + 0x800 * o.id) >> 18 & 31) as i64 * 27_000;
+        let speed = match self.io.r32(0x61_2300 + 0x800 * o.id) >> 18 & 31 {
+            v if self.chip < 0x170 => v,
+            v => [6, 10, 20, 30, 8, 9, 12, 16][v as usize & 7], // Ampere le numera
+        } as i64 * 27_000;
         let lanes = (link >> 16 & 15).count_ones().max(1) as i64;
         let (total, end, start, khz) = self.raster(o.head);
         let sym = |n: i64| n * speed / khz.max(1) as i64;
         let row = sym(end[0] as i64 + total[0] as i64 - start[0] as i64 - 7) - 3 * (link >> 14 & 1) as i64 - 12 / lanes;
         let all = sym(start[1] as i64 - end[1] as i64 - 25) - (36 / lanes + 3) - 1;
-        let at = 0x61_6600 + 0x800 * o.head;
-        self.set(at + 0x20, 0xffff, row.clamp(0, 0xffff) as u32);
-        self.set(at + 0x24, 0xff_ffff, all.clamp(0, 0xff_ffff) as u32);
-        self.set(at + 0x18, 0x8000_000d, 1 << 31 | 1);
-        self.until(2000, |r| r.r32(at + 0x18) >> 31 == 0);
+        let at = self.map.dp + 0x800 * o.head;
+        self.set(at + 8, 0xffff, row.clamp(0, 0xffff) as u32);
+        self.set(at + 12, 0xff_ffff, all.clamp(0, 0xff_ffff) as u32);
+        self.set(at, 0x8000_000d, 1 << 31 | 1);
+        self.until(2000, |r| r.r32(at) >> 31 == 0);
     }
 
     /// Dice alla scheda audio che il monitor c'è, e che cosa accetta.
     fn tell(&mut self, o: Out, eld: &[u8]) {
         let at = 0x10_ec00 + 0x30 * o.id + 4 * o.head;
-        self.set(0x61_6548 + 0x800 * o.head, 0x70, o.head << 4);
+        self.set(self.map.entry + 0x800 * o.head, 0x70, o.head << 4);
         self.set(at + 0x10, 1 << 31 | 1, 1 << 31 | 1);
         for i in 0..TABLE {
             self.io.w32(at, i << 8 | eld.get(i as usize).copied().unwrap_or(0) as u32);

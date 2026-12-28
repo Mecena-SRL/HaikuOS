@@ -136,6 +136,7 @@ struct Cavo {
     s: [Option<TcpStream>; 2],
     conto: String,
     giu: bool,
+    salvati: Vec<(String, Vec<u8>)>,
 }
 
 impl haiku_posta::Rete for Cavo {
@@ -167,6 +168,10 @@ impl haiku_posta::Rete for Cavo {
     }
     fn conti(&mut self) -> String {
         self.conto.clone()
+    }
+    fn salva_file(&mut self, n: &str, d: &[u8]) -> bool {
+        self.salvati.push((n.into(), d.to_vec()));
+        true
     }
     fn salva_conto(&mut self, _: &str, d: &str) {
         self.conto = d.into();
@@ -207,6 +212,14 @@ fn la_casella_intera() {
     gira(&mut p, &mut cavo);
     let i = p.open.unwrap();
     assert!(p.msgs[i].pronto && !p.msgs[i].body.is_empty());
+
+    // L'allegato si salva com'è.
+    let foto = p.msgs.iter().position(|m| m.subj == "Foto della gita").unwrap();
+    p.open = Some(foto);
+    p.salva_allegato(0);
+    gira(&mut p, &mut cavo);
+    assert_eq!(cavo.salvati, [("gita.txt".into(), b"tre foto\n".repeat(50))]);
+    p.open = Some(i);
 
     // Cestino e, dopo che il server l'ha saputo, Annulla.
     let oggetto = p.msgs[i].subj.clone();

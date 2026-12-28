@@ -47,7 +47,7 @@ impl Apfs<'_> {
 }
 
 #[derive(Default)]
-struct Nodo { modo: usize, dati: u64, n: u64, stretto: bool }
+struct Nodo { modo: usize, data: u64, dati: u64, n: u64, stretto: bool }
 
 pub fn apri(d: &mut dyn Disco, max: usize) -> Esito<Aperto> {
     let s = d.leggi(0, 4096)?;
@@ -82,7 +82,7 @@ pub fn apri(d: &mut dyn Disco, max: usize) -> Esito<Aperto> {
             3 => {
                 quanti += 1;
                 if quanti > FILE_MAX { return None; }
-                let mut n = Nodo { modo: l16(v, 80)?, dati: l64(v, 8)?, n: 0, stretto: l32(v, 68)? & 0x20 != 0 };
+                let mut n = Nodo { modo: l16(v, 80)?, data: l64(v, 24)? / 1_000_000_000, dati: l64(v, 8)?, n: 0, stretto: l32(v, 68)? & 0x20 != 0 };
                 // In fondo, campi in più: l'8 dice quanto è lungo il file.
                 let c = l16(v, 92).unwrap_or(0);
                 let mut at = 96 + 4 * c;
@@ -132,7 +132,7 @@ pub fn apri(d: &mut dyn Disco, max: usize) -> Esito<Aperto> {
                     let b = if n.stretto { zfs::apri(&attr("com.apple.decmpfs")?, &attr("com.apple.ResourceFork")?, max)? } else { leggi(n.dati, n.n)? };
                     tot += b.len();
                     if tot > max { return Err(crate::TROPPO); }
-                    Cosa::File { byte: b, esegue: n.modo & 0o111 != 0 }
+                    Cosa::file(b, n.modo, n.data)
                 }
                 _ => continue,
             };
