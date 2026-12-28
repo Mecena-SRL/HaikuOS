@@ -420,6 +420,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-print",
  "haiku-scarta",
  "haiku-server",
  "haiku-setup",
@@ -545,6 +546,13 @@ name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-print"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
