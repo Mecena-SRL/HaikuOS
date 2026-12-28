@@ -588,3 +588,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
 - 2026-12-28 Estrazione ZIP un pezzo per giro, con avanzamento e Ferma: `archivi.rs` (`Pezzo`, `estrai_a_pezzi`), `fs.rs` (`Fs::in_coda`, `Arrivi`), prova `desk/tests/copie.rs`.
+- 2026-12-28 Browser, dati dei siti sul disco: `web/src/vault.rs` (`Vault`, `Disk`, `Undo`), `web/src/storage.rs` (`Storage`, `Origin`, `Local`), `web/src/net.rs` (`Jar`), `desk` `Ctx.siti`/`Desk.siti`, `x86/kernel/src/kfs.rs` (`siti`), prova `x86/scripts/test-siti.sh`.
