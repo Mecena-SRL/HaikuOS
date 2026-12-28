@@ -54,9 +54,25 @@ fn griglia(p: &mut Painter, x: i32, y: i32, size: i32, cw: i32, s: &str, c: Colo
     }
 }
 
+/// Aggiunge ai promemoria una riga `testa`, tenendo le ultime `max` con quella testa.
+fn ricorda(memo: &mut String, testa: &str, s: &str, max: usize) {
+    let troppe = (memo.lines().filter(|l| l.starts_with(testa)).count() + 1).saturating_sub(max);
+    let mut tolte = 0;
+    let resto: String = memo
+        .lines()
+        .filter(|l| !(l.starts_with(testa) && tolte < troppe && { tolte += 1; true }))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    *memo = resto + testa + s + "\n";
+}
+
 /// `t` contiene `n` (minuscolo), senza badare alle maiuscole.
 fn has(t: &str, n: &str) -> bool {
     !n.is_empty() && t.to_ascii_lowercase().contains(n)
+}
+
+fn wrapped(r: &[Tratto]) -> bool {
+    r.last().is_some_and(|r| r.1.how & vt::WRAP != 0)
 }
 
 /// Riga e colonna in caratteri; la riga `lines.len()` è quella del prompt.
@@ -79,6 +95,8 @@ pub struct Shell {
     pub vis: Vec<(usize, usize)>,
     rows: usize,
     cols: usize,
+    /// Righe a schermo di tutta la storia, dall'ultimo disegno.
+    total: usize,
 }
 
 pub struct Terminal {
@@ -93,8 +111,12 @@ pub struct Terminal {
     /// Scelta col mouse: vista, inizio, fine.
     sel: Option<(usize, Pos, Pos)>,
     dragging: bool,
+    /// Si trascina la barra di scorrimento.
+    bar: bool,
     /// Il tasto è giù in un programma che vuole il mouse.
     held: bool,
+    /// Cronologia e testo grande sono già stati ripresi.
+    recalled: bool,
     /// File lasciati sulla finestra.
     given: Vec<Id>,
     /// Appunti di più righe già segnalati: incollarli di nuovo li esegue.
@@ -109,7 +131,7 @@ pub struct Terminal {
 
 impl Shell {
     fn new(cwd: Id) -> Shell {
-        Shell { sh: Sh::new(cwd), lines: Vec::new(), input: TextField::default(), hpos: 0, seek: String::new(), scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80 }
+        Shell { sh: Sh::new(cwd), lines: Vec::new(), input: TextField::default(), hpos: 0, seek: String::new(), scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80, total: 0 }
     }
 
     fn out(&mut self, s: &str, c: u8) {
@@ -124,7 +146,19 @@ impl Shell {
         if self.scroll > 0 {
             self.scroll += l.0.chars().count().max(1).div_ceil(self.cols) as i32;
         }
-        self.lines.push(l);
+        // Una riga che il programma ha mandato a capo da solo resta una: si copia intera e si rimpagina.
+        match self.lines.last_mut().filter(|p| wrapped(&p.2) && p.0.len() < 8000) {
+            Some(p) => {
+                let n = p.0.chars().count();
+                p.2.iter_mut().for_each(|r| r.1.how &= !vt::WRAP);
+                p.0.push_str(&l.0);
+                match l.2.is_empty() {
+                    true => p.2.push((p.0.chars().count(), Default::default())),
+                    false => p.2.extend(l.2.into_iter().map(|r| (r.0 + n, r.1))),
+                }
+            }
+            None => self.lines.push(l),
+        }
         if self.lines.len() > 2000 {
             self.lines.drain(..500);
         }
@@ -272,6 +306,10 @@ impl Shell {
         }
         self.sh.hist.push(line.trim().to_string());
         self.hpos = self.sh.hist.len();
+        // Come in bash, una riga che comincia con uno spazio non si ricorda.
+        if !line.starts_with(' ') {
+            ricorda(cx.memo, "term h ", line.trim(), 200);
+        }
         let ls = line.trim_start().starts_with('l');
         let v = self.sh.line(cx, line);
         self.show(v, ls);
@@ -290,7 +328,7 @@ impl Terminal {
     pub fn new(fs: &Fs) -> Terminal {
         let mut s = Shell::new(fs.home);
         s.out("HaikuOS — terminale. Scrivi 'help' per i comandi.", DIM);
-        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, held: false, warned: String::new(), given: Vec::new(), panel: false, app: None }
+        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, bar: false, held: false, warned: String::new(), recalled: false, given: Vec::new(), panel: false, app: None }
     }
 
     /// La finestra dell'app Linux installata `n`, coi file `dati`.
@@ -309,6 +347,21 @@ impl Terminal {
         t
     }
 
+    /// Riprende dai promemoria della persona (righe `term`) i comandi dati e la grandezza del testo.
+    fn recall(&mut self, cx: &Ctx) {
+        if core::mem::replace(&mut self.recalled, true) {
+            return;
+        }
+        for l in cx.memo.lines() {
+            if let Some(c) = l.strip_prefix("term h ") {
+                self.views.iter_mut().for_each(|v| v.sh.hist.push(c.into()));
+            } else if let Some(z) = l.strip_prefix("term z ") {
+                self.zoom = z.parse().unwrap_or(0).clamp(-6, 16);
+            }
+        }
+        self.views.iter_mut().for_each(|v| v.hpos = v.sh.hist.len());
+    }
+
     /// La vista col fuoco va nella cartella `d` (il pannello segue File).
     pub fn cd(&mut self, d: Id) {
         self.views[self.at].sh.cwd = d;
@@ -316,13 +369,17 @@ impl Terminal {
 
     /// Scrive ed esegue una riga nella vista col fuoco (anche per i test).
     pub fn run(&mut self, cx: &mut Ctx, line: &str) {
+        self.recall(cx);
         self.views[self.at].run(cx, line);
     }
 
     /// Vista divisa come Konsole: una seconda sessione nella stessa cartella (al massimo due).
     fn split(&mut self, side: bool) {
         if self.views.len() == 1 {
-            self.views.push(Shell::new(self.views[0].sh.cwd));
+            let mut s = Shell::new(self.views[0].sh.cwd);
+            s.sh.hist.clone_from(&self.views[0].sh.hist);
+            s.hpos = s.sh.hist.len();
+            self.views.push(s);
         }
         (self.side, self.at) = (side, self.views.len() - 1);
     }
@@ -337,7 +394,9 @@ impl Terminal {
             let x0 = if i == a.0 { a.1 } else { 0 };
             let x1 = if i == b.0 { b.1 } else { usize::MAX };
             out.extend(l.chars().skip(x0).take(x1.saturating_sub(x0)));
-            if i < b.0 {
+            let v = &self.views[k];
+            let unita = i >= v.lines.len() && v.vt().is_some_and(|t| wrapped(&t.row(i - v.lines.len()).1));
+            if i < b.0 && !unita {
                 out.push('\n');
             }
         }
@@ -349,6 +408,13 @@ impl Terminal {
         let row = ((y - v.area.y).max(0) / lh.max(1)) as usize;
         let (i, c0) = v.vis.get(row).or(v.vis.last()).copied().unwrap_or_default();
         (i, c0 + (((x - v.area.x) * 64 + cw / 2).max(0) / cw.max(1)) as usize)
+    }
+
+    /// La barra di scorrimento portata all'altezza `y`.
+    fn slide(&mut self, y: i32) {
+        let v = &mut self.views[self.at];
+        let su = v.total.saturating_sub(v.rows) as i32;
+        v.scroll = su - (su * (y - v.area.y).clamp(0, v.area.h) + v.area.h / 2) / v.area.h.max(1);
     }
 
     /// Il mouse al programma in corso, se lo vuole: falso se resta al Terminale.
@@ -392,6 +458,19 @@ impl Terminal {
         } else if let Some(f) = v.sh.file_at(cx.fs, w) {
             cx.reqs.push(Req::Open(f));
         }
+    }
+
+    /// Quello che c'è nella vista, in un file di testo fra i Documenti (Ctrl+Maiusc+S come Konsole).
+    fn save(&mut self, cx: &mut Ctx) {
+        let v = &mut self.views[self.at];
+        let mut s: String = v.lines.iter().flat_map(|l| [l.0.as_str(), "\n"]).collect();
+        if let Some(t) = v.vt() {
+            (0..t.used).for_each(|y| s += &(t.row(y).0 + "\n"));
+        }
+        let name = cx.fs.free_name(cx.fs.docs, "Terminale.txt");
+        let n = s.len() as u64;
+        cx.fs.add(cx.fs.docs, &name, crate::fs::Kind::Text(s), n, cx.now_min);
+        v.out(&format!("{} {name}", crate::lang::say("Salvato nei Documenti:", "Saved in Documents:")), DIM);
     }
 
     /// Cerca verso le righe vecchie (`back`) o verso le nuove, a partire da quella trovata.
@@ -440,7 +519,13 @@ impl Terminal {
         }
         v.scroll = v.scroll.min(vr.len().saturating_sub(rows) as i32);
         let start = vr.len().saturating_sub(rows + v.scroll as usize);
-        (v.area, v.rows, v.cols, v.vis) = (area, rows, cols, vr[start..vr.len().min(start + rows)].to_vec());
+        (v.area, v.rows, v.cols, v.vis, v.total) = (area, rows, cols, vr[start..vr.len().min(start + rows)].to_vec(), vr.len());
+        // Barra sottile quando c'è storia sopra: dice dove si è, e si trascina.
+        if vr.len() > rows {
+            let h = (area.h as usize * rows / vr.len()).max(24) as i32;
+            let y = area.y + ((area.h - h) as usize * start / (vr.len() - rows)) as i32;
+            p.fill(Rect::new(r.x + r.w - 6, y, 3, h), fade(th.text3, if v.scroll > 0 { 200 } else { 90 }));
+        }
         for (n, &(i, c0)) in v.vis.iter().enumerate() {
             let (y, t) = (area.y + n as i32 * lh, v.line(cx.fs, i));
             let col = |c: usize| area.x + (c.clamp(c0, c0 + cols) - c0) as i32 * cw / 64;
@@ -482,6 +567,7 @@ impl Terminal {
                 p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
                 p.text_ex(col(pl), y, size, &seg(pl, usize::MAX), th.text, Face::Mono, Weight::Regular);
             }
+            let shape = v.vt().map_or(0, |t| t.shape);
             let cur = match v.vt() {
                 Some(t) if i == old + t.y && t.cursor => t.x,
                 None if i == old && !busy => pl + v.input.cur,
@@ -489,7 +575,12 @@ impl Terminal {
             };
             // Blocco fermo (niente lampeggio): di luce col fuoco, senza solo il contorno (bibbia §7).
             if (c0..c0 + cols).contains(&cur) {
-                let blk = Rect::new(col(cur), y + 1, (cw / 64).max(4), lh - 2);
+                let mut blk = Rect::new(col(cur), y + 1, (cw / 64).max(4), lh - 2);
+                match shape {
+                    3 | 4 => (blk.y, blk.h) = (y + lh - 3, 2),
+                    5 | 6 => blk.w = 2,
+                    _ => {}
+                }
                 if live {
                     p.fill(blk, fade(th.accent, 150));
                 } else {
@@ -513,6 +604,9 @@ impl App for Terminal {
     fn title(&self, fs: &Fs) -> String {
         if self.app.is_some() {
             return self.kind().name().into();
+        }
+        if let Some(t) = self.views[self.at].vt().map(|v| &v.title).filter(|t| !t.is_empty()) {
+            return t.clone();
         }
         // La cartella: «· Terminale» lo aggiunge il sistema accanto (prima si ripeteva).
         fs.display_name(self.views[self.at].sh.cwd)
@@ -558,6 +652,7 @@ impl App for Terminal {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
+        self.recall(cx);
         if !self.panel {
             p.fill(r, th.window); // Nel posto sotto la carta è quella dell'isola.
         }
@@ -579,6 +674,11 @@ impl App for Terminal {
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         let Some(k) = (0..self.views.len()).find(|&k| self.views[k].area.inset(-8).contains(x, y)) else { return };
         self.at = k;
+        let v = &self.views[k];
+        if v.total > v.rows && x >= v.area.x + v.area.w {
+            self.bar = true;
+            return self.slide(y);
+        }
         if m.ctrl {
             return self.follow(cx, x, y);
         }
@@ -607,6 +707,9 @@ impl App for Terminal {
         (self.sel, self.dragging) = (Some((k, (l, a), (l, b))), clicks < 2);
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if self.bar {
+            return self.slide(y);
+        }
         if self.held {
             self.mouse(32, x, y, true);
             return;
@@ -624,7 +727,7 @@ impl App for Terminal {
         if core::mem::take(&mut self.held) {
             self.mouse(0, x, y, false);
         }
-        self.dragging = false;
+        (self.dragging, self.bar) = (false, false);
         // Nella riga che si scrive è la scelta (o il cursore) del campo: le lettere vanno lì.
         if let Some((k, a, b)) = self.sel {
             let v = &mut self.views[k];
@@ -708,6 +811,7 @@ impl App for Terminal {
             Key::Char('c') if m.ctrl && m.shift => 710,
             Key::Char('v') if m.ctrl && m.shift => 711,
             Key::Char('a') if m.ctrl && m.shift => 712,
+            Key::Char('s') if m.ctrl && m.shift => 717,
             Key::Char('f') if m.ctrl && m.shift => 708,
             Key::Char('k') if m.ctrl && m.shift => 701,
             Key::Char('n') if m.ctrl && m.shift => 700,
@@ -737,6 +841,7 @@ impl App for Terminal {
                     MenuItem::new("Nuova scheda", "Ctrl Maiusc T", 702).sym(Sym::Plus),
                     MenuItem::new("Nuova finestra", "Ctrl Maiusc N", 700),
                     MenuItem::new("Apri la cartella", "", 713).sym(Sym::Folder),
+                    MenuItem::new("Salva il testo", "Ctrl Maiusc S", 717),
                     MenuItem::sep(),
                     MenuItem::new("Chiudi la scheda", "Ctrl Maiusc W", 703),
                 ],
@@ -823,7 +928,11 @@ impl App for Terminal {
                 self.sel = Some((self.at, (0, 0), (v.lines.len(), usize::MAX / 2)));
             }
             713 => cx.reqs.push(Req::Open(self.views[self.at].sh.cwd)),
-            714..=716 => self.zoom = if id == 716 { 0 } else { (self.zoom + if id == 714 { 2 } else { -2 }).clamp(-6, 16) },
+            714..=716 => {
+                self.zoom = if id == 716 { 0 } else { (self.zoom + if id == 714 { 2 } else { -2 }).clamp(-6, 16) };
+                ricorda(cx.memo, "term z ", &format!("{}", self.zoom), 1);
+            }
+            717 => self.save(cx),
             _ => {}
         }
     }
