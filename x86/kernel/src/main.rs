@@ -100,7 +100,6 @@ mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
-#[cfg(feature = "iommu")]
 mod iommu;
 
 use core::arch::asm;
