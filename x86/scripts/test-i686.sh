@@ -35,6 +35,8 @@ fail=0
 check() { if grep -q "$2" "$1"; then echo "OK      $2"; else echo "FALLITO $2"; fail=1; fi; }
 check build/i686_serial.log "kernel i686 avviato"
 check build/i686_serial.log "\[ok\] paging PAE con NX"
+check build/i686_serial.log "\[ok\] eccezioni"
+check build/i686_serial.log "\[ok\] heap"
 check build/i686_serial.log "\[ok\] framebuffer"
 check build/i686_serial.log "pronto"
 check build/i686_old.log "CPU NON SUPPORTATA"

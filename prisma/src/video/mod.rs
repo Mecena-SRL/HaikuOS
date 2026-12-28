@@ -193,7 +193,7 @@ impl Decoder {
 
     /// Un pacchetto che nessuno guarda: vero se basta così (sta da sé, o il decoder ha aggiornato i riferimenti senza
     /// produrre l'immagine), falso se va decodificato come gli altri.
-    fn skip(&mut self, p: &[u8]) -> bool {
+    pub fn skip(&mut self, p: &[u8]) -> bool {
         match self {
             Decoder::Still(_) | Decoder::I420(..) => {}
             Decoder::Ext(d) => d.skip(p),
@@ -203,7 +203,7 @@ impl Decoder {
     }
 
     /// Dopo un salto: si riparte da un fotogramma chiave.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         if let Decoder::Ext(d) = self {
             d.reset();
         }
