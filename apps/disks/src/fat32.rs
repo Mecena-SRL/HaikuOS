@@ -302,7 +302,8 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
     let (spc, rsvd) = (bs[13] as u64, u16::from_le_bytes([bs[14], bs[15]]) as u64);
     let fsz = u32::from_le_bytes(bs[36..40].try_into().ok()?) as u64;
     let data = rsvd + bs[16] as u64 * fsz;
-    let at = |cl: u32| p.first + data + (cl as u64 - 2) * spc;
+    // Un file vuoto non ha cluster (0).
+    let at = |cl: u32| p.first + data + (cl as u64).saturating_sub(2) * spc;
     let next = |cl: u32| {
         let s = rd(p.first + rsvd + cl as u64 * 4 / SECTOR)?;
         let o = (cl as usize * 4) % 512;

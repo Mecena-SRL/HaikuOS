@@ -79,7 +79,7 @@ cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp build/kernel.lz4 build/esp/boot/kernel.bin
 # Cosa di Kintsugi legge questo sistema (`slots::FORMAT`): sta nello slot, anche negli aggiornamenti.
-echo 1 > build/esp/boot/formato.txt
+echo 2 > build/esp/boot/formato.txt
 # Microcodice delle CPU (docs/microcode.md): file dei produttori con la loro licenza, modulo GRUB "ucod".
 # Sta anche nel disco installato e negli aggiornamenti, che copiano boot/.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \

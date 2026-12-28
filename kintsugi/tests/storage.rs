@@ -440,6 +440,7 @@ fn random_ops_raid_tiering_resize() {
                 drop(p);
                 let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
                 p = Pool::mount(view, b"m").unwrap();
+                p.set_cache(300 << 10, 8 << 15);
                 assert!(p.behind() || !half, "la ricostruzione a metà si ricorda");
                 assert_eq!(p.leaving(), out);
                 assert_eq!((p.protecting(), p.protection_goal(raid), p.info(raid).unwrap().props), prot);
@@ -518,6 +519,7 @@ fn random_ops_raid_tiering_resize() {
                     drop(p);
                     let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
                     p = Pool::mount(view, b"m").unwrap();
+                    p.set_cache(300 << 10, 8 << 15);
                     assert!(p.behind());
                     p.start_pass().unwrap();
                 }

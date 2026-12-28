@@ -466,6 +466,8 @@ pub struct Desk {
     pub office_store: Option<crate::app::OfficeStore>,
     /// Dove restano le versioni dei documenti dopo lo spegnimento (`sigilli.rs`).
     pub seals_store: Option<crate::sigilli::Scrive>,
+    /// Le versioni di un documento (nome sotto Documenti) nelle copie automatiche del disco: minuti e contenuto.
+    pub copie_disco: Option<fn(&str) -> Vec<(u32, Vec<u8>)>>,
     pub thumbs: Thumbs,
     pub media: Media,
     suono: crate::suono::Suono,
@@ -879,6 +881,7 @@ impl Desk {
             fs: Fs::new(),
             office_store: None,
             seals_store: None,
+            copie_disco: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             suono: Default::default(),
