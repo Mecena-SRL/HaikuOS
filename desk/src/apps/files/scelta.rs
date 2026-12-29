@@ -53,8 +53,8 @@ impl Scelta {
         }
         let e = self.q.kinds.get(self.q.kind).map_or(&[][..], |k| &k.1);
         let n = crate::fs::lower(&fs.node(i).name);
-        // Alle app di casa vanno bene anche le foto, che per un programma chiuso non sono file.
-        let foto = !matches!(self.app, AppKind::Pkg(_)) && matches!(fs.node(i).kind, Kind::Image { .. });
+        // Una foto è sempre un file, anche se in memoria ne restano solo i pixel (`importa::rifai`).
+        let foto = matches!(fs.node(i).kind, Kind::Image { .. });
         (foto || reale(fs, i)) && (e.is_empty() || e.iter().any(|e| n.ends_with(e.as_str())))
     }
     /// Con questi segnati si sceglie una cartella, non un file.
