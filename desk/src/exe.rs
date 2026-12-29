@@ -169,7 +169,7 @@ pub fn is_dos(k: &Kind, nome: &str) -> bool {
 
 /// È un programma Windows o del Mac, o il pacchetto di uno, dal nome e dai primi byte?
 pub fn is_exe(k: &Kind, nome: &str) -> bool {
-    matches!(k, Kind::Office(b) if match estensione(nome).as_str() { "exe" => b.starts_with(b"MZ"), "msi" => haiku_scarta::riconosci(b), "dmg" | "pkg" => mac::riconosci(b), _ => haiku_cushion::is_mac(b) })
+    matches!(k, Kind::Office(b) if match estensione(nome).as_str() { "exe" => b.starts_with(b"MZ"), "msi" => haiku_scarta::riconosci(b), e if haiku_scarta::MSIX.contains(&e) => haiku_scarta::riconosci(b), "dmg" | "pkg" => mac::riconosci(b), _ => haiku_cushion::is_mac(b) })
 }
 /// È un programma di installazione?
 pub fn da_aprire(fs: &Fs, f: Id) -> bool {

@@ -111,7 +111,7 @@ impl Moviola {
         let (byte, impronta) = (x.byte(), x.impronta());
         // Chi lo aspettava: lo stesso file, o uno con quel nome. Due macchine da presa danno nomi uguali: decidono timecode e durata.
         let aspetta = |r: &&(Id, Ripresa)| r.1.impronta == impronta && r.1.byte == byte || r.1.impronta == 0 && suo(&r.1, nome);
-        let mie: Vec<(Id, Ripresa)> = self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).map(|(i, r)| (i, r.clone())).collect();
+        let mie: Vec<(Id, Ripresa)> = self.senza_file().map(|(i, r)| (i, r.clone())).collect();
         if let Some((id, r)) = mie.iter().filter(aspetta).min_by_key(|(_, r)| (r.impronta == 0, r.tc != x.tc, (r.lunga - x.lungo).abs())) {
             self.sala.apri(*id, x.clone());
             self.fatta = None;
@@ -135,7 +135,14 @@ impl Moviola {
     }
     /// Quante riprese non hanno il loro file.
     pub fn mancano(&self) -> usize {
-        self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).count()
+        self.senza_file().count()
+    }
+    /// Una di loro lo dice con questo nome?
+    pub fn aspetta_file(&self, nome: &str) -> bool {
+        self.senza_file().any(|(_, r)| suo(r, nome))
+    }
+    fn senza_file(&self) -> impl Iterator<Item = (Id, &Ripresa)> {
+        self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none())
     }
     /// In fondo si legge quali file servono ancora.
     pub fn chiede_i_file(&mut self) {
