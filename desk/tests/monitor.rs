@@ -122,6 +122,24 @@ fn chiude_e_ferma_dopo_aver_chiesto() {
     assert!(d.app_of(f).is_none() && d.app_of(m).is_some());
 }
 
+/// Ctrl+Maiusc+Esc lo apre da qualunque app, una volta sola; con lo schermo bloccato no.
+#[test]
+fn si_apre_coi_tasti() {
+    let (mut d, _fila) = scrivania();
+    d.open(AppKind::Terminal, None);
+    let conta = |d: &Desk| d.wins.iter().filter(|w| w.app.kind() == AppKind::Monitor).count();
+    let tasti = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    for _ in 0..2 {
+        d.key(Key::Esc, tasti);
+        avanti(&mut d, 1000);
+        assert_eq!(conta(&d), 1);
+    }
+    let mut d = Desk::new(1280, 800, 256);
+    d.lock();
+    d.key(Key::Esc, tasti);
+    assert_eq!(conta(&d), 0);
+}
+
 #[test]
 fn il_terminale_misura() {
     let (mut d, _fila) = scrivania();
