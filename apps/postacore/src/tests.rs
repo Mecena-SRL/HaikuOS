@@ -180,3 +180,10 @@ fn salva_solo_i_testi_recenti() {
     p.load(&s);
     assert!(p.msgs.iter().any(|m| m.t == 99 && m.pronto) && p.msgs.iter().any(|m| m.t == 0 && !m.pronto && m.body.is_empty()));
 }
+
+#[test]
+fn file_da_fuori_apre_un_messaggio() {
+    let mut p = Posta::new();
+    p.allega("a.txt", [1, 2].into());
+    assert_eq!(p.compose.as_ref().map(|c| c.att.len()), Some(1));
+}
