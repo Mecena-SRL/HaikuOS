@@ -293,6 +293,35 @@ struct Line {
     idle_us: u64,
     /// Quanto manca alla fine della partenza.
     warm: u64,
+    clean: Option<Clean>,
+}
+
+/// Per i microfoni nudi ([`Card::raw_mic`]): via la tensione fissa del sensore, i passi e il vento (sotto i 40 Hz), poi dieci volte
+/// più forte. Sono i valori che Intel dà ai suoi.
+struct Clean {
+    /// Quanto il fondo insegue il segnale a ogni campione (Q16).
+    pace: i64,
+    /// Il fondo, due volte per canale (Q47).
+    low: Vec<[i64; 2]>,
+}
+
+impl Clean {
+    fn new(c: Config) -> Clean {
+        // Due volte lo stesso filtro, a 25,7 Hz: insieme fanno 3 dB in meno a 40.
+        Clean { pace: 10_600_000 / c.rate as i64, low: vec![[0; 2]; c.ch as usize] }
+    }
+
+    fn run(&mut self, s: &mut [i32]) {
+        for f in s.chunks_exact_mut(self.low.len()) {
+            for (x, low) in f.iter_mut().zip(&mut self.low) {
+                let v = low.iter_mut().fold((*x as i64) << 16, |v, l| {
+                    *l += (v - *l >> 16) * self.pace;
+                    v - *l
+                });
+                *x = clip((v >> 16) * 10);
+            }
+        }
+    }
 }
 
 struct Slot {
@@ -600,7 +629,8 @@ impl Engine {
         let size = (s.card.ring(p).len() / cfg.frame()) as u64;
         // Prima stima: 3 ms; poi conta ciò che si vede.
         let jump = (cfg.rate as u64 * 3 / 1000) << 16;
-        *l = Some(Line { cfg, size, at: 0, pos: 0, jump, calm: false, vol, dither: Dither::new(), xruns: 0, since: None, idle_us: 0, warm: Self::WARM_US });
+        let clean = s.card.raw_mic(p).then(|| Clean::new(cfg));
+        *l = Some(Line { cfg, size, at: 0, pos: 0, jump, calm: false, vol, dither: Dither::new(), xruns: 0, since: None, idle_us: 0, warm: Self::WARM_US, clean });
         Ok(())
     }
 
@@ -986,6 +1016,9 @@ impl Line {
             let i = (self.at % self.size) as usize;
             let n = BLOCK.min((self.pos - self.at) as usize).min(self.size as usize - i);
             self.cfg.fmt.read(&ring[i * frame..(i + n) * frame], &mut tmp[..n * ch]);
+            if let Some(c) = &mut self.clean {
+                c.run(&mut tmp[..n * ch]);
+            }
             for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.done) {
                 s.record(&tmp[..n * ch], ch);
             }
@@ -1095,11 +1128,24 @@ fn mix(acc: &mut [i64], ch: usize, src: &[i32], sc: usize, links: &[Link], v: Ra
     }
     let n = src.len() / sc;
     for l in links.iter().filter(|l| (l.from as usize) < sc && (l.to as usize) < ch) {
-        let pairs = src[l.from as usize..].iter().step_by(sc).zip(acc[l.to as usize..].iter_mut().step_by(ch));
+        // Con pochi campioni il cambio di frequenza può non darne ancora nessuno: `src` vuoto.
+        let pairs = src.get(l.from as usize..).unwrap_or(&[]).iter().step_by(sc).zip(acc[l.to as usize..].iter_mut().step_by(ch));
         if level {
             add(pairs, gain(v.to, l), up);
         } else {
             pairs.enumerate().for_each(|(i, (s, d))| *d += (*s as i64) * gain(v.at(i, n), l) >> (16 - up));
         }
+    }
+}
+
+#[cfg(test)]
+mod vuoto {
+    use super::*;
+
+    /// Il microfono stereo a 96 kHz per chi registra mono a 8 kHz: un blocco corto non dà nemmeno un campione.
+    #[test]
+    fn mescolare_niente_non_si_rompe() {
+        let v = Ramp { now: UNITY, to: UNITY };
+        mix(&mut [], 1, &[], 2, &[Link { from: 1, to: 0, gain: UNITY }], v, 1);
     }
 }

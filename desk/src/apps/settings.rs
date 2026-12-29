@@ -187,6 +187,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Sistema", "Super I", "Impostazioni"),
     ("Sistema", "Super L", "Blocca lo schermo"),
     ("Sistema", "Ctrl Alt Esc", "Forza l'uscita dalle app"),
+    ("Sistema", "Ctrl Maiusc Esc", "Monitor attività"),
     ("Cattura", "Stamp", "Schermo, finestra, zona o registrazione"),
     ("Cattura", "Maiusc Stamp", "Subito tutto lo schermo"),
     ("Finestre", "Super ← →", "Affianca a sinistra o a destra"),

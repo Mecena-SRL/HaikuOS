@@ -159,7 +159,59 @@ struct Seriale {
     n: usize,
 }
 
+/// Il controllore 8042 con la sola tastiera. Traduce già in insieme 1: i codici entrano come sono.
+struct Tastiera {
+    coda: [u8; 64],
+    da: usize,
+    n: usize,
+    ctr: u8,
+    /// Comando del controllore o della tastiera che aspetta il suo dato.
+    attesa: u8,
+}
+
+impl Tastiera {
+    fn metti(&mut self, b: u8) {
+        if self.n < self.coda.len() {
+            self.coda[(self.da + self.n) % self.coda.len()] = b;
+            self.n += 1;
+        }
+    }
+
+    fn comando(&mut self, v: u8) {
+        match v {
+            0x20 => self.metti(self.ctr),
+            0xAA => self.metti(0x55),
+            0xAB => self.metti(0),
+            0xAD => self.ctr |= 0x10,
+            0xAE => self.ctr &= !0x10,
+            0x60 | 0xD1 | 0xD2 | 0xD3 | 0xD4 => self.attesa = v,
+            _ => {}
+        }
+    }
+
+    fn dato(&mut self, v: u8) {
+        match core::mem::take(&mut self.attesa) {
+            0x60 => self.ctr = v,
+            // Niente mouse (ancora): chi gli parla non ha risposta.
+            0xD1 | 0xD3 | 0xD4 => {}
+            0xD2 => self.metti(v),
+            // Il dato di un comando della tastiera.
+            0xED | 0xF0 | 0xF3 => self.metti(0xFA),
+            _ => {
+                self.metti(0xFA);
+                match v {
+                    0xFF => self.metti(0xAA),
+                    0xF2 => [0xAB, 0x41].into_iter().for_each(|b| self.metti(b)),
+                    0xED | 0xF0 | 0xF3 => self.attesa = v,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 pub struct Dispositivi {
+    t: Tastiera,
     pub pic: Pic,
     pit: [Contatore; 3],
     /// Porta 0x61: cancello del contatore 2 e altoparlante.
@@ -171,6 +223,7 @@ pub struct Dispositivi {
 impl Dispositivi {
     pub const fn new() -> Self {
         Self {
+            t: Tastiera { coda: [0; 64], da: 0, n: 0, ctr: 0x65, attesa: 0 },
             pic: Pic { a: Chip::new(8), b: Chip::new(0x70) },
             pit: [Contatore::new(); 3],
             p61: 0,
@@ -189,6 +242,20 @@ impl Dispositivi {
         s.n += 1;
         self.irq_seriale();
         true
+    }
+
+    /// Codice di un tasto premuto o lasciato (insieme 1).
+    pub fn tasto(&mut self, b: u8) {
+        if self.t.ctr & 0x10 == 0 {
+            self.t.metti(b);
+            self.irq_tastiera();
+        }
+    }
+
+    fn irq_tastiera(&mut self) {
+        if self.t.ctr & 1 != 0 && self.t.n > 0 {
+            self.pic.alza(1);
+        }
     }
 
     fn irq_seriale(&mut self) {
@@ -212,6 +279,16 @@ impl Dispositivi {
             0x20 | 0x21 => self.pic.a.leggi(porta & 1 != 0),
             0xA0 | 0xA1 => self.pic.b.leggi(porta & 1 != 0),
             0x40..=0x42 => self.pit[usize::from(porta - 0x40)].leggi(ora),
+            0x60 => {
+                let t = &mut self.t;
+                let b = t.coda[t.da];
+                if t.n > 0 {
+                    (t.da, t.n) = ((t.da + 1) % t.coda.len(), t.n - 1);
+                }
+                self.irq_tastiera();
+                b
+            }
+            0x64 => 0x14 | u8::from(self.t.n > 0),
             0x61 => {
                 let c = &self.pit[2];
                 let fuori = self.p61 & 1 != 0 && c.passati(ora) >= u64::from(c.carico);
@@ -276,6 +353,14 @@ impl Dispositivi {
                     self.pit[2].da = ora;
                 }
                 self.p61 = v;
+            }
+            0x60 => {
+                self.t.dato(v);
+                self.irq_tastiera();
+            }
+            0x64 => {
+                self.t.comando(v);
+                self.irq_tastiera();
             }
             0x70 => self.cmos = v & 0x7F,
             0x3F8..=0x3FF => {

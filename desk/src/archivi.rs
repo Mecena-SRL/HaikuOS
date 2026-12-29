@@ -197,20 +197,24 @@ pub struct Pezzo {
 impl Pezzo {
     /// I byte veri; niente se la voce è rovinata (CRC sbagliato).
     fn apri(&self) -> Option<Vec<u8>> {
-        let dati = self.z.get(self.da..self.da + self.n)?;
-        let o = match self.metodo {
-            0 => dati.to_vec(),
-            8 => {
-                let mut o = vec![0; self.size];
-                if haiku_office::inflate::inflate(dati, &mut o) != Some(self.size) {
-                    return None;
-                }
-                o
-            }
-            _ => return None,
-        };
-        (crc32(0, &o) == self.crc).then_some(o)
+        sgonfia(self.z.get(self.da..self.da + self.n)?, self.metodo, self.size, self.crc)
     }
+}
+
+/// Una voce di uno ZIP.
+pub(crate) fn sgonfia(dati: &[u8], metodo: usize, size: usize, crc: u32) -> Option<Vec<u8>> {
+    let o = match metodo {
+        0 => dati.to_vec(),
+        8 => {
+            let mut o = vec![0; size];
+            if haiku_office::inflate::inflate(dati, &mut o) != Some(size) {
+                return None;
+            }
+            o
+        }
+        _ => return None,
+    };
+    (crc32(0, &o) == crc).then_some(o)
 }
 
 /// Le voci di un archivio, senza «..» e senza i resti del Mac.

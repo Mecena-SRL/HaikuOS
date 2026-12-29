@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use core::arch::asm;
 
 use haudio::hal::{Bus, Card, Mem};
+use haudio::hda::Hda;
 use haudio::virtio::{Virtio, Way, TYPE};
 
 pub use crate::ecam::window;
@@ -74,6 +75,11 @@ impl Bus for Regs {
 /// I registri di una scheda in memoria.
 pub fn regs(at: usize) -> Box<dyn Bus> {
     Box::new(Regs(at))
+}
+
+/// Un controller HDA coi registri a `at`.
+pub fn hda(_: crate::pci::Dev, at: usize) -> Option<Box<dyn Card>> {
+    Some(Box::new(Hda::new(regs(at))?))
 }
 
 /// Sul PCI non c'è altro che `sndpci` non sappia.

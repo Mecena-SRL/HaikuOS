@@ -1,13 +1,16 @@
 //! Le schede audio di un PC (PCI, porte di I/O) e ciò che `snd` chiede a questo kernel. Il suo gemello è
 //! `arm64/src/sndhw.rs`.
-use alloc::boxed::Box;
+use alloc::{boxed::Box, format};
 
 use haiku_gpu::host::{Dma, Host};
 use haudio::ac97::{self, Ac97};
 use haudio::hal::{Bus, Card, Mem};
+use haudio::hda::Hda;
+use haudio::nhlt::Mics;
+use haudio::sof::{self, Kit};
 
 use crate::gpus::Kern;
-use crate::{io, pci, timer};
+use crate::{acpi, fwbox, io, pci, timer};
 pub use crate::apic::idle;
 pub use crate::blkdev::window;
 pub use crate::idt::{cpu, CPUS};
@@ -88,6 +91,26 @@ pub fn free(m: Mem) {
 /// I registri di una scheda in memoria.
 pub fn regs(at: usize) -> Box<dyn Bus> {
     Box::new(Regs::Mem(at))
+}
+
+/// Un controller HDA coi registri a `at`; nei portatili Intel recenti insieme al suo DSP.
+pub fn hda(d: pci::Dev, at: usize) -> Option<Box<dyn Card>> {
+    match kit(d) {
+        Some(k) => sof::card(regs(at), k),
+        None => Some(Box::new(Hda::new(regs(at))?)),
+    }
+}
+
+/// Ciò che serve al DSP. `None`: non c'è, o non ha microfoni suoi, e allora resta spento.
+fn kit(d: pci::Dev) -> Option<Kit> {
+    let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
+    let (gen, archive, file) = (d.vendor == 0x8086 && d.sub != 3).then(|| sof::chip(id))??;
+    let mics = Mics::find(acpi::bytes(acpi::table(b"NHLT")?))?;
+    let (bar, len) = pci::bar(d, 4);
+    let dsp = regs(window(bar, len).filter(|_| len >= gen.span())?);
+    let tar = fwbox::open(fwbox::SOF, archive).map_err(|e| kprintln!(&format!("[avviso] microfoni interni: {e}"))).ok()?;
+    let pci = Box::new(move |r, off: u32, on| pci::write(d.bus, d.dev, d.func, r, pci::read(d.bus, d.dev, d.func, r) & !off | on));
+    Some(Kit { gen, dsp, pci, firmware: fwbox::find(&tar, file)?.to_vec(), mics })
 }
 
 /// Le schede che ci sono solo nei PC.

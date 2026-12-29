@@ -382,6 +382,11 @@ impl<N: Nic> Link<N> {
         self.sockets.remove(h);
     }
 
+    /// Il nostro indirizzo IPv4 su questa scheda.
+    pub fn ip4(&self) -> Option<[u8; 4]> {
+        self.iface.ipv4_addr().map(|a| a.octets())
+    }
+
     /// Socket UDP sulla porta locale `port`.
     pub fn udp_bind(&mut self, port: u16) -> Result<SocketHandle, NetError> {
         self.udp_bind_n(port, 16)

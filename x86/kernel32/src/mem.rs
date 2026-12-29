@@ -39,6 +39,22 @@ pub fn init(floor: u64) -> (usize, bool) {
     }
 }
 
+/// Pagine contigue per il DMA (indirizzo fisico = virtuale).
+pub fn alloc_pages(order: usize) -> Option<u64> {
+    // SAFETY: un solo core.
+    unsafe { (*addr_of_mut!(PHYS)).alloc(order).map(|p| (p as u64) << 12) }
+}
+
+pub fn free_pages(addr: u64, order: usize) {
+    // SAFETY: come sopra.
+    unsafe { (*addr_of_mut!(PHYS)).free((addr >> 12) as usize, order) };
+}
+
+pub fn heap_free() -> usize {
+    // SAFETY: come sopra.
+    unsafe { (*addr_of_mut!(HEAP)).free_bytes() }
+}
+
 struct Global;
 
 // SAFETY: un solo core e nessun gestore di interruzioni che alloca: niente lucchetto, per ora.

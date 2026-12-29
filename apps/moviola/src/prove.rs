@@ -1,6 +1,13 @@
 //! La mano e i tasti, su un film di cui mancano i filmati: il programma deve reggere anche così.
-use crate::{banco::*, mano::Modi, Moviola};
-use alloc::{boxed::Box, format, rc::Rc, vec, vec::Vec};
+use crate::{
+    banco::*,
+    consegna::Esito,
+    esporta::{Consegna, Esce},
+    mano::Modi,
+    pellicola::Passo,
+    Moviola, Uscita,
+};
+use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_moviola::{
     diario::Carta,
@@ -86,6 +93,10 @@ fn un_clic_sceglie_e_porta_li_la_testina() {
     clic(&mut m, p);
     assert_eq!(m.v.scelti, [v[1]]);
     assert!((m.v.t - 7 * S).abs() < S / 5, "{}", m.v.t);
+    // In fondo al film resta l'ultimo fotogramma.
+    m.tasto("Fine");
+    let fot = m.formato().fps.fot();
+    assert_eq!((m.v.t, m.istante()), (15 * S, 15 * S - fot));
     // Dove non c'è niente si sceglie niente.
     let y = m.posto(Quale::Tempo).unwrap().b() - 10;
     clic(&mut m, (p.0, y));
@@ -153,6 +164,18 @@ fn una_ripresa_portata_dal_materiale_entra_nel_taglio() {
     porta(&mut m, a, (b.0 - a.0, b.1 - a.1), Modi::default());
     let f = fila(&m);
     assert_eq!((f[0].0, f[1], f[2].0, f[2].1), ('1', ('3', 4 * S, 60 * S), '2', 64 * S));
+}
+
+#[test]
+fn i_file_lasciati_sulla_linea_entrano_in_fila() {
+    let (mut m, v, _) = film();
+    let r = m.film.get::<Pezzo>(v[2]).unwrap().fonte;
+    let (x, y) = dove(&m, Cosa::Pezzo(v[1]));
+    m.cadono(&[r, r], x - punti(&m, 2 * S), y);
+    assert_eq!(fila(&m).iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [('1', 0), ('3', 4 * S), ('3', 64 * S), ('2', 124 * S), ('3', 130 * S)]);
+    // Altrove restano solo nel materiale.
+    m.cadono(&[r], 10, 10);
+    assert_eq!(fila(&m).len(), 5);
 }
 
 #[test]
@@ -228,6 +251,65 @@ fn un_progetto_di_un_altro_programma_si_apre_e_si_annulla() {
 }
 
 /// Ogni comando della tabella, in ogni modalità, con e senza niente di scelto: nessuno deve far cadere il programma.
+/// Chiede una consegna: il suo numero, come si chiama, la richiesta.
+fn chiede(m: &mut Moviola, chi: &str) -> (u32, String, String) {
+    m.consegna(chi);
+    match m.uscite.pop() {
+        Some(Uscita::Esporta(n, nome, r)) => (n, nome, r),
+        _ => panic!("{chi} non è stata chiesta"),
+    }
+}
+
+#[test]
+fn una_versione_nuova_solo_se_il_film_cambia() {
+    let (mut m, v, carte) = film();
+    let (web, _) = (chiede(&mut m, "web"), m.esportata(1, Esito::Salvata));
+    let suono = chiede(&mut m, "suono");
+    assert_eq!((web.1.as_str(), suono.1.as_str()), ("Il mio film v1 per il web", "Il mio film v1 suono"));
+    let qui = dove(&m, Cosa::Pezzo(v[1]));
+    clic(&mut m, qui);
+    m.tasto("Canc");
+    assert_eq!(chiede(&mut m, "web").1, "Il mio film v2 per il web");
+    // Non riuscita, o annullata: quella versione non c'è mai stata. Quelle salvate restano anche riaprendo.
+    m.esportata(2, Esito::Rotta);
+    m.fai("basta", 3);
+    let mut n = Moviola::nuova(vec![Box::new(carte[0].clone()), Box::new(carte[1].clone())], 0);
+    assert_eq!(chiede(&mut n, "web").1, "Il mio film v2 per il web");
+    n.fai("basta", 1);
+    n.tasto("Ctrl+Z");
+    assert_eq!(chiede(&mut n, "web").1, "Il mio film v1 per il web");
+}
+
+#[test]
+fn esce_il_film_com_era_quando_lo_si_e_chiesto() {
+    let (mut m, _, _) = film();
+    (m.v.entrata, m.v.uscita) = (Some(3 * S), Some(4 * S));
+    let tutte = ["web", "colore", "suono"].map(|c| chiede(&mut m, c).2);
+    m.tasto("Ctrl+A");
+    m.tasto("Canc");
+    let mut file: Vec<(String, Vec<u8>)> = vec![];
+    for r in tutte {
+        let mut c = Consegna::nuova(&r, None, None, &mut |_| None);
+        while c.passo(&|| false).unwrap() != Passo::Fatto {}
+        for e in c.esce {
+            match e {
+                Esce::File(nome) => file.push((nome, vec![])),
+                Esce::Pezzo(b) => file.last_mut().unwrap().1.extend(b),
+                Esce::Testa(b) => drop(file.last_mut().unwrap().1.splice(..0, b)),
+                Esce::Daccapo => panic!(),
+            }
+        }
+    }
+    let nomi: Vec<&str> = file.iter().map(|f| f.0.rsplit(' ').next().unwrap()).collect();
+    assert_eq!(nomi, ["web.mp4", "colore.mxf", "colore.edl", "colore.xml", "suono.mp4", "diretta.wav"]);
+    // Un secondo: 25 fotogrammi, e il suo suono.
+    let d = prisma::container::demux(&file[0].1).unwrap();
+    assert_eq!((d.tracks[0].w, d.tracks[0].h, d.tracks[1].rate), (1920, 1080, 48000));
+    assert_eq!(d.packets.iter().filter(|p| p.track == d.tracks[0].id).count(), 25);
+    let wav = &file[5].1;
+    assert_eq!(wav.len() - wav.windows(4).position(|w| w == b"data").unwrap() - 8, 48000 * 6);
+}
+
 #[test]
 fn nessun_comando_fa_cadere_il_programma() {
     for modo in ["Ctrl+Alt+1", "Ctrl+Alt+2", "Ctrl+Alt+3"] {

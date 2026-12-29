@@ -22,6 +22,7 @@ pub fn ps2(dec: &mut Ps2, mut f: impl FnMut(Event)) {
             break;
         }
         let b = inb(DATA as u16);
+        crate::rng::stir(b as u64);
         if st & 0x20 != 0 {
             let mut out = [None; 3];
             dec.mouse(b, &mut out);
@@ -51,6 +52,10 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
     if let Some(i) = &inst {
         crate::install::run(&fb, &mut dec, i);
     }
+    crate::nic::init();
+    haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     let mut d = Desk::new(fb.w as i32, fb.h as i32, if fb.w >= 2560 { 512 } else { 256 });
     d.set_time(now());
     d.set_entropy(salt());
@@ -94,6 +99,8 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
             continue;
         }
         next = t + 2; // 50 fotogrammi al secondo al massimo
+        crate::nic::poll_all();
+        crate::netio::poll();
         let time = now();
         if time.sec != sec {
             sec = time.sec;

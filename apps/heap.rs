@@ -9,15 +9,13 @@ use haiku_memcore::heap::Heap;
 /// `heap-huge` (Studio: il progetto del gioco e i passi per annullare, le bitmap stanno a parte); 8 MB con
 /// `heap-largo` (Testo: file di 1 MB con la storia e il salvataggio); 48 MB con
 /// `heap-enorme` (Archivi: l'archivio, il file aperto e il compressore); 96 MB con `heap-film` (Proiettore: i fotogrammi
-/// di riferimento di un video 4K); 32 MB con `heap-dos` (memoria della macchina, estesa e video).
+/// di riferimento di un video 4K); 96 MB con `heap-dos` (memoria della macchina, estesa e video).
 /// Il sistema dà le pagine solo quando si toccano.
 #[allow(unexpected_cfgs)]
-const SIZE: usize = if cfg!(feature = "heap-film") {
+const SIZE: usize = if cfg!(any(feature = "heap-film", feature = "heap-dos")) {
     96 << 20
 } else if cfg!(all(feature = "heap-enorme", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
     48 << 20
-} else if cfg!(feature = "heap-dos") {
-    32 << 20
 } else if cfg!(feature = "heap-largo") {
     8 << 20
 } else if cfg!(all(feature = "heap-huge", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
