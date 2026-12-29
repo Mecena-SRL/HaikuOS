@@ -46,6 +46,15 @@ int main(int c, char **v) {
     struct _utimbuf t = {1000000000, 1000000000}; struct _stat s; _utime("epoca.tmp", &t); _stat("epoca.tmp", &s); printf("%d ", (int)s.st_mtime);
     f = fopen("epoca.tmp", "rb"); printf("%x\n", _getw(f)); fclose(f); remove("epoca.tmp");
 
+    // Un programma compresso: si scioglie il codice da sé, anche nella pagina in cui sta girando (`rep stosb`, poi le scritture una a una).
+    static const unsigned char scioglie[] = {0x57, 0xBF, 0, 0, 0, 0, 0xB9, 4, 0, 0, 0, 0xB0, 0x90, 0xF3, 0xAA, 0x80, 0x35, 0, 0, 0, 0, 0x7B, 0x90, 0x90, 0xB8, 0, 0, 0, 0, 0x5F, 0xC3};
+    if (sizeof(void *) == 4) {
+        unsigned char *c = VirtualAlloc(0, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); memcpy(c, scioglie, sizeof scioglie);
+        *(DWORD *)(c + 2) = (DWORD)(ULONG_PTR)c + 25; *(DWORD *)(c + 17) = (DWORD)(ULONG_PTR)c + 25;
+        printf("%x\n", ((int (*)(void))c)());
+    } else {
+        puts("909090eb");
+    }
     GIUSTA(WSADATA, WSAStartup(0x202, &s.x));
     GIUSTA(MSG, PostThreadMessageA(GetCurrentThreadId(), WM_USER, 1, 2); PeekMessageA(&s.x, 0, 0, 0, 1); printf("%u %d %d\n", s.x.message, (int)s.x.wParam, (int)s.x.lParam));
     GIUSTA(WIN32_FIND_DATAW, FindClose(FindFirstFileW(L"C:\\*", &s.x)));

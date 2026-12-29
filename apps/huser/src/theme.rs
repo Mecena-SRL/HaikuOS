@@ -3,6 +3,7 @@
 use crate::dc::Job;
 use crate::look::*;
 use crate::*;
+use alloc::boxed::Box;
 
 /// I tipi di controllo, e fino a che numero vanno i loro pezzi.
 const KINDS: [(&str, i32); 17] = [
@@ -17,6 +18,20 @@ const PRESSED: u32 = 0xDD_DEE0;
 const PICKED: u32 = 0xDD_E5FB;
 const PALE: u32 = 0xE3_E4E5;
 const GROOVE: u32 = 0xD8_DADD;
+
+/// Un disegno a parte, a colori con la trasparenza, di una zona di `to`.
+pub struct Aside { d: usize, b: usize, to: usize, r: Rect, bits: *mut u8, blend: Option<u32> }
+unsafe fn fill(p: *const Aside, r: *const Rect, f: impl Fn(u32) -> u32) -> i32 {
+    let Some(p) = p.as_ref() else { return BAD };
+    let r = r.as_ref().copied().unwrap_or(p.r);
+    st(|s| {
+        let Some(b) = s.bitmap(p.b).filter(|b| b.bpp == 32).map(|b| b.surf()) else { return };
+        for y in (r.t - p.r.t).max(0)..(r.b - p.r.t).min(b.h) {
+            for x in (r.l - p.r.l).max(0)..(r.r - p.r.l).min(b.w) { b.set(x, y, f(b.raw(x, y))); }
+        }
+    });
+    0
+}
 
 fn kind(t: usize) -> &'static str {
     KINDS.get(t.wrapping_sub(BASE + 1)).map_or("", |k| k.0)
@@ -227,6 +242,48 @@ w! {
         dc::RestoreDC(d, n);
         0
     }
+    // ---- Disegnare a parte e portare tutto insieme (`BufferedPaint`) ----
+    fn BufferedPaintInit() -> i32 { 0 }
+    fn BufferedPaintUnInit() -> i32 { 0 }
+    fn BeginBufferedPaint(to: usize, r: *const Rect, form: u32, p: *const C4<u32, u32, *const Rect, *const u32>, out: *mut usize) -> *mut Aside {
+        let r = *r;
+        let top = if form == 1 { r.h() } else { -r.h() };
+        let head = [40, r.w() as u32, top as u32, if form == 3 { 0x1_0001 } else { 0x20_0001 }, 0, 0, 0, 0, 0, 0, 0, 0xFF_FFFF];
+        let mut bits = core::ptr::null_mut();
+        let b = dc::CreateDIBSection(to, head.as_ptr() as _, 0, &mut bits, 0, 0);
+        if b == 0 { *out = 0; return core::ptr::null_mut(); }
+        let d = dc::CreateCompatibleDC(to);
+        dc::SelectObject(d, b);
+        dc::SelectObject(d, dc::GetCurrentObject(to, 6));
+        dc::SetViewportOrgEx(d, -r.l, -r.t, core::ptr::null_mut());
+        *out = d;
+        Box::into_raw(Box::new(Aside { d, b, to, r, bits, blend: p.as_ref().and_then(|p| p.3.as_ref()).copied() }))
+    }
+    fn EndBufferedPaint(p: *mut Aside, show: i32) -> i32 {
+        if p.is_null() { return BAD; }
+        let Aside { d, b, to, r, blend, .. } = *Box::from_raw(p);
+        if show != 0 {
+            match blend {
+                Some(f) => dc::AlphaBlend(to, r.l, r.t, r.w(), r.h(), d, r.l, r.t, r.w(), r.h(), f),
+                None => dc::BitBlt(to, r.l, r.t, r.w(), r.h(), d, r.l, r.t, 0xCC_0020),
+            };
+        }
+        dc::DeleteDC(d);
+        dc::DeleteObject(b);
+        0
+    }
+    fn GetBufferedPaintDC(p: *const Aside) -> usize { p.as_ref().map_or(0, |p| p.d) }
+    fn GetBufferedPaintTargetDC(p: *const Aside) -> usize { p.as_ref().map_or(0, |p| p.to) }
+    fn GetBufferedPaintTargetRect(p: *const Aside, o: *mut Rect) -> i32 { p.as_ref().map_or(BAD, |p| { *o = p.r; 0 }) }
+    fn GetBufferedPaintBits(p: *const Aside, o: *mut *mut u8, row: *mut i32) -> i32 { p.as_ref().map_or(BAD, |p| { (*o, *row) = (p.bits, p.r.w()); 0 }) }
+    fn BufferedPaintClear(p: *const Aside, r: *const Rect) -> i32 { fill(p, r, |_| 0) }
+    fn BufferedPaintSetAlpha(p: *const Aside, r: *const Rect, a: u32) -> i32 { fill(p, r, |c| c & 0xFF_FFFF | (a & 255) << 24) }
+    // Il passaggio da un aspetto all'altro finisce subito: si disegna solo quello d'arrivo.
+    fn BeginBufferedAnimation(_h: Hwnd, to: usize, r: *const Rect, form: u32, p: *const C4<u32, u32, *const Rect, *const u32>, _a: usize, from: *mut usize, out: *mut usize) -> *mut Aside { *from = 0; BeginBufferedPaint(to, r, form, p, out) }
+    fn EndBufferedAnimation(p: *mut Aside, show: i32) -> i32 { EndBufferedPaint(p, show) }
+    fn BufferedPaintRenderAnimation(_h: Hwnd, _d: usize) -> i32 { 0 }
+    fn BufferedPaintStopAllAnimations(_h: Hwnd) -> i32 { 0 }
+
     fn DrawThemeParentBackgroundEx(h: Hwnd, d: usize, _f: u32, r: *const Rect) -> i32 { DrawThemeParentBackground(h, d, r) }
     fn DrawThemeText(t: usize, h: usize, part: i32, state: i32, s: *const u16, n: i32, how: u32, gray: u32, r: *const Rect) -> i32 {
         write(h, s, n, &mut { *r }, how, draw::swap(if gray & 1 != 0 { GREY } else { ink(kind(t), part, state) }))

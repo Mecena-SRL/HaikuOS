@@ -100,6 +100,35 @@ fn best(d: &[u8], voce: usize, want: i32, cursor: bool) -> Option<usize> {
         (if w >= want { 1000 - w } else { w - 1000 }, if cursor { 0 } else { u16_at(d, o + 6) })
     }).map(|i| 6 + i * voce)
 }
+/// L'icona `h` proprio di quella misura: ogni punto è la media di quelli che copre.
+fn fit(h: usize, w: i32, t: i32) -> usize {
+    let new = st(|s| {
+        let i = s.icons.get(h)?;
+        let (bw, bh) = (i.b.w, i.b.h);
+        let (w, t) = (if w > 0 { w } else { bw }, if t > 0 { t } else { bh });
+        if (w, t) == (bw, bh) { return None; }
+        let b = Bitmap::new(w, t, 32, false, true)?;
+        for y in 0..t {
+            for x in 0..w {
+                let (x0, y0) = (x * bw / w, y * bh / t);
+                let (x1, y1) = (((x + 1) * bw / w).max(x0 + 1), ((y + 1) * bh / t).max(y0 + 1));
+                let (mut sum, n) = ([0u32; 4], ((x1 - x0) * (y1 - y0)) as u32);
+                // SAFETY: i due disegni hanno 4 byte a punto, e si sta dentro.
+                unsafe {
+                    for k in (y0..y1).flat_map(|v| (x0..x1).map(move |u| v * bw + u)) {
+                        let c = (i.b.bits as *const u32).add(k as usize).read();
+                        for (j, s) in sum.iter_mut().enumerate() { *s += c >> (8 * j) & 255; }
+                    }
+                    (b.bits as *mut u32).add((y * w + x) as usize).write(sum.iter().enumerate().fold(0, |c, (j, s)| c | s / n << (8 * j)));
+                }
+            }
+        }
+        Some(Icon { b, hot: (i.hot.0 * w / bw, i.hot.1 * t / bh), cursor: i.cursor })
+    });
+    let Some(new) = new else { return h };
+    st(|s| s.icons.remove(h));
+    keep(Some(new))
+}
 fn keep(i: Option<Icon>) -> usize {
     i.map_or(0, |i| st(|s| s.icons.add(i)))
 }
@@ -125,7 +154,7 @@ unsafe fn file(p: *const u16) -> Vec<u8> {
 /// Un'immagine `BITMAPINFO` coi punti subito dopo (o a `at`), nei colori dello schermo.
 unsafe fn picture(d: &[u8], at: Option<usize>, section: bool) -> usize {
     if d.len() < 16 { return 0; }
-    let Some((w, h, bpp, after, _)) = dc::info(d.as_ptr(), 0) else { return 0 };
+    let Some((w, h, bpp, after, _)) = dc::info(d.as_ptr(), None) else { return 0 };
     let bits = at.unwrap_or(after);
     let need = ((w.max(0) as usize * bpp as usize).div_ceil(32) * 4).saturating_mul(h.unsigned_abs() as usize);
     if d.len() < bits.saturating_add(need) { return 0; }
@@ -208,11 +237,32 @@ w! {
     fn LoadCursorW(inst: usize, n: usize) -> usize { load(inst, n, 32, true) }
     fn LoadCursorA(inst: usize, n: *const u8) -> usize { let k = wname(n); load(inst, k.0, 32, true) }
     fn LoadCursorFromFileW(_n: *const u16) -> usize { ARROWS | 32512 }
-    fn LoadBitmapW(inst: usize, n: usize) -> usize { find(inst, n, 2).filter(|_| inst != 0).map_or(0, |d| picture(d, None, false)) }
+    fn LoadBitmapW(inst: usize, n: usize) -> usize {
+        if (inst, n) == (0, 32759) {
+            // `OBM_CHECKBOXES`: caselle, tondi e caselle a tre stati, da 13 punti; vuoti, segnati, premuti, segnati e premuti.
+            let (d, b) = (dc::CreateCompatibleDC(0), dc::CreateCompatibleBitmap(0, 52, 39));
+            let old = dc::SelectObject(d, b);
+            dc::PatBlt(d, 0, 0, 52, 39, 0xFF_0062);
+            for i in 0..12 {
+                let r = Rect::size(13, 13).at(i % 4 * 13, i / 4 * 13);
+                look::DrawFrameControl(d, &r, 4, [0, 4, 8][i as usize / 4] | [0, 0x400, 0x200, 0x600][i as usize % 4]);
+            }
+            dc::SelectObject(d, old);
+            dc::DeleteDC(d);
+            return b;
+        }
+        find(inst, n, 2).filter(|_| inst != 0).map_or(0, |d| picture(d, None, false))
+    }
     fn LoadBitmapA(inst: usize, n: *const u8) -> usize { let k = wname(n); LoadBitmapW(inst, k.0) }
     fn LoadIconMetric(inst: usize, n: usize, big: i32, o: *mut usize) -> u32 { let s = if big == 0 { 16 } else { 32 }; LoadIconWithScaleDown(inst, n, s, s, o) }
     fn LoadIconWithScaleDown(inst: usize, n: usize, w: i32, h: i32, o: *mut usize) -> u32 { *o = LoadImageW(inst, n, 1, w, h, 0); if *o == 0 { 0x8007_0715 } else { 0 } }
     fn LoadImageW(inst: usize, n: usize, kind: u32, w: i32, h: i32, f: u32) -> usize {
+        if kind == 0 && (w | h) != 0 {
+            // Un'immagine chiesta grande tanto.
+            let b = LoadImageW(inst, n, 0, 0, 0, f);
+            let same = st(|s| s.bitmap(b).is_none_or(|b| (w == 0 || w == b.w) && (h == 0 || h == b.h)));
+            return if same { b } else { CopyImage(b, 0, w, h, 8) };
+        }
         let want = if w != 0 { w } else if h != 0 { h } else { 32 };
         if f & 0x10 != 0 {
             let d = file(n as *const u16);
@@ -228,7 +278,7 @@ w! {
         }
         match kind {
             0 => find(inst, n, 2).filter(|_| inst != 0).map_or(0, |d| picture(d, None, f & 0x2000 != 0)),
-            _ => load(inst, n, want, kind == 2),
+            _ => { let i = load(inst, n, want, kind == 2); if kind == 1 && (w | h) != 0 { fit(i, w, h) } else { i } }
         }
     }
     fn LoadImageA(inst: usize, n: *const u8, kind: u32, w: i32, h: i32, f: u32) -> usize { let k = wname(n); LoadImageW(inst, k.0, kind, w, h, f) }
@@ -273,7 +323,7 @@ w! {
         keep(c)
     }
     fn CopyImage(h: usize, kind: u32, w: i32, t: i32, f: u32) -> usize {
-        if kind != 0 { return CopyIcon(h); }
+        if kind != 0 { return fit(CopyIcon(h), w, t); }
         let Some((bw, bh)) = st(|s| s.bitmap(h).map(|b| (b.w, b.h))) else { return 0 };
         let (w, t) = (if w == 0 { bw } else { w }, if t == 0 { bh } else { t });
         let (a, b) = (dc::CreateCompatibleDC(0), dc::CreateCompatibleDC(0));
