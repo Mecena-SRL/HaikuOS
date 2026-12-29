@@ -5,6 +5,13 @@
 pub const RITORNA: u64 = 0x200;
 pub const ORA_US: u64 = 0x101;
 pub const SCRIVI: u64 = 0x105;
+/// Lo schermo dell'ospite: pixel 0x00RRGGBB in cima alla sua memoria.
+pub const FB_W: usize = 1024;
+pub const FB_H: usize = 768;
+/// Spazio riservato allo schermo, in fondo alla memoria dell'ospite.
+pub const FB_SPAZIO: usize = 4 << 20;
+/// In `Concessione::tasto`: il byte va alla seriale invece che alla tastiera.
+pub const SERIALE: u64 = 0x100;
 /// (indirizzo di `Stato`): fa girare l'ospite fino alla prossima uscita. -> 1, o 0 se lo stato non va.
 pub const GIRA: u64 = 0x300;
 
@@ -83,7 +90,7 @@ pub struct Stato {
 pub struct Concessione {
     /// 0 carica Linux, 1 fa un giro.
     pub op: u64,
-    /// Byte digitato nella seriale dell'ospite, o `u64::MAX`.
+    /// Codice di tastiera (PS/2, insieme 1) o byte per la seriale (`SERIALE`), o `u64::MAX`.
     pub tasto: u64,
     /// La memoria dell'ospite, a zero.
     pub ram: (u64, u64),

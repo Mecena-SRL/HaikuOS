@@ -41,7 +41,7 @@ extern "C" fn tick(_t: Ref, o: Ref) {
         let ns = (clock() * 1e9) as u64;
         let at = |n: i64| -> [u64; 10] { [60000 << 32, (n * 1000) as u64, ns + (n - b.n) as u64 * 16_666_667, 1f64.to_bits(), 1000, 0, 0, 0, 7, 0] };
         let mut out = 0u64;
-        core::mem::transmute::<usize, extern "C" fn(Ref, *const u64, *const u64, u64, *mut u64, usize) -> i32>(b.call)(o, at(b.n).as_ptr(), at(b.n + 1).as_ptr(), 0, &mut out, b.info);
+        core::mem::transmute::<usize, extern "C" fn(Ref, *const u64, *const u64, u64, *mut u64, usize) -> i32>(arm::to(b.call))(o, at(b.n).as_ptr(), at(b.n + 1).as_ptr(), 0, &mut out, b.info);
     }
 }
 data! { kIOMasterPortDefault: u32 = 0; kIOMainPortDefault: u32 = 0; }

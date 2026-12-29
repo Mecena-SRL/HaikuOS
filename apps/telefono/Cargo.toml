@@ -9,6 +9,7 @@ publish = false
 # registrazione, Protezione). Si compila con `apps/build.sh`.
 [dependencies]
 haiku-telefono = { path = "../telefonocore" }
+haiku-sip = { path = "../../sip" }
 haiku-memcore = { path = "../../memcore" }
 
 [features]

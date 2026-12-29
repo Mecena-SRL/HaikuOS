@@ -41,6 +41,28 @@ pub fn crc32(crc: u32, data: &[u8]) -> u32 {
     !rest.iter().fold(c, |c, &b| at(0, c ^ b as u32) ^ c >> 8)
 }
 
+/// CRC-32 di due pezzi di seguito, dai CRC di ognuno e da quanto è lungo il secondo: serve a chi scrive l'inizio per ultimo.
+pub fn crc32_join(a: u32, b: u32, mut len_b: u64) -> u32 {
+    // Prodotto di due polinomi modulo quello del CRC: il bit più alto è il termine noto.
+    let mul = |a: u32, mut b: u32| {
+        (0..32).rev().fold(0, |p, i| {
+            let q = p ^ b & (a >> i & 1).wrapping_neg();
+            b = b >> 1 ^ 0xEDB8_8320 & (b & 1).wrapping_neg();
+            q
+        })
+    };
+    // Accodare `len_b` byte vale moltiplicare per x^8 tante volte.
+    let (mut c, mut x) = (a, 1 << 23);
+    while len_b > 0 {
+        if len_b & 1 == 1 {
+            c = mul(x, c);
+        }
+        x = mul(x, x);
+        len_b >>= 1;
+    }
+    c ^ b
+}
+
 /// Adler-32 (zlib) continuando da `a` (1 all'inizio).
 pub fn adler32(a: u32, data: &[u8]) -> u32 {
     let (mut s1, mut s2) = (a & 0xFFFF, a >> 16);
@@ -838,6 +860,10 @@ mod tests {
     #[test]
     fn checksums() {
         assert_eq!(crc32(0, b"123456789"), 0xCBF4_3926);
+        let v = sample(70_001);
+        for i in [0, 1, 4096, 70_000, 70_001] {
+            assert_eq!(crc32_join(crc32(0, &v[..i]), crc32(0, &v[i..]), (v.len() - i) as u64), crc32(0, &v));
+        }
         assert_eq!(adler32(1, b"Wikipedia"), 0x11E6_0398);
     }
 

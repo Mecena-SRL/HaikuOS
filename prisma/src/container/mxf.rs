@@ -8,7 +8,7 @@ use alloc::{vec, vec::Vec};
 
 // Etichette locali → UL (registro SMPTE), per il «primer pack».
 #[rustfmt::skip]
-const TAGS: [(u16, u128); 72] = [
+const TAGS: [(u16, u128); 75] = [
     (0x3c0a, 0x060e2b34010101010101150200000000), (0x3b02, 0x060e2b34010101020702011002040000), (0x3b05, 0x060e2b34010101020301020105000000),
     (0x3b07, 0x060e2b34010101020301020104000000), (0x3b06, 0x060e2b34010101020601010406040000), (0x3b03, 0x060e2b34010101020601010402010000),
     (0x3b09, 0x060e2b34010101050102020300000000), (0x3b0a, 0x060e2b34010101050102021002010000), (0x3b0b, 0x060e2b34010101050102021002020000),
@@ -33,6 +33,7 @@ const TAGS: [(u16, u128); 72] = [
     (0x3d0a, 0x060e2b34010101050402030201000000), (0x3d09, 0x060e2b34010101050402030305000000), (0x3f0b, 0x060e2b34010101050530040600000000),
     (0x3f0c, 0x060e2b340101010507020103010a0000), (0x3f0d, 0x060e2b34010101050702020101020000), (0x3f05, 0x060e2b34010101040406020100000000),
     (0x3f08, 0x060e2b34010101040404040101000000), (0x3f09, 0x060e2b34010101050404040106000000), (0x3f0a, 0x060e2b34010101050404040205000000),
+    (0x3210, 0x060e2b34010101020401020101010200), (0x321a, 0x060e2b34010101020401020101030100), (0x3219, 0x060e2b34010101090401020101060100),
 ];
 
 /// Valori nei campi degli insiemi.
@@ -136,40 +137,62 @@ impl Sets {
 pub fn mux(tracks: &[Track], packets: &[Packet], rate: (u32, u32), time: Timecode, id: [u8; 16]) -> Result<Vec<u8>> {
     let video = tracks.iter().find(|t| t.video && t.codec == Codec::Dnx).ok_or(Error::Unsupported)?;
     let audio = tracks.iter().find(|t| !t.video);
+    let frames: Vec<&[u8]> = packets.iter().filter(|p| p.track == video.id).map(|p| &p.data[..]).collect();
+    let first = frames.first().ok_or(Error::Unsupported)?;
+    if frames.iter().any(|f| f.len() != first.len()) {
+        return Err(Error::Unsupported);
+    }
+    let (mut out, foot) = ends(video, audio, first, frames.len() as u64, rate, time, id)?;
+    let pcm: Vec<u8> = audio.map_or(Vec::new(), |a| packets.iter().filter(|p| p.track == a.id).flat_map(|p| p.data.iter().copied()).collect());
+    let block = audio.map_or(0, |a| a.channels as usize * 3);
+    out.reserve(frames.len() * (first.len() + 2 * KL) + pcm.len() + foot.len());
+    for (i, f) in (0..).zip(&frames) {
+        let sound = audio.map(|a| {
+            // il suono che manca in fondo è silenzio
+            let (a, b) = (samples(i, a.rate, rate) as usize * block, samples(i + 1, a.rate, rate) as usize * block);
+            let mut s = pcm.get(a.min(pcm.len())..b.min(pcm.len())).unwrap_or(&[]).to_vec();
+            s.resize(b - a, 0);
+            s
+        });
+        out.extend(frame(f, sound.as_deref()));
+    }
+    out.extend(foot);
+    Ok(out)
+}
+
+/// I campioni di suono prima del fotogramma `i`: con 29,97 i pezzi alternano 1601 e 1602.
+pub fn samples(i: u64, hz: u32, rate: (u32, u32)) -> u64 {
+    i * hz as u64 * rate.1 as u64 / rate.0.max(1) as u64
+}
+
+/// Un fotogramma col suo suono (da `samples(i)` a `samples(i + 1)`), come sta nel file.
+pub fn frame(picture: &[u8], sound: Option<&[u8]>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(picture.len() + sound.map_or(0, <[u8]>::len) + 2 * KL);
+    klv(&mut v, PICTURE, picture);
+    if let Some(s) = sound {
+        klv(&mut v, SOUND, s);
+    }
+    v
+}
+
+/// Ciò che sta prima e dopo gli `n` fotogrammi ([`frame`]), tutti lunghi come `first`: chi esporta un film lungo li scrive
+/// man mano, senza tenerli in memoria.
+pub fn ends(video: &Track, audio: Option<&Track>, first: &[u8], n: u64, rate: (u32, u32), time: Timecode, id: [u8; 16]) -> Result<(Vec<u8>, Vec<u8>)> {
     if audio.is_some_and(|a| a.codec != Codec::Pcm || a.bits != 24 || a.channels == 0 || a.rate == 0) || rate.0 == 0 || rate.1 == 0 {
         return Err(Error::Unsupported);
     }
-    let frames: Vec<&[u8]> = packets.iter().filter(|p| p.track == video.id).map(|p| &p.data[..]).collect();
-    let size = frames.first().ok_or(Error::Unsupported)?.len();
-    if frames.iter().any(|f| f.len() != size) || !(0x30..1 << 24).contains(&size) {
+    let size = first.len();
+    if !(0x30..1 << 24).contains(&size) {
         return Err(Error::Unsupported);
     }
-    let cid = u32::from_be_bytes(frames[0][0x28..0x2c].try_into().unwrap());
+    let cid = u32::from_be_bytes(first[0x28..0x2c].try_into().unwrap());
     if !(1270..=1274).contains(&cid) {
         return Err(Error::Unsupported);
     }
-    let n = frames.len() as u64;
-    let pcm: Vec<u8> = audio.map_or(Vec::new(), |a| packets.iter().filter(|p| p.track == a.id).flat_map(|p| p.data.iter().copied()).collect());
     let block = audio.map_or(0, |a| a.channels as usize * 3);
-    let hz = audio.map_or(0, |a| a.rate);
-    // campioni prima del fotogramma i: con 29,97 i pezzi alternano 1601 e 1602
-    let cut = |i: u64| (i * hz as u64 * rate.1 as u64 / rate.0 as u64) as usize * block;
-
-    // l'essenza, e dove comincia ogni fotogramma
-    let mut body = Vec::with_capacity(frames.len() * (size + KL) + pcm.len() + frames.len() * KL);
-    let mut starts = Vec::with_capacity(frames.len());
-    for (i, f) in frames.iter().enumerate() {
-        starts.push(body.len() as u64);
-        klv(&mut body, PICTURE, f);
-        if audio.is_some() {
-            // il suono che manca in fondo è silenzio
-            let (a, b) = (cut(i as u64), cut(i as u64 + 1));
-            let mut s = vec![0; b - a];
-            let have = pcm.len().saturating_sub(a).min(b - a);
-            s[..have].copy_from_slice(&pcm[a.min(pcm.len())..][..have]);
-            klv(&mut body, SOUND, &s);
-        }
-    }
+    // dove comincia ogni fotogramma
+    let at = |i: u64| i * (size + KL) as u64 + audio.map_or(0, |a| i * KL as u64 + samples(i, a.rate, rate) * block as u64);
+    let starts: Vec<u64> = (0..n).map(at).collect();
 
     // data «ignota»: la norma lo permette e qui non c'è un orologio
     let date = Val::u64(0);
@@ -222,6 +245,10 @@ pub fn mux(tracks: &[Track], packets: &[Packet], rate: (u32, u32), time: Timecod
             (0x3304, Val::u32(16)),
             (0x3305, Val::u32(235)),
             (0x3306, Val::u32(225)),
+            // BT.709: curva, matrice, primari
+            (0x3210, Val::ul(0x060e2b34_04010101_04010101_01020000)),
+            (0x321a, Val::ul(0x060e2b34_04010101_04010101_02020000)),
+            (0x3219, Val::ul(0x060e2b34_04010106_04010101_03030000)),
         ],
     );
     let descriptor = match audio {
@@ -323,18 +350,16 @@ pub fn mux(tracks: &[Track], packets: &[Packet], rate: (u32, u32), time: Timecod
         o
     };
     let first = partition(0x0204, 0, 0, 0, 0, 1).len();
-    let footer = (first + header.len() + body.len()) as u64;
-    let mut out = partition(0x0204, 0, footer, header.len(), 0, 1);
-    out.reserve(header.len() + body.len() + index.len() + 256);
-    out.append(&mut header);
-    out.append(&mut body);
-    out.append(&mut partition(0x0404, footer, footer, 0, index.len(), 0));
-    out.append(&mut index);
+    let footer = (first + header.len()) as u64 + at(n);
+    let mut head = partition(0x0204, 0, footer, header.len(), 0, 1);
+    head.append(&mut header);
+    let mut foot = partition(0x0404, footer, footer, 0, index.len(), 0);
+    foot.append(&mut index);
     let mut rip = [Val::u32(1), Val::u64(0), Val::u32(0), Val::u64(footer)].concat();
     // l'ultimo campo è la lunghezza di tutto l'elenco
     rip.extend(Val::u32((KL + rip.len() + 4) as u32));
-    klv(&mut out, RIP, &rip);
-    Ok(out)
+    klv(&mut foot, RIP, &rip);
+    Ok((head, foot))
 }
 
 #[cfg(test)]

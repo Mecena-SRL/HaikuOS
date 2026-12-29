@@ -118,11 +118,16 @@ impl Moviola {
         self.mosso(x, y, m);
         let z = self.trova((x, y));
         if self.menu.is_some() {
-            self.menu = None;
-            self.rifai = TUTTE;
-            if let Some((_, _, c)) = z.filter(|z| z.2 != Cosa::Niente) {
-                self.clic(c);
+            match z {
+                // Un punto del foglio dove non c'è niente da toccare.
+                Some((_, _, Cosa::Niente)) if self.menu.as_ref().is_some_and(|m| m.foglio > 0) => return,
+                Some((_, _, c)) => {
+                    self.menu = None;
+                    self.clic(c);
+                }
+                None => self.menu = None,
             }
+            self.rifai = TUTTE;
             return;
         }
         if self.campo.is_some() {
@@ -207,6 +212,21 @@ impl Moviola {
         let _ = premuto;
         self.sotto = self.dove.and_then(|d| self.trova(d));
     }
+    /// Riprese venute da fuori e lasciate cadere in (x, y): se lì c'è la linea del tempo entrano nel film, una dopo l'altra.
+    pub fn cadono(&mut self, riprese: &[Id], x: i32, y: i32) {
+        let p = self.punto((x, y));
+        if !self.posto(Quale::Tempo).is_some_and(|r| r.contains(p.0, p.1)) {
+            return;
+        }
+        let mut t = self.t_di(x as f64 * 256.0 / self.s as f64).max(0);
+        self.fermate = self.calamite(&[]);
+        for id in riprese {
+            self.posa_ripresa(*id, t, p.1);
+            t = self.v.scelti.first().and_then(|i| self.film.get::<Pezzo>(*i)).map_or(t, |p| p.fine());
+        }
+        self.fermate.clear();
+        self.segna("Porta nel film");
+    }
     /// Lascia perdere ciò che si sta facendo: tutto torna com'era. Vero se c'era qualcosa.
     pub(crate) fn molla(&mut self) -> bool {
         if matches!(self.presa, Presa::No) {
@@ -242,7 +262,7 @@ impl Moviola {
                 }
             }
             Quale::Materiale => self.v.mat_giu = scende(self.v.mat_giu, self.mat_lungo, r.h - 44),
-            Quale::Aspetto => self.v.asp_giu = scende(self.v.asp_giu, self.asp_lungo, r.h - 79),
+            Quale::Aspetto => self.v.asp_giu = scende(self.v.asp_giu, self.asp_lungo, r.h - if self.v.pagina == 1 { 44 } else { 79 }),
             _ => return,
         }
         self.rifai |= 1 << q as u32;

@@ -488,6 +488,8 @@ pub struct Run {
     net: Option<Box<dyn Net>>,
     /// È del sistema (l'officina): la rete non si chiede.
     pub di_sistema: bool,
+    /// Fa solo un'anteprima: niente rete e niente suono, e non si chiede.
+    muto: bool,
     /// App installata: dove stanno i file suoi, e quando sono andati sul disco l'ultima volta.
     casa: Option<Rc<dyn Store>>,
     salvata: u64,
@@ -522,12 +524,73 @@ impl Run {
         if let Some(b) = input {
             s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None, salvata: 0, lavora: false })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, muto: false, casa: None, salvata: 0, lavora: false })
     }
 
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
     /// cartelle della persona che vede.
     pub fn app(fs: &mut Fs, n: u8, path: &str, monta: &[Id], args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
+        let (mut root, id, casa) = Run::mondo(fs, n, true)?;
+        monta.iter().for_each(|&i| root.mount(fs, i));
+        let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
+        r.casa = casa;
+        Ok(r)
+    }
+
+    /// Un'app installata fa l'anteprima del file `f`, senza finestre, in un mondo che poi sparisce: vede quel file e basta,
+    /// nemmeno i suoi. `None` se nessuna sa farla. Dà anche il nome dell'app; finito, si guarda `foto`.
+    pub fn per_anteprima(fs: &mut Fs, f: Id) -> Option<(Run, String)> {
+        hooks()?;
+        let est = crate::app::estensione(&fs.node(f).name);
+        let (n, a, cmd) = pacchetti::elenco(fs).into_iter().filter(|&n| pacchetti::origine(n) == Origin::Linux).find_map(|n| {
+            let a = pacchetti::app(n)?;
+            let c = a.anteprime.iter().find(|p| !est.is_empty() && p.0.split(' ').any(|e| e == est))?.1.clone();
+            Some((n, a, c))
+        })?;
+        let (mut root, ..) = Run::mondo(fs, n, false).ok()?;
+        let nome = format!("a.{est}");
+        if reale(fs, f) {
+            let tmp = root.tree.dirs("/tmp").ok()?;
+            root.mounts.push((tmp, nome.clone(), f));
+            root.solo = true;
+        } else {
+            let b = pacchetti::byte(fs, f)?.into_owned();
+            root.tree.put(&format!("/tmp/{nome}"), What::File, b, false).ok()?;
+        }
+        let cmd = cmd.replace("%i", &format!("/tmp/{nome}")).replace("%u", &format!("file:///tmp/{nome}")).replace("%o", "/tmp/a.png").replace("%s", "1024");
+        let mut env = crate::apps::sh::ambiente(fs, "/tmp", "/tmp");
+        env.push(("XDG_RUNTIME_DIR".into(), CORSA.into()));
+        let mut args: Vec<String> = cmd.split(' ').map(Into::into).collect();
+        // Un'app con le finestre ha una partenza che le prepara il posto; un comando no.
+        let path = if a.entry.ends_with("haiku/avvia") {
+            env.push(("ANTEPRIMA".into(), cmd));
+            args.truncate(1);
+            format!("/{}", a.entry)
+        } else if args[0].starts_with('/') {
+            args[0].clone()
+        } else {
+            format!("/usr/bin/{}", args[0])
+        };
+        let mut r = Run::start(fs, root, "", &path, &args, &env, "/tmp", None, Some(Vec::new())).ok()?;
+        r.muto = true;
+        Some((r, a.name))
+    }
+
+    /// L'anteprima che ha lasciato: una PNG o un PDF.
+    pub fn foto(&self) -> Option<Vec<u8>> {
+        let t = &self.root.tree;
+        let tmp = t.child(0, "tmp")?;
+        ["a.png", "a.pdf"].iter().find_map(|n| {
+            let i = t.child(tmp, n)?;
+            let mut b = vec![0; t.stat(i).filter(|s| s.what == What::File && (1..=8 << 20).contains(&s.size))?.size as usize];
+            t.read(i, 0, &mut b);
+            Some(b)
+        })
+    }
+
+    /// Quello che l'app `n` vede: il suo pacchetto e, se `sue`, i file che tiene da una volta all'altra. Poi il suo nome fra
+    /// i permessi, e dove stanno quei file.
+    fn mondo(fs: &mut Fs, n: u8, sue: bool) -> Result<(Root, String, Option<Rc<dyn Store>>), String> {
         // Aperto senza installarlo: il pacchetto si fa adesso, in memoria, e di suo non resta niente.
         let prova = pacchetti::in_prova(n);
         let (d, c): (Rc<dyn Source>, Capo) = if prova {
@@ -539,16 +602,15 @@ impl Run {
             (Rc::new(d), c)
         };
         let id = pacchetti::chiave(n);
-        let vecchia = if prova { None } else { pacchetti::casa_vecchia(&id) };
+        let vecchia = if prova || !sue { None } else { pacchetti::casa_vecchia(&id) };
         let larga = vecchia.as_ref().map(|b| b.len() as u64);
         // Se quella di prima non ci sta, resta dov'è e per questa volta non si salva: meglio che perderne un pezzo.
-        let casa = if prova { None } else { pacchetti::casa(&id) }.filter(|c| larga.is_none_or(|n| c.room().0 > n * 2));
+        let casa = if prova || !sue { None } else { pacchetti::casa(&id) }.filter(|c| larga.is_none_or(|n| c.room().0 > n * 2));
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, casa.as_ref(), vecchia);
         if let (Some(c), Some(_)) = (&casa, larga) {
             c.sync();
             pacchetti::disco(pacchetti::Op::Casa(&id));
         }
-        monta.iter().for_each(|&i| root.mount(fs, i));
         let o = pacchetti::origine(n);
         let (linux, windows) = (o == Origin::Linux, o == Origin::Windows);
         if windows || o != Origin::Haiku && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
@@ -570,9 +632,7 @@ impl Run {
             }
             let _ = root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false);
         }
-        let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
-        r.casa = casa;
-        Ok(r)
+        Ok((root, id, casa))
     }
 
     /// Da adesso vede il file `id`; ridà il percorso con cui lo trova.
@@ -618,8 +678,8 @@ impl Run {
         let (mono, real) = (h.mono, (h.real)());
         // Il permesso si può dare e togliere mentre gira.
         let (decisi, concessi) = crate::perms::get(&self.chi);
-        self.s.may_ask = decisi & NET == 0;
-        if concessi & NET == 0 && !self.di_sistema {
+        self.s.may_ask = decisi & NET == 0 && !self.muto;
+        if self.muto || concessi & NET == 0 && !self.di_sistema {
             self.net = None;
         } else {
             self.net.get_or_insert_with(|| (h.net)(&self.chi));
@@ -630,7 +690,7 @@ impl Run {
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();
-            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: m.crew() as u32, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
+            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: m.crew() as u32, ram_mb: ((h.free)().0 / 256) as u32, net, audio: if self.muto { None } else { Some(&voce) } };
             // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
             self.lavora = self.s.step(m, &mut w, ns);
             if self.lavora || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {

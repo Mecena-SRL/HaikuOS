@@ -1,5 +1,4 @@
 //! Impronte (`CommonDigest.h`): MD5, SHA-1, SHA-2 e HMAC, dalle norme pubbliche (RFC 1321, FIPS 180-4, RFC 2104).
-use crate::*;
 
 /// Le radici cubiche dei primi 80 numeri primi, e le quadrate dei primi 16: SHA-512. SHA-256 usa le stesse, più corte.
 const K: [u64; 80] = [

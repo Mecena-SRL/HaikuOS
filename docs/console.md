@@ -11,7 +11,9 @@ Ivan (28/12/2026): giocare ai giochi delle console d'epoca aprendo i propri file
 | Game Boy Advance (`.gba`, `.agb`) | gira |
 | Game Boy, Game Boy Color (`.gb`, `.gbc`) | gira (MBC1, 2, 3, 5) |
 | NES (`.nes`) | gira (schede 0, 1, 2, 3, 4, 7, 11, 66) |
-| SNES, Mega Drive, altre | da fare |
+| Master System, Game Gear (`.sms`, `.gg`) | gira (mapper Sega) |
+| Mega Drive (`.gen`, `.bin`) | gira (NTSC, controller a tre tasti) |
+| SNES, altre | da fare |
 
 Le console con giochi cifrati restano fuori.
 
@@ -23,9 +25,15 @@ Le console con giochi cifrati restano fuori.
 **Manca nel GBA:** mosaico, orologio della cartuccia, cavo di collegamento, salvataggio di stato. I tempi del
 processore sono approssimati.
 
+**Mega Drive:** Start = V o Esc, A = C o Cancella, B = Z, C = X. Mancano LFO, detune e SSG-EG del suono FM,
+interlacciato, controller a sei tasti, schede con banchi oltre i 4 MB.
+
 **Prove:** `cargo test --release` in `apps/retro`; `examples/gira` salva l'immagine di un gioco dopo N fotogrammi.
 Passate il 28/12: `arm`, `thumb`, `memory`, `save/*`, `unsafe` di jsmolka/gba-tests (non passano `bios` e `nes`,
 casi limite) e 12 giochi liberi di gbadev-org/games, avviati e guardati per 700 fotogrammi. In QEMU: aperto un
 gioco, comandi e immagine a posto. Il suono non è mai stato ascoltato.
 Game Boy (28/12): `cpu_instrs`, `instr_timing`, `halt_bug`, `dmg-acid2` e 16 giochi liberi di gbdev/database.
 NES (28/12): `nestest`, `official_only`, `cpu_timing_test6`, `sprite_hit basics` e demo libere di nes-test-roms.
+Master System (29/12): `zexdoc` (Z80) e giochi liberi di retrobrews/sms-games. Game Gear mai provato con un gioco vero.
+Mega Drive (29/12): 68000 sui vettori SingleStepTests/680x0 (restano i flag di ASR con spostamenti lunghi e BCD non validi;
+errori di indirizzo non emulati) e 59 giochi liberi di retrobrews/md-games: tre restano neri.

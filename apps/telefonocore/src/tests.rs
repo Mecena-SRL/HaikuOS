@@ -232,3 +232,23 @@ fn senza_linea_niente_chiamate_finte_e_la_vecchia_cronologia_si_butta() {
     t.key(13);
     assert_eq!(t.cur.as_ref().map(|c| c.num.as_str()), Some("3482219034"));
 }
+
+#[test]
+fn senza_motore_della_voce_niente_funzioni_finte_e_la_linea_si_collega() {
+    let mut t = Telefono::new();
+    t.m = Metrics { w: 384, h: 640, ..Metrics::default() };
+    arriva(&mut t, "3290001122");
+    assert!(t.cur.as_ref().is_some_and(|c| !c.filtro), "nessun assistente");
+    t.rispondi();
+    t.comando(3);
+    assert!(!t.cur.as_ref().unwrap().reg, "niente registrazione finta");
+    assert_eq!(t.ph.modem.acts, [Act::Rispondi]);
+    t.termina(false);
+    t.ph.modem.online = false;
+    t.menu(43);
+    for c in "sip.it\tada\tpw\r".chars() {
+        t.key(c as u32);
+    }
+    assert!(t.collega);
+    assert_eq!(t.conto, ["sip.it", "ada", "pw"].map(String::from));
+}

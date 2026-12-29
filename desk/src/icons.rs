@@ -216,6 +216,7 @@ pub enum Sym {
     Cruscotto, Strati, Processore, Memoria, SchedaGrafica,
     /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
     Passaggio,
+    Telefono, Onda,
 }
 
 pub struct Icons {
@@ -367,7 +368,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩◔▤▣▥▦⋈";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩◔▤▣▥▦⋈▭≋";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -875,6 +876,8 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Pad => "pad",
         Sym::Cuffie => "cuffie",
         Sym::Passaggio => "passaggio",
+        Sym::Telefono => "telefono",
+        Sym::Onda => "onda",
         Sym::Battery => "batteria",
         Sym::Moon => "luna",
         Sym::Sun => "sole",
@@ -1091,7 +1094,7 @@ mod tests {
 
     #[test]
     fn un_glifo_per_segno() {
-        assert_eq!(GLIFI.chars().count(), Sym::Passaggio as usize + 1);
+        assert_eq!(GLIFI.chars().count(), Sym::Onda as usize + 1);
     }
 
     #[test]

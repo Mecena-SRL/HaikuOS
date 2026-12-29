@@ -4,7 +4,7 @@ use crate::pellicola::{Filmato, Lettore, Passo, Proiettore, Schede};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use desk::paint::Bitmap;
 use haiku_moviola::{
-    film::Id,
+    film::{Film, Id, Ripresa},
     tempo::{Tempo, SECONDO},
 };
 use prisma::Image;
@@ -158,6 +158,16 @@ impl Sala {
         };
         self.lettori[i].3 = self.giro;
         Some(&mut self.lettori[i].2)
+    }
+
+    /// Il suono di un pezzo, per chi mescola: `quali` dice che campioni servono, da quanti ne ha al secondo.
+    pub fn suono_di(&mut self, film: &Film, ripresa: Id, pezzo: Id, quali: &mut dyn FnMut(u32, usize) -> (i64, usize), v: &mut Vec<f32>) -> Option<(u32, usize)> {
+        let r = film.get::<Ripresa>(ripresa)?;
+        let (id, piu) = if r.madre != 0 { (r.madre, r.da) } else { (ripresa, 0) };
+        let (hz, canali) = self.filmato(id)?.suono.as_ref().map(|s| (s.hz, s.canali))?;
+        let (da, n) = quali(hz, canali);
+        self.lettore(pezzo, id)?.leggi(da + piu / (SECONDO / hz as Tempo), n, v);
+        Some((hz, canali))
     }
 
     /// La linea del tempo (0) o il materiale (1) stanno per dire che cosa gli serve: ciò che avevano chiesto prima non conta più.
