@@ -185,6 +185,9 @@ pub struct Pc {
     pub cpu: Cpu,
     pub hw: Hw,
     pub files: Vec<File>,
+    /// Un programma a 16 bit ha chiesto di far partire un programma a 32 bit (Win32), che qui non gira: percorso,
+    /// parametri e cartella di lavoro. La macchina si ferma con i file com'erano.
+    pub launched: Option<(String, String, String)>,
     /// Il programma ha scritto, creato o tolto un file da quando chi ospita l'ha rimesso a falso.
     pub changed: bool,
     /// Istruzioni per microsecondo: quanto va veloce la macchina.
@@ -195,6 +198,8 @@ pub struct Pc {
     win: win16::Win,
     mouse: bios::Mouse,
     lettore: disco::Lettore,
+    /// C'è un CD nel lettore `D:`.
+    cd: bool,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
     pen: u8,
@@ -241,8 +246,8 @@ impl Pc {
         hw.ram[0x484] = 24;
         hw.ram[0x485] = 16;
         let mut pc = Pc {
-            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(),
+            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, launched: None, speed: 8, state: State::Exited(0),
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(), cd: false,
         };
         pc.set_mode(3);
         pc

@@ -3,6 +3,7 @@
 //! un tappo `HLT` in F000 a cui si risponde in Rust. Le finestre si tengono ognuna il suo disegno e si compongono su
 //! uno schermo 640×480 a 256 colori (RGB 3-3-2, così AND e OR dei bit fanno quello che i programmi si aspettano).
 //! Alla prima funzione che manca il programma si ferma e la dice.
+mod files;
 mod gdi;
 mod kernel;
 mod load;
@@ -89,7 +90,10 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
     let table: &[(u16, &str)] = match module {
         KERNEL => &[(3, ""), (5, "ww"), (7, "w"), (15, "wl"), (16, "wlw"), (17, "w"), (18, "w"), (19, "w"), (20, "w"),
             (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (49, "wlw"), (51, "lw"), (52, "l"), (91, ""),
-            (102, ""), (131, ""), (132, ""), (207, "w")],
+            (57, "llw"), (58, "llllw"), (59, "lll"), (74, "llw"), (81, "w"), (82, "wlw"), (83, "lw"), (84, "wlw"), (85, "lw"),
+            (86, "wlw"), (88, "ll"), (89, "ll"), (90, "l"), (97, "wlwl"), (102, ""), (107, "w"), (127, "llwl"), (128, "llllwl"),
+            (129, "llll"), (131, ""), (132, ""), (134, "lw"), (135, "lw"), (136, "w"), (166, "lw"), (207, "w"), (349, "wll"),
+            (350, "wll")],
         USER => &[(1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
             (33, "wl"), (34, "ww"), (37, "wl"), (39, "wl"), (40, "wl"), (41, "lllwwwwwwwl"), (42, "ww"), (53, "w"),
             (57, "l"), (62, "wwww"), (64, "wwwww"), (65, "wwll"), (66, "w"), (68, "ww"), (76, "ll"), (79, "lll"),
