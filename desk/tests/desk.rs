@@ -2163,7 +2163,7 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
     }
     m.send(13);
     let out = haiku_desk::messaggi_dati::take_outbox();
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 2);
     assert_eq!(out[0].0, bob.mailbox());
     // La busta si apre solo con le chiavi di Bob (che qui ha solo la cassaforte).
     let mut b = bob;
@@ -2254,7 +2254,7 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
     assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
@@ -2339,7 +2339,7 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
     assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
@@ -7950,4 +7950,18 @@ fn messaggi_un_vocale_si_scrive_e_si_rilegge() {
     let k = haiku_messaggi::att_key("Vocale-1-2.wav", wav.len());
     haiku_desk::apps::messages::save_voice(&mut d.fs, None, "Vocale-1-2.wav", wav.clone());
     assert_eq!(haiku_desk::apps::messages::find_voice(&d.fs, k), Some(wav));
+}
+
+#[test]
+fn messaggi_la_copia_si_fa_e_si_rimette() {
+    let mut d = desk(800, 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new([3; 32]));
+    m.c.receive(haiku_messaggi::Chan::Sms, "+39 1", "Carla", "ricordami");
+    assert!(m.backup(&mut d.fs, None, false, "una frase lunga", 5).is_ok());
+    let mut n = haiku_desk::apps::messages::Messages::new();
+    assert!(n.backup(&mut d.fs, None, true, "frase sbagliata", 6).is_err());
+    assert_eq!(n.backup(&mut d.fs, None, true, "una frase lunga", 7), Ok("Copia rimessa"));
+    assert_eq!(n.c.chats[0].msgs[0].text, "ricordami");
+    assert_eq!(n.c.vault.as_ref().map(|v| v.address()), m.c.vault.as_ref().map(|v| v.address()));
 }

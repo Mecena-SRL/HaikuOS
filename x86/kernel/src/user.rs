@@ -1436,7 +1436,7 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 
 /// Rete dell'app (permesso `NET`, `flussi`): `k` flusso 0 o 1. 30 apre (nome = server, `off` = porta, bit 16 =
 /// TLS subito); 31 scrive e 32 legge nella memoria dell'app (dati = `va` u64, misura u32), senza pezzi da 4 KB;
-/// 33 passa a TLS (STARTTLS); 34 chiude. La lettura risponde coi byte arrivati (u32), anche 0. `Some(None)`: si risponde
+/// 33 passa a TLS (STARTTLS); 34 chiude; bit 17 di `off` in 30 = UDP (telefonate), e 35 dice il nostro indirizzo. La lettura risponde coi byte arrivati (u32), anche 0. `Some(None)`: si risponde
 /// quando è fatto (`flussi::giro`), e intanto aspetta solo l'app.
 fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<Option<alloc::vec::Vec<u8>>> {
     if !with_mono(|m| m.sb.caps(app)).is_some_and(|c| c.has(haiku_caps::Caps::NET)) {
@@ -1444,6 +1444,11 @@ fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<O
     }
     let n = *d.first()? as usize;
     match op {
+        30 if off & 1 << 17 != 0 => {
+            let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
+            crate::flussi::udp(prog, k, host, off as u16).map(|_| None)
+        }
+        35 => crate::flussi::locale(prog, k).map(|a| Some(a.to_vec())),
         30 => {
             let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
             crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| None)
@@ -1499,7 +1504,7 @@ fn iso_file(prog: u8, app: u8) {
             d.extend_from_slice(data);
         }
     }
-    if (30..=34).contains(&op) {
+    if (30..=35).contains(&op) {
         let r = iso_rete(prog, app, op, h as usize, off as u32, &d);
         if r != Some(None) {
             with_mono(|m| m.file_answer(app, r.flatten().as_deref()));

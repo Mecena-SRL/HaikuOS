@@ -24,12 +24,15 @@ grub-mkrescue -d /usr/lib/grub/i386-pc --install-modules="" --fonts="" --locales
   --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo font reboot halt" \
   -o $T/live.iso $T/iso 2>/dev/null
 truncate -s 3G $T/disco.img
+# AHCI=1: il disco sta su un controller SATA invece che IDE.
+DISCO="-drive file=$T/disco.img,format=raw,if=ide"
+[ -z "${AHCI:-}" ] || DISCO="-drive id=d0,file=$T/disco.img,format=raw,if=none -device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0"
 
 qemu() { # $1 log, poi le opzioni
   local log=$1; shift
   rm -f $T/qmp.sock "$log"
   qemu-system-i386 -cpu coreduo -m ${RAM:-1G} -vga std -display none -no-reboot -serial file:"$log" \
-    -drive file=$T/disco.img,format=raw,if=ide -qmp unix:$T/qmp.sock,server,nowait "$@" >/dev/null 2>&1 &
+    $DISCO -qmp unix:$T/qmp.sock,server,nowait "$@" >/dev/null 2>&1 &
   PID=$!
 }
 aspetta() { for _ in $(seq 600); do grep -Eqs "$2" "$1" && return 0; kill -0 $PID 2>/dev/null || break; sleep 0.5; done; return 1; }
