@@ -337,8 +337,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
-    // Uno zip può essere un gioco del DOS.
-    if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && estensione(name) == "zip" {
+    // Uno zip o l'immagine di un CD può essere un gioco del DOS.
+    if crate::apps::iso::ready() && matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(name).as_str(), "zip" | "iso") {
         v.push(AppKind::Dos);
     }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);

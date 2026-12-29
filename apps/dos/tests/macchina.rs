@@ -121,3 +121,72 @@ fn mouse() {
     pc.pointer(100, 100, true);
     assert_eq!(pc.run(50_000), State::Exited(1));
 }
+
+/// Un disco in un `Vec` al posto del file di chi ospita.
+struct Disco(Vec<u8>);
+impl dos::disco::Disco for Disco {
+    fn leggi(&mut self, at: u64, out: &mut [u8]) -> bool {
+        let Some(src) = self.0.get(at as usize..at as usize + out.len()) else { return false };
+        out.copy_from_slice(src);
+        true
+    }
+    fn gonfia(&mut self, _: &[u8], _: usize) -> Option<Vec<u8>> { None }
+}
+
+/// Un CD e uno ZIP montati senza tenerli in memoria: il programma legge un file e ne ripete l'inizio.
+#[test]
+fn disco() {
+    // mov dx,nome; mov ax,3D00h; int 21h; mov bx,ax; mov cx,2; mov dx,200h; mov ah,3Fh; int 21h;
+    // mov bx,200h; mov al,[bx]; mov ah,4Ch; int 21h; nome: db "D\F",0
+    let prog: &[u8] = &[0xba, 0x1d, 1, 0xb8, 0, 0x3d, 0xcd, 0x21, 0x89, 0xc3, 0xb9, 2, 0, 0xba, 0, 2, 0xb4, 0x3f, 0xcd, 0x21,
+        0xbb, 0, 2, 0x8a, 7, 0xb4, 0x4c, 0xcd, 0x21, b'D', b'\\', b'F', 0];
+    let dati = [42u8; 100];
+    // ISO 9660: descrittore al settore 16, radice al 18, cartella D al 19, programma al 20, dati al 21.
+    let mut iso = vec![0u8; 22 * 2048];
+    iso[0x8000..0x8006].copy_from_slice(b"\x01CD001");
+    let record = |lba: u32, size: usize, dir: bool, name: &[u8]| {
+        let mut r = vec![0u8; 33 + name.len() + (name.len() + 1) % 2];
+        r[0] = r.len() as u8;
+        r[2..6].copy_from_slice(&lba.to_le_bytes());
+        r[10..14].copy_from_slice(&(size as u32).to_le_bytes());
+        r[25] = 2 * dir as u8;
+        r[32] = name.len() as u8;
+        r[33..33 + name.len()].copy_from_slice(name);
+        r
+    };
+    iso[0x8000 + 156..0x8000 + 190].copy_from_slice(&record(18, 2048, true, &[0]));
+    let root = [record(18, 2048, true, &[0]), record(20, prog.len(), false, b"GIOCO.COM;1"), record(19, 2048, true, b"D")].concat();
+    iso[18 * 2048..][..root.len()].copy_from_slice(&root);
+    let d = record(21, dati.len(), false, b"F.;1");
+    iso[19 * 2048..][..d.len()].copy_from_slice(&d);
+    iso[20 * 2048..][..prog.len()].copy_from_slice(prog);
+    iso[21 * 2048..][..dati.len()].copy_from_slice(&dati);
+    // ZIP senza compressione con gli stessi due file.
+    let (mut zip, mut indice) = (Vec::new(), Vec::new());
+    for (name, data) in [("GIOCO.COM", prog), ("D/F", &dati[..])] {
+        let locale = zip.len() as u32;
+        let mut h = [0u8; 30];
+        h[..4].copy_from_slice(b"PK\x03\x04");
+        h[26] = name.len() as u8;
+        zip.extend([&h[..], name.as_bytes(), data].concat());
+        let mut c = [0u8; 46];
+        c[..4].copy_from_slice(b"PK\x01\x02");
+        for at in [20, 24] { c[at..at + 4].copy_from_slice(&(data.len() as u32).to_le_bytes()); }
+        c[28] = name.len() as u8;
+        c[42..46].copy_from_slice(&locale.to_le_bytes());
+        indice.extend([&c[..], name.as_bytes()].concat());
+    }
+    let mut end = [0u8; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    end[10] = 2;
+    end[12..16].copy_from_slice(&(indice.len() as u32).to_le_bytes());
+    end[16..20].copy_from_slice(&(zip.len() as u32).to_le_bytes());
+    zip.extend([indice, end.to_vec()].concat());
+    for image in [iso, zip] {
+        let mut pc = Pc::new();
+        let len = image.len() as u64;
+        let program = pc.mount(Box::new(Disco(image)), len, "gioco.zip").expect("niente programma");
+        pc.start(&program, "").unwrap();
+        assert_eq!(pc.run(100_000), State::Exited(42));
+    }
+}
