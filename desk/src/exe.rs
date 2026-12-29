@@ -62,24 +62,41 @@ fn accanto(fs: &Fs, f: Id) -> Vec<(Id, (String, &[u8]))> {
     fs.children(fs.node(f).parent).into_iter().filter_map(|i| Some((i, (fs.node(i).name.to_lowercase(), byte(fs, i)?)))).filter(|x| x.1 .0.ends_with(".dll")).collect()
 }
 
+/// Come si tratta un programma: da solo, un programma di installazione di cui si prendono i file, o uno che si può solo avviare
+/// (nella sandbox: quello che lascia lo prende `raccolta`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Modo {
+    Solo,
+    Aperto,
+    Avvia,
+}
+
 /// Il pacchetto fatto da `f`, non ancora firmato, o perché non si può.
 pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
+    Ok(apri(fs, f)?.0)
+}
+pub fn apri(fs: &Fs, f: Id) -> Result<(Vec<u8>, Modo), String> {
     let h = crate::linux::hooks().ok_or(crate::linux::MANCA)?;
     let b = byte(fs, f).ok_or("Il file non si legge.")?;
     let max = TUTTI_MAX.min((h.free)().1 / 4);
     if haiku_cushion::is_mac(b) {
-        return da_mac(mac_solo(&fs.node(f).name, b))?.intero();
+        return Ok((da_mac(mac_solo(&fs.node(f).name, b))?.intero()?, Modo::Solo));
     }
     let (del_mac, setup) = (mac::riconosci(b), haiku_scarta::riconosci(b));
     if (del_mac || setup) && b.len() > max {
         return Err(haiku_scarta::TROPPO.into());
     }
     if del_mac {
-        return da_mac(mac::apri(b, max)?)?.intero();
+        return Ok((da_mac(mac::apri(b, max)?)?.intero()?, Modo::Aperto));
     }
     if setup {
         // Fra i file sciolti e il pacchetto serve circa tre volte lo spazio.
-        return da_installare(&haiku_scarta::apri(b, max)?)?.intero();
+        match haiku_scarta::apri(b, max) {
+            Ok(d) => return Ok((da_installare(&d)?.intero()?, Modo::Aperto)),
+            Err(e) if [haiku_scarta::TROPPO, PIENA].contains(&e) || !b.starts_with(b"MZ") => return Err(e.into()),
+            // Uno fatto in un modo che non si sa leggere: si prova ad avviarlo.
+            Err(_) => {}
+        }
     }
     let pe = Pe::apri(b).ok_or("Non è un programma Windows.")?;
     parte(&pe)?;
@@ -107,7 +124,15 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
         dati.push((prog.clone(), b));
         dati.extend(dll.iter().map(|&d| (fs.node(vicini[d].0).name.clone(), vicini[d].1 .1)));
     }
-    impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe), "")?.intero()
+    let modo = if setup || finestre && installatore(&fs.node(f).name, Some(&pe)) { Modo::Avvia } else { Modo::Solo };
+    Ok((impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe), "")?.intero()?, modo))
+}
+
+/// L'app che un programma di installazione, finito, ha lasciato nella sua sandbox; `None` se non ha installato niente.
+pub fn raccolta(r: &mut crate::linux::Run) -> Option<Result<Vec<u8>, String>> {
+    let d = haiku_scarta::raccolto(r.lascia())?;
+    if d.file.iter().map(|f| f.1.len()).sum::<usize>() > TUTTI_MAX { return Some(Err(haiku_scarta::TROPPO.into())); }
+    Some(da_installare(&d).and_then(|p| p.intero()))
 }
 
 /// Il capo di un pacchetto ancora senza coda, e com'è l'app.
@@ -126,7 +151,7 @@ pub fn con_finestre(fs: &Fs, f: Id) -> bool {
 
 /// È la cartuccia di una console che `apps/console` sa far girare? I volumi la danno come documento.
 pub fn is_console(k: &Kind, nome: &str) -> bool {
-    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(nome).as_str(), "gba" | "agb" | "gb" | "gbc" | "nes" | "sms" | "gg" | "gen" | "bin")
+    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(nome).as_str(), "gba" | "agb" | "gb" | "gbc" | "nes" | "sms" | "gg" | "gen" | "bin" | "sfc" | "smc")
 }
 
 /// È un programma del DOS o di Windows 3.1? Un `.com`, o un `.exe` senza le intestazioni dei sistemi a 32 bit (PE, LE).

@@ -74,7 +74,7 @@ impl Mescola {
             return;
         }
         let ultimo = t + passo * (n - 1);
-        for s in film.suoni(serie, camera, t.min(ultimo), t.max(ultimo) + 1) {
+        for s in film.tratti(serie, camera, "a", t.min(ultimo), t.max(ultimo) + 1) {
             let Some(p) = film.get::<Pezzo>(s.pezzo) else { continue };
             // I campioni d'uscita che cadono nel pezzo.
             let su = |x: Tempo| (x as i128 + passo.abs() as i128 - 1).div_euclid(passo.abs() as i128) as i64;

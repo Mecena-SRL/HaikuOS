@@ -154,4 +154,5 @@ for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
 done
 xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
     || { echo "ISO senza avvio UEFI"; exit 1; }
+limite build/haikuos.iso $((2 * 1024 * 1024 * 1024 - 1)) "l'immagine (tetto di GitHub per un file)"
 echo "x86/build/haikuos.iso pronto"

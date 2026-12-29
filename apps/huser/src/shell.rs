@@ -7,15 +7,23 @@ use crate::*;
 #[link(name = "ole32")]
 extern "system" {
     pub fn CoTaskMemAlloc(n: usize) -> *mut u8;
+    fn StringFromGUID2(g: *const Guid, o: *mut u16, n: i32) -> i32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(k: usize, sub: *const u16, name: *const u16, f: u32, kind: usize, o: *mut u16, n: *mut u32) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
     fn GlobalFree(p: usize) -> usize;
+    fn GetProcAddress(m: usize, n: *const u8) -> usize;
+    fn LoadLibraryExW(p: *const u16, r: usize, f: u32) -> usize;
 }
 #[link(name = "shell32")]
 extern "system" {
     pub fn ILCreateFromPathW(p: *const u16) -> *mut u8;
-    fn SHGetPathFromIDListW(p: *const u16, o: *mut u16) -> i32;
+    pub fn ILFree(p: *mut u8);
+    pub fn SHGetPathFromIDListW(p: *const u16, o: *mut u16) -> i32;
 }
 
 pub const NO_INTERFACE: i32 = 0x8000_4002u32 as i32;
@@ -23,6 +31,7 @@ pub const NOT_IMPL: i32 = 0x8000_4001u32 as i32;
 const FAIL: i32 = 0x8000_4005u32 as i32;
 const CANCEL: i32 = 0x8007_04C7u32 as i32;
 const NO_CLASS: i32 = 0x8004_0154u32 as i32;
+const I_FACTORY: Guid = guid(1, 0, 0, 0xC000_0000_0000_0046);
 
 pub type Guid = u128;
 /// Come si scrive un GUID, e come sta in memoria.
@@ -285,13 +294,41 @@ unsafe fn open_ex(p: *mut usize, wide: bool) -> i32 {
     (r > 32) as i32
 }
 
+/// Chi fa gli oggetti `class`: una libreria che un programma di installazione ha scritto nel registro.
+unsafe fn factory(class: Guid, id: *const Guid, out: *mut This) -> i32 {
+    let mut name = [0u16; 39];
+    StringFromGUID2(&class, name.as_mut_ptr(), 39);
+    let key = alloc::format!("CLSID\\{}\\InprocServer32\0", String::from_utf16_lossy(&name[..38])).encode_utf16().collect::<Vec<_>>();
+    let (mut file, mut n) = ([0u16; 260], 520);
+    *out = core::ptr::null_mut();
+    if RegGetValueW(0x8000_0000u32 as i32 as usize, key.as_ptr(), core::ptr::null(), 6, 0, file.as_mut_ptr(), &mut n) != 0 { return NO_CLASS; }
+    let f = GetProcAddress(LoadLibraryExW(file.as_ptr(), 0, 8), c"DllGetClassObject".as_ptr().cast());
+    if f == 0 { return NO_CLASS; }
+    core::mem::transmute::<usize, unsafe extern "system" fn(*const Guid, *const Guid, *mut This) -> i32>(f)(&class, id, out)
+}
+
 w! {
+    fn CoGetClassObject(class: *const Guid, _how: u32, _where: usize, id: *const Guid, out: *mut This) -> i32 { factory(class.read_unaligned(), id, out) }
     fn SHBrowseForFolderW(p: *const usize) -> *mut u8 { browse(p, true) }
     fn SHBrowseForFolderA(p: *const usize) -> *mut u8 { browse(p, false) }
-    fn CoCreateInstance(class: *const Guid, _outer: usize, _how: u32, id: *const Guid, out: *mut This) -> i32 {
+    fn CoCreateInstance(class: *const Guid, outer: usize, _how: u32, id: *const Guid, out: *mut This) -> i32 {
         // Come nascono da Windows: file che ci sono, o conferma prima di sostituire.
+        let class = class.read_unaligned();
+        if class == link::CLASS {
+            let o = link::new();
+            let r = link::query(o, id, out as _);
+            link::release(o);
+            return r;
+        }
         let dialog = |save| What::Dialog(Dialog { q: Ask { save, ..Ask::default() }, options: if save { 0x800A } else { 0x1808 }, ..Dialog::default() });
-        let o = new(match class.read_unaligned() { OPEN => dialog(false), SAVE => dialog(true), HINTER => What::Hints, MOVER => What::Jobs(Vec::new()), _ => { *out = core::ptr::null_mut(); return NO_CLASS } });
+        let o = new(match class { OPEN => dialog(false), SAVE => dialog(true), HINTER => What::Hints, MOVER => What::Jobs(Vec::new()), _ => {
+            let mut f = core::ptr::null_mut();
+            let r = factory(class, &I_FACTORY, &mut f);
+            if r < 0 { *out = f; return r; }
+            let r = call!(f as *mut *const usize, 3, (outer => usize, id => *const Guid, out => *mut This) -> i32);
+            call!(f as *mut *const usize, 2, () -> u32);
+            return r;
+        } });
         let r = query(o, id, out);
         release(o);
         r

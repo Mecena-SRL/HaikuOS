@@ -88,20 +88,20 @@ fn plain(n: &str) -> &str {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 62] = [
+    const S: [&str; 73] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
         "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
-        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
+        "ndfapi", "pdh", "tbs", "shcore", "shfolder", "mpr", "lz32", "sfc", "sfc_os", "sensapi", "imagehlp", "sspicli", "olepro32", "cryptbase", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
     ];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
 /// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
 fn con_finestre(dll: &str) -> bool {
-    ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32", "winspool", "d2d1"].iter().any(|d| dll.starts_with(d))
+    ["shell32", "shcore", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32", "winspool", "d2d1"].iter().any(|d| dll.starts_with(d))
 }
 
 /// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.
@@ -169,23 +169,64 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("comctl32", 17) => "InitCommonControls",
         // Questo è di `uxtheme`, che da noi sta nella stessa libreria.
         ("comctl32" | "uxtheme", 47) => "DrawThemeBackgroundEx",
+        ("comctl32", 320..=340) => ["DSA_Create", "DSA_Destroy", "DSA_GetItem", "DSA_GetItemPtr", "DSA_InsertItem", "DSA_SetItem", "DSA_DeleteItem", "DSA_DeleteAllItems", "DPA_Create",
+            "DPA_Destroy", "DPA_Grow", "DPA_Clone", "DPA_GetPtr", "DPA_GetPtrIndex", "DPA_InsertPtr", "DPA_SetPtr", "DPA_DeletePtr", "DPA_DeleteAllPtrs", "DPA_Sort", "DPA_Search", "DPA_CreateEx"][ord as usize - 320],
+        ("comctl32", 385..=388) => ["DPA_EnumCallback", "DPA_DestroyCallback", "DSA_EnumCallback", "DSA_DestroyCallback"][ord as usize - 385],
         ("comctl32", 380) => "LoadIconMetric",
         ("comctl32", 381) => "LoadIconWithScaleDown",
         ("comctl32", 410) => "SetWindowSubclass",
         ("comctl32", 411) => "GetWindowSubclass",
         ("comctl32", 412) => "RemoveWindowSubclass",
         ("comctl32", 413) => "DefSubclassProc",
-        ("shell32", 16) => "ILFindLastID",
-        ("shell32", 17) => "ILRemoveLastID",
-        ("shell32", 18) => "ILClone",
-        ("shell32", 21) => "ILIsEqual",
-        ("shell32", 25) => "ILCombine",
-        ("shell32", 100) => "SHRestricted",
-        ("shell32", 152) => "ILGetSize",
-        ("shell32", 153) => "ILGetNext",
-        ("shell32", 155) => "ILFree",
-        ("shell32", 165) => "SHCreateDirectory",
-        ("shell32", 680) => "IsUserAnAdmin",
+        ("shell32", 16..=57) => match ord {
+            16 => "ILFindLastID",
+            17 => "ILRemoveLastID",
+            18 => "ILClone",
+            21 => "ILIsEqual",
+            25 => "ILCombine",
+            28 => "SHILCreateFromPath",
+            29 => "PathIsRootW",
+            30 => "PathBuildRootW",
+            31 => "PathFindExtensionW",
+            32 => "PathAddBackslashW",
+            33 => "PathRemoveBlanksW",
+            34 => "PathFindFileNameW",
+            35 => "PathRemoveFileSpecW",
+            36 => "PathAppendW",
+            37 => "PathCombineW",
+            38 => "PathStripPathW",
+            39 => "PathIsUNCW",
+            40 => "PathIsRelativeW",
+            45 => "PathFileExistsW",
+            46 => "PathMatchSpecW",
+            50 => "PathStripToRootW",
+            52 => "PathGetArgsW",
+            55 => "PathQuoteSpacesW",
+            56 => "PathUnquoteSpacesW",
+            57 => "PathGetDriveNumberW",
+            _ => return None,
+        },
+        ("shell32", _) => match ord {
+            62 => "PickIconDlg",
+            71 => "Shell_GetImageLists",
+            89 => "SHCloneSpecialIDList",
+            100 => "SHRestricted",
+            152 => "ILGetSize",
+            153 => "ILGetNext",
+            154 => "ILAppendID",
+            155 => "ILFree",
+            157 => "ILCreateFromPathW",
+            162 => "SHSimpleIDListFromPath",
+            165 => "SHCreateDirectory",
+            175 => "SHGetSpecialFolderPathW",
+            182 => "ShellMessageBoxW",
+            183 => "ShellMessageBoxA",
+            195 => "SHFree",
+            196 => "SHAlloc",
+            680 => "IsUserAnAdmin",
+            727 => "SHGetImageList",
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -596,6 +637,10 @@ impl Session {
         let (_, stack) = win.place(w, &mut mem, Src::File(exe), dll_name(&win.exe.clone()), true, false)?;
         win.base = win.modules[0].base;
         win.dirs.push(w.files.parent(exe));
+        // Molti programmi di installazione mettono lì le librerie in comune.
+        for d in ["/Windows/SysWOW64", "/Windows/System32"] {
+            win.dirs.extend(Session::walk(w, 0, d, true, 0).ok());
+        }
         let mut order = Vec::new();
         win.link(w, &mut mem, 0, &mut order, 0)?;
         mem.map(SHARED, PAGE, R)?;

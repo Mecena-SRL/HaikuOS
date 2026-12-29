@@ -239,7 +239,7 @@ fn il_banco_si_ritrova_come_era() {
 #[test]
 fn un_progetto_di_un_altro_programma_si_apre_e_si_annulla() {
     let (m, _, _) = film();
-    let xml = haiku_scambio::scrivi(&m.film, m.serie(), haiku_scambio::Formato::Xmeml).unwrap().0;
+    let xml = haiku_scambio::scrivi(&m.film, m.serie(), haiku_scambio::Formato::Xmeml, 0).unwrap().0;
     let (mut n, _, _) = film();
     n.tasto("Ctrl+A");
     n.tasto("Canc");
@@ -257,6 +257,43 @@ fn chiede(m: &mut Moviola, chi: &str) -> (u32, String, String) {
     match m.uscite.pop() {
         Some(Uscita::Esporta(n, nome, r)) => (n, nome, r),
         _ => panic!("{chi} non è stata chiesta"),
+    }
+}
+
+/// I file di una richiesta; `suo` è il file di ogni ripresa.
+fn esce(richiesta: &str, suo: Option<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+    let mut c = Consegna::nuova(richiesta, None, None, &mut |_| Some(Rc::new(suo.clone()?) as _));
+    while c.passo(&|| false).unwrap() != Passo::Fatto {}
+    let mut file: Vec<(String, Vec<u8>)> = vec![];
+    for e in c.esce {
+        match e {
+            Esce::File(nome) => file.push((nome, vec![])),
+            Esce::Pezzo(b) => file.last_mut().unwrap().1.extend(b),
+            Esce::Testa(b) => drop(file.last_mut().unwrap().1.splice(..0, b)),
+            Esce::Daccapo => panic!(),
+        }
+    }
+    file
+}
+
+#[test]
+fn l_aaf_ha_dentro_i_campioni_delle_riprese() {
+    // In ogni campione c'è scritto quale è: il canale e il posto.
+    let campione = |canale: u32, i: u32| canale << 21 | i;
+    let mut wav = prisma::audio::wav::broadcast_head(48000, 2, 480_000, None).unwrap();
+    wav.extend((0..480_000).flat_map(|i| [campione(0, i), campione(1, i)]).flat_map(|v| v.to_le_bytes().into_iter().take(3)));
+    let mut m = Moviola::nuova(vec![Box::new(Vec::new()), Box::new(Vec::new())], 0);
+    m.misura(1410, 870, 256);
+    let crate::materiale::Arrivo::Ripresa(r) = m.arriva_file("Voce.wav", Rc::new(wav.clone())) else { panic!() };
+    let pezzi = m.pezzi_di(r, Some((4 * S, 6 * S)));
+    m.film.inserisci(m.serie(), pezzi, 0, m.modo_taglio());
+    let file = esce(&chiede(&mut m, "suono").2, Some(wav));
+    // Uno per canale, con due secondi in più da ogni lato.
+    let aaf = &file.iter().find(|f| f.0.ends_with(".aaf")).unwrap().1;
+    let dove: Vec<usize> = aaf.windows(8).enumerate().filter(|(_, w)| *w == [&b"data"[..], &(288_000u32 * 3).to_le_bytes()].concat()).map(|x| x.0 + 8).collect();
+    for (canale, x) in [(0, dove[0]), (1, dove[1])] {
+        let v = aaf[x..x + 864_000].chunks_exact(3).map(|b| u32::from_le_bytes([b[0], b[1], b[2], 0]));
+        assert!(v.eq((96_000..384_000).map(|i| campione(canale, i))), "canale {canale}");
     }
 }
 
@@ -287,26 +324,14 @@ fn esce_il_film_com_era_quando_lo_si_e_chiesto() {
     let tutte = ["web", "colore", "suono"].map(|c| chiede(&mut m, c).2);
     m.tasto("Ctrl+A");
     m.tasto("Canc");
-    let mut file: Vec<(String, Vec<u8>)> = vec![];
-    for r in tutte {
-        let mut c = Consegna::nuova(&r, None, None, &mut |_| None);
-        while c.passo(&|| false).unwrap() != Passo::Fatto {}
-        for e in c.esce {
-            match e {
-                Esce::File(nome) => file.push((nome, vec![])),
-                Esce::Pezzo(b) => file.last_mut().unwrap().1.extend(b),
-                Esce::Testa(b) => drop(file.last_mut().unwrap().1.splice(..0, b)),
-                Esce::Daccapo => panic!(),
-            }
-        }
-    }
+    let file: Vec<(String, Vec<u8>)> = tutte.iter().flat_map(|r| esce(r, None)).collect();
     let nomi: Vec<&str> = file.iter().map(|f| f.0.rsplit(' ').next().unwrap()).collect();
-    assert_eq!(nomi, ["web.mp4", "colore.mxf", "colore.edl", "colore.xml", "suono.mp4", "diretta.wav"]);
+    assert_eq!(nomi, ["web.mp4", "colore.mxf", "colore.edl", "colore.xml", "suono.mp4", "suono.aaf", "diretta.wav"]);
     // Un secondo: 25 fotogrammi, e il suo suono.
     let d = prisma::container::demux(&file[0].1).unwrap();
     assert_eq!((d.tracks[0].w, d.tracks[0].h, d.tracks[1].rate), (1920, 1080, 48000));
     assert_eq!(d.packets.iter().filter(|p| p.track == d.tracks[0].id).count(), 25);
-    let wav = &file[5].1;
+    let wav = &file[6].1;
     assert_eq!(wav.len() - wav.windows(4).position(|w| w == b"data").unwrap() - 8, 48000 * 6);
 }
 

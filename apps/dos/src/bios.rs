@@ -244,6 +244,11 @@ impl Pc {
                     self.set(DI, dpmi::ENTER);
                     for (r, v) in [(AX, 0), (BX, 1), (CX, 3), (DX, 0x005a), (SI, 0)] { self.set(r, v); }
                 }
+                // MSCDEX: un lettore, la lettera D:.
+                0x1500 if self.cd => { self.set(BX, 1); self.set(CX, 3); }
+                0x150b if self.cd => { let d = self.lo(CX) == 3; self.set(BX, 0xadad); self.set(AX, d as u16); }
+                0x150c if self.cd => self.set(BX, 0x0217),
+                0x150d if self.cd => { let a = self.at(ES, self.lo(BX)); self.poke(a, 1, 3); }
                 _ => {}
             },
             0x33 => self.int33(),

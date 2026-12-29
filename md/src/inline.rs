@@ -74,6 +74,17 @@ pub fn inline(s: &str) -> Vec<Span> {
             continue;
         }
         match c {
+            // Commento `%%…%%` e nome di blocco `^a1b2` in fondo alla riga (Obsidian): non si mostrano.
+            '%' if r.starts_with("%%") => {
+                if let Some(e) = r[2..].find("%%") {
+                    i += e + 4;
+                    continue;
+                }
+            }
+            '^' if prev(i).is_some_and(|c| c == ' ') && r.len() > 1 && r[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
+                o.buf.truncate(o.buf.trim_end().len());
+                break;
+            }
             '\\' if r.len() > 1 && r[1..].starts_with(|c: char| c.is_ascii_punctuation()) => {
                 let n = r[1..].chars().next().unwrap().len_utf8();
                 o.buf.push_str(&r[1..1 + n]);

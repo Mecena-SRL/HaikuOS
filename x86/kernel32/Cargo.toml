@@ -36,3 +36,9 @@ rustls = { version = "0.23", default-features = false }
 rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
 webpki-roots = "1"
 getrandom = { version = "0.2", default-features = false, features = ["custom"] }
+haudio = { path = "../../haudio" }
+haiku-virtio = { path = "../../virtio" }
+
+[features]
+# Prova del suono all'avvio (snd.rs).
+audio-test = []

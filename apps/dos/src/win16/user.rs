@@ -19,8 +19,15 @@ pub(crate) enum Proc {
     Edit,
 }
 
+impl Window {
+    /// Che comando è, anche se il programma ne ha sostituito la funzione.
+    pub fn kind(&self) -> Proc { self.orig.unwrap_or(self.proc) }
+}
+
 pub(crate) struct Window {
     pub proc: Proc,
+    /// Com'era prima di essere sostituita dal programma (`SetWindowLong` con `GWL_WNDPROC`).
+    pub orig: Option<Proc>,
     class: usize,
     pub parent: u16,
     pub owner: u16,
@@ -70,7 +77,7 @@ impl Pc {
         if i == self.win.windows.len() { self.win.windows.push(None); }
         let h = i as u16 + 1;
         self.win.windows[i] = Some(Window {
-            proc, class: usize::MAX, parent, owner, at, title, style, id, shown: style & WS_VISIBLE != 0,
+            proc, orig: None, class: usize::MAX, parent, owner, at, title, style, id, shown: style & WS_VISIBLE != 0,
             invalid: None, erase: false, surf: Surf::default(), menu: 0, checked: 0, scroll: [[0, 100, 0]; 2], extra: [0; 32], icon: 0,
         });
         if parent == 0 { self.win.order.push(h); }
@@ -137,6 +144,39 @@ impl Pc {
                 }
             }
             _ => Some(self.control(h, m, wp, lp)),
+        }
+    }
+    /// L'indirizzo della funzione di una finestra, come lo vede il programma.
+    fn wndproc(&mut self, h: u16) -> u32 {
+        let (s, o) = match self.win_ref(h).map(|w| w.proc) { Some(Proc::Far(p)) => p, Some(_) => self.stub(USER, ORIGINAL), None => return 0 };
+        (s as u32) << 16 | o as u32
+    }
+    /// `CallWindowProc`: la funzione di prima, o una del programma.
+    pub(super) fn call_window_proc(&mut self, proc: u32, m: [u32; 4]) -> Out {
+        let (s, o) = ((proc >> 16) as u16, proc as u16);
+        if s == 0 { return Out::Ret(0); }
+        let h = m[0] as u16;
+        let call = |(s, o): (u16, u16)| {
+            let lp = m[3];
+            Out::Do(alloc::vec![Step::Call((s, o), alloc::vec![h, m[1] as u16, m[2] as u16, (lp >> 16) as u16, lp as u16])], None)
+        };
+        if (s, o) != self.stub(USER, ORIGINAL) { return call((s, o)); }
+        let Some(w) = self.window(h) else { return Out::Ret(0) };
+        match w.orig {
+            Some(Proc::Far(p)) => call(p),
+            Some(Proc::Dialog(Some(p))) => {
+                // Come `DefDlgProc`: il disegno è fatto, o tornerebbe per sempre.
+                if m[1] as u16 == WM_PAINT { w.invalid = None; }
+                call(p)
+            }
+            Some(orig) => {
+                // I comandi di serie rispondono qui.
+                let now = core::mem::replace(&mut w.proc, orig);
+                let done = self.deliver(m);
+                if let Some(w) = self.window(h) { w.proc = now; }
+                Out::Ret(done.unwrap_or(0))
+            }
+            None => Out::Ret(0),
         }
     }
     /// Quello che fa Windows se la finestra non ci pensa.
@@ -240,8 +280,13 @@ impl Pc {
     }
 
     pub(crate) fn user(&mut self, n: u16, a: &Args, stub: u16) -> Out {
+        if let Some(out) = self.dde(n, a) { return out; }
+        // Le funzioni che caricano risorse dicono di quale modulo, col primo argomento.
+        if matches!(n, 87 | 89 | 150 | 173 | 174 | 175 | 176 | 218 | 219 | 239 | 240 | 241 | 242) { self.win.inst = a.w(0); }
         let h = a.w(0);
         Out::Ret(match n {
+            // InitApp: senza un sì il programma esce subito.
+            5 => 1,
             1 => { let (text, title) = (self.string(a.l(1)), self.string(a.l(2))); return self.message_box(h, &text, &title, a.w(3), stub); }
             6 => { self.win.quit = Some(h); 0 }
             // SetTimer e KillTimer.
@@ -288,7 +333,9 @@ impl Pc {
                 let show = a.w(1) != 0;
                 let Some(w) = self.window(h) else { return Out::Ret(0) };
                 let was = core::mem::replace(&mut w.shown, show);
-                if show && !was { self.invalidate(h, None, true); }
+                // SW_MAXIMIZE: tutto lo schermo.
+                if a.w(1) == 3 && w.parent == 0 { w.at = [0, 0, 640, 480]; self.resize(h); }
+                else if show && !was { self.invalidate(h, None, true); }
                 self.win.dirty = true;
                 was as u32
             }
@@ -416,9 +463,23 @@ impl Pc {
             // GetWindowWord, GetWindowLong, SetWindowLong.
             133 | 135 | 136 => {
                 let data = self.win.data;
-                let Some(w) = self.window(h) else { return Out::Ret(0) };
+                let Some(_) = self.window(h) else { return Out::Ret(0) };
                 let off = a.s(1);
                 let size = if n == 133 { 2 } else { 4 };
+                if off == -4 {
+                    let old = self.wndproc(h);
+                    if n == 136 {
+                        let new = a.l(2);
+                        let original = self.stub(USER, ORIGINAL);
+                        let new = ((new >> 16) as u16, new as u16);
+                        if let Some(w) = self.window(h) {
+                            let orig = w.orig.unwrap_or(w.proc);
+                            (w.proc, w.orig) = if new == original { (orig, None) } else { (Proc::Far(new), Some(orig)) };
+                        }
+                    }
+                    return Out::Ret(old);
+                }
+                let Some(w) = self.window(h) else { return Out::Ret(0) };
                 match off {
                     -16 => w.style,
                     -12 => w.id as u32,
@@ -460,7 +521,7 @@ impl Pc {
         if let Some(w) = self.window(h) { w.title = text; self.win.dirty = true; }
     }
 
-    fn create_window(&mut self, a: &Args) -> Out {
+    pub(crate) fn create_window(&mut self, a: &Args) -> Out {
         let (class, title, style) = (a.l(0), self.string(a.l(1)), a.l(2));
         let (parent, menu) = (a.w(7), a.w(8));
         let name = self.string(class);
@@ -483,16 +544,21 @@ impl Pc {
             self.resize(h);
         }
         let [_, _, cw, ch] = self.win_ref(h).map_or([0; 4], client);
-        if !matches!(proc, Proc::Far(_)) { return Out::Ret(h as u32); }
+        if !matches!(proc, Proc::Far(_)) { let steps = self.hooked(h, 0x81, 0); return Out::Do(steps, Some(h as u32)); }
         // Il CREATESTRUCT, in un angolo del mucchio locale.
-        let at_create = self.local_alloc(34, true);
+        let data = self.win.data;
+        let at_create = self.local_alloc(data, 34, true);
         let create = (self.win.data as u32) << 16 | at_create as u32;
         let p = self.far(create);
         for (k, v) in [a.w(9), menu, parent, a.w(6), a.w(5), a.w(4), a.w(3)].into_iter().enumerate() { self.poke(p + 4 + 2 * k as u32, 2, v as u32); }
         for (k, v) in [(0, a.l(10)), (18, style), (22, a.l(1)), (26, class)] { self.poke(p + k, 4, v); }
-        self.win.locals.retain(|l| l.0 != at_create);
+        self.local_free(data, at_create);
         let size = (ch as u32) << 16 | cw as u32 & 0xffff;
-        Out::Do(alloc::vec![msg(h, 1, 0, create), msg(h, WM_SIZE, 0, size)], Some(h as u32))
+        let mut steps = self.hooked(h, 0x81, create);
+        steps.extend([msg(h, 0x81, 0, create), msg(h, 1, 0, create), msg(h, WM_SIZE, 0, size)]);
+        Out::Do(steps, Some(h as u32))
     }
 }
+/// Il tappo che vuol dire «la funzione che la finestra aveva prima».
+const ORIGINAL: u16 = 60000;
 const STOCK_GREY: u16 = 0x101;

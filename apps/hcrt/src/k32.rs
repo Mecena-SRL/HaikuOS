@@ -130,7 +130,7 @@ pub unsafe fn err(e: u32) -> u32 {
     0
 }
 /// Mette `s` in `o` con lo zero: dà quanto è lungo, o quanto posto serve se non ci sta.
-unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
+pub unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
     if s.len() as u32 >= n || o.is_null() {
         err(122);
         return s.len() as u32 + 1;
@@ -140,7 +140,7 @@ unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
     s.len() as u32
 }
 /// Una funzione che scrive testo largo in `(posto, misura)`, con la risposta stretta.
-unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
+pub unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
     let mut b = vec![0; 1024];
     let mut k = f(b.as_mut_ptr(), 1024);
     if k > 1024 {
@@ -150,7 +150,7 @@ unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
     if k == 0 { 0 } else { put(&narrow(&b[..k as usize]), o, n) }
 }
 /// Copia in un posto di `n`, tagliando se serve; sempre con lo zero.
-unsafe fn cut<T: Copy + Default>(s: &[T], o: *mut T, n: usize) -> u32 {
+pub unsafe fn cut<T: Copy + Default>(s: &[T], o: *mut T, n: usize) -> u32 {
     if n == 0 || o.is_null() {
         return 0;
     }
@@ -285,7 +285,12 @@ k! {
     fn GetTempPathA(n: u32, o: *mut u8) -> u32 { via(o, n, |b, n| GetTempPathW(n, b)) }
     fn GetWindowsDirectoryA(o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetWindowsDirectoryW(b, n)) }
     fn GetSystemWindowsDirectoryW(o: *mut u16, n: u32) -> u32 { GetWindowsDirectoryW(o, n) }
-    fn GetSystemWow64DirectoryW(_o: *mut u16, _n: u32) -> u32 { err(120) }
+    fn GetSystemWow64DirectoryW(o: *mut u16, n: u32) -> u32 { let v = wide(b"C:\\Windows\\SysWOW64"); if n < 20 { return 20; } copy(v.as_ptr(), o, 20); 19 }
+    fn GetSystemWow64DirectoryA(o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetSystemWow64DirectoryW(b, n)) }
+    // Un programma a 32 bit vede già il vero `System32`: non c'è niente da spegnere.
+    fn Wow64DisableWow64FsRedirection(o: *mut usize) -> i32 { *o = 0; 1 }
+    fn Wow64RevertWow64FsRedirection(_o: usize) -> i32 { 1 }
+    fn Wow64EnableWow64FsRedirection(_on: u8) -> u8 { 1 }
     fn GetModuleFileNameA(m: usize, o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetModuleFileNameW(m, b, n)) }
     fn GetFullPathNameA(p: *const u8, n: u32, o: *mut u8, name: *mut *mut u8) -> u32 {
         let p = w(p);
@@ -592,11 +597,11 @@ k! {
     fn GetTimeFormatEx(_l: usize, f: u32, s: *const St, p: *const u16, o: *mut u16, n: i32) -> i32 { GetTimeFormatW(0x400, f, s, p, o, n) }
 }
 /// Risposta di chi conta anche lo zero; con `n` 0 dice solo quanto posto serve.
-unsafe fn give_to(s: String, o: *mut u16, n: i32) -> i32 {
+pub unsafe fn give_to(s: String, o: *mut u16, n: i32) -> i32 {
     let s: Vec<u16> = s.encode_utf16().collect();
     if n == 0 { s.len() as i32 + 1 } else if s.len() as i32 >= n { err(122) as i32 } else { put(&s, o, n as u32) as i32 + 1 }
 }
-unsafe fn give_to_a(s: String, o: *mut u8, n: i32) -> i32 {
+pub unsafe fn give_to_a(s: String, o: *mut u8, n: i32) -> i32 {
     if n == 0 { s.len() as i32 + 1 } else if s.len() as i32 >= n { err(122) as i32 } else { put(s.as_bytes(), o, n as u32) as i32 + 1 }
 }
 /// Una data o un'ora scritta secondo `p` («dd/MM/yyyy»), o come vuole la lingua.
@@ -879,7 +884,24 @@ k! {
     fn CertGetCertificateContextProperty(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { 0 }
     fn CertAddCertificateContextToStore(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { 0 }
     fn NetShareEnum(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize) -> u32 { 50 }
-    fn NetApiBufferFree(_p: usize) -> u32 { 0 }
+    fn NetApiBufferFree(p: usize) -> u32 { stdlib::free(p as *mut u8); 0 }
+    /// `WKSTA_INFO_100` e `_101`: che Windows è, e come si chiama il computer.
+    fn NetWkstaGetInfo(_s: usize, k: u32, o: *mut *mut usize) -> u32 {
+        if !matches!(k, 100 | 101) { return 124; }
+        let p = stdlib::calloc(1, 6 * P + 64) as *mut usize;
+        let name = wide(b"HAIKU").into_iter().chain(wide(b"WORKGROUP")).chain([0]).collect::<Vec<_>>();
+        let t = p.add(6) as *mut u16;
+        copy(name.as_ptr(), t, name.len());
+        *(p as *mut u32) = 500;
+        (*p.add(1), *p.add(2)) = (t as usize, t.add(6) as usize);
+        *(p.add(3) as *mut [u32; 2]) = [10, 0];
+        *p.add(if P == 8 { 4 } else { 5 }) = t.add(16) as usize;
+        *o = p;
+        0
+    }
+    /// Del calendario gregoriano si chiedono l'era e da che anno conta.
+    fn EnumCalendarInfoW(f: unsafe extern "system" fn(*const u16) -> i32, _l: u32, _c: u32, k: u32) -> i32 { match k { 3 => _ = f(wide(b"0").as_ptr()), 4 => _ = f(wide(b"d.C.").as_ptr()), _ => {} } 1 }
+    fn EnumCalendarInfoA(f: unsafe extern "system" fn(*const u8) -> i32, _l: u32, _c: u32, k: u32) -> i32 { match k { 3 => _ = f(c"0".as_ptr().cast()), 4 => _ = f(c"d.C.".as_ptr().cast()), _ => {} } 1 }
     /// Un thread aspetta e poi chiama (`how & 8`: una volta sola).
     fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 { aspetta(o, h, to, arg, ms, how, false) }
     fn UnregisterWaitEx(a: *mut Attesa, done: Handle) -> i32 {
@@ -1180,7 +1202,7 @@ fn eq(a: &str, b: &str) -> bool {
 fn lines<'a>(t: &'a str, s: &'a str) -> impl Iterator<Item = &'a str> {
     t.lines().skip_while(move |l| !part(l).is_some_and(|p| eq(p, s))).skip(1).take_while(|l| part(l).is_none())
 }
-unsafe fn opt(p: *const u16) -> Option<String> {
+pub unsafe fn opt(p: *const u16) -> Option<String> {
     (!p.is_null()).then(|| String::from_utf16_lossy(units(p)))
 }
 /// Quello che chiede `GetPrivateProfileString`: il valore, o i nomi divisi da zeri (vero).

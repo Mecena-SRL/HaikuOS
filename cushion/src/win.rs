@@ -299,6 +299,11 @@ fn prot(p: u64) -> Option<u8> {
     }
 }
 
+/// Lo stesso, al contrario.
+fn shown(p: u8) -> u64 {
+    match (p & W != 0, p & X != 0) { _ if p == 0 => 1, (true, true) => 0x40, (_, true) => 0x20, (true, _) => 4, _ => 2 }
+}
+
 impl Win {
     /// Le ore nella pagina condivisa, prima di ogni turno: parte bassa, alta, e ancora alta.
     pub(crate) fn tick(mem: &mut Mem, w: &World, tsc: Option<(u64, u64)>) {
@@ -494,12 +499,12 @@ impl Session {
             11 if need == 0 => (0xC000_0005u64, 2, [0, u64::MAX]),
             11 => (0xC000_0005, 2, [if need & X != 0 { 8 } else { (need & W != 0) as u64 }, at]),
             8 => (0xC000_0094, 0, [0; 2]),
-            5 => (0x8000_0003, 0, [0; 2]),
+            5 => (0x8000_0003 + (r[RFLAGS] >> 8 & 1), 0, [0; 2]),
             7 => (0x8000_0002, 0, [0; 2]),
             _ => (0xC000_001D, 0, [0; 2]),
         };
         // `int3` lascia il programma all'istruzione dopo; Windows dice quella.
-        let rip = r[RIP] - (sig == 5) as u64;
+        let rip = r[RIP] - (code == 0x8000_0003) as u64;
         let fpu = self.tasks[t].cpu.fpu.0;
         let mut b = if small { x86::trap(&r, &fpu, rip, (code, n, info)) } else { vec![0u8; 0x5B0] };
         let mut put = |o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
@@ -1018,8 +1023,9 @@ impl Session {
                 let data = a[2] & 0xFF == 0x40 && win.modules.iter().any(|m| (m.base..m.base + m.len).contains(&at))
                     && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
                 let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
+                let old = self.m(t)?.list().find(|x| (x.0..x.1).contains(&at)).map_or(1, |x| shown(x.2));
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
-                put32!(a[3], 4);
+                put32!(a[3], old);
                 1
             }
             "VirtualQuery" => {
@@ -1032,7 +1038,7 @@ impl Session {
                 let whole = win.modules.iter().map(|m| (m.base, m.len, 0x100_0000)).chain(win.areas.iter().map(|(&a, &n)| (a, n, 0x20000))).find(|x| (x.0..x.0 + x.1).contains(&at));
                 let hit = self.m(t)?.list().find(|x| x.1 > at);
                 let (base, n, state, prot, kind) = match hit {
-                    Some((s, e, q)) if s <= at => (whole.map_or(s, |x| x.0), e - at, 0x1000, match q { 0 => 1, q if q & X != 0 => 0x20, q if q & W != 0 => 4, _ => 2 }, whole.map_or(0x20000, |x| x.2)),
+                    Some((s, e, q)) if s <= at => (whole.map_or(s, |x| x.0), e - at, 0x1000, shown(q), whole.map_or(0x20000, |x| x.2)),
                     x => (0, x.map_or(end, |x| x.0).min(end) - at, 0x10000, 1, 0),
                 };
                 put!(a[1], &pack(&[(at, p as usize), (base, p as usize), (4, p as usize), (n, p as usize), (state, 4), (prot, 4), (kind, p as usize)]));
@@ -1975,13 +1981,22 @@ impl Session {
                 self.stirred(w, d, 3);
                 1
             }
+            // Al prossimo avvio del computer (`MOVEFILE_DELAY_UNTIL_REBOOT`): qui i file in uso non bloccano, si fa subito.
+            "MoveFileExW" if a[1] == 0 => {
+                if a[2] & 4 == 0 { fail!(87, 0); }
+                let (p, cwd) = (unix!(a[0]), self.p(t)?.cwd);
+                if let Ok(id) = Self::sought(w, cwd, &p, false) {
+                    if w.files.remove(id).is_ok() { self.orphans.push(id); }
+                }
+                1
+            }
             "MoveFileExW" | "MoveFileW" => {
                 let (from, to) = (unix!(a[0]), unix!(a[1]));
                 let cwd = self.p(t)?.cwd;
                 let id = or!(Self::sought(w, cwd, &from, false), 0);
                 let (d, n) = or!(Self::spot(w, cwd, &to), 0);
                 if let Some(old) = w.files.child(d, &n).filter(|&o| o != id) {
-                    if name == "MoveFileW" || a[2] & 1 == 0 {
+                    if name == "MoveFileW" || a[2] & 5 == 0 {
                         fail!(183, 0);
                     }
                     or!(w.files.remove(old), 0);
@@ -2244,7 +2259,11 @@ impl Session {
             }
             "RtlGetCurrentPeb" => win.peb,
             "RtlGetVersion" | "GetVersionExW" => {
+                let size = self.m(t)?.u32(a[0])?;
                 put!(a[0].wrapping_add(4), &pack(&[(10, 4), (0, 4), (BUILD, 4), (2, 4)]));
+                // Nessun Service Pack; `VER_SUITE_SINGLEUSERTS`, `VER_NT_WORKSTATION`.
+                if size >= 276 { put!(a[0].wrapping_add(20), &[0; 256]); }
+                if size >= 284 { put!(a[0].wrapping_add(276), &pack(&[(0, 4), (0x100, 2), (1, 2)])); }
                 (name != "RtlGetVersion") as u64
             }
             "GetSystemInfo" | "GetNativeSystemInfo" => {

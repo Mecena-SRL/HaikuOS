@@ -1170,3 +1170,40 @@ fn profilo_senza_nome_manda_solo_l_invito() {
     assert!(b.chats.iter().all(|c| !c.name.starts_with('~')), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
     assert!(b.names.is_empty(), "{:?}", b.names);
 }
+
+#[test]
+fn chiamata_invito_accetto_e_chiudi() {
+    use crate::chiamata::Voce;
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let pass = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, w) in core::mem::take(&mut from.ring) {
+            to.receive_wire(&w);
+        }
+    };
+    (a.now_s, b.now_s) = (1000, 1001);
+    a.sel = a.chats.first().map(|c| c.id);
+    a.start_call();
+    assert!(matches!(a.voce.pop(), Some(Voce::Prepara(_))));
+    a.call_ready(([10, 0, 0, 1], 4000), 1000);
+    pass(&mut a, &mut b);
+    assert!(matches!(b.voce.pop(), Some(Voce::Squilla(_))));
+    b.call_ready(([10, 0, 0, 2], 5000), 1002);
+    let Some(Voce::Avvia(k, r)) = b.voce.pop() else { panic!() };
+    assert_eq!(r, ([10, 0, 0, 1], 4000));
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Avvia(k, ([10, 0, 0, 2], 5000))));
+    b.call_closed();
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Chiudi));
+    assert!(a.call.is_none() && b.call.is_none());
+    // Senza risposta si smette; un invito vecchio non squilla.
+    a.start_call();
+    a.call_ready(([10, 0, 0, 1], 4000), 2000);
+    a.call_tick(2061);
+    assert!(a.call.is_none());
+    a.ring.truncate(1);
+    b.now_s = 2500;
+    pass(&mut a, &mut b);
+    assert!(b.call.is_none() && b.chats.iter().flat_map(|c| &c.msgs).any(|m| m.text == "Chiamata persa"));
+}

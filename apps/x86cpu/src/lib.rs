@@ -17,6 +17,8 @@ pub trait Bus {
     fn store(&mut self, a: u32, size: u32, v: u32) { for i in 0..size { self.write(a.wrapping_add(i), (v >> (8 * i)) as u8); } }
     fn input(&mut self, _port: u16, _size: u32) -> u32 { u32::MAX }
     fn output(&mut self, _port: u16, _size: u32, _v: u32) {}
+    /// Vero se l'ultimo accesso è fallito: le istruzioni ripetute si fermano senza contare quel giro.
+    fn stopped(&self) -> bool { false }
 }
 
 /// Perché `step` chiede aiuto.
@@ -104,6 +106,13 @@ impl Cpu {
         let at = (sel & !7) as u32;
         if sel & !3 == 0 || at + 8 > len { return None; }
         Some(core::array::from_fn(|i| b.read(table + at + i as u32)))
+    }
+
+    /// Un'istruzione del coprocessore (D8-DF) per chi ha il processore suo e vuole solo quello: l'operando in memoria è
+    /// all'indirizzo 0 di `b`. Flag e AX sono quelli di questa `Cpu`.
+    pub fn x87<B: Bus>(&mut self, b: &mut B, op: u8, byte: u8) {
+        let m = if byte >= 0xc0 { ops::Rm::Reg((byte & 7) as usize) } else { ops::Rm::Mem(DS, 0) };
+        self.float(b, op, byte, (byte >> 3 & 7) as usize, m, 4);
     }
 
     /// Entra in un'interruzione del modo reale attraverso la tabella dei vettori.

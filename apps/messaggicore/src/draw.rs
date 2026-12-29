@@ -173,6 +173,9 @@ impl Messaggi {
             if trama {
                 verbi.insert(1, (6, (S_SCUDO, if c.verified { "Verificata" } else { "Verifica" }, c.verified)));
             }
+            if self.can_call() {
+                verbi.insert(0, (20, (S_CHIAMA, "Chiama", false)));
+            }
             let mut lines = Vec::new();
             if c.timer > 0 {
                 lines.push(format!("Spariscono dopo {}", timer_text(c.timer)));
@@ -454,6 +457,7 @@ impl Messaggi {
         item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
         item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
         item(o, 12, none, "", "Rinomina");
+        item(o, 20, !self.can_call() as u8, "", "Chiama");
         item(o, 18, none, "", "Copia di sicurezza");
         item(o, 19, none, "", "Ripristina la copia");
         item(o, 14, !group as u8, "", "Esci dal gruppo");

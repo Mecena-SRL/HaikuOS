@@ -19,7 +19,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_contatti::{fold, initials, tel, MONTHS};
+pub use haiku_contatti::{fold, initials, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
 pub use haiku_phonecore::phone::{CallState, Phone, PhoneError};
 pub use haiku_phonecore::telephony::{Act, Event, Modem, SimModem};
@@ -86,6 +86,8 @@ pub struct Corrente {
     pub aspetta: bool,
     pub toni: String,
     pub ivr: Vec<(char, String)>,
+    /// Chiamata cifrata fra HaikuOS (la porta chi ospita il cuore, non la linea telefonica).
+    pub cifrata: bool,
 }
 
 impl Corrente {
@@ -167,8 +169,21 @@ fn coda(s: &str) -> String {
 }
 
 pub fn stesso(a: &str, b: &str) -> bool {
+    // Un nome (chiamate cifrate) non è un numero: le sue cifre non contano.
+    if scritto(a) || scritto(b) {
+        return a == b;
+    }
     let a = coda(a);
     !a.is_empty() && a == coda(b)
+}
+
+fn scritto(s: &str) -> bool {
+    s.chars().any(char::is_alphabetic)
+}
+
+/// Il numero da leggere, a gruppi; un nome resta com'è.
+pub fn tel(s: &str) -> String {
+    if scritto(s) { s.into() } else { haiku_contatti::tel(s) }
 }
 
 /// Lettera → tasto, come sui telefoni (2 abc … 9 wxyz).
@@ -590,6 +605,18 @@ impl Telefono {
                 self.note = if matches!(e, PhoneError::Modem(_)) { SENZA_LINEA } else { "Numero non valido" }.into();
             }
         }
+    }
+
+    /// Chiamata cifrata a `nome` (`esce`) o da `nome`: la segue chi ospita il cuore, con `ph.modem`.
+    /// Falso se c'è già una chiamata.
+    pub fn cifrata(&mut self, nome: &str, esce: bool) -> bool {
+        if self.cur.is_some() || self.ph.call != CallState::Idle {
+            return false;
+        }
+        self.ph.call = if esce { CallState::Dialing(nome.into()) } else { CallState::Ringing(nome.into()) };
+        self.cur = Some(Corrente { num: nome.into(), esce, t0: self.sec, cifrata: true, ..Default::default() });
+        self.pagina = Pagina::Chiamate;
+        true
     }
 
     /// Arriva una chiamata: i numeri bloccati e lo spam oltre 50 segnalazioni non squillano; agli

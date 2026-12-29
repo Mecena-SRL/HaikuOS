@@ -89,6 +89,8 @@ struct Programma {
     cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
+    /// Era un programma di installazione: l'app che ha lasciato, o perché non si può fare.
+    lasciata: Option<Result<Vec<u8>, String>>,
     /// La sua voce nel motore del suono, e quanti fotogrammi le ha dato.
     voce: Option<Box<dyn Voce>>,
     dati_voce: u64,
@@ -143,12 +145,18 @@ impl Programma {
         let via = r.err.len().saturating_sub(2000);
         r.err.drain(..via);
         let Some(c) = r.code() else { return };
-        let e = String::from_utf8_lossy(&r.err).trim().into();
+        let e: String = String::from_utf8_lossy(&r.err).trim().into();
         self.fine = Some(match (c, self.prese.is_empty()) {
-            (0, _) => String::new(),
+            // A chi installa può mancare un pezzo anche se dice che è andata bene: può essersi fermato un programma che ha chiamato.
+            (0, _) if !(r.installa && e.contains("HaikuOS")) => String::new(),
             (_, true) if r.err.is_empty() => format!("{} ({c})", crate::lang::tr("È finito senza aprire finestre")),
             _ => e,
         });
+        if r.installa {
+            self.lasciata = crate::exe::raccolta(r);
+            // Che cosa ne è venuto lo dice la scheda.
+            if self.lasciata.is_some() { self.fine = Some(String::new()); }
+        }
         self.run = None;
     }
 
@@ -213,7 +221,7 @@ impl Programma {
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         let mut r = Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))?;
-        if cromo(&a.entry) {
+        if !windows || cromo(&a.entry) {
             r.scarica();
         }
         Ok(r)
@@ -250,12 +258,12 @@ impl Programma {
     }
 
     /// La persona ha scelto (o no) i file per la finestra `id`: adesso il programma li vede.
-    fn risponde(&mut self, fs: &Fs, id: u32, f: &Filo) {
+    fn risponde(&mut self, fs: &mut Fs, id: u32, f: &Filo) {
         let Some(r) = &mut self.run else { return };
         let v: Vec<String> = match &f.scelto {
-            Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
-                self.cartella = Some(if fs.node(i).is_dir() { i } else { fs.node(i).parent });
-                r.mostra(fs, i)
+            Some(Scelto::File(v)) => v.iter().filter_map(|&i| {
+                self.cartella = Some(if fs.get(i)?.is_dir() { i } else { fs.node(i).parent });
+                Some(r.mostra(fs, i))
             }).collect(),
             Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {
                 self.cartella = Some(*d);
@@ -333,7 +341,7 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, lasciata: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
@@ -585,6 +593,9 @@ impl App for Finestra {
         if let Some((nome, pdf)) = g.run.as_mut().and_then(|r| r.screen().print.take()) {
             stampato(cx, &nome, pdf);
         }
+        if let Some(b) = g.lasciata.take() {
+            self.chiede.push(Chiede::Apri(Box::new(super::installer::Installer::pronto(cx.fs, b))));
+        }
         // Le finestre nuove: la prima in questo foglio, se è vuoto, le altre in fogli loro.
         let nuove: Vec<_> = g.run.as_mut().map_or(Vec::new(), |r| r.screen().windows.iter().filter(|w| !w.popup).map(|w| (w.id, w.w, w.h)).collect());
         g.prese.retain(|p| nuove.iter().any(|n| n.0 == *p));
@@ -669,7 +680,7 @@ impl App for Finestra {
         let mut g = self.g.borrow_mut();
         let Some(r) = &mut g.run else { return };
         // Da adesso il programma vede questi.
-        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        r.screen().dropped = ids.iter().filter_map(|&i| cx.fs.exists(i).then(|| r.mostra(cx.fs, i))).collect();
         g.manda(id, Event::Drop { x, y });
     }
 

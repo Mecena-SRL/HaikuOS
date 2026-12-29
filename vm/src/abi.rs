@@ -12,6 +12,8 @@ pub const FB_H: usize = 768;
 pub const FB_SPAZIO: usize = 4 << 20;
 /// In `Concessione::tasto`: il byte va alla seriale invece che alla tastiera.
 pub const SERIALE: u64 = 0x100;
+/// In `Concessione::tasto`: un passo del mouse, `TOPO | pulsanti | dx << 16 | dy << 24` (con segno, y in giù).
+pub const TOPO: u64 = 0x200;
 /// (indirizzo di `Stato`): fa girare l'ospite fino alla prossima uscita. -> 1, o 0 se lo stato non va.
 pub const GIRA: u64 = 0x300;
 

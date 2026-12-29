@@ -1321,6 +1321,9 @@ impl Desk {
     }
 
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
+        if matches!(k, AppKind::Editor | AppKind::Documents | AppKind::Notes) {
+            crate::dizionario::parole();
+        }
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.exists(f)).unwrap_or(fs.home), fs)),
             // Foto fuori dal kernel quando il kernel collega le app isolate (Ivan, 21/12/2026: a parità).
@@ -1423,7 +1426,7 @@ impl Desk {
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
         let file = match file {
-            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi | AppKind::Proiettore) => match self.locale(f) {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi | AppKind::Proiettore) && !self.da_dove_sta(k, f) => match self.locale(f) {
                 None => return 0,
                 c => c,
             },
@@ -1570,6 +1573,15 @@ impl Desk {
         }
     }
 
+    /// Un programma installato legge dal disco a pezzi: `f` non deve prima entrare in memoria, né essere copiato in Download
+    /// (da una chiavetta solo se è grande: quello piccolo si copia, così lo si può cambiare).
+    fn da_dove_sta(&mut self, k: AppKind, f: Id) -> bool {
+        if !matches!(k, AppKind::Pkg(_)) || !self.fs.exists(f) || self.fs.arriva(f).is_err() {
+            return false;
+        }
+        self.fs.a_tratti(f) && (!self.fs.read_only(f) || self.fs.node(f).size > crate::linux::FILE_MAX as u64)
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
         // Un archivio su un volume si sfoglia dov'è, senza copiarlo.
@@ -1580,6 +1592,11 @@ impl Desk {
         // Un film si guarda da dov'è: lo si legge a pezzi.
         if self.fs.a_tratti(f) && self.app_per(f) == AppKind::Proiettore {
             self.open(AppKind::Proiettore, Some(f));
+            return;
+        }
+        let k = self.app_per(f);
+        if self.da_dove_sta(k, f) {
+            self.open(k, Some(f));
             return;
         }
         let Some(f) = self.locale(f) else { return };
@@ -3112,6 +3129,12 @@ impl Desk {
                     let id = self.open(k, None);
                     if let Some(i) = self.index(id) {
                         self.wins[i].app.go(&to);
+                    }
+                }
+                Req::Dizionario(w) => {
+                    let id = self.open(AppKind::Dictionary, None);
+                    if let Some(i) = self.index(id) {
+                        self.wins[i].app.restore(&w);
                     }
                 }
                 Req::Tab(k, keep) => {
