@@ -151,6 +151,22 @@ impl BlockDevice for Slice {
         }
         self.dev.borrow_mut().write(self.start + lba, buf)
     }
+    fn read_many(&mut self, r: &mut [(u64, Vec<u8>)]) -> Vec<bool> {
+        if r.iter().any(|(lba, b)| lba + (b.len() / BS) as u64 > self.blocks) {
+            return r.iter_mut().map(|(lba, b)| self.read(*lba, b).is_ok()).collect();
+        }
+        r.iter_mut().for_each(|r| r.0 += self.start);
+        let ok = self.dev.borrow_mut().read_many(r);
+        r.iter_mut().for_each(|r| r.0 -= self.start);
+        ok
+    }
+    fn write_many(&mut self, w: &[(u64, &[u8])]) -> Vec<bool> {
+        if w.iter().any(|(lba, b)| lba + (b.len() / BS) as u64 > self.blocks) {
+            return w.iter().map(|(lba, b)| self.write(*lba, b).is_ok()).collect();
+        }
+        let w: Vec<(u64, &[u8])> = w.iter().map(|&(lba, b)| (lba + self.start, b)).collect();
+        self.dev.borrow_mut().write_many(&w)
+    }
     fn flush(&mut self) -> Result<(), DevError> {
         self.dev.borrow_mut().flush()
     }

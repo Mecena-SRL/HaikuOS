@@ -18,6 +18,15 @@ pub trait BlockDevice {
     /// Legge `buf.len() / BS` blocchi da `lba`.
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError>;
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError>;
+    /// Più letture insieme, ognuna dal suo blocco: chi ha una coda le tiene in volo tutte. Dice quali sono
+    /// riuscite.
+    fn read_many(&mut self, r: &mut [(u64, Vec<u8>)]) -> Vec<bool> {
+        r.iter_mut().map(|(lba, b)| self.read(*lba, b).is_ok()).collect()
+    }
+    /// Come `read_many`, in scrittura. I tratti non si sovrappongono e l'ordine non conta.
+    fn write_many(&mut self, w: &[(u64, &[u8])]) -> Vec<bool> {
+        w.iter().map(|(lba, b)| self.write(*lba, b).is_ok()).collect()
+    }
     /// Barriera: tutto ciò che è stato scritto prima è persistente.
     fn flush(&mut self) -> Result<(), DevError>;
     /// TRIM/UNMAP: i blocchi non servono più (SSD e schede SD li recuperano). Facoltativo.

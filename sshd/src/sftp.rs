@@ -42,7 +42,7 @@ fn code(e: FsError) -> u32 {
     match e {
         FsError::NotFound => NO_SUCH_FILE,
         FsError::Forbidden => DENIED,
-        FsError::BadPath | FsError::Exists | FsError::Failed => FAILURE,
+        FsError::BadPath | FsError::Exists | FsError::Full | FsError::Failed => FAILURE,
     }
 }
 

@@ -152,12 +152,16 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **Cancellarne uno** libera ciò che teneva solo lui: i blocchi nati dopo lo snapshot prima e assenti da quello dopo. Si leggono solo i nodi cambiati fra i due (20 blocchi invece di 1.522 su 30.000 file, `tests/snapshot.rs`). Il giro completo (`gc`) resta per i volumi tornati indietro a uno snapshot, quelli nati prima di questa funzione e quando i cambiamenti superano 60.000 blocchi.
 - **Bloccarli (`Pool::hold`).** Fino alla data scelta uno snapshot non si cancella, e con lui il volume: un programma che cifra o cancella i file non arriva alle copie. La data si può solo allungare. **Limite:** vale l'orologio del computer, e chi ha il disco in mano può sempre cancellarlo intero.
 - **Farli da soli (`src/plan.rs`, `Pool::set_plan`).** Quanti tenerne per ora, giorno, settimana e mese: man mano che invecchiano si diradano. Se niente è cambiato non se ne fa un altro uguale. Sotto un ottavo di spazio libero se ne va il più vecchio; quelli bloccati, fatti a mano o con cloni restano. Il kernel li accende da solo sul volume di sistema dei pool da 8 GB in su (24 ore, 7 giorni, 4 settimane); per gli altri volumi, e per il blocco, c'è «Copie automatiche» in Dischi. «Versioni…» di un documento mostra anche quelle rimaste nelle copie (`Pool::versions`), pure nella casa cifrata se è aperta, e le riporta. **Manca:** cercare nelle copie un file cancellato.
+- **Ritrovare un file cancellato (`Pool::deleted`, `bring_back`).** Si cerca per nome in tutte le copie, dalla più recente. Si confrontano gli alberi di due copie vicine leggendo solo i nodi diversi: su 20.000 file, meno di 600 blocchi. Un file spostato, o salvato con un file nuovo, non risulta cancellato. Torna al suo posto con data e permessi; se non ci sta non resta niente a metà. I nomi in una cassaforte chiusa non si vedono, e una cassaforte cancellata non torna in chiaro. Si usa dall'app Server, nella condivisione, «File cancellati» (solo chi amministra). **Manca** nel Cestino della scrivania, che da poco sta su disco e quando si svuota cancella davvero. **Limiti:** la ricerca e il ritorno fermano la scrivania finché non finiscono (un file di molti GB si riscrive per intero); fra due copie con più di 60.000 nodi diversi quella coppia si salta.
 - **Dopo un ritorno a uno snapshot** qualche blocco può restare occupato senza motivo (`Pool::may_leak`): lo ritrova la verifica periodica.
 
 ### Memoria dei dati letti (`src/cache.rs`)
 
 - **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
 - **Lettura anticipata.** Chi legge un file in fila fa crescere la finestra da 2 a 32 record (2 MB). I blocchi vicini sullo stesso disco si leggono con un comando solo, fino a 1 MB. Un file di 16 MB letto a pezzi di 4 KB: da 65.542 blocchi in 4.096 comandi a 4.102 in 26 (`tests/cache.rs`).
+- **Tutto insieme (`BlockDevice::read_many`, `write_many`).** I tratti da leggere partono in un gruppo per disco. Le scritture di una transazione aspettano in memoria (`Io::settle`, 4 MB al massimo, 128 KB con poca RAM), si uniscono quando sono in fila e partono insieme, sempre prima della barriera; NVMe e SATA le tengono in volo fino alla loro profondità di coda.
+  - Un disco che muore a metà del gruppo: ciò che stava solo lì si scrive su un altro (`Io::rescue`). I blocchi con copie o parità restano senza il pezzo di quel disco fino alla ricostruzione, come tutti quelli già scritti. Se il disco è l'unico, il salvataggio fallisce e i dati restano in memoria. `tests/insieme.rs` lo prova in ogni punto.
+  - L'albero del pool, con più dischi, si scrive ancora un nodo alla volta: è lui a dire dove sono i blocchi spostati.
 - **Nodi degli alberi.** Restavano tutti in memoria. Ora hanno un tetto (24 MB nel kernel): escono quelli puliti e non usati di recente; quelli modificati aspettano la transazione.
 
 ## 5. Funzioni e stato
@@ -284,7 +288,7 @@ Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs),
 | Snapshot bloccati a tempo | ? | sì |
 | Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
 | Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
-| Limiti | per cartella condivisa | per volume, con spazio garantito. **Mancano** per cartella e per utente |
+| Limiti | per cartella condivisa | per volume (con spazio garantito), per cartella, anche annidate, e per utente |
 | Usura diversa fra SSD (RAID F1) | sì | **manca** |
 | Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
 
@@ -388,6 +392,13 @@ Prossimi, ordinati per beneficio diviso costo:
   - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.
   - Non ci sono le voci «proprietario» e «gruppo del file» di NFSv4, né i segni «solo file» o «un livello solo». Un file con più nomi (hard link) in cartelle diverse tiene le regole dell'ultima che le ha cambiate.
   - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati.
+- **Limiti di cartelle e utenti (`Pool::set_dir_limit`, `set_user_limit`):**
+  - contano i byte dei file come li vede chi li usa: compressione, copie condivise (`clone_file`) e buchi non fanno sconti;
+  - ogni file sa sotto quale cartella col limite sta (`Stat::zone`), quindi scrivere costa uguale in fondo a mille cartelle. Una cartella col limite può stare dentro un'altra: valgono tutti e due;
+  - spostare un file dentro è come scriverlo: se non ci sta, resta dov'era. Un file con più nomi non può averne uno dentro e uno fuori (`Invalid`, come i project quota di XFS);
+  - i conti stanno nell'albero del volume: registro, snapshot e replica li portano con sé. Tornare a uno snapshot riporta anche i limiti di allora;
+  - `verify` li rifà da zero e li confronta (`tests/limiti.rs`). Un sistema di prima di questa funzione non li tiene: `Pool::recount_limits` li rifà, ogni settimana con la verifica;
+  - l'utente è chi ha creato il file dalla rete (WebDAV, SFTP); chi scrive dalla scrivania del computer non ha ancora un limite. Si scelgono dall'app Server; chi li supera riceve 507.
 - **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
 - **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.

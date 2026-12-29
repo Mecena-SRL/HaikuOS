@@ -45,28 +45,45 @@ pub struct Stats {
 /// Esegue il trasferimento di `sectors` settori da `lba`. `max_idle`: chiamate a `poll` di
 /// fila senza novità prima di dichiarare `Timeout`.
 pub fn run(e: &mut impl Engine, write: bool, lba: u64, sectors: u64, sector_size: u32, t: Tuning, max_idle: u32) -> Result<Stats, Error> {
+    run_many(e, write, core::iter::once((lba, sectors)), sector_size, t, max_idle)
+}
+
+/// Come [`run`] per più tratti (settore, quanti), con i dati uno dopo l'altro nel buffer: le richieste di
+/// tratti diversi stanno in volo insieme.
+pub fn run_many(e: &mut impl Engine, write: bool, mut segs: impl Iterator<Item = (u64, u64)>, sector_size: u32, t: Tuning, max_idle: u32) -> Result<Stats, Error> {
     let per = (t.req_bytes / sector_size.max(1)).max(1) as u64;
     let mut tags = Tags::new(t.depth);
-    let mut next = 0u64;
+    // Ciò che resta del tratto in corso, e a che settore del buffer si è.
+    let (mut lba, mut left, mut next) = (0u64, 0u64, 0u64);
     let mut st = Stats::default();
     let mut first_err: Option<Error> = None;
     let mut idle = 0u32;
     loop {
-        while first_err.is_none() && next < sectors && !tags.is_full() {
+        while first_err.is_none() && !tags.is_full() {
+            while left == 0 {
+                match segs.next() {
+                    Some(s) => (lba, left) = s,
+                    None => break,
+                }
+            }
+            if left == 0 {
+                break;
+            }
             let Some(tag) = tags.take() else { break };
-            let count = per.min(sectors - next);
-            let r = Req { tag, write, lba: lba + next, count: count as u32, offset: (next * sector_size as u64) as usize };
+            let count = per.min(left);
+            let r = Req { tag, write, lba, count: count as u32, offset: (next * sector_size as u64) as usize };
             if let Err(err) = e.submit(r) {
                 // Non partita: il tag torna libero subito.
                 let _ = tags.release(1 << tag);
                 first_err = Some(err);
                 break;
             }
-            next += count;
+            (lba, left, next) = (lba + count, left - count, next + count);
             st.requests += 1;
             st.peak = st.peak.max(tags.in_flight());
         }
-        if tags.is_idle() && (next >= sectors || first_err.is_some()) {
+        // Fermi: o non c'è più niente (il ciclo qui sopra ha cercato), o un errore ha fermato gli invii.
+        if tags.is_idle() {
             return match first_err {
                 Some(err) => Err(err),
                 None => Ok(st),
@@ -225,6 +242,19 @@ mod tests {
         // Le 4 partite insieme sono tutte completate; nessuna nuova dopo l'errore.
         assert_eq!(f.submitted, 4);
         assert_eq!(f.sq.len(), 0);
+    }
+
+    #[test]
+    fn tratti_sparsi_insieme() {
+        let mut f = FakeNvme::new();
+        let segs = [(40, 3), (2, 0), (7, 1), (20, 9)];
+        let s = run_many(&mut f, false, segs.into_iter(), 512, Tuning { depth: 7, req_bytes: 2048 }, 100).unwrap();
+        assert_eq!((s.requests, s.peak), (5, 5));
+        let want: [u8; 13] = [40, 41, 42, 7, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+        for (i, b) in f.buf[..13 * 512].iter().enumerate() {
+            assert_eq!(*b, want[i / 512]);
+        }
+        assert_eq!(run_many(&mut f, false, core::iter::empty(), 512, Tuning::BASE, 1), Ok(Stats::default()));
     }
 
     struct Mute;

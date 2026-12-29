@@ -113,7 +113,7 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
   Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. H.264 e H.265 hanno brevetti: si è scelto di
   tenerli attivi (22/12/2026, PR #999); per toglierli basta levare la loro riga da `prisma::codec`.
 - VP9 a 10 bit (profilo 2) e 4:4:4.
-- Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
+- Decodifica fatta dalla scheda video. (I colori li fa già: `hdraw::Film`, `docs/disegno.md`.)
 - Filmati veri in Musica e Moviola: oggi le loro scene di prova sono disegnate, manca il tipo di file nella scrivania.
 
 ## Scrivere DNxHR

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod dove;
+mod film;
 mod gara;
 pub mod geom;
 mod lista;
@@ -18,6 +19,7 @@ mod scheda;
 mod tela;
 
 pub use dove::Dove;
+pub use film::Film;
 pub use gara::Costo;
 pub use lista::{unisci, Lista};
 pub use pittore::{Pittore, Schede};

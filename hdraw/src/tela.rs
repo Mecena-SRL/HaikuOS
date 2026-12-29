@@ -1,10 +1,12 @@
 //! Il pennello: i pixel di un disegno alla volta, dentro un ritaglio.
+use crate::film::{Film, Piegati};
 use crate::geom::{isqrt, mix, parti, su255, verso, Color, Rect};
 use crate::px::Bitmap;
 use crate::raster::{Casella, Mask};
 use crate::riga::{fondi, posa, stendi, tingi, tingi_tutte, vela, vicini, Passi};
 use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use hvideo::color::Riga;
 
 /// Che cosa si disegna. Misure in pixel.
 #[derive(Clone)]
@@ -24,6 +26,8 @@ pub enum Cosa {
     Scritta { da: u32, n: u32, y: i32, base: i32, obliquo: i32, c: Color },
     /// Immagine dentro `r`.
     Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, opaca: bool },
+    /// Il fotogramma di un filmato, steso su `r`.
+    Film { f: Film, r: Rect, rad: i32 },
     /// Ciò che c'è già sotto `r`, sfocato (celle di `f` pixel, `passate` volte) e tinto. `n` è il suo numero.
     Vetro { r: Rect, rad: i32, tinta: Color, f: i32, passate: u32, n: u32 },
     /// Mette via i pixel sotto i quattro angoli di lato `rad` di `r`…
@@ -38,7 +42,8 @@ impl Cosa {
         match *self {
             Cosa::Immagine { ref b, r, come: Come::Da(x, y), .. } => r.intersect(&Rect::new(x, y, b.w, b.h)),
             Cosa::Immagine { ref b, .. } if b.w <= 0 || b.h <= 0 => Rect::default(),
-            Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => r,
+            Cosa::Film { ref f, .. } if !f.intero() => Rect::default(),
+            Cosa::Film { r, .. } | Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => r,
             Cosa::Ombra { r, b, .. } => Rect::new(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b),
             Cosa::Segmento { a, d, rag, .. } => Rect::new((a.0.min(a.0 + d.0) - rag) >> 4, (a.1.min(a.1 + d.1) - rag) >> 4, ((d.0.abs() + 2 * rag) >> 4) + 2, ((d.1.abs() + 2 * rag) >> 4) + 2),
             Cosa::Maschera { ref m, x, y, .. } => m.area(x, y),
@@ -103,14 +108,23 @@ impl Angolo {
 #[derive(Default)]
 pub struct Angoli {
     v: BTreeMap<(u8, i32, i32), (Arc<Angolo>, u32)>,
+    piegati: Piegati,
     giro: u32,
 }
 
 impl Angoli {
+    /// Quel che serve a dipingere `cosa`: la sua forma, e per un filmato come va nel suo rettangolo.
+    pub(crate) fn per(&mut self, cosa: &mut Cosa) -> Option<Arc<Angolo>> {
+        if let Cosa::Film { f, r, .. } = cosa {
+            self.piegati.mette(f, r);
+        }
+        self.di(cosa)
+    }
+
     pub(crate) fn di(&mut self, cosa: &Cosa) -> Option<Arc<Angolo>> {
         const GRANDE: Rect = Rect::new(0, 0, 1 << 15, 1 << 15);
         let k = match *cosa {
-            Cosa::Piena { rad, .. } | Cosa::Immagine { rad, .. } | Cosa::Vetro { rad, .. } | Cosa::Rendi { rad, .. } => (0, rad.max(0), 0),
+            Cosa::Piena { rad, .. } | Cosa::Immagine { rad, .. } | Cosa::Film { rad, .. } | Cosa::Vetro { rad, .. } | Cosa::Rendi { rad, .. } => (0, rad.max(0), 0),
             Cosa::Filo { rad, w, .. } => (1, rad.max(0), w),
             Cosa::Ombra { rad, b, .. } => (2, rad.max(0), b),
             _ => return None,
@@ -352,6 +366,23 @@ impl Tela<'_> {
                 }
             }
             (&Cosa::Immagine { ref b, r, come, opaca, .. }, Some(q)) => self.immagine(q, b, r, come, opaca, op, &cl),
+            (&Cosa::Film { ref f, r, .. }, Some(q)) => {
+                let Some(p) = &f.pieghe else { return };
+                // Una riga intera per volta, dalla prima colonna di un gruppo di otto.
+                let (da, yuv, mut spazio) = ((cl.x - r.x) & !7, f.yuv(), Riga::default());
+                let (mut fila, mut di) = (vec![0; (cl.r() - r.x - da) as usize], cl.y - 1);
+                self.forma(q, &r, &cl, |t, z, k| for y in z.y..z.b() {
+                    if di != y {
+                        di = y;
+                        yuv.riga(&p.k, &mut spazio, (da as usize, (y - r.y) as usize), &mut fila);
+                    }
+                    let s = &fila[(z.x - r.x - da) as usize..][..z.w as usize];
+                    match k {
+                        Copre::Tutto(k) => t.pixel((z.x, y), s, true, su255(k * op)),
+                        _ => t.fatti((z.x, y), z.w, true, op, k, |o, i| o.copy_from_slice(&s[i..i + o.len()])),
+                    }
+                });
+            }
             (&Cosa::Vetro { r, rad, tinta, n, .. }, Some(q)) => {
                 let Some(g) = s.vetri[n as usize].as_ref().filter(|g| !g.px.is_empty()) else {
                     // Non si sa ancora che cosa c'è sotto: la tinta e basta.

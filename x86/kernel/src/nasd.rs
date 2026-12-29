@@ -130,10 +130,15 @@ pub fn load() {
     let mut st = kfs::PoolStore;
     for (d, who) in [("Solo-anna", alloc::vec![(anna, Access::ReadWrite)]), ("Lettura", alloc::vec![(anna, Access::ReadWrite), (carla, Access::Read)])] {
         let d = alloc::format!("/volumi/Prova/{d}");
-        haiku_server::vfs::Store::mkdir(&mut st, &d);
-        haiku_server::vfs::Store::write(&mut st, &alloc::format!("{d}/f.txt"), b"dentro");
+        let _ = haiku_server::vfs::Store::mkdir(&mut st, &d, Some(anna));
+        let _ = haiku_server::vfs::Store::write(&mut st, &alloc::format!("{d}/f.txt"), b"dentro", Some(anna));
         kfs::set_folder_rules(&d, Some(who));
     }
+    // Una cartella e un utente con un limite: chi lo supera riceve 507.
+    let _ = haiku_server::vfs::Store::mkdir(&mut st, "/volumi/Prova/Stretta", Some(anna));
+    kfs::set_space_limit("/volumi/Prova/Stretta", None, 1000);
+    kfs::set_space_limit("/volumi/Prova", Some(carla), 3000);
+    kfs::prova_cancellati();
     let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna), haiku_server::services::Who::User(carla)]);
     let _ = reg.set_only(&acc, anna, "sftp", alloc::vec![haiku_server::services::Who::User(anna)]);
     // Un NAS già abbinato (chiave segreta [1; 32]); chi ha [3; 32] no.

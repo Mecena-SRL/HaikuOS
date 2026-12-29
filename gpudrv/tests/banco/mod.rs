@@ -12,7 +12,7 @@ use haiku_gpu::host::Host;
 use haiku_gpu::surface::Rect;
 use haiku_gpu::{conform, kernels, AtomOp, Program};
 use hdraw::raster::Mask;
-use hdraw::{Bitmap, Come, Cosa, Dove, Lista, Scheda};
+use hdraw::{Bitmap, Come, Cosa, Dove, Film, Lista, Scheda};
 use std::sync::Arc;
 
 /// Lo schermo del firmware: byte da una riga all'altra e misura.
@@ -193,6 +193,10 @@ fn foglio(l: &mut Lista, foto: &Bitmap, lettere: &[Arc<Mask>], giro: i32) {
     }
     p.rendi(tutto);
     p.metti(tutto, 255, Cosa::Vetro { r: Rect::new(14, 66, 100, 30), rad: 14, tinta: 0xA0FF_FFFF, f: 6, passate: 2, n: 0 });
+    // Un filmato rimpicciolito, e uno a grandezza naturale che riempie una tessera.
+    let film = |w: i32, h: i32, r| Cosa::Film { f: Film::nuovo((w, h), w, giro % 2 == 0, giro == 1, foto.px[..Film::parole(w, h)].to_vec().into()).unwrap(), r, rad: 0 };
+    p.metti(tutto, 255, film(48, 36, Rect::new(84, 4, 40, 30)));
+    p.metti(tutto, 255, film(64, 64, Rect::new(0, 0, 64, 64)));
 }
 
 /// La scrivania dipinta dalla scheda: gli stessi pixel del processore, col programma nella sua lingua.

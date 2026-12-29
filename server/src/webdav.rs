@@ -99,6 +99,7 @@ fn status_of(e: FsError) -> Response {
         FsError::Forbidden => reply(403, "Sola lettura"),
         FsError::BadPath => reply(400, "Percorso non valido"),
         FsError::Exists => reply(405, "Esiste già"),
+        FsError::Full => reply(507, "Spazio finito"),
         FsError::Failed => reply(500, "Errore sul disco"),
     }
 }

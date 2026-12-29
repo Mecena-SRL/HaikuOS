@@ -167,15 +167,84 @@ impl Axis {
         self.k[(j / 4 * self.at.len() + i) * 4 + j % 4]
     }
 
-    /// Una riga: `src` comincia dal campione `lo` e ha 7 bit di frazione, in uscita sono 8.
-    fn row(&self, src: &[i16], lo: usize, out: &mut [i16]) {
-        for (i, (at, o)) in self.at.chunks_exact(8).zip(out.chunks_exact_mut(8)).enumerate() {
+    /// Una riga dal pixel `da` (di otto in otto): `src` comincia dal campione `lo` e ha 7 bit di frazione, in uscita sono 8.
+    fn row(&self, src: &[i16], lo: usize, da: usize, out: &mut [i16]) {
+        for (i, (at, o)) in (da / 8..).zip(self.at[da..].chunks_exact(8).zip(out.chunks_exact_mut(8))) {
             let at: [u32; 8] = core::array::from_fn(|j| at[j] - lo as u32);
             assert!(at.iter().all(|&a| a as usize + self.n <= src.len()));
             // SAFETY: da ogni `at` ci sono `n` numeri; di pesi ce ne sono `n` per ogni `at`.
             unsafe { V::gather(src.as_ptr(), &at, self.k.as_ptr().add(i * 32), self.n / 4, self.at.len()) }.shl::<1>().save(o.try_into().unwrap());
         }
     }
+
+    /// I primi `len` pixel per una scheda video: per ognuno il primo campione e `n` pesi, due per parola, senza gli zeri che
+    /// non servono a nessuno. Ritorna `n`; `have` sono i campioni che ci sono.
+    fn words(&self, len: usize, have: usize, out: &mut Vec<u32>) -> u32 {
+        let used = |i: usize| {
+            let mut w = (0..self.n).filter(|&j| self.weight(i, j) != 0);
+            let a = w.next().unwrap_or(0);
+            (a, w.last().unwrap_or(a) + 1)
+        };
+        let n = (0..len).map(used).map(|(a, b)| b - a).max().unwrap_or(1);
+        for i in 0..len {
+            let at = (self.at[i] as usize + used(i).0).min(have - n);
+            let w = |k: usize| (at + k).checked_sub(self.at[i] as usize).filter(|&j| k < n && j < self.n).map_or(0, |j| self.weight(i, j) as u32);
+            out.push(at as u32);
+            out.extend((0..n).step_by(2).map(|k| w(k) | w(k + 1) << 16));
+        }
+        n as u32
+    }
+}
+
+/// Come un fotogramma va in un pezzo di schermo: si calcola una volta per misura, e vale per ogni riga e ogni fotogramma.
+pub struct Pieghe {
+    video: (usize, usize),
+    /// Il pezzo: x, y, larghezza, altezza.
+    r: [usize; 4],
+    /// Luma e crominanza, in orizzontale e in verticale: solo se la misura cambia.
+    axes: Option<[[Axis; 2]; 2]>,
+}
+
+/// Lo spazio per dipingere una riga: si riusa per le altre.
+#[derive(Default)]
+pub struct Riga {
+    line: [Vec<i16>; 3],
+    t: Vec<i16>,
+}
+
+impl Pieghe {
+    /// Il pezzo `r` (x, y, w, h) di un fotogramma `video` portato a `size`. `None` se è vuoto o ne esce.
+    pub fn new(video: (usize, usize), size: (usize, usize), r: [usize; 4]) -> Option<Pieghe> {
+        let [px, py, pw, ph] = r;
+        if video.0 == 0 || video.1 == 0 || pw == 0 || ph == 0 || px + pw > size.0 || py + ph > size.1 {
+            return None;
+        }
+        let axes = (size != video).then(|| {
+            let two = |len: usize, size: usize, from: usize, n: usize, one: i64| [2 * len, len].map(|half| Axis::new(half.div_ceil(2), half, size, from, n, one));
+            [two(video.0, size.0, px, pw, 1 << 14), two(video.1, size.1, py, ph, 1 << 8)]
+        });
+        Some(Pieghe { video, r, axes })
+    }
+
+    /// Lo stesso per una scheda video: i fattori dei colori in quattro parole, poi le colonne di luma e di crominanza e le
+    /// righe di luma e di crominanza ([`Axis::words`]). Con le parole, quanti pesi hanno; zero a grandezza naturale.
+    pub fn words(&self, bt709: bool, full: bool) -> (Vec<u32>, [u32; 4]) {
+        let (k, o) = matrix(bt709, full);
+        let due = |a: u16, b: u16| a as u32 | (b as u32) << 16;
+        let mut v = vec![due(k[0], k[1]), due(k[2], k[3]), due(k[4], o[0] as u16), due(o[1] as u16, o[2] as u16)];
+        let mut n = [0; 4];
+        if let Some([x, y]) = &self.axes {
+            for (i, a) in x.iter().chain(y).enumerate() {
+                let have = [self.video.0, self.video.1][i / 2];
+                n[i] = a.words(self.r[2 + i / 2], if i % 2 == 0 { have } else { have.div_ceil(2) }, &mut v);
+            }
+        }
+        (v, n)
+    }
+}
+
+fn matrix(bt709: bool, full: bool) -> &'static Matrix {
+    &MATRICES[bt709 as usize * 2 + full as usize]
 }
 
 /// Dove scrivono i lavori: ognuno le sue righe.
@@ -196,61 +265,82 @@ impl Yuv<'_> {
     /// Dipinge il pezzo `[x, y, w, h]` del fotogramma portato a `size`, in `out` a righe di `stride` pixel. Non fa niente
     /// se il pezzo esce dal fotogramma o da `out`, o se i piani sono più corti di quanto dicono.
     pub fn paint(&self, size: (usize, usize), [px, py, pw, ph]: [usize; 4], out: &mut [u32], stride: usize, team: &dyn Team) {
-        let whole = |k: usize| {
-            let (w, h) = self.size(k);
-            w > 0 && h > 0 && w <= self.s[k.min(1)] && self.p[k].len() >= (h - 1) * self.s[k.min(1)] + w
-        };
-        let fits = pw > 0 && ph > 0 && px + pw <= size.0 && py + ph <= size.1 && pw <= stride && out.len() >= (ph - 1) * stride + pw;
-        if !fits || !(0..3).all(whole) {
-            return;
-        }
-        let m = &MATRICES[self.bt709 as usize * 2 + self.full as usize];
-        // Assi di luma e crominanza, in orizzontale e in verticale: solo se la misura cambia.
-        let axes = (size != (self.w, self.h)).then(|| {
-            let two = |len: usize, size: usize, from: usize, n: usize, one: i64| [2 * len, len].map(|half| Axis::new(half.div_ceil(2), half, size, from, n, one));
-            (two(self.w, size.0, px, pw, 1 << 14), two(self.h, size.1, py, ph, 1 << 8))
-        });
+        let fits = pw <= stride && ph > 0 && out.len() >= (ph - 1) * stride + pw;
+        let Some(f) = Pieghe::new((self.w, self.h), size, [px, py, pw, ph]).filter(|_| fits && self.whole()) else { return };
         // Per un pezzo piccolo chiamare gli altri processori costa più che dipingerlo.
         let jobs = if team.cores() > 1 { (pw * ph / (1 << 15)).clamp(1, 4 * team.cores()).min(ph) } else { 1 };
         let out = Out(out.as_mut_ptr());
         let job = |j: usize| {
-            let out = &out;
-            let mut line = [(); 3].map(|_| vec![0i16; pw + 32]);
-            let mut t = vec![0i16; self.w + 48];
-            let mut rows = Vec::new();
+            let (out, mut riga) = (&out, Riga::default());
             for y in ph * j / jobs..ph * (j + 1) / jobs {
-                // Colonna da cui comincia la riga di luma e quella di crominanza.
-                let mut from = [px; 2];
-                if let Some((ax, ay)) = &axes {
-                    for (k, line) in line.iter_mut().enumerate() {
-                        let (ax, ay) = (&ax[k.min(1)], &ay[k.min(1)]);
-                        let (lo, hi) = (ax.at[0] as usize, (ax.at[pw - 1] as usize + ax.n).min(self.size(k).0));
-                        rows.clear();
-                        rows.extend((0..ay.n).filter(|&g| ay.weight(y, g) != 0).map(|g| (&self.row(k, ay.at[y] as usize + g)[lo..hi], V::all(ay.weight(y, g)))));
-                        blend(&rows, hi - lo, &mut t);
-                        ax.row(&t, lo, line);
-                    }
-                } else {
-                    let l = &self.row(0, py + y)[px..px + pw];
-                    eights(l.len(), &mut line[0], |i, last| read(l, i, last).shl::<8>());
-                    // Un campione in più per lato, dove c'è: così il taglio non si vede.
-                    let ((cw, ch), near) = (self.size(1), (py + y) / 2);
-                    let far = if (py + y) % 2 == 1 { (near + 1).min(ch - 1) } else { near.saturating_sub(1) };
-                    let (a, b) = ((px / 2).saturating_sub(1), ((px + pw).div_ceil(2) + 1).min(cw));
-                    for (k, line) in line.iter_mut().enumerate().skip(1) {
-                        double(&self.row(k, near)[a..b], &self.row(k, far)[a..b], &mut t, line);
-                    }
-                    from[1] = 2 * a;
-                }
                 // SAFETY: la riga sta in `out`, controllato sopra, ed è solo di questo lavoro.
                 let d = unsafe { core::slice::from_raw_parts_mut(out.0.add(y * stride), pw) };
-                let c = px - from[1];
-                pixels(m, [&line[0], &line[1][c..], &line[2][c..]], d);
+                self.riga(&f, &mut riga, (0, y), d);
             }
         };
         match jobs {
             1 => job(0),
             n => team.each(n, &job),
         }
+    }
+
+    /// I piani hanno tutti i campioni che dicono?
+    pub fn whole(&self) -> bool {
+        (0..3).all(|k| {
+            let ((w, h), s) = (self.size(k), self.s[k.min(1)]);
+            w > 0 && h > 0 && w <= s && self.p[k].len() >= (h - 1) * s + w
+        })
+    }
+
+    /// I tre piani uno dietro l'altro in `out`, con righe da `passo` byte la luminanza e la metà i colori. Falso se non ci
+    /// stanno.
+    pub fn compatta(&self, passo: usize, out: &mut [u8]) -> bool {
+        let (_, ch) = self.size(1);
+        if !self.whole() || passo < self.w.next_multiple_of(2) || passo % 2 != 0 || out.len() < passo * self.h + passo / 2 * 2 * ch {
+            return false;
+        }
+        let mut resto = out;
+        for k in 0..3 {
+            let ((w, h), s) = (self.size(k), if k == 0 { passo } else { passo / 2 });
+            let (qui, dopo) = resto.split_at_mut(s * h);
+            for (y, d) in qui.chunks_exact_mut(s).enumerate() {
+                d[..w].copy_from_slice(self.row(k, y));
+            }
+            resto = dopo;
+        }
+        true
+    }
+
+    /// I pixel della riga `y` del pezzo di `f`, da `x` (di otto in otto) finché ce ne sono in `out`. I piani sono interi
+    /// ([`Yuv::whole`]) e della misura di `f`.
+    pub fn riga(&self, f: &Pieghe, Riga { line, t }: &mut Riga, (x, y): (usize, usize), out: &mut [u32]) {
+        let n = out.len();
+        assert!(f.video == (self.w, self.h) && x % 8 == 0 && x + n <= f.r[2] && y < f.r[3]);
+        line.iter_mut().for_each(|l| l.resize(l.len().max(n + 32), 0));
+        t.resize(t.len().max(self.w + 48), 0);
+        // Colonna da cui comincia la riga di crominanza, rispetto a quella di luma.
+        let mut c = 0;
+        if let Some([ax, ay]) = &f.axes {
+            for (k, line) in line.iter_mut().enumerate() {
+                let (ax, ay) = (&ax[k.min(1)], &ay[k.min(1)]);
+                let (lo, hi) = (ax.at[x] as usize, (ax.at[x + n - 1] as usize + ax.n).min(self.size(k).0));
+                let rows: Vec<_> = (0..ay.n).filter(|&g| ay.weight(y, g) != 0).map(|g| (&self.row(k, ay.at[y] as usize + g)[lo..hi], V::all(ay.weight(y, g)))).collect();
+                blend(&rows, hi - lo, t);
+                ax.row(t, lo, x, &mut line[..n.next_multiple_of(8)]);
+            }
+        } else {
+            let (px, py) = (f.r[0] + x, f.r[1] + y);
+            let l = &self.row(0, py)[px..px + n];
+            eights(l.len(), &mut line[0], |i, last| read(l, i, last).shl::<8>());
+            // Un campione in più per lato, dove c'è: così il taglio non si vede.
+            let ((cw, ch), near) = (self.size(1), py / 2);
+            let far = if py % 2 == 1 { (near + 1).min(ch - 1) } else { near.saturating_sub(1) };
+            let (a, b) = ((px / 2).saturating_sub(1), ((px + n).div_ceil(2) + 1).min(cw));
+            for (k, line) in line.iter_mut().enumerate().skip(1) {
+                double(&self.row(k, near)[a..b], &self.row(k, far)[a..b], t, line);
+            }
+            c = px - 2 * a;
+        }
+        pixels(matrix(self.bt709, self.full), [&line[0], &line[1][c..], &line[2][c..]], out);
     }
 }

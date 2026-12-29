@@ -442,6 +442,13 @@ pub struct Io {
     pub log_copies: usize,
     /// Un disco ha rifiutato una scrittura.
     pub(crate) hurt: bool,
+    /// Scritture pronte da mandare insieme ([`Io::settle`]): contenuto, e vero se il blocco sta solo su quel disco.
+    pile: BTreeMap<(usize, u64), (Vec<u8>, bool)>,
+    pile_bytes: usize,
+    /// Byte da raccogliere al massimo; 0: si scrive subito.
+    pub pile_max: usize,
+    /// L'ultimo disco non scrive: ciò che resta nella pila non è al sicuro.
+    stuck: bool,
     pub cache: crate::cache::Cache,
     /// Nodi degli alberi in memoria (circa) e quanti se ne vogliono al massimo.
     pub(crate) nodes: usize,
@@ -615,6 +622,10 @@ impl Io {
             log: None,
             log_copies: 0,
             hurt: false,
+            pile: BTreeMap::new(),
+            pile_bytes: 0,
+            pile_max: 4 << 20,
+            stuck: false,
             cache: Default::default(),
             nodes: 0,
             nodes_max: usize::MAX,
@@ -677,6 +688,7 @@ impl Io {
     }
 
     pub(crate) fn write_at(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+        self.unpile(d, a, (buf.len() / BS) as u64);
         if !self.devs[d].alive() {
             return false;
         }
@@ -687,6 +699,103 @@ impl Io {
         // fila, il disco è da buttare.
         self.fail(d);
         false
+    }
+
+    /// Come `write_at`, ma la scrittura parte con le altre: al più tardi alla barriera.
+    fn write_later(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+        if self.stuck || buf.len() >= self.pile_max {
+            return self.write_at(d, a, buf);
+        }
+        self.unpile(d, a, (buf.len() / BS) as u64);
+        if !self.devs[d].alive() {
+            return false;
+        }
+        self.pile_bytes += buf.len();
+        self.pile.insert((d, a), (buf.to_vec(), false));
+        if self.pile_bytes >= self.pile_max {
+            self.send_pile();
+        }
+        true
+    }
+
+    /// Ciò che tocca questi blocchi esce dalla pila: sono di un altro blocco, o di nessuno.
+    fn unpile(&mut self, d: usize, a: u64, n: u64) {
+        while let Some((&k, _)) = self.pile.range(..(d, a + n)).next_back().filter(|(k, v)| k.0 == d && k.1 + (v.0.len() / BS) as u64 > a) {
+            self.pile_bytes -= self.pile.remove(&k).map_or(0, |v| v.0.len());
+        }
+    }
+
+    /// Manda ai dischi ciò che aspetta. Errore se qualcosa non sta ancora da nessuna parte.
+    pub(crate) fn settle(&mut self) -> Result<(), Error> {
+        self.stuck = false;
+        self.send_pile();
+        if self.pile.is_empty() { Ok(()) } else { Err(Error::Io) }
+    }
+
+    /// Tutta la pila in una volta per disco, unendo ciò che sta in fila.
+    fn send_pile(&mut self) {
+        self.pile_bytes = 0;
+        let mut pile = core::mem::take(&mut self.pile).into_iter().peekable();
+        while let Some(&((d, _), _)) = pile.peek() {
+            // Tratti in fila: primo blocco, contenuto, pezzi (lunghezza, solo qui).
+            let mut runs: Vec<(u64, Vec<u8>, Vec<(usize, bool)>)> = Vec::new();
+            while let Some(((_, a), (b, sole))) = pile.next_if(|p| p.0 .0 == d) {
+                let part = (b.len(), sole);
+                match runs.last_mut() {
+                    Some((at, buf, parts)) if *at + (buf.len() / BS) as u64 == a && buf.len() + b.len() <= RUN_MAX as usize * BS => {
+                        buf.extend_from_slice(&b);
+                        parts.push(part);
+                    }
+                    _ => runs.push((a, b, alloc::vec![part])),
+                }
+            }
+            let s = &mut self.devs[d];
+            let ok = match s.dev.as_mut() {
+                Some(v) if !s.failed => v.write_many(&runs.iter().map(|r| (r.0, &r.1[..])).collect::<Vec<_>>()),
+                _ => Vec::new(),
+            };
+            for (i, (mut a, buf, parts)) in runs.into_iter().enumerate() {
+                if ok.get(i) == Some(&true) {
+                    continue;
+                }
+                let mut buf = &buf[..];
+                for (len, sole) in parts {
+                    let (b, rest) = buf.split_at(len);
+                    if !self.write_at(d, a, b) {
+                        self.rescue(d, a, b, sole);
+                    }
+                    (a, buf) = (a + (len / BS) as u64, rest);
+                }
+            }
+        }
+    }
+
+    /// Un blocco che il disco `d` non ha preso. Se ce n'è un altro pezzo altrove basta quello; se no si scrive
+    /// su un altro disco, annotando lo spostamento, o resta nella pila.
+    fn rescue(&mut self, d: usize, a: u64, b: &[u8], sole: bool) {
+        if !self.devs[d].failed {
+            self.stuck = true;
+            self.pile_bytes += b.len();
+            self.pile.insert((d, a), (b.to_vec(), sole));
+            return;
+        }
+        if !sole {
+            return;
+        }
+        let n = (b.len() / BS) as u64;
+        for to in self.order(Tier::Fast) {
+            let Some(at) = self.devs[to].alloc(n) else { continue };
+            if self.write_at(to, at, b) {
+                let key = (Dva { dev: d as u8, addr: a }.id(), self.txg);
+                self.remap.insert(key, Dva { dev: to as u8, addr: at });
+                self.remap_dirty.insert(key);
+                self.devs[to].sole = true;
+                return;
+            }
+            self.give_back(to, at, n);
+        }
+        // Perso: la transazione si chiude, ma `commit` lo dice.
+        self.devs[d].sole = true;
     }
 
     /// Mette fuori un disco che non scrive più: da qui il pool lavora come se mancasse. L'ultimo
@@ -714,6 +823,7 @@ impl Io {
             let s = &mut self.devs[d.dev as usize];
             s.persist_free(d.addr, n);
             s.avail_free(d.addr, n);
+            self.unpile(d.dev as usize, d.addr, n);
         }
     }
 
@@ -747,7 +857,7 @@ impl Io {
                     continue;
                 }
                 let Some(a) = self.devs[d].alloc(n) else { continue };
-                if !self.write_at(d, a, &pr.stored) {
+                if !self.write_later(d, a, &pr.stored) {
                     self.undo(&[Dva { dev: d as u8, addr: a }], n);
                     continue;
                 }
@@ -762,6 +872,11 @@ impl Io {
         }
         if got.iter().all(|g| g.dev == got[0].dev) {
             self.devs[got[0].dev as usize].sole = true;
+            for g in &got {
+                if let Some(v) = self.pile.get_mut(&(g.dev as usize, g.addr)) {
+                    v.1 = true;
+                }
+            }
         }
         pr.ptr.copies = got.len() as u8;
         pr.ptr.parity = 0;
@@ -810,7 +925,7 @@ impl Io {
             let mut ok = true;
             for (i, g) in got.iter().enumerate() {
                 let buf: &[u8] = if i < k { cols[i] } else { &par[i - k] };
-                if !self.write_at(g.dev as usize, g.addr, buf) {
+                if !self.write_later(g.dev as usize, g.addr, buf) {
                     ok = false;
                 }
             }
@@ -882,6 +997,7 @@ impl Io {
         s.persist_free(addr, n);
         if birth == self.txg {
             s.avail_free(addr, n);
+            self.unpile(dev as usize, addr, n);
             self.discard_free(dev, addr, n);
         } else {
             self.pending_free.push((dev, addr, n));
@@ -894,6 +1010,9 @@ impl Io {
     }
 
     pub(crate) fn barrier(&mut self, d: usize) -> bool {
+        if self.settle().is_err() {
+            return false;
+        }
         self.devs[d].dev.as_mut().is_some_and(|v| v.flush().is_ok()) || {
             self.fail(d);
             false
@@ -960,6 +1079,13 @@ impl Io {
     // ---------- lettura ----------
 
     fn read_at(&mut self, l: Dva, n: u64) -> Option<Vec<u8>> {
+        if !self.pile.is_empty() {
+            // Non ancora partito: sta qui.
+            if let Some((b, _)) = self.pile.get(&(l.dev as usize, l.addr)).filter(|(b, _)| b.len() == n as usize * BS) {
+                return Some(b.clone());
+            }
+            self.send_pile();
+        }
         let slot = self.devs.get_mut(l.dev as usize)?;
         if slot.failed && slot.read_errs >= READ_TRIES {
             return None;
@@ -1223,56 +1349,75 @@ impl Io {
         self.read_at(d, p.psize as u64)
     }
 
-    /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco si leggono con un comando solo.
+    /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco in un comando solo, e tutti i
+    /// comandi di un disco insieme.
     pub fn read_many(&mut self, ps: &[BlockPtr]) -> Vec<Option<Vec<u8>>> {
+        if let [p] = ps {
+            return alloc::vec![self.read_unverified(p)];
+        }
+        // Tratti da leggere, e per ogni blocco dove sta: primo tratto, quanti, da che blocco, quanti blocchi.
+        let mut runs: Vec<(Dva, u64)> = Vec::new();
+        let mut at: Vec<(usize, usize, u64, u64)> = Vec::new();
+        let mut open = false;
+        for p in ps {
+            self.stats.reads += 1;
+            self.touch_heat(p);
+            let e = self.eff(p);
+            let n = e.dva_blocks();
+            if e.parity > 0 {
+                at.push((runs.len(), e.data_cols(), 0, n));
+                runs.extend(e.dvas[..e.data_cols()].iter().map(|d| (*d, n)));
+                open = false;
+                continue;
+            }
+            let d = self.read_order(&e)[0];
+            if self.has_tiers() && self.tier_of(d.dev) == Tier::Fast {
+                self.stats.fast_reads += 1;
+            }
+            match runs.last_mut() {
+                Some((s, len)) if open && d.dev == s.dev && d.addr == s.addr + *len && *len + n <= RUN_MAX => *len += n,
+                _ => runs.push((d, n)),
+            }
+            let r = runs.len() - 1;
+            at.push((r, 1, runs[r].1 - n, n));
+            open = true;
+        }
+        let mut got = self.read_runs(&runs);
         let mut out = Vec::with_capacity(ps.len());
-        while out.len() < ps.len() {
-            let rest = &ps[out.len()..];
-            let place = |io: &Io, p: &BlockPtr| {
-                let e = io.eff(p);
-                (e.parity == 0).then(|| (io.read_order(&e)[0], e.psize as u64))
-            };
-            let Some((at, mut n)) = place(self, &rest[0]) else {
-                out.push(self.read_unverified(&rest[0]));
-                continue;
-            };
-            let mut lens = alloc::vec![n];
-            for p in &rest[1..] {
-                match place(self, p) {
-                    Some((d, k)) if d.dev == at.dev && d.addr == at.addr + n && n + k <= RUN_MAX => {
-                        lens.push(k);
-                        n += k;
-                    }
-                    _ => break,
-                }
-            }
-            if lens.len() == 1 {
-                out.push(self.read_unverified(&rest[0]));
-                continue;
-            }
-            for p in &rest[..lens.len()] {
-                self.stats.reads += 1;
-                self.touch_heat(p);
-            }
-            if self.has_tiers() && self.tier_of(at.dev) == Tier::Fast {
-                self.stats.fast_reads += lens.len() as u64;
-            }
-            match self.read_at(at, n) {
-                Some(b) => {
-                    let mut b = &b[..];
-                    for k in lens {
-                        let (x, y) = b.split_at(k as usize * BS);
-                        out.push(Some(x.to_vec()));
-                        b = y;
-                    }
-                }
+        for (i, &(r, cols, from, n)) in at.iter().enumerate() {
+            let whole = cols == 1 && n == runs[r].1;
+            out.push(if whole {
+                got[r].take()
+            } else if cols > 1 || ps[i].parity > 0 {
+                got[r..r + cols].iter_mut().map(Option::take).collect::<Option<Vec<_>>>().map(|v| v.concat())
+            } else if let Some(b) = &got[r] {
+                Some(b[from as usize * BS..][..n as usize * BS].to_vec())
+            } else {
                 // Un settore rovinato nel mezzo non deve far perdere i vicini.
-                None => {
-                    for p in &rest[..lens.len()] {
-                        let b = self.read_unverified(p);
-                        out.push(b);
-                    }
-                }
+                self.read_unverified(&ps[i])
+            });
+        }
+        out
+    }
+
+    /// Un comando per tratto, insieme quelli dello stesso disco. Ciò che non riesce si ritenta da solo.
+    fn read_runs(&mut self, runs: &[(Dva, u64)]) -> Vec<Option<Vec<u8>>> {
+        if !self.pile.is_empty() {
+            self.send_pile();
+        }
+        let mut out: Vec<Option<Vec<u8>>> = runs.iter().map(|_| None).collect();
+        for (d, s) in self.devs.iter_mut().enumerate() {
+            let which: Vec<usize> = (0..runs.len()).filter(|&i| runs[i].0.dev as usize == d && runs[i].0.addr + runs[i].1 <= s.blocks).collect();
+            let Some(dev) = s.dev.as_mut().filter(|_| which.len() > 1 && !s.failed) else { continue };
+            let mut bufs: Vec<(u64, Vec<u8>)> = which.iter().map(|&i| (runs[i].0.addr, alloc::vec![0; runs[i].1 as usize * BS])).collect();
+            let ok = dev.read_many(&mut bufs);
+            for ((i, (_, b)), ok) in which.into_iter().zip(bufs).zip(ok) {
+                out[i] = ok.then_some(b);
+            }
+        }
+        for (o, &(d, n)) in out.iter_mut().zip(runs) {
+            if o.is_none() {
+                *o = self.read_at(d, n);
             }
         }
         out
@@ -1673,6 +1818,7 @@ impl Io {
     /// Chiude la transazione: space map, barriera, superblocco su ogni dispositivo, barriera.
     /// Il superblocco è l'unico punto di commit: prima di lui niente è visibile al montaggio.
     pub fn commit(&mut self, meta: &BlockPtr) -> Result<(), Error> {
+        self.settle()?;
         for d in 0..self.devs.len() {
             match self.commit_spacemap(d) {
                 // Il disco è appena stato messo fuori: gli altri vanno avanti.

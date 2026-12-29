@@ -120,6 +120,9 @@ pub struct Tuning {
 impl Tuning {
     /// Base sicura: una richiesta alla volta, 4 KB.
     pub const BASE: Tuning = Tuning { depth: 1, req_bytes: 4096 };
+    /// Senza misure: poche richieste grandi in volo, che ogni disco NVMe o SATA regge. Chi si pianta torna a
+    /// [`Tuning::BASE`].
+    pub const USUAL: Tuning = Tuning { depth: 8, req_bytes: 128 * 1024 };
 }
 
 /// Ciò che un disco dichiara dopo l'identificazione.
@@ -171,6 +174,40 @@ impl Info {
     }
 }
 
+/// Un gruppo di tratti in un buffer solo, che così passa intero dal canale del driver: prima i dati, uno
+/// dopo l'altro, poi una voce per tratto (primo settore e quanti, `u64` LE).
+pub mod batch {
+    use crate::{Error, Info};
+
+    pub const ENTRY: usize = 16;
+
+    pub fn entry(lba: u64, sectors: u64) -> [u8; ENTRY] {
+        let mut e = [0; ENTRY];
+        e[..8].copy_from_slice(&lba.to_le_bytes());
+        e[8..].copy_from_slice(&sectors.to_le_bytes());
+        e
+    }
+
+    /// Il tratto `i` di `n`; niente se il buffer è troppo corto.
+    pub fn seg(buf: &[u8], n: usize, i: usize) -> Option<(u64, u64)> {
+        let at = buf.len().checked_sub(n.checked_mul(ENTRY)?)? + i * ENTRY;
+        let e = buf.get(at..at + ENTRY)?;
+        Some((u64::from_le_bytes(e[..8].try_into().ok()?), u64::from_le_bytes(e[8..].try_into().ok()?)))
+    }
+
+    /// Controlla ogni tratto e dice quanti byte di dati ci sono in tutto.
+    pub fn check(info: &Info, buf: &[u8], n: usize) -> Result<usize, Error> {
+        let mut len = 0usize;
+        for i in 0..n {
+            let (lba, k) = seg(buf, n, i).ok_or(Error::OutOfRange)?;
+            let bytes = usize::try_from(k).ok().and_then(|k| k.checked_mul(info.sector_size as usize)).ok_or(Error::OutOfRange)?;
+            info.check(lba, bytes)?;
+            len = len.checked_add(bytes).ok_or(Error::OutOfRange)?;
+        }
+        if len.checked_add(n * ENTRY) == Some(buf.len()) { Ok(len) } else { Err(Error::OutOfRange) }
+    }
+}
+
 /// Interfaccia comune a tutti i dischi. Le chiamate sono sincrone per chi le usa; dentro, il
 /// driver tiene in volo fino a `tuning().depth` richieste da `tuning().req_bytes` byte.
 pub trait Block {
@@ -180,6 +217,29 @@ pub trait Block {
     fn set_tuning(&mut self, t: Tuning);
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error>;
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error>;
+    /// Più letture insieme: `buf` è un gruppo di `n` tratti (vedi [`batch`]). Dopo un errore non si sa
+    /// quali siano riuscite.
+    fn read_many(&mut self, n: usize, buf: &mut [u8]) -> Result<(), Error> {
+        let (ss, mut at) = (self.info().sector_size as usize, 0);
+        for i in 0..n {
+            let (lba, k) = batch::seg(buf, n, i).ok_or(Error::OutOfRange)?;
+            let end = at + k as usize * ss;
+            self.read(lba, buf.get_mut(at..end).ok_or(Error::OutOfRange)?)?;
+            at = end;
+        }
+        Ok(())
+    }
+    /// Come `read_many`, in scrittura. L'ordine non conta.
+    fn write_many(&mut self, n: usize, buf: &[u8]) -> Result<(), Error> {
+        let (ss, mut at) = (self.info().sector_size as usize, 0);
+        for i in 0..n {
+            let (lba, k) = batch::seg(buf, n, i).ok_or(Error::OutOfRange)?;
+            let end = at + k as usize * ss;
+            self.write(lba, buf.get(at..end).ok_or(Error::OutOfRange)?)?;
+            at = end;
+        }
+        Ok(())
+    }
     /// Svuota la cache di scrittura del disco.
     fn flush(&mut self) -> Result<(), Error>;
     /// Segnala settori non più usati (TRIM). È un consiglio al disco: il default non invia nulla
@@ -212,6 +272,20 @@ mod tests {
 
     fn info() -> Info {
         Info { kind: Kind::Nvme, sectors: 100, sector_size: 512, max_depth: 8, max_req: 65536, model: Text::empty(), serial: Text::empty(), rotational: None, trim: false, trim_zeroes: false }
+    }
+
+    #[test]
+    fn gruppo_controllato() {
+        let mut b = [0u8; 3 * 512 + 2 * batch::ENTRY];
+        b[1536..1552].copy_from_slice(&batch::entry(5, 1));
+        b[1552..].copy_from_slice(&batch::entry(98, 2));
+        assert_eq!(batch::check(&info(), &b, 2), Ok(1536));
+        assert_eq!(batch::seg(&b, 2, 1), Some((98, 2)));
+        assert!(batch::check(&info(), &b[1..], 2).is_err() && batch::check(&info(), &b, 1000).is_err());
+        b[1552..].copy_from_slice(&batch::entry(99, 2));
+        assert!(batch::check(&info(), &b, 2).is_err(), "oltre la fine del disco");
+        b[1552..].copy_from_slice(&batch::entry(0, u64::MAX));
+        assert!(batch::check(&info(), &b, 2).is_err());
     }
 
     #[test]

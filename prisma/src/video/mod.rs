@@ -92,6 +92,15 @@ impl Shot {
         }
     }
 
+    /// I piani com'escono dal decoder, se ne ha.
+    pub fn yuv(&self) -> Option<hvideo::color::Yuv<'_>> {
+        match self {
+            Shot::Film(f) => Some(f.yuv()),
+            Shot::Yuv(f) => Some(f.view()),
+            Shot::Rgb(_) => None,
+        }
+    }
+
     /// Portato a `w`×`h` pixel: costa quanto quelli, non quanto il fotogramma.
     pub fn image(&self, w: u32, h: u32) -> Image {
         self.part((w, h), [0, 0, w, h])
