@@ -22,6 +22,8 @@ chk "PROPFIND" "$($C -X PROPFIND -H 'Depth: 1' $U/ -o /dev/null -w '%{http_code}
 chk "MKCOL"    "$($C -X MKCOL $U/S -o /dev/null -w '%{http_code}')" 201
 chk "MOVE"     "$($C -X MOVE -H "Destination: $U/S/b.txt" $U/a.txt -o /dev/null -w '%{http_code}')" 201
 chk "DELETE"   "$($C -X DELETE $U/S/b.txt -o /dev/null -w '%{http_code}')" 204
+# Il kernel cancella questo file dopo una copia, lo cerca e lo rimette (`kfs::prova_cancellati`).
+chk "file cancellato ritrovato nella copia" "$($C $U/Persi/lettera.txt)$(grep -c 'file cancellato ritrovato' build/nas.log)" "cara anna1"
 chk "password sbagliata" "$(curl -sk -m 60 -u anna:no $U/ -o /dev/null -w '%{http_code}')" 401
 chk "bruno non può usare WebDAV (403)" "$(curl -sk -m 60 -u bruno:due $U/ -o /dev/null -w '%{http_code}')" 403
 # Regole di accesso delle cartelle (ACL di Kintsugi): carla scrive nella condivisione, ma non dove le regole lo vietano.
