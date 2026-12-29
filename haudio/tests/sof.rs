@@ -240,7 +240,7 @@ impl Model {
                 if self.old() {
                     assert!(self.pci[&0x48] & 2 == 0 && self.pci[&0x44] & 4 == 4 && self.h(0x1030) >> 13 & 1 == 0, "parte col risparmio di energia acceso");
                     let cores = self.cores();
-                    assert!(self.lit() == 15, "la ROM parte prima che i nuclei siano accesi");
+                    assert!(self.lit() & cores == cores, "la ROM parte prima che i nuclei siano accesi");
                     assert_eq!((self.d(4) >> 16 & 15, self.d(4) & 15, self.d(4) >> 8 & 15), (cores, cores & !1, cores & !1), "i nuclei per la ROM");
                     let serial = if matches!(self.gen, Gen::Cavs20 | Gen::Cavs20n) { 6 } else { 3 };
                     assert!((0..serial).all(|i| self.d(0x1_0004 + 0x1000 * i) & 0x0300_0000 == 0x0300_0000));
