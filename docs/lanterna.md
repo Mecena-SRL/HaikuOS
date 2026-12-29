@@ -74,7 +74,7 @@ bordi lisci.
 | Indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
 | Triangoli fatti da altri programmi: tassellazione, mesh (la geometria c'è) | OpenGL 4, DirectX 11-12 | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |
-| Disegni che la scheda si dà da sola | DirectX 12, Unreal | Un lancio col numero di fili letto da memoria (nuovo `Cmd`, coi driver) |
+| Disegni che la scheda si dà da sola | DirectX 12, Unreal | Un lancio col numero di blocchi letto da memoria c'è (`Cmd::DispatchUpTo`), ed è già quello delle passate |
 | Immagini compresse BC, ETC2, ASTC | giochi, telefoni, emulatori | Si sciolgono leggendo, o tutte insieme al caricamento quando conviene |
 | Gruppi piccoli di fili (subgroup) | emulatori, DirectX 12 | Prima larghi 1, che Vulkan ammette; poi larghi quanto i vettori del processore o della scheda |
 

@@ -49,6 +49,8 @@ pub struct Soft<'a, const M: usize, const P: usize> {
     code: Space<P>,
     pipes: Slab<Prog, P>,
     fault: Option<Error>,
+    /// Lancia sempre tutto ([`Cmd::plain`]), come una scheda che non sa leggere quanti blocchi vuole una memoria: per provare chi la usa.
+    pub plain: bool,
     _ram: PhantomData<&'a mut [u32]>,
 }
 
@@ -79,6 +81,7 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
             mems: Slab::new(),
             pipes: Slab::new(),
             fault: None,
+            plain: false,
             _ram: PhantomData,
         }
     }
@@ -110,6 +113,7 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
     fn step(&self, c: &Cmd<'_>) -> Result<(), Error> {
         let copy = |s: &[AtomicU32], d: &[AtomicU32]| s.iter().zip(d).for_each(|(s, d)| d.store(s.load(Relaxed), Relaxed));
         match *c {
+            Cmd::DispatchUpTo { .. } if self.plain => self.step(&c.plain())?,
             Cmd::DispatchUpTo { pipe, params, bufs, threads, count } => {
                 let blocks = self.words(count)?[0].load(Relaxed);
                 let threads = blocks.saturating_mul(self.pipes.get(pipe.0)?.shape.block()).min(threads);

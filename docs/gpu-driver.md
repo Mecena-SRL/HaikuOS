@@ -20,7 +20,7 @@ Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una
 
 - **Memoria** (`alloc`, `import`, `free`, `map`): `Heap::Local` è la memoria più veloce per la scheda, `Heap::Shared` è RAM vista da tutti e due. `import` mostra alla scheda memoria che c'è già (una finestra, un fotogramma video, i dati di un'altra scheda) senza copiarla.
 - **Programmi** (`pipeline`): la scheda riceve un programma già controllato (`Code`) e lo traduce nella propria lingua.
-- **Comandi** (`Cmd`): copia, riempimento, copia a righe, lancio di calcolo, barriera, orologio, schermo. Un lancio ha un inizio e un numero di fili: dividerlo tra due schede vuol dire farne due.
+- **Comandi** (`Cmd`): copia, riempimento, copia a righe, lancio di calcolo, barriera, orologio, schermo. Un lancio ha un inizio e un numero di fili: dividerlo tra due schede vuol dire farne due. In `DispatchUpTo` quanti blocchi lanciare lo dice una memoria, tre parole scritte da un lancio di prima (blocchi, 1, 1, come le vogliono tutte le schede), mai più di `threads`: chi non lo sa fare lancia tutto (`Cmd::plain`), e i blocchi in più li ferma il programma.
 - **Linee del tempo** (`Lines`, `Point`): numeri in RAM che crescono e basta. È la forma dei semafori di Vulkan, delle fence di DirectX 12 e degli eventi condivisi di Metal. Sono le stesse per tutte le schede, quindi una può aspettare il lavoro di un'altra.
 
 Regole:

@@ -85,7 +85,7 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 
 Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
-**Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
+**Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni (anche di conti che leggono una variabile, finché nessuno la riscrive), scritture che nessuno legge e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
 
 **Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno, anche in virgola mobile (`Shape::real`, con gli zeri distinti per segno: `Real` è l'intervallo, e se può non essere un numero). Con quello l'ottimizzatore toglie ciò che non cambia niente, bit per bit: un minimo già rispettato, un confronto dall'esito sicuro, un prodotto per zero o per uno; e un numero che non può uscire dagli interi si converte con un'istruzione, senza controlli. **Conviene quindi dire i limiti presto**: un `clamp` prima di `u()` costa meno che lasciare il dubbio. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
 
@@ -104,12 +104,14 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
   costa niente. Una lettura comune si fa anche prima di sapere se qualcuno ci arriva: se è fuori posto si nota solo quando qualcuno ci arriva.
 - **Un perno per i vicini.** Ciò che dipende solo da un numero letto in fila (il triangolo che ogni pixel vede) si conta una volta per tutti i fili
   dello stesso vettore, quando hanno lo stesso numero; se no, ognuno il suo. Nel motore 3D sono i piani dei colori, quasi metà dei conti.
-- **Il livello della macchina** lo dice `Level::here()`, al kernel e alle app: SSE2, SSE4.1, AVX2 con FMA (moltiplica e somma in un colpo solo; una macchina
-  virtuale può toglierla, e allora si scende a SSE4.1), e `Gather` se otto letture sparse con un'istruzione vanno più in fretta che una per una. Su molti Intel
+- **Il livello della macchina** lo dice `Level::here()`, al kernel e alle app: SSE2, SSE4.1, AVX2 con FMA e F16C (moltiplica e somma in un colpo solo, float a 16 bit; una macchina
+  virtuale può toglierle, e allora si scende a SSE4.1), e `Gather` se otto letture sparse con un'istruzione vanno più in fretta che una per una. Su molti Intel
   dal 2015 al 2021 una correzione di sicurezza l'ha resa lentissima: si fa una gara, 25 µs la prima volta.
 - **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
-- **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
-- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore (anche se chi è il filo lo dicono il blocco e il posto nel blocco: un vettore sta sempre in un blocco solo, quando è di 8 fili o di un loro multiplo); sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
+- **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso. Una variabile tiene ciò che
+  avevano i fili spenti solo se uno di loro può ancora leggerla (`shape::keeps`). Non è solo un'istruzione in meno: chi è spento continua a fare conti
+  su numeri qualunque, e quelli vicinissimi a zero costano al processore cento volte gli altri.
+- **Memoria**: ogni accesso è controllato. Indirizzi in fila, ogni 4 byte o ogni 8, un controllo per vettore (anche se chi è il filo lo dicono il blocco e il posto nel blocco: un vettore sta sempre in un blocco solo, quando è di 8 fili o di un loro multiplo); sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
 - **In un sistema** (`jit::Prog`): `new` compila e mette il codice nella `Casa` che il sistema dà, pagine che si eseguono e non si scrivono; `run` divide i fili tra i suoi core. Nel kernel la casa è `smp::Squadra`: `paging::code` (voce 509 della PML4, 2 MB in tutto, restituite con `uncode`) e i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 

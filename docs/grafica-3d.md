@@ -26,8 +26,9 @@ disegnandolo. È la forma di `Work::VIDEO` nel contratto dei driver e di [video.
 **Intelligenza artificiale dentro i programmi grafici.** DirectX (Shader Model 6.10, in prova dal 27/04/2026) e Vulkan aggiungono la matrice per
 vettore con l'unità apposta delle schede. Da noi è un'operazione della lingua da aggiungere quando un driver la sa fare; prima non serve.
 
-**Lavoro che la scheda si dà da sola** (work graphs, lanci indiretti): evita di chiedere al processore quanti fili servono. Per ora si lancia sullo
-schermo intero e i blocchi senza niente da fare escono subito.
+**Lavoro che la scheda si dà da sola** (work graphs, lanci indiretti): evita di chiedere al processore quanti fili servono. Da noi è
+`Cmd::DispatchUpTo`: quanti blocchi lanciare lo ha scritto in memoria il giro prima. Una scheda che non lo sa fare li lancia tutti, e quelli di
+troppo escono subito.
 
 ## 2. Triangoli senza unità fisse
 
@@ -38,20 +39,23 @@ Quanto costa, secondo chi l'ha misurato: nel 2011 da 1,5 a 8 volte più lento de
 volte **più veloce** di Vulkan coi modelli da centinaia di milioni di triangoli, e dieci volte più lento con quelli semplici. Dove i circuiti
 convengono si useranno poi, una famiglia per volta, senza cambiare chi sta sopra.
 
-Il motore è **`h3d/`**. Un tratto di disegni opachi, fino a 65.536 triangoli per volta, si fa in quattro giri (`programmi.rs`):
+Il motore è **`h3d/`**. Un tratto di disegni, fino a 65.536 triangoli per volta, si fa in cinque giri (`programmi.rs`):
 
 1. **Vertici** (`vertici`). Un filo per angolo: trova il vertice (sciolti, striscia, ventaglio; indici da 1, 2 o 4 byte; istanze), esegue il
    programma dell'app, scrive posizione e valori da interpolare.
 2. **Triangoli** (`triangoli`). Un filo per triangolo: butta quelli girati, fuori o troppo piccoli per toccare un centro di pixel; arrotonda i
-   vertici a un 256° di pixel; prepara i lati e i piani; accende il suo bit nella maschera di ogni tessera da 64×64 che tocca. I bit sono già in
-   ordine e la maschera ha una misura fissa: non si ordina niente e non si trabocca mai.
-3. **Chi si vede** (`visibile`). Blocchi da 8×8 pixel, come nel motore 2D. I fili si dividono la maschera e tengono i triangoli che toccano il
-   blocco; poi ogni pixel li passa in ordine con la profondità, e si segna l'ultimo che passa.
-4. **Colori** (`colori`). Un lancio per ogni programma dell'app: ogni pixel si colora **una volta sola**, col triangolo che si vede. Quelli
-   coperti non costano.
+   vertici a un 256° di pixel; prepara i lati e i piani; accende il suo bit nella maschera di ogni tessera da 64×64 che tocca, e la prima volta
+   mette la tessera in fila. I bit sono già in ordine e la maschera ha una misura fissa: non si ordina niente e non si trabocca mai.
+3. **Che cosa tocca ogni blocco** (`affina`), solo per le tessere in fila. Un filo per blocco da 8×8 pixel, 64 per tessera: insieme leggono ogni
+   triangolo una volta sola, ne fanno l'elenco, segnano per ogni blocco chi lo tocca e chi lo copre tutto, e mettono in fila i blocchi toccati.
+4. **Chi si vede** (`visibile`), solo sui blocchi in fila. Ogni pixel passa in ordine i triangoli del suo blocco, con la profondità, e si segna
+   l'ultimo che passa. Dove un triangolo copre tutto il blocco i lati non si guardano.
+5. **Colori** (`colori`), sugli stessi blocchi. Un lancio per ogni programma dell'app: ogni pixel si colora **una volta sola**, col triangolo che si
+   vede. Quelli coperti non costano.
 
-Chi mescola i colori (vetri, fumo, scritte), scarta pixel o decide la profondità ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo
-(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito. Anche chi scarta può però chiedere che la profondità si decida prima di
+Chi mescola i colori (vetri, fumo, scritte), scarta pixel o decide la profondità ha bisogno dell'ordine: per loro i giri 4 e 5 sono uno solo
+(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito. Un tratto ha così più **passate**, ognuna coi suoi blocchi: i disegni opachi
+insieme, e quelli ordinati di fila insieme finché il programma è lo stesso. Anche chi scarta può però chiedere che la profondità si decida prima di
 colorare (`Fase::presto`), e un programma che scrive in memoria non gira mai per un pixel fuori dalla tela (`Fase::scrive`).
 
 **Chi lo usa** scrive un `Fase` (che cosa fa di un vertice e di un pixel, nella lingua coi tipi) e ne fa un `Programma`; un `Registro` raccoglie i
@@ -203,6 +207,9 @@ mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
   nostri che nascono la prima volta che servono. Mettere un'immagine in un'altra «disposizione» non costa niente: in memoria sta sempre allo stesso modo.
 - `passate.rs`: le passate, dove si disegna, e la media dei campioni alla fine di ogni parte. Ciò che l'app disegna fra due attese diventa un
   `Registro` solo del motore 3D.
+- `davanti.rs`: che cosa leggono i disegni. Una copia o un'attesa fra due passate chiuderebbe il `Registro`; se la copia non tocca la tela e non
+  scrive niente che quei disegni leggono, le si fa fare **prima** di loro, e la passata dopo, se è sulla stessa tela e nessuno la legge, li continua. I
+  descrittori si guardano solo quando qualcuno chiede di passare. Di chi scrive in memoria non si sa: con lui si chiude come prima.
   `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria. Quasi tutto ciò
   che una pipeline dice si può cambiare coi comandi (`VK_EXT_extended_dynamic_state` 1, 2 e 3). Ciò che entra nei programmi (che linea, che mescolanza,
   quanti campioni) è una `Veste`: di ognuna i programmi si fanno la prima volta che un disegno la vuole, e restano alla pipeline.
@@ -215,14 +222,17 @@ mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
   la risposta dello schermo: quella di un fotogramma si legge al successivo.
 - **Versioni.** Il traduttore non sa che formato avrà un'immagine, e un lettore che va bene per tutti costa. Al momento del disegno si sa: `Versioni`
   (`programmi.rs`) tiene lo stesso programma rifatto per le immagini e i lettori veri, fino a 32 volte; oltre, si usa quello che va bene per tutti.
-- `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
+- `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. I lanci di fila che non si
+  aspettano si dividono insieme, e chi non ha lavoro resta sveglio 60 µs prima di dormire: dividere un lavoro minuscolo costa 2 µs. Una scheda vera
+  prenderà il suo posto.
 
 Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
 caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
 `hvk/prove/disegni.py` (disegni a caso: programmi, vertici, figure, linee, mescolanze, profondità, stampo, tagli, conti, disegni letti dalla memoria,
 immagini di misure diverse, stati detti dalla pipeline o coi comandi; `LISCI=1`: tutti con 4 campioni) e `hvk/prove/salvate.py` (vertici salvati e
 disegni a condizione, a caso: 5.000 scene uguali, parola per parola) e `hvk/prove/geometria.py` (programmi di geometria a caso, con strati, riquadri,
-file e conti: 6.000 scene uguali). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+file e conti: 6.000 scene uguali) e `hvk/prove/ordine.py` (passate, copie, calcoli, attese e domande una dietro l'altra, a caso: ogni disegno deve
+vedere la memoria com'era quando toccava a lui; 5.000 scene uguali parola per parola). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 

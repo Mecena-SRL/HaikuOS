@@ -719,6 +719,7 @@ fn scene_a_caso() {
     let [mut b, mut lento] = [true, false].map(|svelto| Banco::nuovo(1 << 20, 1 << 23, svelto));
     let (mut visti, mut incerti, mut lontano, mut passati, mut ignota) = (0, 0, 0, 0, 0.0);
     for giro in 0..giri {
+        b.gpu.plain = giro % 7 < 2;
         let lati = [20 + casuale(&mut s) % 90, 20 + casuale(&mut s) % 90];
         let formati: Vec<Formato> = (0..1 + giro % 2).map(|_| FORMATI[casuale(&mut s) as usize % 3]).collect();
         let mut colpi: Vec<Colpo> = Vec::new();
