@@ -2128,10 +2128,6 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         let l = Lancio::nuovo(g);
         let memorie = [0, 1, 2, 3, 5].map(|k| g.buf(k));
         let (chi, mem, n) = (g.buf(4), memorie[4], g.gid());
-        // Chi è lanciato in più non mette niente. Lo si chiede per ultimo, se l'app non scrive da sé: ciò che cambia solo da un triangolo
-        // all'altro il processore lo conta una volta per triangolo, ma non dentro un ramo che non sceglie il triangolo.
-        let vale = l.passata.vale(g.buf(6), n >> 6);
-        let prima = app.scrive();
         // Colora un punto di un triangolo, e mette il colore nei campioni che lo vogliono.
         let tinge = |nome: U<'a>, quale: Option<U<'a>>, vogliono: &[B<'a>]| {
             let q = l.passata.qui(g.buf(6), n >> 6, n);
@@ -2140,15 +2136,14 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
             rifinisci(&p, uscite, &mut tinta);
             for (k, (c, u)) in tinta.colori.into_iter().zip(uscite).enumerate() {
                 let (parole, dove) = (u.parole(g, c), l.uscita(g, memorie[1], &q, k, u));
-                let metti = || match vogliono {
+                match vogliono {
                     [] => u.metti(mem, dove(0), &parole),
                     _ => (0..).zip(vogliono).for_each(|(s, c)| g.when(*c, || u.metti(mem, dove(s), &parole))),
-                };
-                if prima { metti() } else { g.when(vale, metti) }
+                }
             }
         };
-        let suo = |nome: U<'a>| (nome >> 16).eq(l.programma);
-        let (primo, suo) = (chi.at(n), |nome: U<'a>| if prima { vale & suo(nome) } else { suo(nome) });
+        // Nei blocchi lanciati in più [`vede`] non ha messo nessuno.
+        let (primo, suo) = (chi.at(n), |nome: U<'a>| (nome >> 16).eq(l.programma));
         if modo.lisci == 0 {
             return g.when(suo(primo), || tinge(primo, None, &[]));
         }

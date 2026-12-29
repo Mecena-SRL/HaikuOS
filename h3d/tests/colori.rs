@@ -727,7 +727,7 @@ fn scene_a_caso() {
         for _ in 0..1 + casuale(&mut s) % 5 {
             let mut c = colpo(&mut s, lati, &formati, lisci);
             if let Some(p) = colpi.last_mut() {
-                match casuale(&mut s) % 7 {
+                match casuale(&mut s) % 8 {
                     // Gli stessi triangoli una seconda volta: le profondità sono uguali.
                     0 | 1 => c = Colpo { prova: c.prova, uscite: c.uscite, d: Disegno { passa: c.d.passa, scrive: c.d.scrive, stampo: c.d.stampo, fisso: c.d.fisso, ..p.d.clone() }, ..p.clone() },
                     // Gli stessi triangoli, tutti opachi, che riscrivono solo una parte dei valori.
@@ -743,6 +743,11 @@ fn scene_a_caso() {
                     3 => c.d.fisso = p.d.fisso,
                     // Un altro programma che scrive le stesse cose.
                     4 => (c.prova, c.uscite) = (Prova { gira: !p.prova.gira, ..p.prova }, p.uscite.clone()),
+                    // Lo stesso disegno, contato altrove.
+                    6 => {
+                        p.conta = Some(casuale(&mut s) as usize % 3);
+                        c = Colpo { conta: p.conta.map(|k| (k + 1) % 3), d: Disegno { passa: 7, ..p.d.clone() }, ..p.clone() };
+                    }
                     _ => {}
                 }
             }
@@ -914,6 +919,50 @@ fn una_volta(b: &mut Banco, p: &[Programma; 4], vertici: &[[f32; 4]], [w, h]: [u
 }
 fn che_contano(b: &mut Banco) -> [Programma; 4] {
     [0, 1, 2, 3].map(|lisci| Programma::nuovo(&mut b.gpu, &Conta, &[somma()], Modo { lisci, ..Modo::default() }).unwrap())
+}
+
+/// Un colore dalle costanti, dove c'è anche, prima, quanti pixel ha colorato se li conta.
+struct Timbro(bool);
+impl Fase for Timbro {
+    fn valori(&self) -> u32 {
+        0
+    }
+    fn vertice<'a>(&self, v: &Vertice<'a>) -> ([F<'a>; 4], Vec<F<'a>>) {
+        ([0, 1, 2, 3].map(|k| v.mem.at(v.costanti + 2 + v.indice * 4 + k).bits()), Vec::new())
+    }
+    fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
+        if self.0 {
+            p.mem.atom(haiku_gpu::AtomOp::Add, p.costanti, 1);
+        }
+        Tinta { colori: vec![[p.mem.at(p.costanti + 1).bits(); 4]], ..Default::default() }
+    }
+    fn scrive(&self) -> bool {
+        self.0
+    }
+}
+/// Una scheda che non sa contare i blocchi li lancia tutti: quelli di troppo trovano i nomi della passata prima, e non devono farne niente.
+#[test]
+fn blocchi_di_troppo() {
+    let mut b = Banco::nuovo(1 << 20, 1 << 22, true);
+    b.gpu.plain = true;
+    for conta in [false, true] {
+        // Tutta la tela nel rosso, poi un quadrato in fondo nel verde.
+        let (lato, mut r) = (64, Registro::nuovo(Tela { larga: 64, alta: 64, colori: vec![IMMAGINE], ..Tela::default() }, Misure::default()));
+        b.mem()[IMMAGINE as usize..][..4096].fill(0);
+        for (k, (maschera, da, tinta)) in [(1, -1.0f32, 1.0f32), (2, 0.5, 0.5)].into_iter().enumerate() {
+            let costanti = k as u32 * 32;
+            let angoli = [[da, da], [1.0, da], [1.0, 1.0], [da, da], [1.0, 1.0], [da, 1.0]].into_iter().flat_map(|[x, y]| [x, y, 0.5, 1.0]);
+            let dati = [0.0, tinta].into_iter().chain(angoli).map(f32::to_bits);
+            b.mem()[costanti as usize..].iter_mut().zip(dati).for_each(|(m, v)| *m = v);
+            let p = Programma::nuovo(&mut b.gpu, &Timbro(conta), &[Uscita { formato: Formato::RGBA8, miscela: None, maschera }], Modo::default()).unwrap();
+            r.disegna(&p, &disegno(6, costanti, [lato; 2]));
+        }
+        r.chiudi();
+        b.manda(&r);
+        let px = b.immagine(IMMAGINE, lato, lato);
+        assert!((0..).zip(&px).all(|(n, v)| *v == if n % lato >= 48 && n / lato >= 48 { 0x80FF } else { 0xFF }));
+        assert_eq!([b.mem()[0], b.mem()[32]], if conta { [4096, 256] } else { [0; 2] });
+    }
 }
 
 /// Due triangoli per quadrato di una griglia con `n` nodi per riga, tagliato da una parte o dall'altra.

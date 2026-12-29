@@ -101,7 +101,8 @@ struct Pass {
     /// Valori già calcolati, e quelli da dimenticare quando il ramo si chiude.
     seen: BTreeMap<Key, R>,
     undo: Vec<Key>,
-    /// Dove si è scritto in ogni variabile che da allora nessuno ha letto: se ci si riscrive, quella copia non serviva.
+    /// Dove si è scritto in ogni variabile da quando il programma va dritto. Chi la legge prende il valore scritto ([`Pass::now`]): se ci
+    /// si riscrive, quella copia non serviva.
     idle: BTreeMap<u32, usize>,
     /// Buffer che il programma non scrive: leggerli è come contare.
     fixed: [bool; BUFS],
@@ -139,7 +140,6 @@ impl Pass {
         if matches!(op, Op::If(_) | Op::Else | Op::EndIf | Op::Loop | Op::EndLoop | Op::BreakIf(_) | Op::NextIf(_)) {
             self.idle.clear(); // da qui in poi non tutti i fili fanno le stesse cose
         }
-        op.src().for_each(|r| _ = self.idle.remove(&r.0));
         self.ops.push(op);
     }
     fn learn(&mut self, k: Key, r: R) {
@@ -629,9 +629,7 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
             }
             p.ops.push(Op::Un(U::Mov, v, r));
             p.renew(v);
-            if p.def(r).is_some() {
-                p.learn(p.key(&Op::Un(U::Mov, v, v)), r);
-            }
+            p.learn(p.key(&Op::Un(U::Mov, v, v)), r);
         }
     }
     p.ops.retain(|o| !matches!(o, Op::Un(U::Mov, a, b) if a == b));

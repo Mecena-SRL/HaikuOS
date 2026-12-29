@@ -114,6 +114,10 @@ fn blocchi_letti_da_una_memoria() {
         Ok(v.iter().sum::<u32>())
     };
     let quanti = |n: u32| Cmd::Fill { dst: Span { mem: m, off: 32, len: 4 }, value: n };
+    // Senza le altre due parole una scheda vera non lancia niente.
+    go(quanti(5)).unwrap();
+    assert_eq!(go(run(pipes[0], 320, 32, 12)), Ok(0));
+    go(Cmd::Fill { dst: Span { mem: m, off: 36, len: 8 }, value: 1 }).unwrap();
     for (scritti, fili, attesi) in [(0, 320, 0), (2, 320, 128), (5, 320, 320), (9, 320, 320), (3, 128, 128)] {
         go(quanti(scritti)).unwrap();
         assert_eq!(go(run(pipes[0], fili, 32, 12)), Ok(attesi));

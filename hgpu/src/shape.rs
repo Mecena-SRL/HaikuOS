@@ -291,7 +291,6 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
     let row = if let Near::Row(r) | Near::Vector(r) = near { r } else { None };
     let ops = p.ops();
     let still = if near == Near::Block { still(ops) } else { Vec::new() };
-    let tight = near == Near::Block || matches!(near, Near::Vector(_)) && p.block() % 8 == 0;
     let mut now: Vec<Option<Shape>> = vec![None; p.regs()];
     let mut path = vec![Same::All; ops.len()];
     let mut fork = vec![Same::All; ops.len()];
@@ -316,10 +315,9 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
             let g = |r: R| now[r.0 as usize].unwrap_or(Shape::is(0));
             let new = match *op {
                 _ if row == Some(i) => Shape::any(Same::Near),
-                // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola. Ma un vettore sta tutto in un blocco di
-                // vettori interi.
-                Op::Sys(_, Sys::Lid) if !tight => Shape::upto(Same::No, p.block() - 1),
-                Op::Sys(_, Sys::Group) if !tight => Shape::any(Same::No),
+                // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola.
+                Op::Sys(_, Sys::Lid) if near != Near::Block => Shape::upto(Same::No, p.block() - 1),
+                Op::Sys(_, Sys::Group) if near != Near::Block => Shape::any(Same::No),
                 // Il posto e il numero in un gruppo di fili che contiene vettori interi.
                 Op::Bin(o @ (B::And | B::Shr | B::Rem | B::Div), _, a, b) if matches!(near, Near::Vector(_)) && matches!(def(a), Some(Op::Sys(_, Sys::Gid))) && whole(o, g(b)).is_some() => {
                     let k = whole(o, g(b)).unwrap_or(8);

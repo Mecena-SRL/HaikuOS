@@ -93,15 +93,17 @@ struct Build<'a> {
     /// Confronti che servono solo da condizione, anche molto dopo.
     conds: Vec<R>,
     vars: [R; 8], // interi, poi float
+    /// Lavora soprattutto con le variabili: le copia una nell'altra, le rilegge e le riscrive.
+    mosse: bool,
     loops: usize,
 }
 
 impl Build<'_> {
     fn i(&mut self) -> R {
-        self.rng.of(&self.ints)
+        if self.mosse && self.rng.below(2) == 0 { self.vars[self.rng.below(4)] } else { self.rng.of(&self.ints) }
     }
     fn f(&mut self) -> R {
-        self.rng.of(&self.floats)
+        if self.mosse && self.rng.below(2) == 0 { self.vars[4 + self.rng.below(4)] } else { self.rng.of(&self.floats) }
     }
     fn c(&mut self) -> R {
         if self.conds.is_empty() || self.rng.below(2) == 0 { self.i() } else { self.rng.of(&self.conds) }
@@ -120,7 +122,7 @@ impl Build<'_> {
     fn step(&mut self) {
         use {BinOp::*, UnOp::*};
         let wild = self.taste.wild;
-        match self.rng.below(20) {
+        match self.rng.below(if self.mosse { 40 } else { 20 }) {
             0..=6 => {
                 let o = self.rng.of(&[Add, Sub, Mul, MulHi, IMulHi, And, Or, Xor, Shl, Shr, Sar, Eq, Ne, Lt, Ge, ILt, IGe, Min, Max, IMin, IMax, Div, IDiv, Rem, IRem]);
                 let (a, mut b) = (self.i(), self.i());
@@ -381,7 +383,8 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
     ints.extend(&vars[..4]);
     floats.extend(&vars[4..]);
     let steps = 10 + rng.below(50);
-    let mut b = Build { p, rng: &mut rng, taste, ints, floats, conds: vec![], vars, loops: 0 };
+    let mosse = rng.below(3) == 0;
+    let mut b = Build { p, rng: &mut rng, taste, ints, floats, conds: vec![], vars, mosse, loops: 0 };
     b.block(0, steps);
     let mut float = [false; OUT];
     let width = b.p.konst(if taste.rows { 4 } else { OUT as u32 * 4 });

@@ -5,6 +5,7 @@ mod exec;
 use caso::{blocchi, caso, numeri::numeri, Caso, Taste, DUE, UNO};
 use exec::{levels, Exec, Quattro};
 use haiku_gpu::jit::{Level, Prog};
+use haiku_gpu::opt::tune;
 use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -17,8 +18,11 @@ fn programmi_a_caso_come_l_interprete() {
         let c = caso(seed, Taste { wild: true, loose: true, div: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
         for threads in [64, 192] {
             let want = [c.want_as(DUE, &c.params(threads), threads), Some(c.want(threads))];
-            for level in levels() {
-                let e = Exec::new(c.p.code().unwrap(), level);
+            // Anche coi registri riusati: lì ogni operazione può scrivere in uno che ai fili spenti serve ancora.
+            let corto = tune(c.p.code().unwrap(), UNO).unwrap();
+            let codes = [Some(c.p.code().unwrap()), Some(corto.code()).filter(|_| seed % 3 == 1)];
+            for (level, code) in levels().flat_map(|l| codes.into_iter().flatten().map(move |c| (l, c))) {
+                let e = Exec::new(code, level);
                 let [mut out, mut all] = c.start(threads);
                 // In due pezzi, come farebbero due core.
                 let r = [(64, threads - 64), (0, 64)].map(|(first, n)| e.run(&c.params(threads), &mut [&mut c.input.clone(), &mut out, &mut all], first, n));
@@ -77,13 +81,13 @@ fn a_caso(fai: fn(u64) -> Caso) {
     assert!(one.is_some() || out_of == 0 || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
 }
 
-/// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa, ognuno la sua o una sì e una no, anche fuori
-/// dal buffer: lì legge zero, non scrive niente e il lancio lo dice.
+/// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa, ognuno la sua o una sì e una no, o quasi in fila, anche fuori
+/// dal buffer: lì legge zero, non scrive niente e il lancio lo dice. Lavorano tutti, o solo i dispari; gli altri intanto tengono il loro.
 #[test]
 fn fuori_dai_buffer() {
     const N: u32 = 13;
     const PAROLE: u32 = 35;
-    for (level, shape, half) in levels().flat_map(|l| (0..8).map(move |k| (l, k / 2, k % 2 == 1))) {
+    for (level, shape, half) in levels().flat_map(|l| (0..12).map(move |k| (l, k / 2, k % 2 == 1))) {
         let mut p = Program::<32>::new();
         p.block = 1;
         let (g, two, one, from, none) = (p.gid(), p.konst(2), p.konst(1), p.param(0), p.param(1));
@@ -91,32 +95,40 @@ fn fuori_dai_buffer() {
             0 => g,
             1 => p.konst(0),
             2 => p.xor(g, none), // chi compila non sa che è `g`
-            _ => p.shl(g, one),
+            _ => {
+                let i = if shape == 4 { g } else { p.shl(g, one) };
+                let (x, o) = (p.xor(g, none), p.and(g, one));
+                let o = p.and(x, o); // il passo c'è, ma ognuno è spostato a modo suo
+                if shape == 3 { i } else { p.add(i, o) }
+            }
         };
         let at = p.shl(i, two);
         let at = p.add(at, from);
         let (own, v) = (p.shl(g, two), p.add(g, one));
         let odd = p.and(g, one);
+        let keep = p.reg();
+        p.set(keep, own);
         if half {
             p.begin_if(odd);
         }
         let r = p.load(0, at);
-        p.store(1, own, r);
+        p.set(keep, r);
         p.store(0, at, v);
         if half {
             p.end_if();
         }
+        p.store(1, own, keep);
         let e = Exec::new(p.code().unwrap(), level);
         let lanes = if level >= Level::Avx2 { 8 } else { 4 };
         for from in (0..4 * PAROLE + 8).step_by(4).chain([1, 2, 30, !0 - 3, !0 - 7, !0 - 31, !0 - 63]) {
             let mut mem: Vec<u32> = (0..PAROLE).map(|i| 1000 + i).collect();
-            let mut out = vec![7u32; N as usize];
+            let mut out: Vec<u32> = (0..N).map(|g| g << 2).collect();
             let (mut mem2, mut out2, mut fault) = (mem.clone(), out.clone(), false);
             // Il gruppo legge tutto insieme, poi scrive: tra scritture uguali vince l'ultimo filo.
             for first in (0..N).step_by(lanes) {
                 let group = || (first..N.min(first + lanes as u32)).filter(|g| !half || g % 2 == 1);
                 let place = |g: u32| {
-                    let a = [g << 2, 0, g << 2, g << 3][shape].wrapping_add(from);
+                    let a = [g << 2, 0, g << 2, g << 3, (g + g % 2) << 2, (2 * g + g % 2) << 2][shape].wrapping_add(from);
                     (a % 4 == 0 && a < 4 * PAROLE).then_some(a as usize / 4)
                 };
                 for g in group() {

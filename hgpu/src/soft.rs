@@ -115,7 +115,7 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
         match *c {
             Cmd::DispatchUpTo { .. } if self.plain => self.step(&c.plain())?,
             Cmd::DispatchUpTo { pipe, params, bufs, threads, count } => {
-                let blocks = self.words(count)?[0].load(Relaxed);
+                let blocks = self.words(count)?.iter().fold(1u32, |n, w| n.saturating_mul(w.load(Relaxed)));
                 let threads = blocks.saturating_mul(self.pipes.get(pipe.0)?.shape.block()).min(threads);
                 self.step(&Cmd::Dispatch { pipe, params, bufs, first: 0, threads })?;
             }

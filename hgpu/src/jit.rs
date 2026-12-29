@@ -205,8 +205,8 @@ impl Gen<'_> {
         self.shape(r).flat() != Same::No
     }
 
-    /// Di una variabile che serve ancora a chi è spento cambiano solo i fili accesi. Se vale lo stesso per tutti no: chi la legge guarda il
-    /// primo filo, anche spento.
+    /// Di una variabile che serve ancora a chi è spento cambiano solo i fili accesi. Se vale lo stesso per tutti non occorre: chi la legge
+    /// guarda il primo filo, che lì è sempre acceso.
     fn blend(&self, d: R) -> bool {
         self.masked && self.keep && !self.flat(d)
     }
