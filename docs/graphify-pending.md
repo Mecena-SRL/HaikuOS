@@ -795,6 +795,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 29/12: audio sul kernel i686: comuni `snd.rs`, `sndpci.rs`, `synth.rs`, `sndregs.rs` (nuovo, da `sndhw.rs`); `kernel32/src/sndhw.rs`; il giro del motore lo fa il ciclo della scrivania; feature `audio-test` anche a 32 bit.
 - 29/12: x86 a 32 bit interpretato: `apps/x86lin` (nuovo, `Machine` del cuscinetto su `x86cpu`), in `x86cpu` CMOVcc, CMPXCHG, XADD, NOP lunghi, FCOMI/FCMOV, `Bus::stopped`; `cushion/tests/interprete.rs`.
 - 29/12: x86-64 interpretato: `apps/x64` (nuovo), `x86lin` esegue 32 e 64 bit, `x86cpu::Cpu::x87`; `cushion/tests/interprete64.c`.
+- 29/12: x86 su ARM64: `apps/x86arm` (nuovo), `arm64/src/x86.rs`, `mmu::big_space`, `user::run_big`, `arm64/scripts/test-x86.sh`.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
