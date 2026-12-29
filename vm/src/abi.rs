@@ -32,6 +32,10 @@ pub const RETE_CHIUDI: u64 = 0x314;
 pub const RETE_NOME: u64 = 0x315;
 pub const NIENTE: u64 = u64::MAX;
 
+/// (byte di partenza | quanti << 40, indirizzo): legge dall'immagine, al più `TRATTO` alla volta. -> 1, o 0.
+pub const DISCO_LEGGI: u64 = 0x320;
+pub const TRATTO: usize = 64 << 10;
+
 /// Cosa torna il gestore con `RITORNA`.
 pub const ANCORA: u64 = 0;
 pub const FERMO: u64 = 1; // l'ospite aspetta: non c'è fretta
@@ -111,6 +115,6 @@ pub struct Concessione {
     pub tasto: u64,
     /// La memoria dell'ospite, a zero.
     pub ram: (u64, u64),
-    /// L'immagine ISO, in sola lettura.
-    pub disco: (u64, u64),
+    /// Byte dell'immagine ISO (la legge `DISCO_LEGGI`).
+    pub disco: u64,
 }

@@ -1,12 +1,18 @@
 //! `ia` nel Terminale, con un motore finto al posto di quello del kernel.
 use haiku_desk::apps::terminal::Terminal;
 use haiku_desk::ia::{set_hooks, Hooks, Passo};
+use haiku_desk::suono::{set_apri, Voce};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static PASSI: AtomicUsize = AtomicUsize::new(0);
+static SENTITI: AtomicUsize = AtomicUsize::new(0);
 static FINTO: Hooks = Hooks {
     chiedi: |_| Ok(()),
-    ascolta: |_, _| Ok(()), leggi: |_, _| Ok(()),
+    ascolta: |s, hz| {
+        SENTITI.store(s.len() * 16000 / hz as usize, Ordering::Relaxed);
+        Ok(())
+    },
+    leggi: |_, _| Ok(()),
     passo: |out| match PASSI.fetch_add(1, Ordering::Relaxed) {
         0 => Passo::Carica(50),
         1 => {
@@ -66,4 +72,45 @@ fn la_risposta_arriva_a_pezzi() {
     let righe: Vec<&str> = t.views[0].lines.iter().map(|l| l.0.as_str()).collect();
     assert_eq!(&righe[righe.len() - 2..], ["Roma", "e basta."], "{righe:?}");
     assert!(t.views[0].sh.ia.is_none());
+}
+
+/// Un microfono finto: mezzo secondo a ogni giro, un secondo di voce e poi silenzio.
+struct Mic(usize);
+
+impl Voce for Mic {
+    fn posto(&self) -> usize {
+        0
+    }
+    fn scrivi(&mut self, _: &[i32]) {}
+    fn ms(&mut self) -> u32 {
+        0
+    }
+    fn vai(&mut self, _: u32) {}
+    fn suona(&mut self, _: bool) {}
+    fn vuota(&self) -> bool {
+        true
+    }
+    fn raccogli(&mut self, q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+        q31.extend((self.0..self.0 + 8000).flat_map(|n| [if n < 16000 { 1 << 28 } else { 0 }; 2]));
+        self.0 += 8000;
+        Some((self.0 as u64, 0))
+    }
+}
+
+#[test]
+fn la_dettatura_finisce_alla_pausa() {
+    let _uno = UNO.lock().unwrap();
+    PASSI.store(0, Ordering::Relaxed);
+    set_hooks(&FINTO);
+    set_apri(|_| Some(Box::new(Mic(0))));
+    let mut d = haiku_desk::Desk::new(1280, 800, 256);
+    d.tick(1000);
+    d.open(haiku_desk::app::AppKind::Terminal, None);
+    d.type_text("ia detta");
+    d.key(haiku_desk::input::Key::Enter, haiku_desk::input::Mods::NONE);
+    for ms in 11..40 {
+        d.tick(ms * 100);
+    }
+    // Un secondo di voce e due di pausa.
+    assert_eq!(SENTITI.load(Ordering::Relaxed), 3 * 16000);
 }

@@ -10,12 +10,26 @@ use crate::paint::{Bitmap, Painter};
 
 /// `haiku_vm::abi::TOPO`.
 const TOPO: u64 = 0x200;
+/// L'immagine da avviare.
+pub enum Immagine<'a> {
+    /// Già in memoria: il kernel se la copia.
+    Byte(&'a [u8]),
+    Tratti(Tratti),
+}
+
+/// Un file che resta sul disco: si legge con `leggi(h, da, buffer)`.
+pub struct Tratti {
+    pub h: u64,
+    pub len: u64,
+    pub leggi: fn(u64, u64, &mut [u8]) -> Result<(), &'static str>,
+}
+
 const W: usize = 1024;
 const H: usize = 768;
 
 pub struct Ganci {
     /// Accende una macchina che parte dall'immagine.
-    pub apri: fn(&[u8]) -> Result<(), &'static str>,
+    pub apri: fn(Immagine) -> Result<(), &'static str>,
     /// La fa girare un po', con un codice di tastiera da consegnare; falso se si è spenta.
     pub giro: fn(Option<u64>) -> bool,
     /// Copia il suo schermo; vero se è cambiato.
@@ -60,8 +74,13 @@ impl Macchina {
 
     fn accendi(&mut self, fs: &Fs) {
         let Some((g, f)) = ganci().zip(self.file.take()) else { return };
-        let Some(Kind::Office(b)) = fs.get(f).map(|n| &n.kind) else { return };
-        match (g.apri)(b) {
+        let Some(n) = fs.get(f) else { return };
+        let iso = match (fs.tratti(f), &n.kind) {
+            (Some((h, leggi)), _) => Immagine::Tratti(Tratti { h, len: n.size, leggi }),
+            (None, Kind::Office(b)) => Immagine::Byte(b),
+            _ => return,
+        };
+        match (g.apri)(iso) {
             Ok(()) => self.foto = Some(Bitmap::new(W as i32, H as i32, 0xFF00_0000)),
             Err(e) => self.detto = e,
         }

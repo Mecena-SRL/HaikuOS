@@ -1589,10 +1589,12 @@ impl Desk {
             self.open(AppKind::Archivi, Some(f));
             return;
         }
-        // Un film si guarda da dov'è: lo si legge a pezzi.
-        if self.fs.a_tratti(f) && self.app_per(f) == AppKind::Proiettore {
-            self.open(AppKind::Proiettore, Some(f));
-            return;
+        // Un film si guarda, e un'immagine di un sistema si avvia, da dov'è: si legge a pezzi.
+        if self.fs.a_tratti(f) {
+            if let k @ (AppKind::Proiettore | AppKind::Macchina) = self.app_per(f) {
+                self.open(k, Some(f));
+                return;
+            }
         }
         let k = self.app_per(f);
         if self.da_dove_sta(k, f) {
