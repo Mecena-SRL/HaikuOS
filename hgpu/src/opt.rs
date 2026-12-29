@@ -1,7 +1,8 @@
 //! Ottimizzatore: riscrive un programma con meno operazioni e meno registri, stessi risultati.
 //!
 //! I registri scritti una volta sola non cambiano mai: su quelli lavorano costanti, semplificazioni
-//! e valori già calcolati. Gli altri sono variabili e restano dove sono. Passi, in ordine:
+//! e valori già calcolati. Gli altri sono variabili e restano dove sono: finché nessuno ci riscrive
+//! anche i conti su di loro valgono, e chi legge ciò che è appena stato scritto prende quello. Passi, in ordine:
 //! 1. `rewrite` rifà il programma operazione per operazione: conta subito ciò che è costante,
 //!    toglie i doppioni e i rami mai presi, cambia le divisioni per una costante in prodotti e
 //!    scrive con altre operazioni ciò che la scheda non ha (`Target::native`);
@@ -92,52 +93,78 @@ struct Pass {
     ops: Vec<Op>,
     /// Come è nato ogni registro che non cambia; `None` per le variabili.
     defs: Vec<Option<Op>>,
+    /// Il nome di ogni registro nelle chiavi: una variabile ne prende uno nuovo ogni volta che può cambiare.
+    name: Vec<u32>,
+    names: u32,
     /// Che cosa si sa del valore di ogni registro.
     shape: Vec<Shape>,
     /// Valori già calcolati, e quelli da dimenticare quando il ramo si chiude.
     seen: BTreeMap<Key, R>,
     undo: Vec<Key>,
+    /// Dove si è scritto in ogni variabile che da allora nessuno ha letto: se ci si riscrive, quella copia non serviva.
+    idle: BTreeMap<u32, usize>,
     /// Buffer che il programma non scrive: leggerli è come contare.
     fixed: [bool; BUFS],
 }
 
-fn key(o: &Op) -> Key {
-    match *o {
-        Op::Const(_, v) => (0, [v, 0, 0]),
-        Op::Param(_, i) => (1, [i as u32, 0, 0]),
-        Op::Sys(_, s) => (2, [s as u32, 0, 0]),
-        Op::Un(o, _, a) => (3, [o as u32, a.0, 0]),
-        Op::Bin(o, _, a, b) => (4, [o as u32, a.0, b.0]),
-        Op::Tri(o, _, a, b, c) => (5 + o as u32, [a.0, b.0, c.0]),
-        Op::Load(_, Mem::Buf(b), a) => (9, [b as u32, a.0, 0]),
-        _ => (!0, [0; 3]),
-    }
-}
-
 impl Pass {
+    fn key(&self, o: &Op) -> Key {
+        let n = |r: R| self.name[r.0 as usize];
+        match *o {
+            Op::Const(_, v) => (0, [v, 0, 0]),
+            Op::Param(_, i) => (1, [i as u32, 0, 0]),
+            Op::Sys(_, s) => (2, [s as u32, 0, 0]),
+            Op::Un(o, _, a) => (3, [o as u32, n(a), 0]),
+            Op::Bin(o, _, a, b) => (4, [o as u32, n(a), n(b)]),
+            Op::Tri(o, _, a, b, c) => (5 + o as u32, [n(a), n(b), n(c)]),
+            Op::Load(_, Mem::Buf(b), a) => (9, [b as u32, n(a), 0]),
+            _ => (!0, [0; 3]),
+        }
+    }
+
     /// Aggiunge un'operazione pura, o ritrova il registro che ha già il suo valore.
     fn put(&mut self, f: impl FnOnce(R) -> Op) -> R {
         let r = R(self.defs.len() as u32);
         let op = f(r);
-        let k = key(&op);
-        // Chi legge una variabile va rifatto: la variabile può essere cambiata.
-        let still = op.src().all(|r| self.defs[r.0 as usize].is_some());
-        if let (true, Some(&r)) = (still, self.seen.get(&k)) {
+        let k = self.key(&op);
+        if let Some(&r) = self.seen.get(&k) {
             return r;
         }
-        self.ops.push(op);
+        self.push(op);
         self.born(Some(op));
-        if still {
-            self.seen.insert(k, r);
-            self.undo.push(k);
-        }
+        self.learn(k, r);
         r
+    }
+    fn push(&mut self, op: Op) {
+        if matches!(op, Op::If(_) | Op::Else | Op::EndIf | Op::Loop | Op::EndLoop | Op::BreakIf(_) | Op::NextIf(_)) {
+            self.idle.clear(); // da qui in poi non tutti i fili fanno le stesse cose
+        }
+        op.src().for_each(|r| _ = self.idle.remove(&r.0));
+        self.ops.push(op);
+    }
+    fn learn(&mut self, k: Key, r: R) {
+        self.seen.insert(k, r);
+        self.undo.push(k);
+    }
+
+    /// Una variabile può essere cambiata: ciò che si è contato su di lei non vale più.
+    fn renew(&mut self, v: R) {
+        self.names += 1;
+        self.name[v.0 as usize] = !self.names;
+    }
+    /// Il registro che non cambia con lo stesso valore, se una variabile adesso ne ha uno.
+    fn now(&self, r: R) -> R {
+        match self.defs.get(r.0 as usize) {
+            Some(None) => self.seen.get(&self.key(&Op::Un(U::Mov, r, r))).copied().unwrap_or(r),
+            _ => r,
+        }
     }
 
     /// Registro nuovo: il risultato di `op`, o una variabile.
     fn born(&mut self, op: Option<Op>) {
         let s = op.map_or(Shape::any(Same::No), |o| shape::value(&o, self.block, |r| self.shape[r.0 as usize], |r| self.defs[r.0 as usize]));
         self.shape.push(s);
+        self.name.push(self.defs.len() as u32);
         self.defs.push(op);
     }
 
@@ -460,7 +487,7 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
     let writes = writes(src);
     let regs = writes.len();
     let fixed = core::array::from_fn(|b| !src.iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Load(..))));
-    let mut p = Pass { t, block, shape: Vec::new(), ops: Vec::new(), defs: Vec::new(), seen: BTreeMap::new(), undo: Vec::new(), fixed };
+    let mut p = Pass { t, block, shape: Vec::new(), ops: Vec::new(), defs: Vec::new(), name: Vec::new(), names: 0, seen: BTreeMap::new(), undo: Vec::new(), idle: BTreeMap::new(), fixed };
     let mut map = vec![R(0); regs];
     let mut born = vec![false; regs];
     // Una variabile in cui si scrive sempre la stessa costante è quella costante.
@@ -486,7 +513,7 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
     // ramo è sparito. `skip` > 0: dentro un ramo che non si esegue mai.
     let mut open: Vec<Option<usize>> = Vec::new();
     let mut skip = 0usize;
-    for op in src {
+    for (i, op) in src.iter().enumerate() {
         // Un'operazione può diventarne tante: chi ne scrive troppe non si prende tutta la memoria.
         if p.defs.len() > 2 * REGS {
             return Err(Error::TooBig);
@@ -505,36 +532,33 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
             }
             continue;
         }
-        let m = |r: R| map[r.0 as usize];
         let close = |p: &mut Pass, n: usize| p.undo.drain(n..).for_each(|k| { p.seen.remove(&k); });
-        let r = match *op {
+        let dst = op.dst().map(|d| d.0 as usize);
+        let mut op = *op;
+        op.map(|r| p.now(map[r.0 as usize]));
+        let r = match op {
             Op::Const(_, v) => p.k(v),
             Op::Param(_, i) => p.put(|d| Op::Param(d, i)),
             Op::Sys(_, s) => p.sys(s),
-            Op::Un(o, _, a) => p.un(o, m(a)),
-            Op::Bin(o, _, a, b) => p.bin(o, m(a), m(b)),
-            Op::Tri(o, _, a, b, c) => p.tri(o, m(a), m(b), m(c)),
-            Op::Load(_, Mem::Buf(b), a) if p.fixed[b as usize] => p.put(|d| Op::Load(d, Mem::Buf(b), m(a))),
+            Op::Un(o, _, a) => p.un(o, a),
+            Op::Bin(o, _, a, b) => p.bin(o, a, b),
+            Op::Tri(o, _, a, b, c) => p.tri(o, a, b, c),
+            Op::Load(_, Mem::Buf(b), a) if p.fixed[b as usize] => p.put(|d| Op::Load(d, Mem::Buf(b), a)),
             Op::Load(..) | Op::Atom(..) | Op::Cas(..) => {
                 let d = R(p.defs.len() as u32);
-                let op = match *op {
-                    Op::Load(_, k, a) => Op::Load(d, k, m(a)),
-                    Op::Atom(o, _, k, a, v) => Op::Atom(o, d, k, m(a), m(v)),
-                    Op::Cas(_, k, a, x, y) => Op::Cas(d, k, m(a), m(x), m(y)),
-                    o => o,
-                };
-                p.ops.push(op);
+                op.set_dst(d);
+                p.push(op);
                 p.born(Some(op));
                 d
             }
-            Op::Store(k, a, v) => {
-                p.ops.push(Op::Store(k, m(a), m(v)));
+            Op::Store(..) | Op::Barrier => {
+                p.push(op);
                 continue;
             }
             Op::If(c) => {
-                match p.val(m(c)) {
+                match p.val(c) {
                     None => {
-                        p.ops.push(Op::If(m(c)));
+                        p.push(op);
                         open.push(Some(p.undo.len()));
                     }
                     Some(v) => {
@@ -548,36 +572,44 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
                 match open.last() {
                     Some(&Some(n)) => {
                         close(&mut p, n);
-                        p.ops.push(Op::Else);
+                        p.push(op);
                     }
                     _ => skip = 1,
                 }
                 continue;
             }
             Op::Loop => {
-                p.ops.push(Op::Loop);
+                p.push(op);
                 open.push(Some(p.undo.len()));
+                // Dal secondo giro in poi ciò che il ciclo scrive è già cambiato.
+                let mut depth = 0;
+                for o in &src[i..] {
+                    depth += matches!(o, Op::Loop) as u32;
+                    depth -= matches!(o, Op::EndLoop) as u32;
+                    if depth == 0 {
+                        break;
+                    }
+                    if let Some(d) = o.dst().map(|d| d.0 as usize).filter(|&d| born[d]) {
+                        p.renew(map[d]);
+                    }
+                }
                 continue;
             }
             Op::EndIf | Op::EndLoop => {
                 if let Some(Some(n)) = open.pop() {
                     close(&mut p, n);
-                    p.ops.push(*op);
+                    p.push(op);
                 }
                 continue;
             }
             Op::BreakIf(c) | Op::NextIf(c) => {
-                if p.val(m(c)) != Some(0) {
-                    p.ops.push(if matches!(op, Op::BreakIf(_)) { Op::BreakIf(m(c)) } else { Op::NextIf(m(c)) });
+                if p.val(c) != Some(0) {
+                    p.push(op);
                 }
                 continue;
             }
-            Op::Barrier => {
-                p.ops.push(Op::Barrier);
-                continue;
-            }
         };
-        let Some(d) = op.dst().map(|d| d.0 as usize) else { continue };
+        let Some(d) = dst else { continue };
         if only.contains_key(&d) {
             continue;
         }
@@ -590,10 +622,19 @@ fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
             map[d] = R(p.defs.len() as u32);
             p.born(None);
         }
-        if map[d] != r {
-            p.ops.push(Op::Un(U::Mov, map[d], r));
+        let v = map[d];
+        if p.now(v) != r {
+            if let Some(i) = p.idle.insert(v.0, p.ops.len()) {
+                p.ops[i] = Op::Un(U::Mov, v, v);
+            }
+            p.ops.push(Op::Un(U::Mov, v, r));
+            p.renew(v);
+            if p.def(r).is_some() {
+                p.learn(p.key(&Op::Un(U::Mov, v, v)), r);
+            }
         }
     }
+    p.ops.retain(|o| !matches!(o, Op::Un(U::Mov, a, b) if a == b));
     Ok(p.ops)
 }
 

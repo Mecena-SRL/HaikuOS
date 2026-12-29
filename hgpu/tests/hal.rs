@@ -85,3 +85,43 @@ fn programma_fuori_dai_buffer() {
     assert_eq!(g.submit(0, &[run(2, 4)], &[], at), Err(Error::Range)); // non multiplo del blocco
     assert_eq!(g.submit(1, &[], &[], at), Err(Error::Unsupported));
 }
+
+#[test]
+fn blocchi_letti_da_una_memoria() {
+    let (mut ram, mut ops, lines) = ([0u32; 512], [Op::Loop; 32], Lines::new());
+    let mut g = Soft::<4, 4>::new("cpu", &mut ram, &mut ops, &lines, clock);
+    let m = g.alloc(1536, Heap::Shared).unwrap();
+    // m[64 + g] += 1, con blocchi di 64 e di 4 fili.
+    let pipes = [64, 4].map(|block| {
+        let mut p = Program::<16>::new();
+        p.block = block;
+        let (g1, four, one) = (p.gid(), p.konst(4), p.konst(1));
+        let at = p.mul(g1, four);
+        let v = p.load(0, at);
+        let v = p.add(v, one);
+        p.store(0, at, v);
+        g.pipeline(p.code().unwrap()).unwrap()
+    });
+    let bufs = [Span { mem: m, off: 256, len: 1280 }];
+    let run = |pipe, threads, off, len| Cmd::DispatchUpTo { pipe, params: &[], bufs: &bufs, threads, count: Span { mem: m, off, len } };
+    let mut go = |c: Cmd<'_>| {
+        let at = lines.next(0);
+        g.submit(0, &[c], &[], at)?;
+        g.poll()?;
+        let v = g.map(m).unwrap()[256..].chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>();
+        g.map(m).unwrap()[256..].fill(0);
+        assert!(v.iter().all(|v| *v < 2) && v.is_sorted_by(|a, b| a >= b));
+        Ok(v.iter().sum::<u32>())
+    };
+    let quanti = |n: u32| Cmd::Fill { dst: Span { mem: m, off: 32, len: 4 }, value: n };
+    for (scritti, fili, attesi) in [(0, 320, 0), (2, 320, 128), (5, 320, 320), (9, 320, 320), (3, 128, 128)] {
+        go(quanti(scritti)).unwrap();
+        assert_eq!(go(run(pipes[0], fili, 32, 12)), Ok(attesi));
+        // Chi non sa leggerlo li lancia tutti.
+        assert_eq!(go(run(pipes[0], fili, 32, 12).plain()), Ok(fili));
+    }
+    // Tre parole a un multiplo di 32 byte, e blocchi di almeno 64 fili.
+    for (pipe, off, len) in [(pipes[0], 36, 12), (pipes[0], 32, 4), (pipes[1], 32, 12), (pipes[0], 1536, 12)] {
+        assert_eq!(go(run(pipe, 128, off, len)), Err(Error::Range));
+    }
+}

@@ -2,29 +2,64 @@
 //! Ogni filo dell'app ha la sua [`Processore`], e tutte sono la stessa scheda: chi compila non aspetta chi disegna.
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Heap, Info, Isa, Lines, Mem, Part, Pipe, Point, Slab, Span, Work};
 use haiku_gpu::{Code, BUFS};
+use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 // ---- La squadra: un lavoro alla volta, a pezzi.
 
-struct Giro {
-    /// Il lavoro in corso, e il suo numero: vive finché chi lo ha dato aspetta.
-    lavoro: Option<(*const (dyn Fn(u32) + Sync), u32)>,
-    numero: u32,
-    dentro: u32,
+/// Chi aspetta qualcosa: un momento da sveglio, perché i lanci arrivano a raffica, poi dorme.
+#[derive(Default)]
+struct Attesa {
+    dormono: AtomicU32,
+    letto: Mutex<()>,
+    sveglia: Condvar,
 }
-unsafe impl Send for Giro {}
+impl Attesa {
+    fn aspetta(&self, che: impl Fn() -> bool) {
+        let da = Instant::now();
+        while da.elapsed() < Duration::from_micros(60) {
+            for _ in 0..8 {
+                if che() {
+                    return;
+                }
+                std::hint::spin_loop();
+            }
+        }
+        let mut g = self.letto.lock().unwrap();
+        self.dormono.fetch_add(1, SeqCst);
+        while !che() {
+            g = self.sveglia.wait(g).unwrap();
+        }
+        self.dormono.fetch_sub(1, SeqCst);
+    }
+    /// Dopo che è successo: chi sta per dormire o lo vede, o è già contato.
+    fn chiama(&self) {
+        if self.dormono.load(SeqCst) > 0 {
+            drop(self.letto.lock().unwrap());
+            self.sveglia.notify_all();
+        }
+    }
+}
+
+type Pezzi<'a> = dyn Fn(u32) + Sync + 'a;
 pub struct Squadra {
-    giro: Mutex<Giro>,
-    nuovo: Condvar,
-    finito: Condvar,
+    /// Il lavoro in corso: lo scrive chi ha il turno, quando dentro non c'è nessuno.
+    lavoro: UnsafeCell<Option<(*const Pezzi<'static>, u32)>>,
+    /// Il numero del lavoro, dispari finché è aperto.
+    numero: AtomicU32,
     prossimo: AtomicU32,
-    /// Il numero dell'ultimo lavoro: chi non ha niente da fare lo guarda un momento prima di dormire.
-    ultimo: AtomicU32,
+    dentro: AtomicU32,
+    nuovo: Attesa,
+    finito: Attesa,
     /// Chi dà un lavoro, uno per volta.
     turno: Mutex<()>,
     pub quanti: u32,
 }
+// SAFETY: `lavoro` si legge solo da dentro, a lavoro aperto.
+unsafe impl Send for Squadra {}
+unsafe impl Sync for Squadra {}
 static SQUADRA: OnceLock<Squadra> = OnceLock::new();
 
 pub fn squadra() -> &'static Squadra {
@@ -32,11 +67,12 @@ pub fn squadra() -> &'static Squadra {
     let s = SQUADRA.get_or_init(|| {
         nuova = true;
         Squadra {
-            giro: Mutex::new(Giro { lavoro: None, numero: 0, dentro: 0 }),
-            nuovo: Condvar::new(),
-            finito: Condvar::new(),
+            lavoro: UnsafeCell::new(None),
+            numero: AtomicU32::new(0),
             prossimo: AtomicU32::new(0),
-            ultimo: AtomicU32::new(0),
+            dentro: AtomicU32::new(0),
+            nuovo: Attesa::default(),
+            finito: Attesa::default(),
             turno: Mutex::new(()),
             quanti: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
         }
@@ -52,31 +88,22 @@ impl Squadra {
     fn aiuta(&self) {
         let mut visto = 0;
         loop {
-            // I lanci arrivano a raffica: aspettarne un altro sveglio costa meno che addormentarsi.
-            for _ in 0..4000 {
-                if self.ultimo.load(Relaxed) != visto {
-                    break;
+            self.nuovo.aspetta(|| !matches!(self.numero.load(SeqCst), n if n == visto || n % 2 == 0));
+            visto = self.numero.load(SeqCst);
+            self.dentro.fetch_add(1, SeqCst);
+            // Se è ancora aperto adesso, chi lo ha dato non torna finché `dentro` non è zero.
+            if visto % 2 == 1 && self.numero.load(SeqCst) == visto {
+                // SAFETY: come sopra: nessuno lo riscrive, e il riferimento vive.
+                if let Some((f, n)) = unsafe { *self.lavoro.get() } {
+                    self.fai(unsafe { &*f }, n);
                 }
-                std::hint::spin_loop();
             }
-            let mut g = self.giro.lock().unwrap();
-            while g.lavoro.is_none() || g.numero == visto {
-                g = self.nuovo.wait(g).unwrap();
-            }
-            visto = g.numero;
-            let (f, n) = g.lavoro.unwrap();
-            g.dentro += 1;
-            drop(g);
-            // SAFETY: chi ha dato il lavoro non torna finché `dentro` non è zero.
-            self.fai(unsafe { &*f }, n);
-            let mut g = self.giro.lock().unwrap();
-            g.dentro -= 1;
-            if g.dentro == 0 {
-                self.finito.notify_all();
+            if self.dentro.fetch_sub(1, SeqCst) == 1 {
+                self.finito.chiama();
             }
         }
     }
-    fn fai(&self, f: &(dyn Fn(u32) + Sync), n: u32) {
+    fn fai(&self, f: &Pezzi<'_>, n: u32) {
         loop {
             let k = self.prossimo.fetch_add(1, Relaxed);
             if k >= n {
@@ -86,27 +113,19 @@ impl Squadra {
         }
     }
     /// Esegue `f(k)` per ogni `k` prima di `n`, su tutti i core.
-    pub fn dividi(&self, n: u32, f: &(dyn Fn(u32) + Sync)) {
+    pub fn dividi(&self, n: u32, f: &Pezzi<'_>) {
         if n <= 1 || self.quanti == 1 {
             return (0..n).for_each(f);
         }
         let _turno = self.turno.lock().unwrap();
+        // SAFETY: dentro non c'è nessuno, e chi arriva tardi guarda prima il numero; il riferimento vive fino in fondo a questa funzione.
+        unsafe { *self.lavoro.get() = Some((std::mem::transmute::<*const Pezzi<'_>, *const Pezzi<'static>>(f), n)) };
         self.prossimo.store(0, Relaxed);
-        {
-            let mut g = self.giro.lock().unwrap();
-            // SAFETY: il riferimento vive fino in fondo a questa funzione, e nessuno lo guarda dopo.
-            let f: *const (dyn Fn(u32) + Sync) = unsafe { std::mem::transmute(f as *const (dyn Fn(u32) + Sync)) };
-            g.lavoro = Some((f, n));
-            g.numero = g.numero.wrapping_add(1).max(1);
-            self.ultimo.store(g.numero, Relaxed);
-        }
-        self.nuovo.notify_all();
+        self.numero.fetch_add(1, SeqCst);
+        self.nuovo.chiama();
         self.fai(f, n);
-        let mut g = self.giro.lock().unwrap();
-        g.lavoro = None;
-        while g.dentro > 0 {
-            g = self.finito.wait(g).unwrap();
-        }
+        self.numero.fetch_add(1, SeqCst);
+        self.finito.aspetta(|| self.dentro.load(SeqCst) == 0);
     }
 }
 
@@ -247,26 +266,7 @@ impl Processore {
                     unsafe { (d.as_ptr() as *mut u32).copy_from_nonoverlapping(s.as_ptr() as *const u32, s.len()) };
                 }
             }
-            Cmd::Dispatch { pipe, params, bufs, first, threads } => {
-                let p = self.0.programmi.read().unwrap().get(pipe.0)?.clone();
-                let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
-                for (b, s) in b.iter_mut().zip(bufs) {
-                    *b = self.parole(*s)?;
-                }
-                // Pezzi abbastanza grandi da non perdersi nel dividerli, abbastanza piccoli da finire insieme.
-                let blocchi = threads.div_ceil(p.blocco);
-                let pezzo = (blocchi.div_ceil(squadra().quanti * 8)).max(512u32.div_ceil(p.blocco)).max(1);
-                let guasto = AtomicUsize::new(0);
-                squadra().dividi(blocchi.div_ceil(pezzo), &|k| {
-                    let da = k * pezzo;
-                    if (p.corre)(params, &b, first + da * p.blocco, (blocchi - da).min(pezzo) * p.blocco).is_err() {
-                        guasto.store(1, Relaxed);
-                    }
-                });
-                if guasto.load(Relaxed) != 0 {
-                    return Err(Error::Program(haiku_gpu::Error::OutOfBounds));
-                }
-            }
+            Cmd::Dispatch { .. } | Cmd::DispatchUpTo { .. } => self.lanci(&[*c])?,
             Cmd::Timestamp { dst } => {
                 let (t, w) = (crate::coda::adesso(), self.parole(dst)?);
                 w[0].store(t as u32, Relaxed);
@@ -275,6 +275,45 @@ impl Processore {
             Cmd::Barrier { .. } | Cmd::Present { .. } => {}
         }
         Ok(())
+    }
+    /// Lanci di fila, senza attese in mezzo: nessuno guarda ciò che fa un altro, e i loro pezzi si dividono tutti insieme.
+    fn lanci(&self, cmds: &[Cmd<'_>]) -> Result<(), Error> {
+        struct Lancio<'a> {
+            p: Arc<Prog>,
+            params: &'a [u32],
+            bufs: [&'a [AtomicU32]; BUFS],
+            primo: u32,
+            blocchi: u32,
+            /// Quanti blocchi ha un pezzo, e quanti pezzi ci sono fin qui.
+            pezzo: u32,
+            fine: u32,
+        }
+        let mut pronti: Vec<Lancio> = Vec::with_capacity(cmds.len());
+        for c in cmds {
+            let Cmd::Dispatch { pipe, params, bufs, first, threads } = c.plain() else { continue };
+            let p = self.0.programmi.read().unwrap().get(pipe.0)?.clone();
+            let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
+            for (b, s) in b.iter_mut().zip(bufs) {
+                *b = self.parole(*s)?;
+            }
+            let mut blocchi = threads.div_ceil(p.blocco);
+            if let Cmd::DispatchUpTo { count, .. } = c {
+                blocchi = blocchi.min(self.parole(*count)?[0].load(Relaxed));
+            }
+            // Pezzi abbastanza grandi da non perdersi nel dividerli, abbastanza piccoli da finire insieme.
+            let pezzo = (blocchi.div_ceil(squadra().quanti * 8)).max(512u32.div_ceil(p.blocco)).max(1);
+            let fine = pronti.last().map_or(0, |l| l.fine) + blocchi.div_ceil(pezzo);
+            pronti.push(Lancio { p, params, bufs: b, primo: first, blocchi, pezzo, fine });
+        }
+        let guasto = AtomicUsize::new(0);
+        squadra().dividi(pronti.last().map_or(0, |l| l.fine), &|k| {
+            let l = &pronti[pronti.partition_point(|l| l.fine <= k)];
+            let da = (k + l.blocchi.div_ceil(l.pezzo) - l.fine) * l.pezzo;
+            if (l.p.corre)(l.params, &l.bufs, l.primo + da * l.p.blocco, (l.blocchi - da).min(l.pezzo) * l.p.blocco).is_err() {
+                guasto.store(1, Relaxed);
+            }
+        });
+        if guasto.load(Relaxed) == 0 { Ok(()) } else { Err(Error::Program(haiku_gpu::Error::OutOfBounds)) }
     }
 }
 
@@ -318,10 +357,13 @@ impl Gpu for Processore {
             let prog = |p: Pipe| self.0.programmi.read().unwrap().get(p.0).map(|p| (p.blocco, p.bufs));
             c.check(lunga, prog)?;
         }
-        for c in cmds {
-            if let Err(e) = self.passo(c) {
+        let mut resto = cmds;
+        while let Some(c) = resto.first() {
+            let quanti = resto.iter().take_while(|c| matches!(c, Cmd::Dispatch { .. } | Cmd::DispatchUpTo { .. })).count();
+            if let Err(e) = if quanti > 0 { self.lanci(&resto[..quanti]) } else { self.passo(c) } {
                 *self.0.guasto.lock().unwrap() = Some(e);
             }
+            resto = &resto[quanti.max(1)..];
         }
         self.0.linee.signal(signal);
         Ok(())

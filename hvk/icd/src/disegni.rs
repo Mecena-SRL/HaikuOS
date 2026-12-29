@@ -1,5 +1,6 @@
 //! I disegni: le pipeline coi vertici e i pixel, ciò che l'app sceglie coi comandi, e i comandi che disegnano.
 use crate::comandi::{comandi, Comandi, Intorno};
+use crate::davanti::Letture;
 use crate::immagini::{colori, piani};
 use crate::istanza::Dispositivo;
 use crate::legami::Disposizione;
@@ -148,6 +149,7 @@ fn facce_di(a: &mut Stato, b: &Stato, f: impl Fn(&mut Stampo, &Stampo)) {
 
 pub struct Grafica {
     sorgente: Sorgente,
+    letture: Option<Letture>,
     /// I programmi per ogni veste in cui li si è voluti: stanno fermi nella loro scatola finché c'è la pipeline.
     vestiti: Mutex<Vec<Box<Vestito>>>,
     stato: Stato,
@@ -379,7 +381,9 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     let sorgente = Sorgente { vertici, geometria, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, salva, ogni };
     // Se la veste la dicono anche i comandi si aspetta il primo disegno.
     let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente, salva)).map_err(|e| e.1)?)] };
-    Ok(Grafica { sorgente, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
+    let programmi = [Some(&sorgente.vertici), sorgente.geometria.as_ref().map(|g| &g.0), sorgente.pixel.as_ref()];
+    let letture = Letture::nuove(programmi.into_iter().flatten().map(|p| p.p()), &sorgente.legami, sorgente.attributi.values().map(|a| a.fila).collect());
+    Ok(Grafica { sorgente, letture, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
 }
 fn in_fila(t: VkPrimitiveTopology) -> Option<Fila> {
     Some(match t {
@@ -562,9 +566,9 @@ pub unsafe extern "system" fn vkCmdBindIndexBuffer2KHR(c: VkCommandBuffer, b: Vk
 
 impl Comandi {
     /// Un disegno con tutto ciò che è legato adesso; mancano solo i numeri dei vertici.
-    fn modello(&mut self) -> Option<(&'static quadro::Programma, quadro::Disegno)> {
+    fn modello(&mut self) -> Option<(&'static quadro::Programma, quadro::Disegno, Intorno)> {
         let g = self.grafica()?;
-        let i = self.intorno;
+        let i = Intorno { letture: g.letture.as_ref(), ..self.intorno };
         let p = self.versione(0, |d, s, gruppi| g.scegli(d, s, &i, gruppi))?;
         let costanti = self.tavola(0);
         let s = &self.stato;
@@ -591,7 +595,7 @@ impl Comandi {
             let v = self.stato.veste(&g.sorgente, i.salva.memorie.is_some());
             format!("{:?} {:?} {d:?}", v.modo, v.uscite)
         });
-        Some((p, d))
+        Some((p, d, i))
     }
 }
 /// Ciò che dice un comando di disegno, nell'ordine in cui sta in memoria.
@@ -604,22 +608,22 @@ fn con_indici(d: &quadro::Disegno, [da, larghi, ci_sono]: [u32; 3], [quanti, ist
 }
 pub unsafe extern "system" fn vkCmdDraw(c: VkCommandBuffer, quanti: u32, istanze: u32, primo: u32, prima: u32) {
     let c = comandi(c);
-    if let Some((p, d)) = c.modello() {
-        let (d, i) = (con_vertici(&d, [quanti, istanze, primo, prima]), c.intorno);
+    if let Some((p, d, i)) = c.modello() {
+        let d = con_vertici(&d, [quanti, istanze, primo, prima]);
         c.dentro(move |c| c.disegna(p, &d, i));
     }
 }
 pub unsafe extern "system" fn vkCmdDrawIndexed(c: VkCommandBuffer, quanti: u32, istanze: u32, primo: u32, piu: i32, prima: u32) {
     let c = comandi(c);
-    if let Some((p, d)) = c.modello() {
-        let (d, i) = (con_indici(&d, c.indici, [quanti, istanze, primo, piu as u32, prima]), c.intorno);
+    if let Some((p, d, i)) = c.modello() {
+        let d = con_indici(&d, c.indici, [quanti, istanze, primo, piu as u32, prima]);
         c.dentro(move |c| c.disegna(p, &d, i));
     }
 }
 /// I numeri li dice la memoria, quando tocca a loro: `quali` chiede i disegni uno per uno.
 unsafe fn piu_tardi(c: VkCommandBuffer, quali: impl Fn(&Dispositivo, &quadro::Disegno, &mut dyn FnMut(quadro::Disegno)) + Send + Sync + 'static) {
     let (c, quali) = (comandi(c), Arc::new(quali));
-    let (Some((p, modello)), i) = (c.modello(), c.intorno) else { return };
+    let Some((p, modello, i)) = c.modello() else { return };
     c.dentro(move |c| {
         let (Some(tela), modello, quali) = (c.corso.as_ref().map(|c| c.tela(p)), modello.clone(), quali.clone()) else { return };
         let disegna = move |d: &Dispositivo| {

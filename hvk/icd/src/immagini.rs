@@ -162,10 +162,12 @@ pub unsafe extern "system" fn vkGetDeviceImageSubresourceLayoutKHR(_: VkDevice, 
 
 // ---- Viste e lettori.
 
-/// Piccoli pezzi di memoria tutti uguali: ognuno tiene chi descrive un'immagine, o chi dice come leggerla.
+/// Piccoli pezzi di memoria tutti uguali: ognuno tiene chi descrive un'immagine, o chi dice come leggerla. Dopo chi descrive
+/// un'immagine c'è da che parola della memoria comincia ciò che se ne vede, e dove finisce.
 #[derive(Default)]
 pub struct Cassetti(Vec<u32>);
 const CASSETTO: u32 = DESCRITTA.next_multiple_of(16);
+const TRATTO: usize = DESCRITTA as usize;
 const FILA: u32 = 1 << 14;
 impl Dispositivo {
     fn cassetto(&self, v: &[u32]) -> Option<u32> {
@@ -178,6 +180,16 @@ impl Dispositivo {
         // SAFETY: un cassetto libero è solo nostro.
         unsafe { self.parole(posto, v.len() as u32) }.copy_from_slice(v);
         Some(posto)
+    }
+    /// Le parole della memoria dell'app che si vedono da un'immagine o da un buffer letto a pixel.
+    pub fn tratto(&self, posto: u32) -> [u64; 2] {
+        // Di un descrittore che nessuno ha scritto non si vede niente.
+        if posto == 0 || (posto + CASSETTO) as u64 * 4 > self.lunga {
+            return [0; 2];
+        }
+        // SAFETY: parole della nostra memoria.
+        let v = unsafe { self.parole(posto + TRATTO as u32, 2) };
+        [v[0], v[1]].map(u64::from)
     }
     /// Un'immagine che non c'è: non ha misure, vale sempre zero, e chi ci scrive finisce in fondo al cassetto.
     pub fn niente(&self) -> Option<u32> {
@@ -252,7 +264,8 @@ pub unsafe extern "system" fn vkCreateImageView(d: VkDevice, i: *const VkImageVi
         _ => k as u32,
     });
     let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.passi > 0) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
-    let parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette);
+    let mut parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette).to_vec();
+    parole.extend([livelli[0], livelli[0] + livelli[1]].map(|l| (m.inizio(p) + p.m.livello(l)) as u32));
     let Some(posto) = di::<Dispositivo>(d as u64).cassetto(&parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
     *v = nuovo(Vista { posto, immagine: i.image, formato: i.format, livello: livelli[0], strato: fette[0] });
     VK_SUCCESS
@@ -268,9 +281,10 @@ pub unsafe extern "system" fn vkCreateBufferView(d: VkDevice, i: *const VkBuffer
     let (i, b) = (&*i, di::<Buffer>((*i).buffer));
     let Some((t, _)) = colori(i.format) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
     let Some(come) = come(&t.f, t.byte, [0, 1, 2, 3], true, false) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
-    let mut parole = [0; DESCRITTA as usize];
-    (parole[0], parole[1], parole[2]) = ((b.resto(i.offset, i.range) / t.byte as u64) as u32, 1 | 1 << 8 | 1 << 16, come);
-    parole[4] = ((b.da + i.offset) / 4) as u32;
+    let (mut parole, da, lungo) = ([0; TRATTO + 2], b.da + i.offset, b.resto(i.offset, i.range));
+    (parole[0], parole[1], parole[2]) = ((lungo / t.byte as u64) as u32, 1 | 1 << 8 | 1 << 16, come);
+    parole[4] = (da / 4) as u32;
+    parole[TRATTO..].copy_from_slice(&[(da / 4) as u32, (da + lungo).div_ceil(4) as u32]);
     tieni(d, &parole, v)
 }
 pub unsafe extern "system" fn vkDestroyBufferView(d: VkDevice, v: VkBufferView, _: Ali) {

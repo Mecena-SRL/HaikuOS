@@ -1,5 +1,6 @@
 //! I comandi: ciò che l'app registra diventa subito un elenco di lanci e copie per la scheda, pronto da rifare ogni volta che lo manda.
 use crate::coda::{Domande, Evento};
+use crate::davanti::{tratto, Letture};
 use crate::disegni::{Grafica, Stato, FILE};
 use crate::istanza::Dispositivo;
 use crate::legami::{Disposizione, Gruppo, Strato};
@@ -48,6 +49,8 @@ pub struct Intorno {
     pub pixel: Option<u32>,
     pub salva: Salva,
     pub se: Option<Se>,
+    /// Che cosa leggono i programmi, se si sa.
+    pub letture: Option<&'static Letture>,
 }
 
 /// Ciò che è legato per i calcoli, o per i disegni.
@@ -143,7 +146,8 @@ pub unsafe extern "system" fn vkBeginCommandBuffer(c: VkCommandBuffer, _: *const
     comandi(c).vuota();
     VK_SUCCESS
 }
-pub unsafe extern "system" fn vkEndCommandBuffer(_: VkCommandBuffer) -> VkResult {
+pub unsafe extern "system" fn vkEndCommandBuffer(c: VkCommandBuffer) -> VkResult {
+    comandi(c).chiudi();
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkResetCommandBuffer(c: VkCommandBuffer, _: VkCommandBufferResetFlags) -> VkResult {
@@ -264,12 +268,11 @@ impl Comandi {
     }
     /// Copia dei byte. La scheda lo fa a parole; gli avanzi, di rado, il processore.
     pub fn copia(&mut self, da: u64, a: u64, n: u64) {
-        if n == 0 {
-        } else if (da | a | n).is_multiple_of(4) {
-            self.passo(Passo::Copia { da, a, n });
-        } else {
+        if n > 0 {
             // SAFETY: tratti di memorie dell'app, che non si toccano.
-            self.ospite(move |d| unsafe { d.posto(da).copy_to_nonoverlapping(d.posto(a), n as usize) });
+            let a_mano = move |d: &Dispositivo| unsafe { d.posto(da).copy_to_nonoverlapping(d.posto(a), n as usize) };
+            let p = if (da | a | n).is_multiple_of(4) { Passo::Copia { da, a, n } } else { Passo::Ospite(Arc::new(a_mano)) };
+            self.passa_davanti(p, tratto(da, n), tratto(a, n));
         }
     }
 }
@@ -368,17 +371,17 @@ pub unsafe extern "system" fn vkCmdFillBuffer(c: VkCommandBuffer, b: VkBuffer, a
     let b = di::<Buffer>(b);
     let n = b.resto(a, n) & !3;
     if n > 0 {
-        comandi(c).passo(Passo::Riempi { a: b.da + a, n, v });
+        comandi(c).passa_davanti(Passo::Riempi { a: b.da + a, n, v }, [0; 2], tratto(b.da + a, n));
     }
 }
 
 // ---- Aspettare.
 
 pub unsafe extern "system" fn vkCmdPipelineBarrier(c: VkCommandBuffer, _: VkPipelineStageFlags, _: VkPipelineStageFlags, _: VkDependencyFlags, _: u32, _: *const VkMemoryBarrier, _: u32, _: *const VkBufferMemoryBarrier, _: u32, _: *const VkImageMemoryBarrier) {
-    comandi(c).passo(Passo::Aspetta);
+    comandi(c).passa_davanti(Passo::Aspetta, [0; 2], [0; 2]);
 }
 pub unsafe extern "system" fn vkCmdPipelineBarrier2(c: VkCommandBuffer, _: *const VkDependencyInfo) {
-    comandi(c).passo(Passo::Aspetta);
+    comandi(c).passa_davanti(Passo::Aspetta, [0; 2], [0; 2]);
 }
 pub unsafe extern "system" fn vkCmdSetEvent(c: VkCommandBuffer, e: VkEvent, _: VkPipelineStageFlags) {
     comandi(c).ospite(move |_| di::<Evento>(e).segna(true));

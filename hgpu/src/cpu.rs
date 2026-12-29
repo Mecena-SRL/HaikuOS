@@ -33,19 +33,21 @@ pub fn range(p: Code<'_>, params: &[u32], bufs: &[&[AtomicU32]], first: u32, thr
     // Con una barriera i fili del blocco vanno avanti insieme, ognuno coi suoi registri.
     let lanes = if p.ops().contains(&Op::Barrier) { block } else { 1 };
     let mut regs = alloc::vec![0u32; p.regs() * lanes as usize];
+    let mut budget = alloc::vec![0; lanes as usize];
     let shared: Vec<AtomicU32> = (0..p.group()).map(|_| AtomicU32::new(0)).collect();
     let run = Run { ops: p.ops(), jump: &p.jumps(), params, bufs, shared: &shared };
     for g in 0..threads.div_ceil(block) {
         shared.iter().for_each(|w| w.store(0, Relaxed));
         for lid in (0..block).step_by(lanes as usize) {
             regs.fill(0);
-            let (mut at, mut budget) = (0, BUDGET);
+            budget.fill(BUDGET);
+            let mut at = 0;
             while at < p.ops().len() {
                 let from = at;
                 for l in 0..lanes {
                     let r = &mut regs[l as usize * p.regs()..][..p.regs()];
                     let sys = [first.wrapping_add(g * block + lid + l), lid + l, first / block + g];
-                    at = run.thread(r, sys, from, &mut budget)?;
+                    at = run.thread(r, sys, from, &mut budget[l as usize])?;
                 }
             }
         }

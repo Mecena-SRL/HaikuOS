@@ -230,6 +230,7 @@ impl<P> Stock<P> {
                 }
                 self.launch(pen, p, params, &v, first, threads)
             }
+            Cmd::DispatchUpTo { .. } => self.encode(pen, n, &c.plain()),
             Cmd::Barrier { .. } => pen.barrier(),
             Cmd::Timestamp { dst } => {
                 let v = self.view(pen, n, dst, false)?;

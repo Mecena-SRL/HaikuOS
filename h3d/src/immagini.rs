@@ -249,6 +249,13 @@ fn oppure<'a>(a: Option<B<'a>>, b: Option<B<'a>>) -> Option<B<'a>> {
         (a, b) => a.or(b),
     }
 }
+/// Il logaritmo in base due, a meno di un decimillesimo e giusto sulle potenze di due: basta a scegliere un livello. Di zero è -127.
+fn circa_log2(x: F<'_>) -> F<'_> {
+    // Esponente e mantissa letti insieme sono già il logaritmo, ma dritto fra una potenza e l'altra: resta da aggiungere la pancia.
+    let l = x.bits::<i32>().f().mad(1.0 / 8_388_608.0, -127.0);
+    let t = l - l.floor();
+    (t * (1.0 - t)).mad(t.mad(t.mad(0.082_130_72, -0.239_058_27), 0.438_725_75), l)
+}
 fn verso<'a>(a: U<'a>, b: U<'a>, t: F<'a>) -> U<'a> {
     let (a, b) = (a.bits::<f32>(), b.bits::<f32>());
     (b - a).mad(t, a).bits()
@@ -565,7 +572,7 @@ impl<'a> Vista<'a> {
             Lontana::Cambia(c) => {
                 let lati = self.coperti(lett, c);
                 // Il quadrato di una distanza: il suo logaritmo si dimezza.
-                self.corto(lett, lati).map_or(lati[0].max(lati[1]), |c| c.0).log2() * 0.5
+                circa_log2(self.corto(lett, lati).map_or(lati[0].max(lati[1]), |c| c.0)) * 0.5
             }
         };
         let limiti = lett.stato.bit(LIMITI);
@@ -581,6 +588,10 @@ impl<'a> Vista<'a> {
         [d.minimo.map_or(l, |m| l.max(m)), libera]
     }
 
+    /// Un livello che c'è. Conti scritti così dicono a chi compila che è piccolo e non negativo: diventa intero in un'operazione.
+    fn fra_i_suoi(&self, l: F<'a>) -> F<'a> {
+        l.min(self.livelli().f() - 1.0).max(0.0)
+    }
     fn guarda(&self, lett: &Lettore<'a>, d: &Domanda<'a>, fine: Fine<'a>) -> [U<'a>; 4] {
         let g = self.g;
         let (posto, lontana) = self.posto(d);
@@ -605,7 +616,7 @@ impl<'a> Vista<'a> {
         let Some(l) = lontana.filter(|_| !matches!(inutile, Caso::Certo(true))) else { return quadro(&posto, g.k(0), ing) };
         let [l, _] = self.lontana(lett, d, l);
         let vicina = l.le(0.0);
-        let l = l.clamp(0.0, (self.livelli() - 1).f());
+        let l = self.fra_i_suoi(l);
         let sfuma = match uguali {
             Caso::Certo(true) => ing,
             _ => Caso::Forse(vicina.sel(ing.b(g).mask(), rimp.b(g).mask()).ne(0)),
@@ -659,7 +670,7 @@ impl<'a> Vista<'a> {
     pub fn quale_livello(&self, lett: &Lettore<'a>, d: &Domanda<'a>) -> [F<'a>; 2] {
         let Some(l) = self.posto(d).1 else { return [self.g.k(0.0); 2] };
         let [l, libera] = self.lontana(lett, d, l);
-        let fermo = l.clamp(0.0, (self.livelli() - 1).f());
+        let fermo = self.fra_i_suoi(l);
         [lett.stato.bit(SFUMA[2]).sel(fermo, (fermo + 0.5).ceil() - 1.0), libera]
     }
 

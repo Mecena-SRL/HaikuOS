@@ -23,21 +23,22 @@ struct Scena {
 
 struct Mano {
     lisci: u8,
-    prepara: Shader,
-    vede: Shader,
-    svelti: Option<[Exec; 2]>,
+    programmi: [Shader; 3],
+    svelti: Option<[Exec; 3]>,
+    /// Quanti pezzi di elenco ci sono: se non bastano si vedono gli stessi triangoli.
+    pezzi: u32,
 }
 impl Mano {
     fn nuova(svelta: bool, lisci: u8) -> Self {
-        let (prepara, vede) = (triangoli(None, lisci > 0, false), visibile(Modo { lisci, ..Modo::default() }));
+        let programmi = [triangoli(None, lisci > 0, false), affina(lisci > 0), visibile(Modo { lisci, ..Modo::default() })];
         let livello = exec::levels().last().unwrap();
-        let svelti = svelta.then(|| [&prepara, &vede].map(|p| Exec::new(p.code().unwrap(), livello)));
-        Mano { lisci, prepara, vede, svelti }
+        let svelti = svelta.then(|| programmi.each_ref().map(|p| Exec::new(p.code().unwrap(), livello)));
+        Mano { lisci, programmi, svelti, pezzi: 4096 }
     }
     fn lancia(&self, quale: usize, params: &[u32], bufs: &mut [&mut [u32]], fili: u32) {
         match &self.svelti {
             Some(e) => e[quale].run(params, bufs, 0, fili).unwrap(),
-            None => cpu::run_code([&self.prepara, &self.vede][quale].code().unwrap(), params, bufs, fili).unwrap(),
+            None => cpu::run_code(self.programmi[quale].code().unwrap(), params, bufs, fili).unwrap(),
         }
     }
 
@@ -46,13 +47,21 @@ impl Mano {
         let (largo, alto) = (s.larga.div_ceil(8).max(2), s.alta.div_ceil(8));
         let riga = largo.div_ceil(8);
         let quanti: u32 = s.d.iter().map(|d| d.v.len() as u32).sum();
-        let passo = 1 + 64 * quanti.div_ceil(FINESTRA);
+        let passo = 1 + quanti.div_ceil(32);
         // Prima quanto sono grandi le immagini, tutte uguali.
         let mut disegni = vec![largo | alto << 16; FOGLI];
         disegni.resize(FOGLI + s.d.len() * DISEGNO as usize, 0);
         let mut angoli = vec![0u32; quanti as usize * 12];
         let mut pronti = vec![0u32; (quanti * TRI) as usize];
-        let mut maschere = vec![0u32; (riga * alto.div_ceil(8) * passo) as usize];
+        // Una passata sola: quanti pezzi si prendono, il conto delle tessere e quello dei blocchi, un bit per tessera, le maschere, la fila
+        // delle tessere, quella dei blocchi, gli elenchi.
+        let tessere = riga * alto.div_ceil(8);
+        let (conto, conto_blocchi, segnate) = (1, 4, 7);
+        let base = segnate + tessere.div_ceil(32);
+        let fila = base + tessere * passo;
+        let blocchi = fila + tessere;
+        let primo_pezzo = (blocchi + tessere * 2 * BLOCCO).div_ceil(PEZZO);
+        let mut maschere = vec![0u32; ((primo_pezzo + self.pezzi) * PEZZO) as usize];
         let mut primo = 0;
         for (k, d) in s.d.iter().enumerate() {
             let dove = FOGLI + k * DISEGNO as usize;
@@ -67,18 +76,27 @@ impl Mano {
                 let a = (primo as usize + t) * 12;
                 v.iter().flatten().zip(&mut angoli[a..a + 12]).for_each(|(v, a)| *a = v.to_bits());
             }
-            self.lancia(0, &[dove as u32, riga, passo], &mut [&mut disegni, &mut angoli, &mut pronti, &mut maschere], d.v.len() as u32);
+            self.lancia(0, &[dove as u32, riga, passo, 0, base, conto, segnate, fila], &mut [&mut disegni, &mut angoli, &mut pronti, &mut maschere], d.v.len() as u32);
             primo += d.v.len() as u32;
         }
-        let (n, quanti) = ((largo * alto * 64) as usize, 1 << self.lisci);
-        let (mut chi, mut fondo) = (vec![0u32; n * quanti], vec![1.0f32.to_bits(); n * quanti]);
-        let [m, sc] = inverso(largo);
-        self.lancia(1, &[largo, m, sc, riga, passo, 0, !0, !0, n as u32, FOGLI as u32], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo, &mut disegni], n as u32);
-        let posto = |x: u32, y: u32| (((y / 8) * largo + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
+        let (n, quanti) = ((tessere * 4096) as usize, 1 << self.lisci);
+        let (mut chi, mut fondo) = (vec![0u32; n * quanti], vec![1.0f32.to_bits(); ((largo * alto * 64) as usize) * quanti]);
+        let (mut legge, quante) = (maschere.clone(), maschere[conto as usize]);
+        self.lancia(1, &[base, riga, passo, conto, fila, conto_blocchi, blocchi, 0, primo, primo_pezzo, self.pezzi], &mut [&mut pronti, &mut legge, &mut maschere], tessere * BLOCCO);
+        assert!(quante == 0 || maschere[0] >= quante);
+        // Più blocchi di quelli contati: gli altri non fanno niente.
+        self.lancia(2, &[base, riga, passo, conto_blocchi, blocchi, 0, primo, 0, !0, !0, n as u32, FOGLI as u32], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo, &mut disegni], n as u32);
+        // In che posto della fila sta ogni blocco, se c'è.
+        let mut posti = vec![None; (largo * 8 * alto) as usize];
+        (0..maschere[conto_blocchi as usize]).for_each(|k| {
+            let b = maschere[(blocchi + 2 * k) as usize];
+            assert!(posti[((b >> 16) / 8 * largo + (b & 0xFFFF) / 8) as usize].replace(k).is_none());
+        });
+        let posto = |x: u32, y: u32| posti[(y / 8 * largo + x / 8) as usize].map(|k: u32| (k * 64 + y % 8 * 8 + x % 8) as usize);
         // Il bit alto: gli altri campioni non vedono lo stesso triangolo, e sono scritti anche loro.
         let nome = |p: usize, k: usize| if chi[p] >> 31 != 0 { chi[p + k * n] & !(1 << 31) } else { chi[p] };
         let tutti = (0..quanti).flat_map(|k| (0..s.alta).flat_map(move |y| (0..s.larga).map(move |x| (k, posto(x, y)))));
-        tutti.map(|(k, p)| nome(p, k)).map(|c| if c == 0 { 0 } else { (c & 0xFFFF) + 1 }).collect()
+        tutti.map(|(k, p)| p.map_or(0, |p| nome(p, k))).map(|c| if c == 0 { 0 } else { (c & 0xFFFF) + 1 }).collect()
     }
 }
 
@@ -186,7 +204,11 @@ fn a_migliaia() {
         let scena = Scena { larga: 75, alta: 70, d: d.into() };
         let coperti = controlla(&svelto, &scena, &format!("{quanti} triangoli"));
         assert!(coperti > 3000, "{quanti} triangoli ne coprono solo {coperti}");
-        if quanti == 5000 {
+        // Senza elenchi, o con pochi: si vedono gli stessi.
+        for pezzi in [0, 5] {
+            assert_eq!(svelto.disegna(&scena), Mano { pezzi, ..Mano::nuova(true, 0) }.disegna(&scena));
+        }
+        if quanti == 2049 {
             assert_eq!(lento.disegna(&scena), svelto.disegna(&scena));
         }
     }

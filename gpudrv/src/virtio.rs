@@ -546,6 +546,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
                 }
                 launch(s, p, params, b[..p.bufs].iter().copied(), first, threads).is_some()
             }
+            Cmd::DispatchUpTo { .. } => return self.encode(&c.plain(), s, up, down),
             Cmd::Barrier { .. } => s.barrier().is_some(),
             Cmd::Timestamp { .. } => return Err(Error::Unsupported),
         };
