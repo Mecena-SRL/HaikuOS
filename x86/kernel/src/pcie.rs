@@ -165,6 +165,8 @@ struct State {
     grants: Grants<32>,
     /// Configurazione dei ponti durante S3.
     kept: Vec<(Bdf, [u32; KEEP.len()])>,
+    /// Il registro della finestra ECAM, salvato prima di S3.
+    ecam: Option<[u32; 2]>,
     irqs: u64,
     next: u64,
 }
@@ -176,6 +178,7 @@ static mut S: State = State {
     devs: [const { None }; MAX_DEVS],
     grants: Grants::new(QUOTA_PAGES),
     kept: Vec::new(),
+    ecam: None,
     irqs: 0,
     next: 0,
 };
@@ -347,6 +350,11 @@ pub fn init() {
     test::run();
 }
 
+/// Almeno una porta hotplug può dare finestre DMA: ciò che si collega da fuori può funzionare.
+pub fn protected() -> bool {
+    st().ports.iter().flatten().any(|p| p.iommu)
+}
+
 /// Una IOMMU accesa copre la porta `f`, che passa dalla porta `root` del bus 0.
 fn covered(root: Bdf, f: &Function) -> bool {
     root.bus == 0 && iommu::covers(root.dev, root.func, f.secondary, f.subordinate)
@@ -400,6 +408,42 @@ fn forget(c: &mut Cfg, topo: &mut Topology<128>, p: &Port) {
     }
 }
 
+/// Registro dell'host bridge Intel che accende la finestra ECAM (basso, alto). Dopo S3 lo rimette il
+/// firmware, ma non tutti lo fanno (SeaBIOS no): senza, ogni lettura delle porte andrebbe nel vuoto.
+const ECAM_BASE: [u8; 2] = [0x60, 0x64];
+
+/// Il registro, solo se dice proprio l'indirizzo della finestra che usiamo: altrove significa altro.
+fn ecam_base(c: &Cfg) -> Option<[u32; 2]> {
+    let Cfg::Ecam(e) = c else { return None };
+    let v = ECAM_BASE.map(|r| pci::read(0, 0, 0, r));
+    // Bit 0 = accesa, 1-2 = lunghezza (256, 128, 64 MB).
+    let base = ((v[1] as u64) << 32 | v[0] as u64) & !0x3FF_FFFF;
+    (pci::read(0, 0, 0, 0) & 0xFFFF == 0x8086 && v[0] & 1 != 0 && base == e.base).then_some(v)
+}
+
+/// Dopo S3 la finestra ECAM deve rispondere come le porte classiche, che non hanno bisogno di niente.
+fn ecam_wake(s: &mut State) {
+    let kept = s.ecam.take();
+    if !matches!(s.cfg, Cfg::Ecam(_)) {
+        return;
+    }
+    let host = Bdf::new(0, 0, 0);
+    if s.cfg.read32(host, 0) == pci::read(0, 0, 0, 0) {
+        return;
+    }
+    if let Some(v) = kept {
+        // Prima la parte alta: la finestra si accende già al suo posto.
+        pci::write(0, 0, 0, ECAM_BASE[1], v[1]);
+        pci::write(0, 0, 0, ECAM_BASE[0], v[0]);
+        if s.cfg.read32(host, 0) == pci::read(0, 0, 0, 0) {
+            log("[ok] PCIe: finestra ECAM riaccesa dopo S3\n".into());
+            return;
+        }
+    }
+    s.cfg = Cfg::Ports;
+    log("[avviso] PCIe: finestra ECAM persa dopo S3, si usano le porte classiche\n".into());
+}
+
 /// Prima di S3: ciò che è arrivato da fuori si lascia andare (i dischi scrivono ciò che hanno in
 /// sospeso), e si salvano i ponti. Al risveglio tutto si ritrova come appena inserito.
 pub fn sleep() {
@@ -414,6 +458,7 @@ pub fn sleep() {
         }
         s.ports[i] = Some(p);
     }
+    s.ecam = ecam_base(&s.cfg);
     s.kept = s.topo.as_slice().filter(|f| f.is_bridge()).map(|f| (f.bdf, [0; KEEP.len()])).collect();
     for (d, k) in &mut s.kept {
         *k = KEEP.map(|r| s.cfg.read32(*d, r));
@@ -429,6 +474,9 @@ pub fn wake(slept: bool) {
     let s = st();
     if s.ports[0].is_none() {
         return;
+    }
+    if slept {
+        ecam_wake(s);
     }
     // Dall'alto verso il basso, nell'ordine dell'enumerazione.
     for (d, k) in core::mem::take(&mut s.kept) {
