@@ -50,6 +50,7 @@ pub mod griglia_carta;
 pub mod scena;
 pub mod inizio;
 pub mod iso;
+pub mod macchina;
 pub mod installer;
 pub mod proprieta;
 pub(crate) mod office_files;

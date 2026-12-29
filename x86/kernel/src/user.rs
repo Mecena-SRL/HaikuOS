@@ -463,7 +463,6 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
                 user_leave(EXITED)
             }
         }
-        #[cfg(feature = "vm-prova")]
         if crate::hv::attivo() {
             return crate::hv::call(nr, msg, reply);
         }
