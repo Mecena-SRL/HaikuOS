@@ -19,4 +19,4 @@ Firmware chiuso di Intel, API 77 e, per il MAC So, 72 (in `WHENCE` versione 74.3
 
 Per il MAC So linux-firmware non ha l'API 77 (solo 72, 83 e 89): la 72 usa quasi gli stessi comandi della 77, la 83 no. Il driver legge dal file quali forme usare (`fw::Image::version`). Mancano la AX411 (`so-a0-gf4-a0`, due radio insieme) e le 9560 (`jf-b0`): il driver le riconosce e lo dice.
 
-Nella ISO viaggiano in due archivi compressi, `ax200` e `ax210` (`x86/scripts/mkfw.sh`): si somigliano, insieme pesano 1,5 MB invece di 12. Il kernel li apre e controlla l'impronta di ogni file.
+Nella ISO viaggiano in un archivio compresso, `iwlwifi` (`x86/scripts/mkfw.sh`): si somigliano, insieme pesano 1,1 MB invece di 10. Il kernel li apre e controlla l'impronta di ogni file.

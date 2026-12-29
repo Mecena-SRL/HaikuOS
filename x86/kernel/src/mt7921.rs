@@ -1,10 +1,11 @@
-//! Wi-Fi MediaTek MT7921, MT7922, MT7920 e MT7902 su PCI: come si avvia il driver sans-io `haiku_mt7921` (`mt7921/`).
+//! Wi-Fi MediaTek MT7921, MT7922, MT7920, MT7902 e MT7925 su PCI: come si avvia il driver sans-io
+//! `haiku_mt7921` (`mt7921/`).
 //! Il resto, comune alle altre schede, sta in `wifi.rs`. Mai provato su una scheda vera.
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use haiku_mt7921::{regs, Mt, DMA_LEN};
+use haiku_mt7921::{Mt, DMA_LEN};
 use haiku_nicdrv::cage::Cage;
 use haiku_wifi::mac::{Bss, Scan};
 
@@ -19,13 +20,14 @@ pub fn known(vendor: u16, device: u16) -> bool {
 /// Prende la scheda; il resto l'accende e le carica il firmware.
 pub fn open(d: pci::Dev, id: u16) -> Result<Boot, String> {
     let model = haiku_mt7921::known(d.vendor, id).ok_or("scheda sconosciuta")?;
-    let hw = machine_mem(d, regs::BAR_LEN as u64, DMA_LEN).ok_or("registri o memoria DMA non disponibili")?.calm();
+    let (span, policy) = model.registers();
+    let hw = machine_mem(d, span as u64, DMA_LEN).ok_or("registri o memoria DMA non disponibili")?.calm();
     Ok(Box::new(move || {
         let [patch, ram] = model.files();
         let get = |f| crate::fwbox::get_packed(crate::fwbox::MT, f);
         let (patch, ram) = (get(patch)?, get(ram)?);
         // Via dalla pila: la scheda porta con sé i buffer delle trame.
-        Ok(Mt::start(Cage::new(hw, regs::POLICY), model, patch, ram).map(Box::new).map_err(|e| why(e.text(), e))?)
+        Ok(Mt::start(Cage::new(hw, policy), model, patch, ram).map(Box::new).map_err(|e| why(e.text(), e))?)
     }))
 }
 

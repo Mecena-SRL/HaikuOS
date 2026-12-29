@@ -49,8 +49,8 @@ pub struct Air {
     /// Gruppi che l'AP riceve (8 KB per 2 elevato a questo) e distanza minima tra le trame.
     pub group: u8,
     pub spacing: u8,
-    /// Accetta trame da 8 KB (più pacchetti riuniti), non solo da 4.
-    pub big: bool,
+    /// Trame più lunghe che accetta (più pacchetti riuniti): 0 da 4 KB, 1 da 8, 2 da 11.
+    pub big: u8,
     /// Protezione chiesta dall'AP per le schede vecchie (0 nessuna, 2 solo per i canali larghi).
     pub protect: u8,
     pub he: Option<He>,
@@ -107,7 +107,7 @@ impl Air {
             stbc: info >> 8 & 3 != 0,
             group: cap[2] & 3,
             spacing: cap[2] >> 2 & 7,
-            big: false,
+            big: 0,
             protect: op[2] & 3,
             he: None,
         };
@@ -131,7 +131,7 @@ impl Air {
             a.mode = Mode::Vht;
             a.mcs = [vht_mcs(map, 0), vht_mcs(map, 1)];
             a.short_gi |= (info >> 5 & 1) as u8 * 4;
-            a.big = info & 3 != 0;
+            a.big = (info & 3).min(2) as u8;
             a.ldpc |= info & 1 << 4 != 0;
             a.stbc |= info >> 8 & 7 != 0;
             a.group = a.group.max((info >> 23 & 7) as u8);

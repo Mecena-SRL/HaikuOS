@@ -17,6 +17,9 @@ pub enum Cmd {
     ExtAsk(u8),
     /// Formato unificato: risposta con un esito.
     Uni(u8),
+    /// Lo stesso nell'MT7925: scrive senza risposta, o legge (la risposta porta il numero del comando).
+    Put(u8),
+    Get(u8),
 }
 
 pub mod id {
@@ -71,6 +74,10 @@ impl<const N: usize> Buf<N> {
     pub fn tlv(self, tag: u16, v: &[u8]) -> Self {
         self.put(&tag.to_le_bytes()).put(&(v.len() as u16 + 4).to_le_bytes()).put(v)
     }
+    /// Corregge un byte già scritto.
+    pub fn set(&mut self, at: usize, v: u8) {
+        self.b[at] = v;
+    }
     pub fn to(mut self, n: usize) -> Self {
         self.n = n;
         self
@@ -102,17 +109,17 @@ pub struct Net<'a> {
 }
 
 impl Net<'_> {
-    fn five(&self) -> bool {
+    pub fn five(&self) -> bool {
         self.channel > 14
     }
-    fn fast(&self) -> bool {
+    pub fn fast(&self) -> bool {
         self.plan.mode != Mode::Legacy
     }
-    fn vht(&self) -> bool {
+    pub fn vht(&self) -> bool {
         self.fast() && self.five() && self.plan.mode != Mode::Ht
     }
     /// Densità e misura dei gruppi: quello che 802.11n sa dire, e il totale.
-    fn ht_group(&self) -> u8 {
+    pub fn ht_group(&self) -> u8 {
         self.plan.group.min(3)
     }
 }
@@ -179,7 +186,7 @@ pub fn watch(n: &Net) -> Msg {
 }
 
 /// Mappa a 2 bit per flusso delle MCS di 802.11ax.
-fn he_map(mcs: [u16; 2]) -> u16 {
+pub(crate) fn he_map(mcs: [u16; 2]) -> u16 {
     let one = |m: u16| match m {
         0 => 3,
         m if m & 0xc00 == 0xc00 => 2,
@@ -189,12 +196,12 @@ fn he_map(mcs: [u16; 2]) -> u16 {
     0xfff0 | one(mcs[0]) | one(mcs[1]) << 2
 }
 
-fn ht_cap(p: &Plan) -> u16 {
+pub(crate) fn ht_cap(p: &Plan) -> u16 {
     // Niente risparmio sulle antenne; intervallo breve a 20 e 40 MHz; un flusso con due antenne.
     p.ldpc as u16 | ((p.width > 20) as u16) << 1 | 3 << 2 | ((p.short_gi & 3) as u16) << 5 | (p.stbc as u16) << 8
 }
 
-fn vht_body(p: &Plan) -> [u8; 12] {
+pub(crate) fn vht_body(p: &Plan) -> [u8; 12] {
     let cap = (p.ldpc as u32) << 4 | ((p.short_gi >> 2 & 1) as u32) << 5 | (p.stbc as u32) << 8 | (p.group.min(7) as u32) << 23;
     let one = |m: u16| match m {
         0 => 3,
@@ -247,7 +254,7 @@ fn he_old(h: &He, map: u16) -> [u8; 24] {
     b
 }
 
-fn he_new(h: &He, map: u16) -> [u8; 24] {
+pub(crate) fn he_new(h: &He, map: u16) -> [u8; 24] {
     let mut b = [0u8; 24];
     b[..6].copy_from_slice(&h.mac);
     b[6..17].copy_from_slice(&h.phy);
@@ -260,7 +267,7 @@ fn he_new(h: &He, map: u16) -> [u8; 24] {
 
 /// Intestazione della riga `who` nella tabella del firmware, con `n` campi, e della sua copia nella
 /// tabella del controllore.
-fn row(who: u8, n: u8) -> [u8; 8] {
+pub(crate) fn row(who: u8, n: u8) -> [u8; 8] {
     [0, who, n, 0, 1, if who == ALL { 0x0e } else { 0 }, 0, 0]
 }
 fn table(who: u8, op: u8, n: u8) -> [u8; 8] {
@@ -271,7 +278,7 @@ const RESET: u8 = 1;
 const WRITE: u8 = 2;
 
 /// Chi è: un AP di una rete normale. `state`: 0 via, 2 in uso; `new`: riga nuova.
-fn basic(state: u8, qos: bool, aid: u16, addr: Mac, new: bool) -> [u8; 16] {
+pub(crate) fn basic(state: u8, qos: bool, aid: u16, addr: Mac, new: bool) -> [u8; 16] {
     let mut b = [0u8; 16];
     b[..4].copy_from_slice(&0x1_0002u32.to_le_bytes());
     (b[4], b[5]) = (state, qos as u8);
@@ -306,7 +313,7 @@ pub fn station(n: &Net) -> Msg {
     let m = if fast { m.tlv(9, &(ht_cap(p) as u32).to_le_bytes()) } else { m };
     let m = if vht { m.tlv(10, &vht_body(p)) } else { m };
     // La scheda può riunire fino a otto pacchetti in una trama, se l'AP accetta (vedi `sending`).
-    let m = if fast { m.tlv(15, &[8, (vht && p.big) as u8, 1, 0]) } else { m };
+    let m = if fast { m.tlv(15, &[8, (vht && p.big > 0) as u8, 1, 0]) } else { m };
     let m = match he {
         Some(h) => m.tlv(14, &he_old(h, map)).tlv(25, &he_new(h, map)),
         None => m,

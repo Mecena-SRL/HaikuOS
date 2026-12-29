@@ -53,8 +53,11 @@ const LAST: u32 = 1 << 30;
 /// Intestazione di un comando normale e di uno unificato.
 const HEAD: usize = 64;
 const HEAD_UNI: usize = 48;
-/// Intestazione di un avviso.
+/// Intestazione di un avviso; la descrizione che ha in testa (come le trame).
 const EVENT: usize = 36;
+const HEAD_RX: usize = 24;
+/// Nell'MT7925 la descrizione è più lunga di otto byte.
+const MORE_7925: usize = 8;
 
 /// Come mandare una trama.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +106,8 @@ pub struct Card<H: Hw> {
     /// Il firmware è caduto, o non risponde.
     pub dead: bool,
     pub chip: u32,
+    /// È un MT7925: comandi, trame e registri della generazione dopo.
+    pub new: bool,
     /// Coda dei comandi e anelli in arrivo di questo chip.
     cmds: Ring,
     rx: [Ring; 3],
@@ -116,7 +121,7 @@ fn le32(b: &[u8], o: usize) -> u32 {
 }
 
 impl<H: Hw> Card<H> {
-    pub fn new(hw: H) -> Result<Self, Error> {
+    pub fn new(hw: H, new: bool) -> Result<Self, Error> {
         let base = hw.dma_base();
         if hw.dma_len() < DMA_LEN || base & 0xfff != 0 || base > u32::MAX as u64 - DMA_LEN as u64 {
             return Err(Error::Memory);
@@ -135,8 +140,9 @@ impl<H: Hw> Card<H> {
             pkt: [0; RX_BUF],
             dead: true,
             chip: 0,
-            cmds: CMDS,
-            rx: RX,
+            new,
+            cmds: if new { CMDS_7902 } else { CMDS },
+            rx: if new { RX_7902 } else { RX },
         })
     }
 
@@ -156,6 +162,12 @@ impl<H: Hw> Card<H> {
     }
     /// Punta la finestra mobile su un indirizzo interno: ritorna dove si vede.
     fn far(&mut self, addr: u32) -> u32 {
+        if self.new {
+            let v = self.hw.r32(WINDOW_SEL_7925);
+            self.hw.w32(WINDOW_SEL_7925, v & 0xffff | addr & 0xffff_0000);
+            self.hw.r32(WINDOW_SEL_7925);
+            return WINDOW_7925 + (addr & 0xffff);
+        }
         let v = self.hw.r32(WINDOW_SEL);
         self.hw.w32(WINDOW_SEL, v & !0xffff | addr >> 16);
         // La lettura fa arrivare la scrittura prima dell'accesso che segue.
@@ -174,17 +186,26 @@ impl<H: Hw> Card<H> {
         if self.chip & 0xffff == 0x7902 {
             (self.cmds, self.rx) = (CMDS_7902, RX_7902);
         }
+        if self.new {
+            let r = self.far(MEMORY_CTL);
+            self.set(r, 2);
+        }
         self.reset()?;
         self.hw.w32(INT_ENABLE, 0);
         self.hw.w32(PCIE_INT, 0xff);
         self.dma_off(true)?;
         self.rings();
         self.dma_on();
-        self.hw.w32(SWDEF_MODE, 0);
-        // Il driver governa la scheda; mai a riposo nel mezzo di un trasferimento.
-        let r = self.far(regs::DRIVER_OWN);
-        self.hw.w32(r, 2);
-        self.until(r, 1, 0, 500_000)?;
+        if self.new {
+            self.own()?;
+        } else {
+            self.hw.w32(SWDEF_MODE, 0);
+            // Il driver governa la scheda.
+            let r = self.far(regs::DRIVER_OWN);
+            self.hw.w32(r, 2);
+            self.until(r, 1, 0, 500_000)?;
+        }
+        // Mai a riposo nel mezzo di un trasferimento.
         self.set(PCIE_PM, 1 << 8);
         self.dead = false;
         Ok(())
@@ -208,9 +229,12 @@ impl<H: Hw> Card<H> {
         Ok(())
     }
 
+    fn subsystem(&mut self) -> u32 {
+        if self.new { SUBSYS_RESET_7925 } else { self.far(SUBSYS_RESET) }
+    }
     /// Il sottosistema Wi-Fi da capo.
     fn reset(&mut self) -> Result<(), Error> {
-        let r = self.far(SUBSYS_RESET);
+        let r = self.subsystem();
         self.clear(r, 1);
         self.pause(50_000);
         self.set(r, 1);
@@ -279,13 +303,27 @@ impl<H: Hw> Card<H> {
             self.hw.w32(RX_PREFETCH + 4 * i, at << 16 | 4);
         }
         let first = rx.len() as u32 * 0x40;
-        for (i, at) in (0..7).map(|i| (i, first + 0x40 * i)).chain(tx) {
-            self.hw.w32(TX_PREFETCH + 4 * i, at << 16 | 4);
+        if self.new {
+            for (i, at, n) in [(0, 0x100, 16), (1, 0x200, 16), (2, 0x300, 16), (3, 0x400, 16), (15, 0x500, 4), (16, 0x540, 4)] {
+                self.hw.w32(TX_PREFETCH + 4 * i, at << 16 | n);
+            }
+        } else {
+            for (i, at) in (0..7).map(|i| (i, first + 0x40 * i)).chain(tx) {
+                self.hw.w32(TX_PREFETCH + 4 * i, at << 16 | 4);
+            }
         }
         self.hw.w32(DMA_RST_TX, u32::MAX);
+        if self.new {
+            self.hw.w32(DMA_RST_RX, u32::MAX);
+        }
         self.hw.w32(DMA_DELAY, 0);
         self.set(DMA_CFG, 0x5020_b870);
         self.set(DMA_CFG, 1 | 1 << 2);
+        if self.new {
+            self.set(DMA_EXT1, 1 << 28);
+            self.set(DMA_PAUSE, 0xf00);
+            self.set(DMA_PAUSE + 4, 0x7f00);
+        }
         self.set(REINIT, 2);
         self.set(TO_HOST, 1);
         // Tutto letto dalla scheda: da qui tutti i posti in arrivo sono suoi.
@@ -298,7 +336,7 @@ impl<H: Hw> Card<H> {
     pub fn power_off(&mut self) {
         self.dead = true;
         let _ = self.dma_off(true);
-        let r = self.far(SUBSYS_RESET);
+        let r = self.subsystem();
         self.clear(r, 1);
         self.pause(1000);
         self.set(r, 1);
@@ -334,20 +372,24 @@ impl<H: Hw> Card<H> {
         self.seq = self.seq % 15 + 1;
         let seq = self.seq;
         let mut h = [0u8; HEAD];
-        let n = if let Cmd::Uni(_) = c { HEAD_UNI } else { HEAD };
+        let n = if let Cmd::Uni(_) | Cmd::Put(_) | Cmd::Get(_) = c { HEAD_UNI } else { HEAD };
         let len = n + body.len();
         if len > CMD {
             return Err(Error::Memory);
         }
         // Descrittore di trasmissione: comando, coda del firmware.
         h[..4].copy_from_slice(&(len as u32 | 2 << 23 | 0x20 << 25).to_le_bytes());
-        h[4..8].copy_from_slice(&0x8001_0000u32.to_le_bytes());
+        h[4..8].copy_from_slice(&if self.new { 0x4000 } else { 0x8001_0000u32 }.to_le_bytes());
         h[32..34].copy_from_slice(&(len as u16 - 32).to_le_bytes());
-        if let Cmd::Uni(cid) = c {
+        if let Cmd::Uni(cid) | Cmd::Put(cid) | Cmd::Get(cid) = c {
             h[34] = cid;
             (h[37], h[39]) = (0xa0, seq);
-            // Con risposta, formato unificato, scrive.
-            h[43] = 7;
+            // Bit: con risposta, formato unificato, scrive.
+            h[43] = match c {
+                Cmd::Put(_) => 6,
+                Cmd::Get(_) => 3,
+                _ => 7,
+            };
         } else {
             // Primo numero, secondo, domanda (0), ordine (1) o niente dei due (3), risposta estesa.
             let (cid, ext, set, ack) = match c {
@@ -356,7 +398,7 @@ impl<H: Hw> Card<H> {
                 Cmd::Ask(c) => (c, 0, 0, 0),
                 Cmd::Ext(c) => (0xed, c, 1, 1),
                 Cmd::ExtAsk(c) => (0xed, c, 0, 1),
-                Cmd::Uni(_) => (0, 0, 0, 0),
+                Cmd::Uni(_) | Cmd::Put(_) | Cmd::Get(_) => (0, 0, 0, 0),
             };
             h[35] = 0x80;
             (h[36], h[37], h[38], h[39]) = (cid, 0xa0, set, seq);
@@ -483,8 +525,13 @@ impl<H: Hw> Card<H> {
                 d[7] = b | 24 << 11;
             }
         }
+        if self.new {
+            d = describe(way, secure, head);
+        } else {
+            d[1] |= 1 << 31;
+        }
         d[0] |= len as u32 + 32;
-        d[1] |= 1 << 31 | crate::cmds::PEER as u32;
+        d[1] |= crate::cmds::PEER as u32;
         // Numero del buffer (bit 15: valido), poi dove sta la trama.
         d[8] = k as u32 | 1 << 15;
         d[10] = self.base + (at + TX_HEAD) as u32;
@@ -561,10 +608,11 @@ impl<H: Hw> Card<H> {
             }
             let d = le32(&self.pkt, 0);
             let end = (d as usize & 0xffff).min(len);
+            let o = if self.new { MORE_7925 } else { 0 };
             let kind = match (d >> 27, d >> 16 & 0xf) {
-                (2 | 8, _) | (7, 1) if end >= 24 => Kind::Frame,
-                (7, _) if end >= EVENT => {
-                    let p = &self.pkt;
+                (2 | 8, _) | (7, 1) if end >= HEAD_RX + o => Kind::Frame,
+                (7, _) if end >= EVENT + o => {
+                    let p = &self.pkt[o..];
                     Kind::Event { eid: p[28], ext: p[32], seq: p[29], own: p[30] & 4 != 0 }
                 }
                 (6, _) => {
@@ -573,7 +621,7 @@ impl<H: Hw> Card<H> {
                 }
                 _ => continue,
             };
-            return Some(Pkt { kind, at: if kind == Kind::Frame { 0 } else { EVENT }, end });
+            return Some(Pkt { kind, at: if kind == Kind::Frame { 0 } else { EVENT + o }, end });
         }
     }
 
@@ -585,16 +633,52 @@ impl<H: Hw> Card<H> {
                 break;
             }
             let w = le32(w, 0);
-            // Bit 31: per quale stazione sono le seguenti.
-            if w >> 31 == 0 {
-                left -= 1;
-                let k = (w >> 16 & 0x7fff) as usize;
+            // Bit 31: per quale stazione sono le seguenti. Nell'MT7925 il bit 30 dice com'è andata, e gli
+            // altri sono per due trame (0x7fff: nessuna).
+            let pair = match (w >> 31, self.new, w >> 30 & 1) {
+                (0, false, _) => [w >> 16 & 0x7fff, 0x7fff],
+                (0, true, 0) => [w & 0x7fff, w >> 15 & 0x7fff],
+                _ => continue,
+            };
+            for k in pair.into_iter().filter(|&k| k != 0x7fff) {
+                left = left.saturating_sub(1);
+                let k = k as usize;
                 if k < TX.n {
                     self.held[k / 128] &= !(1 << (k % 128));
                 }
             }
         }
     }
+}
+
+/// Come partono le trame nell'MT7925 (`head`: l'inizio della trama 802.11).
+fn describe(way: Way, secure: bool, head: &[u8]) -> [u32; 16] {
+    let mut d = [0u32; 16];
+    // Fino a 15 tentativi; un pacchetto solo per descrittore, via dal collegamento della riga.
+    d[3] = 15 << 11 | (secure as u32) << 1;
+    d[5] = 1;
+    d[6] = 0x1c;
+    match way {
+        Way::Data { qos, more } => {
+            d[0] = 1 << 25;
+            d[1] = 1 << 20;
+            d[2] = 2 << 4 | if qos { 8 } else { 0 };
+            d[3] |= (more as u32) << 5;
+        }
+        Way::Plain { five } | Way::Grouping { five } => {
+            let (frame, sub) = (head[0] as u32 >> 2 & 3, head[0] as u32 >> 4);
+            d[0] = if frame == 0 { 16 } else { 1 } << 25;
+            // Velocità fissa, 802.11 con 24 byte d'intestazione; la richiesta di gruppi si riconosce da qui.
+            let ask = if let Way::Grouping { .. } = way { 2 << 21 } else { 0 };
+            d[1] = 1 << 31 | 12 << 16 | 2 << 14 | ask;
+            d[2] = frame << 4 | sub;
+            // Mai in un gruppo; a tutti.
+            d[3] |= 1 << 28 | ((head[4] & 1) as u32) << 4;
+            // Dalla tabella delle velocità: 1 Mbit/s o 6.
+            d[6] |= if five { 0x12 } else { 0x0e } << 16;
+        }
+    }
+    d
 }
 
 fn rx_buf(q: usize, i: usize) -> usize {

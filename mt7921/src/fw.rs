@@ -98,10 +98,41 @@ impl<'a> Image<'a> {
         (0..self.regions).filter_map(|k| self.region(k)).filter(|r| r.2 & 0x60 == 0x20).last().map(|r| r.0)
     }
 
+    /// Le tabelle coi limiti di potenza.
+    fn rules(&self) -> Option<&'a [u8]> {
+        (0..self.regions).filter_map(|k| self.region(k)).find(|r| r.2 & 0x40 != 0 && r.3 == 2).map(|r| r.1)
+    }
+
+    /// Lo stesso di `limits` nel file dell'MT7925: `each(tabella, versione, tipo, dati)`.
+    pub fn limits3(&self, country: [u8; 2], variant: u8, mut each: impl FnMut(u8, u8, [u8; 2], &[u8])) {
+        let Some(mut t) = self.rules() else { return };
+        let mut seen = 0u8;
+        while let Some(len) = le32(t, 0).map(|n| n as usize).filter(|n| (16..=t.len()).contains(n)) {
+            let (table, rest) = t.split_at(len);
+            t = rest;
+            let idx = table[4];
+            // Le tabelle dopo la seconda sono di 802.11be e l'elenco dei paesi, che qui non servono.
+            if idx > 1 || seen >> idx & 1 != 0 || table[7] & 3 != variant {
+                continue;
+            }
+            seen |= 1 << idx;
+            // Prima dove sta ogni pezzo, poi chi lo usa, poi i pezzi.
+            let (d, places) = (&table[16..], table[8] as usize * 16);
+            let Some(end) = le32(d, 4).map(|n| n as usize) else { continue };
+            for r in d.get(places..end).unwrap_or(&[]).chunks_exact(8).filter(|r| r[..2] == country) {
+                let Some(p) = (r[4] as usize).checked_sub(1).filter(|k| k * 16 < places).map(|k| k * 16) else { continue };
+                let (Some(at), Some(n)) = (le32(d, p + 4), le32(d, p + 8)) else { continue };
+                if let Some(v) = (at as usize).checked_add(n as usize).and_then(|e| d.get(at as usize..e)) {
+                    each(idx, table[5], [r[2], r[3]], v);
+                }
+            }
+        }
+    }
+
     /// Limiti di potenza di MediaTek per il paese `country`, da passare al firmware così come sono:
     /// `each(tabella, tipo, dati)`. `variant`: montaggio della scheda, dalla memoria di fabbrica.
     pub fn limits(&self, country: [u8; 2], variant: u8, mut each: impl FnMut(u8, [u8; 2], &[u8])) {
-        let Some(mut t) = (0..self.regions).filter_map(|k| self.region(k)).find(|r| r.2 & 0x40 != 0 && r.3 == 2).map(|r| r.1) else { return };
+        let Some(mut t) = self.rules() else { return };
         let mut seen = 0u8;
         while let Some(len) = le32(t, 0).map(|n| n as usize).filter(|n| (16..=t.len()).contains(n)) {
             let (table, rest) = t.split_at(len);

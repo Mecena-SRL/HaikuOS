@@ -1,4 +1,4 @@
-//! Scheda MT7921, MT7922 o MT7902 finta: registri, anelli e firmware, con un access point dietro.
+//! Scheda MT7921, MT7922, MT7902 o MT7925 finta: registri, anelli e firmware, con un access point dietro.
 //! Controlla quello che il driver scrive; la cifratura vera non c'è, solo i suoi segni.
 #![allow(dead_code)]
 use haiku_mt7921::regs::*;
@@ -127,8 +127,43 @@ pub fn patch() -> Vec<u8> {
     f
 }
 
+/// Limiti di potenza come nel file dell'MT7925: tre tabelle, con le regole che puntano ai pezzi.
+fn rules_new() -> Vec<u8> {
+    let table = |idx: u8, kind: u8, rules: &[(&[u8; 2], u8)], parts: &[&[u8]]| {
+        let first = 16 * parts.len() + 8 * rules.len();
+        let mut d = vec![];
+        let mut at = first;
+        for (i, p) in parts.iter().enumerate() {
+            d.extend([i as u8 + 1, 0, 0, 0]);
+            d.extend((at as u32).to_le_bytes());
+            d.extend((p.len() as u32).to_le_bytes());
+            d.extend([0; 4]);
+            at += p.len();
+        }
+        for (c, k) in rules {
+            d.extend(*c);
+            d.extend([b'0', b'D', *k, 0, 0, 0]);
+        }
+        d.extend(parts.concat());
+        let mut t = vec![0u8; 16];
+        t[..4].copy_from_slice(&(16 + d.len() as u32).to_le_bytes());
+        (t[4], t[5], t[7], t[8]) = (idx, 2, kind, parts.len() as u8);
+        t.extend(d);
+        t
+    };
+    [
+        table(0, 0, &[(b"00", 1)], &[&[2; 30]]),
+        table(0, 1, &[(b"IT", 1), (b"00", 2), (b"00", 1)], &[&[1; 20], &[3; 31]]),
+        table(1, 1, &[(b"00", 1)], &[&[4; 12]]),
+        table(2, 1, &[(b"00", 1)], &[&[5; 12]]),
+        // Pezzo che non esiste, e fuori dalla tabella.
+        table(4, 1, &[(b"00", 9)], &[&[5; 12]]),
+    ]
+    .concat()
+}
+
 /// Programma finto: due pezzi, uno solo descritto (limiti di potenza), uno da cui si parte.
-pub fn ram() -> Vec<u8> {
+pub fn ram_for(chip: u32) -> Vec<u8> {
     let mut rules = vec![];
     let mut table = |idx: u8, kind: u8, list: &[(&[u8; 2], &[u8])]| {
         let mut t = vec![0u8; 16];
@@ -147,6 +182,9 @@ pub fn ram() -> Vec<u8> {
     table(0, 1, &[(b"00", &[3; 31])]);
     table(1, 0, &[(b"00", &[4; 12])]);
     table(3, 0, &[(b"00", &[5; 12])]);
+    if chip == 0x7925 {
+        rules = rules_new();
+    }
     let parts: [(u32, Vec<u8>, u8, u8); 3] =
         [(0x91b000, fill(0x91b000, 9000), 0x31, 0), (0, rules, 0x40, 2), (0x2_0000, fill(0x2_0000, 4096), 0x01, 0)];
     let mut f: Vec<u8> = parts.iter().flat_map(|p| p.1.clone()).collect();
@@ -164,6 +202,10 @@ pub fn ram() -> Vec<u8> {
     f
 }
 
+pub fn ram() -> Vec<u8> {
+    ram_for(0x7922)
+}
+
 impl Ap {
     fn akm(&self) -> Akm {
         if self.wpa3 { Akm::Sae } else { Akm::Psk }
@@ -179,7 +221,20 @@ impl Fake {
     }
     /// Ha un solo anello di avvisi, il primo.
     fn small(&self) -> bool {
-        self.chip == 0x7902
+        matches!(self.chip, 0x7902 | 0x7925)
+    }
+    /// La generazione dopo: comandi, trame e registri diversi.
+    pub fn new_kind(&self) -> bool {
+        self.chip == 0x7925
+    }
+    /// Indirizzo interno visto dalla finestra mobile, se `off` ci cade.
+    fn inner(&self, off: u32) -> Option<u32> {
+        let (at, sel) = if self.new_kind() { (WINDOW_7925, WINDOW_SEL_7925) } else { (WINDOW, WINDOW_SEL) };
+        if !(at..at + 0x1_0000).contains(&off) {
+            return None;
+        }
+        let v = self.regs[&sel];
+        Some(if self.new_kind() { v & 0xffff_0000 } else { v << 16 } | (off - at))
     }
     pub fn new(chip: u32) -> Fake {
         Fake {
@@ -264,15 +319,16 @@ impl Fake {
 
     /// Un avviso del firmware.
     pub fn event(&mut self, eid: u8, ext: u8, seq: u8, option: u8, body: &[u8]) {
-        let p = Self::packet(eid, ext, seq, option, body);
+        let p = self.packet(eid, ext, seq, option, body);
         self.put(self.running as usize, &p);
     }
-    fn packet(eid: u8, ext: u8, seq: u8, option: u8, body: &[u8]) -> Vec<u8> {
-        let mut p = vec![0u8; 36];
-        let n = 36 + body.len();
+    fn packet(&self, eid: u8, ext: u8, seq: u8, option: u8, body: &[u8]) -> Vec<u8> {
+        let o = if self.new_kind() { 8 } else { 0 };
+        let mut p = vec![0u8; 36 + o];
+        let n = 36 + o + body.len();
         p[..4].copy_from_slice(&(7 << 27 | n as u32).to_le_bytes());
-        p[24..26].copy_from_slice(&(n as u16 - 24).to_le_bytes());
-        (p[28], p[29], p[30], p[32]) = (eid, seq, option, ext);
+        p[24 + o..26 + o].copy_from_slice(&((n - 24 - o) as u16).to_le_bytes());
+        (p[28 + o], p[29 + o], p[30 + o], p[32 + o]) = (eid, seq, option, ext);
         p.extend(body);
         p
     }
@@ -283,6 +339,9 @@ impl Fake {
         let data = f[0] & 0x0c == 8;
         let qos = f[0] & 0x8c == 0x88;
         let head = if qos { 26 } else { 24 };
+        if self.new_kind() {
+            return self.air_new(f, key, sub);
+        }
         let ether = self.translate && data && f[0] & 0x40 == 0 && f.len() >= head + 8 && f[head..head + 6] == SNAP && f[1] & 4 == 0;
         let mut d = [0u32; 6];
         d[1] = 1 << 14 | 1 << 13 | 1 << 15 | 1;
@@ -335,6 +394,59 @@ impl Fake {
         p.extend(body);
         self.put(2, &p);
     }
+    /// Lo stesso come lo consegna l'MT7925.
+    fn air_new(&mut self, f: &[u8], key: Option<(u8, u64)>, sub: u32) {
+        let qos = f[0] & 0x8c == 0x88;
+        let head = if qos { 26 } else { 24 };
+        let ether = self.translate && f[0] & 0x4c == 8 && f.len() >= head + 8 && f[head..head + 6] == SNAP && f[1] & 4 == 0;
+        let mut d = [0u32; 8];
+        // Intestazione originale, orologio, misure e misure lunghe.
+        d[1] = 1 << 19 | 1 << 17 | 1 << 18 | 1 << 20 | 1;
+        (d[3], d[4]) = ((self.ap.channel as u32) << 8, sub);
+        let mut groups = vec![0u8; 16];
+        groups[..2].copy_from_slice(&f[..2]);
+        groups[8..10].copy_from_slice(&f[22..24]);
+        if qos {
+            groups[10..12].copy_from_slice(&f[24..26]);
+        }
+        if let Some((k, pn)) = key {
+            d[1] |= 1 << 16 | (k as u32) << 21;
+            d[2] |= 4 << 16;
+            groups.extend(&pn.to_le_bytes()[..6]);
+            groups.extend([0; 10]);
+        }
+        groups.extend([0; 16 + 12]);
+        groups.extend([self.ap.level, 100, 0, 0]);
+        groups.extend([0; 96]);
+        let mut body = vec![];
+        if ether {
+            d[2] |= 1 << 7 | 1 << 13;
+            body.extend([0xDD; 2]);
+            body.extend(&f[4..10]);
+            body.extend(&f[16..22]);
+            body.extend(&f[head + 6..]);
+        } else {
+            let mut m = f.to_vec();
+            m[1] |= (key.is_some() as u8) << 6;
+            if sub != 0 {
+                m.splice(head..head, [0, 0]);
+            }
+            if head == 26 {
+                d[2] |= 1 << 13;
+                body.extend([0xDD; 2]);
+            }
+            body.extend(m);
+        }
+        for i in 1..5 {
+            d[i] ^= self.flaw[i];
+        }
+        let n = 32 + groups.len() + body.len();
+        d[0] = 2 << 27 | n as u32;
+        let mut p: Vec<u8> = d.iter().flat_map(|w| w.to_le_bytes()).collect();
+        p.extend(groups);
+        p.extend(body);
+        self.put(2, &p);
+    }
     pub fn air(&mut self, f: &[u8], key: Option<(u8, u64)>) {
         self.air_as(f, key, 0);
     }
@@ -361,7 +473,7 @@ impl Fake {
 
     fn command(&mut self, c: Vec<u8>) {
         let (d0, d1) = (le32(&c, 0), le32(&c, 4));
-        assert_eq!((d0, d1), (c.len() as u32 | 2 << 23 | 0x20 << 25, 0x8001_0000));
+        assert_eq!((d0, d1), (c.len() as u32 | 2 << 23 | 0x20 << 25, if self.new_kind() { 0x4000 } else { 0x8001_0000 }));
         assert_eq!(le16(&c, 32) as usize, c.len() - 32);
         assert_eq!(c[37], 0xa0);
         let seq = c[39];
@@ -369,8 +481,11 @@ impl Fake {
         if c[35] == 0 && c[36] == 0 {
             assert!(self.running);
             let (cid, body) = (c[34], c[48..].to_vec());
-            assert_eq!(c[43], 7);
             self.cmds.push(Got { kind: 'U', cid, ext: 0, set: 1, body: body.clone() });
+            if self.new_kind() {
+                return self.unified_new(cid, seq, c[43], &body);
+            }
+            assert_eq!(c[43], 7);
             return self.unified(cid, seq, &body);
         }
         assert_eq!(c[34..36], [0, 0x80]);
@@ -432,7 +547,7 @@ impl Fake {
             }
             (0xed, 0x21 | 0x3e | 0x46 | 0x4e) => {
                 // L'esito arriva dopo un po'.
-                let p = Self::packet(0xed, ext, seq, 0, &[0; 4]);
+                let p = self.packet(0xed, ext, seq, 0, &[0; 4]);
                 self.later.push_back((self.now + 200, 1, p));
             }
             (0xed, 5) | (0x1b, 0) => size(4),
@@ -445,16 +560,131 @@ impl Fake {
             (0x0a, 0) => size(68),
             (0x03, 0) => {
                 size(1186);
-                let f = self.beacon();
-                self.air(&f, None);
-                let mut other = f.clone();
-                (other[10], other[16]) = (0x1a, 0x1a);
-                other[38] = b'X';
-                self.air(&other, None);
-                self.later.push_back((self.now + 1000, 1, Self::packet(0x0d, 0, 0, 0, &[b[0], 0, 0, 0])));
+                self.answers();
+                self.later.push_back((self.now + 1000, 1, self.packet(0x0d, 0, 0, 0, &[b[0], 0, 0, 0])));
             }
             _ => panic!("comando sconosciuto {cid:#x}/{ext:#x}"),
         }
+    }
+
+    /// Le reti che si sentono: quella dell'AP e un'altra.
+    fn answers(&mut self) {
+        let f = self.beacon();
+        self.air(&f, None);
+        let mut other = f.clone();
+        (other[10], other[16]) = (0x1a, 0x1a);
+        other[38] = b'X';
+        self.air(&other, None);
+    }
+
+    /// I comandi dell'MT7925.
+    fn unified_new(&mut self, cid: u8, seq: u8, option: u8, b: &[u8]) {
+        let mut t = vec![];
+        let mut o = if matches!(cid, 3 | 0x15) { 8 } else { 4 };
+        while o < b.len() {
+            let n = le16(b, o + 2) as usize;
+            t.push((le16(b, o), &b[o + 4..o + n]));
+            o += n;
+        }
+        assert_eq!(o, b.len(), "campi interi");
+        let size = |n: usize| assert_eq!((t.len(), t[0].1.len()), (1, n), "comando {cid:#x}");
+        let first = t[0];
+        match (cid, first.0) {
+            (0x0e, 3) => {
+                assert_eq!((option, b), (6, &[0, 0, 0, 0, 3, 0, 4, 0][..]));
+                let mut r = vec![4, 0, 0, 0, 7, 0, 12, 0];
+                r.extend(OWN);
+                r.extend([0, 0, 8, 0, 20, 0, 1, 1, 1, 3, 2, 0, 1, 1, 1, 1, 3, 1, 0, 0, 0, 0]);
+                return self.event(0x0e, 0, seq, 0, &r);
+            }
+            (0x0e, 2) => {
+                size(328);
+                assert_eq!((option, first.1[8 + le16(first.1, 4) as usize - 1]), (6, 0));
+                return;
+            }
+            (0x2d, 1) => {
+                size(24);
+                assert_eq!((option, le32(first.1, 0)), (3, 0xa70));
+                let mut r = vec![0, 0, 0, 0, 1, 0, 0x4c, 0, 0, 0, 0, 0, 0x70, 10, 0, 0, 1, 0, 0, 0, 0xf0, 0xfd];
+                r.resize(80, 0);
+                return self.event(0x2d, 0, seq, 0, &r);
+            }
+            _ => assert_eq!(option, 7),
+        }
+        match cid {
+            0x2d => size(4),
+            0x2c if first.0 == 3 => assert_eq!((t.len(), le16(first.1, 2) as usize + 76, &first.1[8..10]), (1, first.1.len(), &b"00"[..])),
+            0x2c => size(44 + b[12] as usize * 450),
+            0x15 => size(4 + 39 * 8),
+            4 => assert_eq!((t.len(), b[2]), (4, 4)),
+            8 => assert!(matches!((first.0, first.1.len()), (8, 8) | (12, 64))),
+            1 => assert_eq!((t.len(), b[1], &first.1[2..8]), (1, 0xff, &OWN[..])),
+            0x16 => {
+                assert!(b[0] & 0x80 != 0 && t.iter().map(|x| x.0).eq([1, 10, 11, 12, 14, 13, 13]));
+                self.answers();
+                let done = self.packet(0x0e, 0, 0, 6, &[0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                let info = self.packet(0x0e, 0, 0, 6, &[0, 0, 0, 0, 2, 0, 8, 0, 0, 0, 0, 0]);
+                self.later.push_back((self.now + 500, 1, info));
+                self.later.push_back((self.now + 1000, 1, done));
+            }
+            2 => {
+                assert!(b[2] == 0 || b[2] as usize == t.len());
+                for (tag, v) in &t {
+                    match tag {
+                        0 => {
+                            self.associated = v[8] == 0;
+                            assert!(!self.associated || v[10..16] == AP && v[3] == 0, "radio detta dal firmware");
+                        }
+                        2 => {
+                            assert_eq!((v[0], v[8]), (self.ap.channel, 1 + (v[0] > 14) as u8));
+                            self.tuned = v[0];
+                        }
+                        16 => assert!(matches!(v[..3], [0, 1, 0] | [7, 6, 4])),
+                        26 => assert_eq!(v[2..8], OWN),
+                        4 | 5 | 11 | 15 | 22 | 23 | 27 => {}
+                        _ => panic!("campo {tag} della rete"),
+                    }
+                }
+            }
+            3 => {
+                assert_eq!(b[2] as usize, t.len());
+                assert!(matches!((b[1], b[5]), (1, 0) | (19, 14)));
+                for (tag, v) in &t {
+                    match tag {
+                        0 => assert_eq!(v[8..14], AP),
+                        6 => {
+                            let w = (v[1], v[0], le16(v, 6));
+                            assert_eq!((v.len(), v[3]), (12, if w.2 > 0 { 1 << v[0] } else { 0 }));
+                            self.windows.retain(|x| (x.0, x.1) != (w.0, w.1));
+                            if w.2 > 0 {
+                                self.windows.push(w);
+                            }
+                        }
+                        39 => {
+                            let pair = (b[1] == 1) as u8;
+                            assert_eq!((v.len(), &v[..4], &v[4..10]), (64, &[1, pair, pair, 0][..], &AP[..]));
+                            assert_eq!(v[10..16], [0, 4, v[12], 16, b[1], 1]);
+                            self.keys.push((b[1], v[12], v[16..32].try_into().unwrap()));
+                        }
+                        43 if b[1] == 1 => self.translate = v[2] == 0,
+                        1 | 7 | 9 | 10 | 15 | 21 | 25 | 32 | 35 | 37 | 43 => {}
+                        _ => panic!("campo {tag} della stazione"),
+                    }
+                }
+            }
+            0x27 => match b[4] {
+                0 => {
+                    self.tuned = b[10];
+                    let r = [0, 0, 0, 0, 0, 0, 20, 0, 0, b[9], 0, b[10], 0, b[12], 0, b[10], 0, 0, 0, 0, 0xe8, 3, 0, 0];
+                    self.later.push_back((self.now + 3000, 1, self.packet(0x27, 0, 0, 6, &r)));
+                }
+                _ if self.associated => {}
+                _ => self.tuned = 0,
+            },
+            _ => panic!("comando {cid:#x}"),
+        }
+        let bad = self.refuse == Some(cid);
+        self.event(1, 0, seq, 0, &[cid, 0, 0, 0, bad as u8, 0, 0, 0]);
     }
 
     fn unified(&mut self, cid: u8, seq: u8, b: &[u8]) {
@@ -536,7 +766,7 @@ impl Fake {
                     assert_eq!((b[12], b[14]), (band, b[10]));
                     // Concessa dopo un po'.
                     let r = [0, 0, 0, 0, 0, 0, 20, 0, 0, b[9], 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-                    self.later.push_back((self.now + 3000, 1, Self::packet(0x27, 0, 0, 4, &r)));
+                    self.later.push_back((self.now + 3000, 1, self.packet(0x27, 0, 0, 4, &r)));
                 }
                 _ => {
                     if !self.associated {
@@ -555,8 +785,16 @@ impl Fake {
         let mut p = vec![0u8; 8];
         p[2..4].copy_from_slice(&(k.len() as u16).to_le_bytes());
         p.extend((1u32 << 31 | 1 << 14).to_le_bytes());
-        for k in k {
-            p.extend(((*k as u32) << 16).to_le_bytes());
+        if self.new_kind() {
+            // Com'è andata, poi due trame per parola.
+            p.extend((1u32 << 30 | 5).to_le_bytes());
+            for k in k.chunks(2) {
+                p.extend((k[0] as u32 | (k.get(1).map_or(0x7fff, |k| *k as u32)) << 15).to_le_bytes());
+            }
+        } else {
+            for k in k {
+                p.extend(((*k as u32) << 16).to_le_bytes());
+            }
         }
         let n = p.len() as u32;
         p[..2].copy_from_slice(&(n as u16).to_le_bytes());
@@ -569,7 +807,7 @@ impl Fake {
         let w: [u32; 16] = std::array::from_fn(|i| le32(&self.dma, d + 4 * i));
         let len = (w[11] & 0xfff) as usize;
         assert_eq!((w[0] & 0xffff, w[11] >> 12), (len as u32 + 32, 8));
-        assert_eq!((w[1] & 0x3ff, w[1] >> 31), (1, 1), "riga dell'AP");
+        assert_eq!((w[1] & 0x3ff, w[1] >> 31 | self.new_kind() as u32), (1, 1), "riga dell'AP");
         assert_eq!(w[8] >> 15 & 1, 1);
         let k = (w[8] & 0x7fff) as u16;
         assert!(!self.held.contains(&k), "buffer ancora in mano alla scheda");
@@ -578,7 +816,28 @@ impl Fake {
         self.last_tx = w[..8].try_into().unwrap();
         let secure = w[3] & 2 != 0;
         assert!(!secure || self.keys.iter().any(|k| k.0 == 1), "cifrata senza chiave");
-        let f = if w[1] >> 16 & 3 == 0 {
+        let f = if self.new_kind() {
+            assert_eq!((w[5], w[7], w[3] & !(0x1000_0032)), (1, 0, 0x7800));
+            if w[1] >> 14 & 3 == 0 {
+                assert_eq!((w[0] >> 25, w[1], w[6]), (1, 0x0010_0001, 0x1c));
+                assert!(self.translate && self.associated);
+                assert_eq!(w[2], if self.ap.fast.is_empty() { 0x20 } else { 0x28 });
+                // Come le altre dicono che si può riunire.
+                self.last_tx[7] = (w[3] >> 5 & 1) << 10;
+                [&[8, 1 | (secure as u8) << 6, 0, 0][..], &AP, &b[6..12], &b[..6], &[0, 0], &SNAP, &b[12..]].concat()
+            } else {
+                let mgmt = b[0] & 0xc == 0;
+                let ask = b[0] == 0xd0 && b[24..26] == [3, 0];
+                assert_eq!((w[0] >> 25, w[1]), (if mgmt { 16 } else { 1 }, 0x800c_8001 | if ask { 2 << 21 } else { 0 }));
+                assert_eq!(w[6], 0x1c | if self.tuned > 14 { 0x12 } else { 0x0e } << 16);
+                assert_eq!((w[2], w[3] >> 28), (b[0] as u32 >> 4 | (b[0] as u32 >> 2 & 3) << 4, 1));
+                assert_ne!(self.tuned, 0, "radio non riservata");
+                let mut b = b;
+                assert_eq!(b[1] & 0x40, 0, "il segno della cifratura lo mette la scheda");
+                b[1] |= (secure as u8) << 6;
+                b
+            }
+        } else if w[1] >> 16 & 3 == 0 {
             // Ethernet.
             assert_eq!((w[0] >> 25, w[1]), (1, 0x8000_8001));
             assert!(self.translate && self.associated);
@@ -753,8 +1012,7 @@ impl Fake {
 impl Hw for Fake {
     fn read(&mut self, w: W, off: u32) -> u32 {
         assert_eq!(w, W::B32);
-        if (WINDOW..WINDOW + 0x1_0000).contains(&off) {
-            let a = (self.regs[&WINDOW_SEL] & 0xffff) << 16 | (off - WINDOW);
+        if let Some(a) = self.inner(off) {
             return match a {
                 CHIP => self.chip,
                 _ => self.far.get(&a).copied().unwrap_or(0),
@@ -769,11 +1027,10 @@ impl Hw for Fake {
     }
     fn write(&mut self, w: W, off: u32, v: u32) {
         assert_eq!(w, W::B32);
-        let a = if (WINDOW..WINDOW + 0x1_0000).contains(&off) { (self.regs[&WINDOW_SEL] & 0xffff) << 16 | (off - WINDOW) } else { off };
-        self.trace.push((a, v));
+        let inner = self.inner(off);
+        self.trace.push((inner.unwrap_or(off), v));
         self.regs.insert(off, v);
-        if (WINDOW..WINDOW + 0x1_0000).contains(&off) {
-            let a = (self.regs[&WINDOW_SEL] & 0xffff) << 16 | (off - WINDOW);
+        if let Some(a) = inner {
             let v = match a {
                 SUBSYS_RESET => {
                     if v & 1 == 0 {
@@ -782,6 +1039,7 @@ impl Hw for Fake {
                     v & !0x10 | (v & 1) << 4
                 }
                 DRIVER_OWN => 0,
+                MEMORY_CTL if self.new_kind() => v,
                 _ => panic!("indirizzo interno {a:#x}"),
             };
             self.far.insert(a, v);
@@ -790,6 +1048,18 @@ impl Hw for Fake {
         match off {
             OWN_REG => {
                 self.regs.insert(off, if v == 1 { 4 } else { 0 });
+            }
+            SUBSYS_RESET_7925 if self.new_kind() => {
+                if v & 1 == 0 {
+                    self.reset();
+                }
+                self.regs.insert(off, v & !0x10 | (v & 1) << 4);
+            }
+            TABLE_7925 if self.new_kind() => {
+                self.regs.insert(off, v & !(1 << 14));
+            }
+            RATE_GO if self.new_kind() => {
+                self.regs.insert(off, 0);
             }
             TABLE => {
                 self.regs.insert(off, v & !(1 << 12));

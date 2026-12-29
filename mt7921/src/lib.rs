@@ -1,5 +1,5 @@
-//! Wi-Fi MediaTek MT7921, MT7922 (anche come RZ608 e RZ616 di AMD), MT7920 e MT7902, sans-io. Il
-//! driver accende la scheda, le dà il firmware chiuso di MediaTek (non modificato) e gli parla a
+//! Wi-Fi MediaTek MT7921, MT7922 (anche come RZ608 e RZ616 di AMD), MT7920, MT7902 e MT7925 (anche come
+//! RZ717), sans-io. Il driver accende la scheda, le dà il firmware chiuso di MediaTek (non modificato) e gli parla a
 //! comandi: scansione, collegamento a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati
 //! Ethernet. Cifra la scheda, con le chiavi date dal driver; lei mette e toglie anche le
 //! intestazioni 802.11, riunisce i pacchetti e li raggruppa.
@@ -7,13 +7,16 @@
 //! Registri, formati e sequenze vengono dal driver mt76 di Linux, preso con la sua licenza
 //! BSD-3-Clause-Clear (`LICENSE-BSD`), riscritto e confrontato comando per comando con l'originale su
 //! una scheda finta. Velocità 802.11a/b/g/n/ac/ax con due flussi e canali fino a 80 MHz.
-//! Limiti voluti: niente 6 GHz, niente 160 MHz, niente risparmio energetico. Mai provato su una
+//! L'MT7925 è della generazione dopo: ha comandi, trame e registri suoi (`new`, `cmds3`).
+//! Limiti voluti: niente 802.11be, niente 6 GHz, niente 160 MHz, niente risparmio energetico. Mai provato su una
 //! scheda vera.
 #![no_std]
 
 pub mod card;
 pub mod cmds;
+pub mod cmds3;
 pub mod fw;
+mod new;
 pub mod regs;
 
 use card::{Card, Kind, Pkt, Way, STORE, STORE_LEN};
@@ -34,6 +37,7 @@ pub enum Model {
     Mt7922,
     Mt7920,
     Mt7902,
+    Mt7925,
 }
 
 /// Le schede che questo driver riconosce.
@@ -43,6 +47,7 @@ pub fn known(vendor: u16, device: u16) -> Option<Model> {
         (0x14c3, 0x7922 | 0x0616) | (0x0b48, 0x7922) => Some(Model::Mt7922),
         (0x14c3, 0x7920) => Some(Model::Mt7920),
         (0x14c3, 0x7902) => Some(Model::Mt7902),
+        (0x14c3, 0x7925 | 0x0717) => Some(Model::Mt7925),
         _ => None,
     }
 }
@@ -54,6 +59,7 @@ impl Model {
             Model::Mt7922 => "MT7922",
             Model::Mt7920 => "MT7920",
             Model::Mt7902 => "MT7902",
+            Model::Mt7925 => "MT7925",
         }
     }
     /// Correzione e programma, nella cartella `mediatek/` di linux-firmware.
@@ -63,6 +69,7 @@ impl Model {
             Model::Mt7922 => ["WIFI_MT7922_patch_mcu_1_1_hdr.bin", "WIFI_RAM_CODE_MT7922_1.bin"],
             Model::Mt7920 => ["WIFI_MT7961_patch_mcu_1a_2_hdr.bin", "WIFI_RAM_CODE_MT7961_1a.bin"],
             Model::Mt7902 => ["WIFI_MT7902_patch_mcu_1_1_hdr.bin", "WIFI_RAM_CODE_MT7902_1.bin"],
+            Model::Mt7925 => ["WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", "WIFI_RAM_CODE_MT7925_1_1.bin"],
         }
     }
     fn chip(self) -> u32 {
@@ -71,6 +78,14 @@ impl Model {
             Model::Mt7921 | Model::Mt7920 => 0x7961,
             Model::Mt7922 => 0x7922,
             Model::Mt7902 => 0x7902,
+            Model::Mt7925 => 0x7925,
+        }
+    }
+    /// Registri che servono, e quali: per chi prepara la scheda.
+    pub fn registers(self) -> (u32, haiku_nicdrv::cage::Policy) {
+        match self {
+            Model::Mt7925 => (regs::BAR_LEN_7925, regs::POLICY_7925),
+            _ => (regs::BAR_LEN, regs::POLICY),
         }
     }
 }
@@ -130,6 +145,10 @@ const LOST: u8 = 0x13;
 const SCAN_DONE: u8 = 0x0d;
 const CRASH: u8 = 0xf0;
 const RESERVED: u8 = 0x27;
+/// Gli stessi nell'MT7925.
+const LOST_NEW: u8 = 0x0c;
+const SCAN_DONE_NEW: u8 = 0x0e;
+const CRASH_NEW: u8 = 0x0a;
 /// Cifrario AES-CCMP nei descrittori delle trame ricevute.
 const CCMP: u32 = 4;
 /// Quante volte si chiede all'AP di ricevere gruppi, quanto si aspetta la risposta, quante trame per
@@ -213,6 +232,8 @@ pub struct Mt<'f, H: Hw> {
     join: Option<Join>,
     /// Beacon della rete in uso: intervallo e periodo per chi dorme.
     beat: Option<(u16, u8)>,
+    /// Quale delle radio dell'MT7925 serve la rete: lo dice quando la riserva.
+    band: u8,
     frame: [u8; card::RX_BUF + 32],
     ba: BlockAck,
     stashed: [Option<Frame>; STASH],
@@ -232,7 +253,7 @@ impl<'f, H: Hw> Mt<'f, H> {
     pub fn start(hw: H, model: Model, patch: &'f [u8], ram: &'f [u8]) -> Result<Self, Error> {
         let image = Image::parse(ram).filter(|_| fw::patch_ok(patch)).ok_or(Error::Firmware)?;
         let mut w = Mt {
-            card: Card::new(hw)?,
+            card: Card::new(hw, model == Model::Mt7925)?,
             model,
             patch,
             image,
@@ -246,6 +267,7 @@ impl<'f, H: Hw> Mt<'f, H> {
             session: None,
             join: None,
             beat: None,
+            band: 0xff,
             frame: [0; card::RX_BUF + 32],
             ba: BlockAck::default(),
             stashed: [None; STASH],
@@ -279,7 +301,7 @@ impl<'f, H: Hw> Mt<'f, H> {
         self.card.power_off();
     }
     fn caps(&self, channel: u8) -> Caps {
-        let he = Some(cmds::he_caps(self.model == Model::Mt7922, channel));
+        let he = Some(cmds::he_caps(matches!(self.model, Model::Mt7922 | Model::Mt7925), channel));
         Caps { streams: self.streams, width: 80, vht: true, ldpc: true, stbc: true, he }
     }
 
@@ -295,7 +317,12 @@ impl<'f, H: Hw> Mt<'f, H> {
         while !self.card.dead && self.card.hw.now_us() < end {
             let Some(p) = self.card.poll() else { continue };
             match p.kind {
-                Kind::Event { seq, eid, .. } if seq == n && !matches!(eid, LOST | SCAN_DONE | CRASH) => {
+                Kind::Event { seq, eid, own, .. } if seq == n && !(if self.card.new { own } else { matches!(eid, LOST | SCAN_DONE | CRASH) }) => {
+                    if let Cmd::Put(cid) | Cmd::Get(cid) = c {
+                        if eid != cid {
+                            continue;
+                        }
+                    }
                     if let Cmd::Uni(cid) = c {
                         let b = &self.card.pkt[p.at..p.end];
                         // Con lo stesso numero può arrivare la coda di un comando vecchio.
@@ -318,29 +345,26 @@ impl<'f, H: Hw> Mt<'f, H> {
     /// Dall'accensione alla porta pronta. Vale anche per ripartire dopo una caduta.
     fn boot(&mut self) -> Result<(), Error> {
         (self.join, self.session, self.beat) = (None, None, None);
-        (self.stashed, self.stash_first) = ([None; STASH], 0);
+        (self.stashed, self.stash_first, self.band) = ([None; STASH], 0, 0xff);
         self.card.power_on()?;
         if self.card.chip & 0xffff != self.model.chip() {
             return Err(Error::Unsupported(self.card.chip));
         }
         self.card.download(self.patch, &self.image)?;
+        if self.card.new {
+            return self.setup_new();
+        }
 
         // Dotazione: elenco di (campo, lunghezza, contenuto).
         let p = self.ask(id::CAPABILITY, &[0])?;
         let mut b = self.card.pkt[p.at..p.end].get(4..).unwrap_or(&[]);
-        let (mut mac, mut streams) = (None, 1);
+        let mut kit = Kit::default();
         while let (Some(tag), Some(len)) = (le32(b, 0), le32(b, 4)) {
             let Some(v) = b.get(8..8usize.saturating_add(len as usize)) else { break };
-            match tag {
-                7 if v.len() >= 6 => mac = v[..6].try_into().ok(),
-                8 if v.len() >= 5 => streams = v[4].clamp(1, 2),
-                _ => {}
-            }
+            kit.note(tag, v);
             b = &b[8 + v.len()..];
         }
-        // Un MAC vero: non di gruppo, non vuoto.
-        self.mac = mac.filter(|m: &Mac| m[0] & 1 == 0 && *m != [0; 6]).ok_or(Error::Firmware)?;
-        self.streams = streams;
+        (self.mac, self.streams) = kit.take()?;
 
         // Memoria di fabbrica: nel blocco 0x550 il byte 11 dice com'è montata la scheda.
         let mut q = [0u8; 24];
@@ -390,6 +414,9 @@ impl<'f, H: Hw> Mt<'f, H> {
         for i in 0..20 {
             self.clear_row(i);
         }
+        self.measures();
+    }
+    fn measures(&mut self) {
         let c = &mut self.card;
         for band in [0x2_0000, 0xa_0000] {
             // Conteggi per stazione, qualità di trama, tempi d'aria, misura del segnale.
@@ -412,6 +439,12 @@ impl<'f, H: Hw> Mt<'f, H> {
 
     /// Azzera i contatori della riga `i` della tabella.
     fn clear_row(&mut self, i: u8) {
+        if self.card.new {
+            let v = self.card.hw.r32(regs::TABLE_7925);
+            self.card.hw.w32(regs::TABLE_7925, v & !0xfff | i as u32 | 1 << 14);
+            self.card.hw.wait(5000, |h| h.r32(regs::TABLE_7925) >> 31 == 0);
+            return;
+        }
         let v = self.card.hw.r32(regs::TABLE);
         self.card.hw.w32(regs::TABLE, v & !0x3ff | i as u32 | 1 << 12);
         self.card.hw.wait(5000, |h| h.r32(regs::TABLE) >> 31 == 0);
@@ -443,6 +476,9 @@ impl<'f, H: Hw> Mt<'f, H> {
 
     fn notice(&mut self, p: Pkt) {
         let Kind::Event { eid, own, .. } = p.kind else { return };
+        if self.card.new {
+            return self.notice_new(eid, own, p);
+        }
         let b = &self.card.pkt[p.at..p.end];
         match eid {
             RESERVED if own => {
@@ -535,6 +571,16 @@ impl<'f, H: Hw> Mt<'f, H> {
     /// 802.11 senza campo QoS né cifratura: 24 byte d'intestazione, poi il corpo. La scheda la dà
     /// così com'era in aria o già Ethernet.
     fn mpdu(&mut self, end: usize) -> Option<Frame> {
+        if self.card.new {
+            let h = self.head_new(end)?;
+            return self.body(end, h);
+        }
+        let h = self.head_old(end)?;
+        self.body(end, h)
+    }
+
+    /// Descrizione di una trama ricevuta.
+    fn head_old(&self, end: usize) -> Option<Head> {
         let p = &self.card.pkt[..end];
         let (d1, d2, d3, d4) = (le32(p, 4)?, le32(p, 8)?, le32(p, 12)?, le32(p, 16)?);
         let ether = d2 >> 13 & 1 != 0;
@@ -561,13 +607,19 @@ impl<'f, H: Hw> Mt<'f, H> {
         let short = group(13, 8);
         let long = short.and_then(|_| group(15, 72));
         let level = le32(p, long.map_or(short.map_or(end, |s| s + 4), |l| l + 24));
+        at += 2 * (d2 >> 14 & 3) as usize;
+        Some(Head { at, level, channel: (d3 >> 8) as u8, place: d4 as u8 & 3, slot: (d1 >> 21 & 3) as u8, head, number, ether, secure })
+    }
+
+    /// Il resto, uguale per tutte.
+    fn body(&mut self, end: usize, h: Head) -> Option<Frame> {
+        let Head { at, level, channel, place, slot, head, number, ether, secure } = h;
+        let p = &self.card.pkt[..end];
         // Mezzi dB da -110 dBm, un byte per antenna.
         let one = |v: u32| if v & 0xff == 0 { UNKNOWN } else { ((v as i32 & 0xff) - 220) / 2 };
         let rssi = level.map_or(UNKNOWN, |v| one(v).max(if self.streams > 1 { one(v >> 8) } else { UNKNOWN })).max(-128) as i8;
-        at += 2 * (d2 >> 14 & 3) as usize;
-        let channel = (d3 >> 8) as u8;
         // 3 primo, 2 in mezzo, 1 ultimo pacchetto di una trama che ne porta più d'uno.
-        let rest = matches!(d4 & 3, 1 | 2);
+        let rest = matches!(place, 1 | 2);
         let pn = match number {
             Some(n) if secure => u64::from_le_bytes([p[n], p[n + 1], p[n + 2], p[n + 3], p[n + 4], p[n + 5], 0, 0]),
             _ => 0,
@@ -606,7 +658,7 @@ impl<'f, H: Hw> Mt<'f, H> {
             let tagged = fc & 0x8c == 0x88;
             qos = if tagged { le16(body, 24)? } else { 0 };
             // Campo QoS, campo di controllo, e due byte in più davanti a un pacchetto riunito.
-            let skip = 24 + if tagged { 2 + (fc >> 15) as usize * 4 } else { 0 } + if d4 & 3 != 0 { 2 } else { 0 };
+            let skip = 24 + if tagged { 2 + (fc >> 15) as usize * 4 } else { 0 } + if place != 0 { 2 } else { 0 };
             let rest = body.get(skip..)?;
             self.frame[..24].copy_from_slice(&body[..24]);
             self.frame[24..24 + rest.len()].copy_from_slice(rest);
@@ -630,7 +682,7 @@ impl<'f, H: Hw> Mt<'f, H> {
             return None;
         }
         let key = match (ours, data, tagged) {
-            (false, ..) => PN_GROUP + (d1 >> 21 & 3) as u8,
+            (false, ..) => PN_GROUP + slot,
             (_, false, _) => PN_MGMT,
             (_, _, false) => PN_PLAIN,
             _ => tid,
@@ -684,7 +736,7 @@ impl<'f, H: Hw> Mt<'f, H> {
         self.revive()?;
         self.scan_seq = self.scan_seq % 127 + 1;
         (self.nets, self.scan_done) = (Some(Scan::default()), false);
-        let r = self.tell(id::SCAN, &cmds::scan(self.scan_seq));
+        let r = if self.card.new { self.ask(cmds3::id::SCAN, &cmds3::scan(self.scan_seq)).map(|_| ()) } else { self.tell(id::SCAN, &cmds::scan(self.scan_seq)) };
         let end = self.card.hw.now_us() + 15_000_000;
         while r.is_ok() && !self.scan_done && !self.card.dead && self.card.hw.now_us() < end {
             if let Some(p) = self.card.poll() {
@@ -697,7 +749,11 @@ impl<'f, H: Hw> Mt<'f, H> {
             return Err(Error::Dead);
         }
         if !self.scan_done {
-            let _ = self.tell(id::SCAN_CANCEL, &[self.scan_seq, 0, 0, 0]);
+            let _ = if self.card.new {
+                self.ask(cmds3::id::SCAN, &cmds3::scan_cancel(self.scan_seq)).map(|_| ())
+            } else {
+                self.tell(id::SCAN_CANCEL, &[self.scan_seq, 0, 0, 0])
+            };
             return Err(Error::Timeout);
         }
         self.last = Some((self.card.hw.now_us(), nets.clone()));
@@ -761,6 +817,9 @@ impl<'f, H: Hw> Mt<'f, H> {
     /// Riporta la scheda a stazione senza rete.
     fn unlink(&mut self) -> Result<(), Error> {
         self.free()?;
+        if self.card.new {
+            return self.unlink_new();
+        }
         let Some(j) = &self.join else { return Ok(()) };
         let gone = cmds::station_gone(&Self::net(j, self.beat));
         self.tell(id::RX_FILTER, &cmds::rx_filter(2, 0, 1 << 11, 2))?;
@@ -820,7 +879,11 @@ impl<'f, H: Hw> Mt<'f, H> {
         let peer = cmds::station(&Self::net(&j, None));
         self.join = Some(j);
         self.clear_row(PEER);
-        self.ask(id::STATION, &peer)?;
+        if self.card.new {
+            self.meet_new()?;
+        } else {
+            self.ask(id::STATION, &peer)?;
+        }
         self.reserve()?;
 
         let Step::Send(n) = first else { return Err(Error::Join(Fail::Unsupported)) };
@@ -867,6 +930,9 @@ impl<'f, H: Hw> Mt<'f, H> {
             return Ok(());
         }
         j.numbered = true;
+        if self.card.new {
+            return self.associate_new();
+        }
         let (bss, plan) = (j.bss, j.plan);
         let n = Self::net(j, self.beat);
         let (net, peer, watch) = (cmds::network(true, Some(&n)), cmds::station(&n), cmds::watch(&n));
@@ -923,7 +989,7 @@ impl<'f, H: Hw> Mt<'f, H> {
                 }
                 // Una chiave già installata non si rimette: azzererebbe i contatori (KRACK).
                 if let Some(k) = tk.filter(|k| self.join.as_ref().and_then(|j| j.tk) != Some(*k)) {
-                    self.ask(id::STATION, &cmds::key(false, 0, &k))?;
+                    self.key(false, 0, &k)?;
                     if let Some(j) = &mut self.join {
                         j.tk = Some(k);
                         j.pn[..PN_GROUP as usize].fill(0);
@@ -946,12 +1012,25 @@ impl<'f, H: Hw> Mt<'f, H> {
         }
     }
 
+    fn key(&mut self, group: bool, slot: u8, k: &[u8; 16]) -> Result<(), Error> {
+        let bssid = self.join.as_ref().map_or([0; 6], |j| j.bss.bssid);
+        let m = if self.card.new {
+            if !group {
+                self.network_new(cmds3::Phase::In { secure: true })?;
+            }
+            cmds3::key(group, slot, bssid, k)
+        } else {
+            cmds::key(group, slot, k)
+        };
+        self.ask(id::STATION, &m).map(|_| ())
+    }
+
     fn group(&mut self, g: Gtk) -> Result<(), Error> {
         let i = g.id & 3;
         if self.join.as_ref().is_none_or(|j| j.gtk[i as usize] == Some(g.key)) {
             return Ok(());
         }
-        self.ask(id::STATION, &cmds::key(true, i, &g.key))?;
+        self.key(true, i, &g.key)?;
         if let Some(j) = &mut self.join {
             (j.gtk[i as usize], j.pn[PN_GROUP as usize + i as usize]) = (Some(g.key), g.rsc);
         }
@@ -960,6 +1039,9 @@ impl<'f, H: Hw> Mt<'f, H> {
 
     /// Apre o chiude nella scheda una finestra di gruppi.
     fn window(&mut self, sending: bool, tid: u8, first: u16, size: u16, joined: bool) -> Result<(), Error> {
+        if self.card.new {
+            return self.ask(id::STATION, &cmds3::window(sending, tid, first, size, joined)).map(|_| ());
+        }
         let Some(j) = &self.join else { return Ok(()) };
         for m in cmds::window(sending, tid, first, size, joined, j.bss.bssid) {
             self.ask(id::STATION, &m)?;
@@ -1058,6 +1140,44 @@ impl<'f, H: Hw> Mt<'f, H> {
     fn manage(&mut self, f: &[u8], protect: bool, ask: bool) {
         let five = self.five();
         self.card.send(if ask { Way::Grouping { five } } else { Way::Plain { five } }, protect, &[f]);
+    }
+}
+
+/// Quello che c'è scritto davanti a una trama ricevuta.
+struct Head {
+    /// Dove comincia la trama.
+    at: usize,
+    level: Option<u32>,
+    channel: u8,
+    /// Posizione in una trama che porta più pacchetti, posto della chiave.
+    place: u8,
+    slot: u8,
+    /// Dove stanno l'intestazione originale e il numero di pacchetto.
+    head: Option<usize>,
+    number: Option<usize>,
+    /// Già Ethernet; decifrata dalla scheda.
+    ether: bool,
+    secure: bool,
+}
+
+/// Dotazione della scheda, detta dal firmware a campi.
+#[derive(Default)]
+struct Kit {
+    mac: Option<Mac>,
+    streams: u8,
+}
+impl Kit {
+    fn note(&mut self, tag: u32, v: &[u8]) {
+        match tag {
+            7 if v.len() >= 6 => self.mac = v[..6].try_into().ok(),
+            8 if v.len() >= 5 => self.streams = v[4].min(2),
+            _ => {}
+        }
+    }
+    /// Un MAC vero: non di gruppo, non vuoto.
+    fn take(self) -> Result<(Mac, u8), Error> {
+        let mac = self.mac.filter(|m| m[0] & 1 == 0 && *m != [0; 6]).ok_or(Error::Firmware)?;
+        Ok((mac, self.streams.max(1)))
     }
 }
 

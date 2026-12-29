@@ -1,6 +1,6 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{le16, le32, patch, ram, Fake, AP, OWN, SNAP};
+use common::{le16, le32, patch, ram, ram_for, Fake, AP, OWN, SNAP};
 use haiku_mt7921::{fw, regs, Error, Model, Mt};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, Nic};
@@ -8,16 +8,26 @@ use haiku_wifi::wpa::{ap, Gtk};
 
 type Card = Mt<'static, Cage<Fake>>;
 
+std::thread_local!(static CHIP: std::cell::Cell<u32> = const { std::cell::Cell::new(0x7922) });
+/// La stessa prova su una scheda di ogni generazione.
+fn both(f: impl Fn()) {
+    for c in [0x7922, 0x7925] {
+        CHIP.set(c);
+        f();
+    }
+}
 fn new() -> Fake {
-    Fake::new(0x7922)
+    Fake::new(CHIP.get())
 }
 fn start(f: Fake) -> Result<Card, Error> {
     let m = match f.chip {
         0x7922 => Model::Mt7922,
         0x7902 => Model::Mt7902,
+        0x7925 => Model::Mt7925,
         _ => Model::Mt7921,
     };
-    Mt::start(Cage::new(f, regs::POLICY), m, patch().leak(), ram().leak())
+    let ram = ram_for(f.chip).leak();
+    Mt::start(Cage::new(f, m.registers().1), m, patch().leak(), ram)
 }
 fn fake(w: &mut Card) -> &mut Fake {
     w.cage().inner()
@@ -42,21 +52,29 @@ fn schede() {
     assert_eq!((known(0x14c3, 0x7961), known(0x14c3, 0x0608)), (Some(Model::Mt7921), Some(Model::Mt7921)));
     assert_eq!((known(0x14c3, 0x7922), known(0x0b48, 0x7922), known(0x14c3, 0x0616)), (Some(Model::Mt7922), Some(Model::Mt7922), Some(Model::Mt7922)));
     assert_eq!((known(0x14c3, 0x7920), known(0x14c3, 0x7902)), (Some(Model::Mt7920), Some(Model::Mt7902)));
-    assert_eq!((known(0x14c3, 0x7925), known(0x8086, 0x7961)), (None, None));
+    assert_eq!((known(0x14c3, 0x7925), known(0x14c3, 0x0717), known(0x14c3, 0x7927), known(0x8086, 0x7961)), (Some(Model::Mt7925), Some(Model::Mt7925), None, None));
 }
 
 #[test]
 fn avvio_e_scansione() {
+    both(prova_avvio_e_scansione);
+}
+fn prova_avvio_e_scansione() {
     let mut w = start(new()).unwrap();
-    assert_eq!((w.mac(), w.about()), (OWN, (Model::Mt7922, 2)));
+    assert_eq!((w.mac(), w.about()), (OWN, (if CHIP.get() == 0x7925 { Model::Mt7925 } else { Model::Mt7922 }, 2)));
     // Ogni pezzo dei due file al suo posto, col suo modo.
-    let (p, r) = (patch(), ram());
+    let (p, r) = (patch(), ram_for(CHIP.get()));
     let want: Vec<_> = (0..2).map(|i| fw::patch(&p, i).unwrap()).chain(fw::Image::parse(&r).unwrap().parts()).map(|x| (x.addr, x.mode, x.data.to_vec())).collect();
     assert_eq!(want.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), [(0x900000, 0x8000_0049), (0x1234_0000, 0x8000_000b), (0x91b000, 0x8000_0049), (0x20000, 0x8000_0009)]);
     assert_eq!(fake(&mut w).loaded, want);
     // I limiti del mondo intero, per questo montaggio.
     let sent: Vec<_> = fake(&mut w).cmds.iter().filter(|c| c.cid == 0x5c).map(|c| (c.body[4], c.body[10], c.body[76..].to_vec())).collect();
-    assert_eq!(sent, [(0, b'0', vec![3; 31]), (1, b'0', vec![4; 12])]);
+    if CHIP.get() == 0x7925 {
+        let sent: Vec<_> = fake(&mut w).cmds.iter().filter(|c| c.cid == 0x2c && c.body[4] == 3).map(|c| (c.body[12], c.body[8], c.body[18], c.body[84..].to_vec())).collect();
+        assert_eq!(sent, [(0, 2, b'0', vec![3; 31]), (0, 2, b'0', vec![1; 20]), (1, 2, b'0', vec![4; 12])]);
+    } else {
+        assert_eq!(sent, [(0, b'0', vec![3; 31]), (1, b'0', vec![4; 12])]);
+    }
     let n = w.scan().unwrap();
     let got: Vec<_> = n.iter().map(|b| (b.ssid().to_vec(), b.channel, b.rssi)).collect();
     assert_eq!(got.len(), 2);
@@ -67,7 +85,7 @@ fn avvio_e_scansione() {
 
 #[test]
 fn wpa2_fino_ai_dati() {
-    for chip in [0x7922, 0x7961, 0x7902] {
+    for chip in [0x7922, 0x7961, 0x7902, 0x7925] {
         let mut f = Fake::new(chip);
         f.ap.repeat_m3 = 2; // il primo messaggio 4 si perde
         let mut w = joined(f);
@@ -99,6 +117,9 @@ fn wpa2_fino_ai_dati() {
 
 #[test]
 fn wpa3_e_gestione_protetta() {
+    both(prova_wpa3_e_gestione_protetta);
+}
+fn prova_wpa3_e_gestione_protetta() {
     let mut f = new();
     f.ap.wpa3 = true;
     let mut w = joined(f);
@@ -124,6 +145,9 @@ fn wpa3_e_gestione_protetta() {
 
 #[test]
 fn trame_da_scartare() {
+    both(prova_trame_da_scartare);
+}
+fn prova_trame_da_scartare() {
     let mut w = joined(new());
     let mut out = [0u8; 1514];
     let ok = snap([8, 0], 7, 28);
@@ -149,7 +173,9 @@ fn trame_da_scartare() {
     fake_to[4..10].copy_from_slice(&SNAP);
     f.air(&fake_to, Some((0, 92)));
     // Firma o codice di controllo sbagliati, traduzione fallita, cifrario diverso, tipo non gestito.
-    for (i, bit) in [(1, 25), (1, 26), (1, 27), (1, 28), (1, 24), (1, 16), (2, 23), (2, 24), (2, 25), (2, 27)] {
+    let old = [(1, 25), (1, 26), (1, 27), (1, 28), (1, 24), (1, 16), (2, 23), (2, 24), (2, 25), (2, 27)];
+    let new = [(3, 24), (1, 25), (1, 26), (1, 24), (1, 23), (2, 16), (2, 23), (2, 24), (2, 25), (2, 27)];
+    for (i, bit) in if CHIP.get() == 0x7925 { new } else { old } {
         f.flaw = [0; 5];
         f.flaw[i] = 1 << bit;
         f.air(&d, Some((0, 93)));
@@ -172,6 +198,9 @@ fn trame_da_scartare() {
 
 #[test]
 fn molte_trame_nei_due_versi() {
+    both(prova_molte_trame_nei_due_versi);
+}
+fn prova_molte_trame_nei_due_versi() {
     let mut f = new();
     f.ap.channel = 6;
     let mut w = joined(f);
@@ -202,6 +231,9 @@ fn molte_trame_nei_due_versi() {
 
 #[test]
 fn rinnovo_chiave_di_gruppo() {
+    both(prova_rinnovo_chiave_di_gruppo);
+}
+fn prova_rinnovo_chiave_di_gruppo() {
     let mut w = joined(new());
     let mut out = [0u8; 1514];
     let all = [0xff; 6];
@@ -231,6 +263,9 @@ fn rinnovo_chiave_di_gruppo() {
 
 #[test]
 fn rete_aperta_e_perdita() {
+    both(prova_rete_aperta_e_perdita);
+}
+fn prova_rete_aperta_e_perdita() {
     let mut f = new();
     f.ap.password = b"";
     let mut w = joined(f);
@@ -239,7 +274,11 @@ fn rete_aperta_e_perdita() {
     assert!(w.send(&[&[9; 6], &OWN[..], &[8, 0], &[1; 60]].concat()));
     assert_eq!(fake(&mut w).ap.got.last().unwrap()[1], 1, "in chiaro");
     // Il firmware non sente più i beacon.
-    fake(&mut w).event(0x13, 0, 0, 0, &[0; 8]);
+    if CHIP.get() == 0x7925 {
+        fake(&mut w).event(0x0c, 0, 0, 6, &[0; 12]);
+    } else {
+        fake(&mut w).event(0x13, 0, 0, 0, &[0; 8]);
+    }
     assert_eq!((w.recv(&mut out), w.link()), (None, false));
     // Ci si ricollega con lo stesso firmware.
     w.connect(b"Casa", b"", [6; 96]).unwrap();
@@ -253,6 +292,9 @@ fn rete_aperta_e_perdita() {
 
 #[test]
 fn collegamenti_falliti() {
+    both(prova_collegamenti_falliti);
+}
+fn prova_collegamenti_falliti() {
     let mut w = start(new()).unwrap();
     assert_eq!(w.connect(b"Altra", b"x", [1; 96]).err(), Some(Error::NotFound));
     assert_eq!(w.connect(b"Casa", b"sbagliata", [1; 96]).err(), Some(Error::Timeout));
@@ -274,13 +316,16 @@ fn collegamenti_falliti() {
 
 #[test]
 fn firmware_guasto() {
+    both(prova_firmware_guasto);
+}
+fn prova_firmware_guasto() {
     let mut f = new();
     f.no_start = true;
     assert_eq!(start(f).err(), Some(Error::NoAlive));
     let mut f = new();
     f.silent = true;
     assert_eq!(start(f).err(), Some(Error::Step(regs::FW_STATE)));
-    assert_eq!(start(Fake::new(0x7925)).err(), Some(Error::Unsupported(0x7925)));
+    assert_eq!(start(Fake::new(0x7927)).err(), Some(Error::Unsupported(0x7927)));
     // Comando rifiutato a metà collegamento: errore pulito e scheda riutilizzabile.
     let mut w = start(new()).unwrap();
     fake(&mut w).refuse = Some(3);
@@ -288,7 +333,11 @@ fn firmware_guasto() {
     fake(&mut w).refuse = None;
     w.connect(b"Casa", b"una password", [1; 96]).unwrap();
     // Il firmware cade: niente più rete, il prossimo collegamento lo ricarica.
-    fake(&mut w).event(0xf0, 0, 0, 0, &[0; 100]);
+    if CHIP.get() == 0x7925 {
+        fake(&mut w).event(0x0a, 0, 0, 6, &[0; 100]);
+    } else {
+        fake(&mut w).event(0xf0, 0, 0, 0, &[0; 100]);
+    }
     let mut out = [0u8; 1514];
     assert_eq!((w.recv(&mut out), w.link(), w.send(&[0; 60])), (None, false, false));
     let p = &mut fake(&mut w).ap;
@@ -357,6 +406,9 @@ fn action(w: &mut Card, body: &[u8], pn: Option<u64>) {
 
 #[test]
 fn veloce_e_gruppi_in_uscita() {
+    both(prova_veloce_e_gruppi_in_uscita);
+}
+fn prova_veloce_e_gruppi_in_uscita() {
     for (ax, wpa3) in [(false, false), (true, false), (true, true)] {
         let mut w = quick(wpa3, ax);
         let p = w.plan();
@@ -403,6 +455,9 @@ const OPEN: [u8; 9] = [3, 0, 7, 3, 0x10, 0, 0, 0xe0, 0xff]; // priorità 0, 64 t
 
 #[test]
 fn gruppi_e_riordino() {
+    both(prova_gruppi_e_riordino);
+}
+fn prova_gruppi_e_riordino() {
     for wpa3 in [false, true] {
         let mut w = quick(wpa3, true);
         action(&mut w, &OPEN, wpa3.then_some(900));
@@ -445,6 +500,9 @@ fn gruppi_e_riordino() {
 
 #[test]
 fn pacchetti_riuniti() {
+    both(prova_pacchetti_riuniti);
+}
+fn prova_pacchetti_riuniti() {
     // Tradotti dalla scheda, e 802.11 grezzi: stesso numero per tutti, il secondo giro è una ripetizione.
     for raw in [false, true] {
         let mut w = quick(false, true);
@@ -465,16 +523,24 @@ fn pacchetti_riuniti() {
 #[test]
 fn firmware_veri() {
     let dir = format!("{}/../firmware/mt7921", env!("CARGO_MANIFEST_DIR"));
-    for (m, parts, entry) in [(Model::Mt7921, 0, true), (Model::Mt7922, 0, true)] {
+    for (m, parts, entry) in [(Model::Mt7921, 0, true), (Model::Mt7922, 0, true), (Model::Mt7925, 0, true)] {
         let [p, r] = m.files().map(|f| std::fs::read(format!("{dir}/{f}")).expect(f));
         assert!(fw::patch_ok(&p));
         let i = fw::Image::parse(&r).unwrap();
         assert!(i.parts().count() > parts && i.entry().is_some() == entry);
         let mut n = vec![];
-        i.limits(*b"00", 0, |t, _, d| n.push((t, d.len())));
+        if m == Model::Mt7925 {
+            i.limits3(*b"00", 0, |t, _, _, d| n.push((t, d.len())));
+            assert_eq!(n.iter().map(|x| x.1).collect::<Vec<_>>()[..4], [1314, 906, 622, 260]);
+        } else {
+            i.limits(*b"00", 0, |t, _, d| n.push((t, d.len())));
+        }
         assert!(!n.is_empty() && n.iter().all(|x| x.1 < 1900), "{n:?}");
         for k in (0..r.len()).step_by(50_021) {
-            let _ = fw::Image::parse(&r[..k]).map(|i| i.limits(*b"00", 0, |_, _, _| ()));
+            let _ = fw::Image::parse(&r[..k]).map(|i| {
+                i.limits(*b"00", 0, |_, _, _| ());
+                i.limits3(*b"00", 0, |_, _, _, _| ());
+            });
         }
     }
     // Un file tagliato o rovinato non fa mai uscire dai bordi.
@@ -492,23 +558,34 @@ fn firmware_veri() {
             }
         }
     }
+    // Le tabelle dell'MT7925: numeri e posti sbagliati ovunque.
+    let r = ram_for(0x7925);
+    for k in 9000..r.len() - 4096 - 156 {
+        for v in [0, 1, 0x7f, 0xff] {
+            let mut b = r.clone();
+            b[k] = v;
+            if let Some(i) = fw::Image::parse(&b) {
+                i.limits3(*b"00", 1, |_, _, _, _| ());
+            }
+        }
+    }
     let _ = le32(&p, 0);
 }
 
 /// Un comando a pezzi, come in `linux.txt`: nome del pezzo e contenuto.
-fn pieces(c: &common::Got) -> Vec<(String, Vec<u8>)> {
+fn pieces(c: &common::Got, new: bool) -> Vec<(String, Vec<u8>)> {
     let name = |t: &str| format!("{} {:02x} {:02x} {t}", c.kind, c.cid, c.ext);
     if c.kind == 'K' {
         return vec![(name("body"), c.body.clone())];
     }
-    let head = if c.cid == 3 { 8 } else { 4 };
+    let head = if c.cid == 3 || c.cid == 0x15 { 8 } else { 4 };
     let mut v = vec![(name("head"), c.body[..head].to_vec())];
     let mut b = &c.body[head..];
     while !b.is_empty() {
         let (tag, n) = (b[0], le16(b, 2) as usize);
-        let n = if c.cid == 3 && tag == 17 { 80 } else { n };
+        let n = if c.cid == 3 && tag == 17 && !new { 80 } else { n };
         let mut d = &b[4..n];
-        if c.cid == 3 && tag == 13 {
+        if c.cid == 3 && tag == 13 && !new {
             v.push((name("0d"), d[..8].to_vec()));
             d = &d[8..];
             while !d.is_empty() {
@@ -528,9 +605,10 @@ fn pieces(c: &common::Got) -> Vec<(String, Vec<u8>)> {
 /// stessi AP: ogni registro scritto e ogni pezzo di comando deve comparire fra i suoi.
 #[test]
 fn come_linux() {
-    let linux = include_str!("linux.txt");
-    let known: std::collections::HashSet<&str> = linux.lines().collect();
-    for chip in [0x7922, 0x7961, 0x7902] {
+    for chip in [0x7922, 0x7961, 0x7902, 0x7925] {
+        let new = chip == 0x7925;
+        let linux = if new { include_str!("linux7925.txt") } else { include_str!("linux.txt") };
+        let known: std::collections::HashSet<&str> = linux.lines().collect();
         for channel in [6u8, 36] {
             let mut f = Fake::new(chip);
             f.ap.password = b"";
@@ -550,16 +628,24 @@ fn come_linux() {
             w.leave();
             let f = fake(&mut w);
             for (a, v) in &f.trace {
-                assert!((0xd4300..0xd4600).contains(a) || matches!(*a, regs::WINDOW_SEL | regs::INT_ENABLE) || known.contains(&*format!("W {a:x} {v:x}")), "registro {a:x} = {v:x}");
+                assert!((0xd4300..0xd4600).contains(a) || matches!(*a, regs::WINDOW_SEL | regs::WINDOW_SEL_7925 | regs::INT_ENABLE) || known.contains(&*format!("W {a:x} {v:x}")), "registro {a:x} = {v:x}");
             }
             for c in f.cmds.iter().filter(|c| c.kind == 'U' || matches!(c.cid, 0x0a | 0x0f | 0x1d | 0x5d | 0xb0 | 0xca | 0xed)) {
-                for (n, mut b) in pieces(c) {
+                for (n, mut b) in pieces(c, new) {
                     match &*n {
+                        // Le tabelle finte dei limiti, i nostri elementi nelle sonde, il riposo (Linux lo permette).
+                        "U 2c 00 03" | "U 16 00 0d" => continue,
+                        // Linux ha cercato solo sui canali 6 e 36.
+                        "U 16 00 0c" => {
+                            assert_eq!((b.len(), &b[..2], &b[14..16], &b[30..32]), (132, &[4, 38][..], &[1, 6][..], &[2, 36][..]));
+                            continue;
+                        }
+                        "U 0e 00 02" if b.windows(11).any(|w| w == b"KeepFullPwr") => continue,
                         // Il nostro numero d'ordine della radio riservata; velocità di priorità prima della rete.
                         "U 27 00 00" | "U 27 00 01" => continue,
                         "U 02 00 0f" => b[0] = 1,
                         // Centro del secondo blocco: Linux converte la frequenza 0 in un canale senza senso.
-                        "U 02 00 02" => b[2] = 0x51,
+                        "U 02 00 02" if !new => b[2] = 0x51,
                         // Di quello che l'AP sa fare Linux copia anche il resto, che non riguarda noi.
                         "U 03 00 0a" => {
                             assert_eq!(b[..4], [0x30, 1, 0x80, 3]);

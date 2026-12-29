@@ -23,7 +23,7 @@ pub const MT: &str = "wifi-mt7921";
 pub const SOF: &str = "audio-sof";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 52] = [
+const LIST: [(&str, &str, usize, &str); 54] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -45,6 +45,8 @@ const LIST: [(&str, &str, usize, &str); 52] = [
     (MT, "WIFI_RAM_CODE_MT7961_1a.bin", 802808, "cb342456d45ecc12fe085c0c9f2c52064f5d6f8b667dd79823ceab65857fd1af"),
     (MT, "WIFI_MT7902_patch_mcu_1_1_hdr.bin", 119328, "d60e8f193685fa0e2874b46478c4a3130ef97989acf4bca464a3dc18cd36bce3"),
     (MT, "WIFI_RAM_CODE_MT7902_1.bin", 716944, "efd07ba630b13eda7e17a7ac263c4e1969780af986194d2ea0d2c0904725563b"),
+    (MT, "WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", 197792, "6f43f4494665847a2cf7894f934945a76976c8e8b3b2dbfd10ab0d704afcefa8"),
+    (MT, "WIFI_RAM_CODE_MT7925_1_1.bin", 1246968, "0f517de1af7550365524e9beed9a69fd2125f537187a59142383dafead6218bc"),
     (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
     (RT, "rtw8852bt_fw.bin", 928458, "793225330e2d5789df5081a443ccaba573b5c98e80cad15ad29213c77ec11309"),
     (RT, "rtw8851b_fw-1.bin", 1408706, "44917049c11e346503f828cb14341b954450cdbfaca1709d4f02180383742405"),
@@ -175,8 +177,7 @@ fn family(path: &str) -> &'static str {
     match path {
         p if p.starts_with("rtw") => "rtw89",
         p if p.starts_with("WIFI_") => "mt7921",
-        p if p.starts_with("iwlwifi-ty") || p.starts_with("iwlwifi-so") => "ax210",
-        _ => "ax200",
+        _ => "iwlwifi",
     }
 }
 
