@@ -21,12 +21,13 @@ fornitori che la pretendono non funzionano. Provato solo contro Asterisk in QEMU
 ## C'è
 
 Tastierino, chiamate e perse per giorno, ricerca fra chiamate e rubrica, nome e foto da Contatti, muto,
-tasti in chiamata (DTMF), rispondi e rifiuta, numeri bloccati, segnalazioni di spam di questo telefono,
+tasti in chiamata (DTMF), suoneria, rispondi e rifiuta, numeri bloccati, segnalazioni di spam di questo telefono,
 quattro forme (tasti, telefono, tablet, scrivania).
 
 ## Manca, in ordine
 
-1. **Suoneria** e squillo con l'app chiusa: oggi la chiamata in arrivo si vede solo con l'app aperta.
+1. **Squillo con l'app chiusa**: oggi la chiamata in arrivo si vede e suona solo con l'app aperta. Non c'è una
+   scelta della suoneria.
 2. Cellulare via Bluetooth.
 3. Attesa vera (oggi è silenzio da questa parte), trasferimento, conferenza.
 4. TLS e SRTP.
