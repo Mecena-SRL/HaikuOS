@@ -84,7 +84,9 @@ fn passo(c: &Concessione) -> u64 {
         };
     }
     let Some(s) = stato else { return SPENTO };
-    if c.tasto < 256 {
+    if c.tasto < SERIALE {
+        m.d.tasto(c.tasto as u8);
+    } else if c.tasto != u64::MAX {
         m.d.digita(c.tasto as u8);
     }
     let fine = k.ora_us() + GIRO_US;

@@ -88,6 +88,8 @@ pub enum AppKind {
     Console,
     /// Proiettore (docs/manuali/proiettore.md): i filmati, coi codec di sistema (`apps/proiettore`, solo fuori dal kernel).
     Proiettore,
+    /// Un altro sistema avviato da un'immagine ISO (`apps::macchina`): si apre dal file, fuori da `ALL_APPS`.
+    Macchina,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
@@ -147,6 +149,7 @@ impl AppKind {
             AppKind::Dos => "DOS",
             AppKind::Console => "Console",
             AppKind::Proiettore => "Proiettore",
+            AppKind::Macchina => "Macchina virtuale",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -176,6 +179,7 @@ impl AppKind {
             AppKind::Dos => AppIcon::Terminal,
             AppKind::Console => AppIcon::Studio,
             AppKind::Proiettore => AppIcon::Proiettore,
+            AppKind::Macchina => AppIcon::Terminal,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -252,6 +256,7 @@ impl AppKind {
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
             AppKind::Proiettore => "proiettore film filmato video guarda player mp4 mkv webm mov avi quicktime vlc cinema",
+            AppKind::Macchina => "macchina virtuale iso vm avvia sistema linux",
             AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
@@ -295,6 +300,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
+    } else if crate::apps::macchina::pronta() && matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("iso") {
+        AppKind::Macchina
     } else if crate::apps::iso::ready() && filmato(k, name) {
         AppKind::Proiettore
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {

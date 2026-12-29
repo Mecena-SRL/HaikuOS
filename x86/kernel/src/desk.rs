@@ -153,6 +153,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf, seq: crate::user::iso_seq, surf: crate::user::iso_surface, big: crate::mem::big_heap });
+    haiku_desk::apps::macchina::set_ganci(&crate::hv::GANCI);
+    // Prova in QEMU (`scripts/test-vm.sh finestra`): l'immagine arriva in Scaricati.
+    #[cfg(feature = "vm-prova")]
+    if let Some((_, b)) = crate::fwcfg::file("scarica-").into_iter().next() {
+        let (dl, n) = (d.fs.downloads, b.len() as u64);
+        d.fs.add(dl, "Prova.iso", haiku_desk::fs::Kind::Office(b), n, 0);
+    }
     haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);

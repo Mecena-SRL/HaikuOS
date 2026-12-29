@@ -42,7 +42,6 @@ mod desk;
 mod scrivania;
 mod driver;
 mod ia;
-#[cfg(feature = "vm-prova")]
 mod hv;
 mod processo;
 mod kfs;
