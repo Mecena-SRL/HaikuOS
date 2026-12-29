@@ -1,7 +1,7 @@
-//! Il processore audio (DSP) dei portatili Intel dall'undicesima generazione ai Core Ultra. Sta nello stesso dispositivo del
+//! Il processore audio (DSP) dei portatili Intel dal 2018 ai Core Ultra. Sta nello stesso dispositivo del
 //! controller HDA e senza di lui i microfoni digitali del coperchio non si sentono, e dove i chip sono sul bus SoundWire
 //! ([`crate::sdw`]) nemmeno altoparlanti e cuffie. Gli si dà il firmware libero di Intel (Sound Open Firmware), poi gli si parla a
-//! messaggi.
+//! messaggi: quelli di prima dell'undicesima generazione in un'altra lingua ([`crate::ipc3`]), e solo per i microfoni.
 //!
 //! I flussi dei codec HDA restano com'erano, dal controller dritti al codec: il DSP non aggiunge ritardo a ciò che già suona. Se
 //! non parte si perde solo ciò che dipende da lui. Ogni porta si costruisce nel DSP quando qualcuno la usa e si toglie dopo: due
@@ -15,13 +15,18 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use crate::fmt::Fmt;
 use crate::hal::{rates, wait, Bus, Card, Config, Error, Kind, Lap, Mem, Port};
 use crate::hda::{format_word, Hda, RING, SD};
+use crate::ipc3;
 use crate::nhlt::Mics;
 use crate::sdca::Codecs;
 use crate::sdw::{Io, Line};
 
-/// Generazioni del DSP: Core dall'11ª alla 14ª, Core Ultra serie 1 (e 200 H, S), 200 V, serie 3.
+/// Generazioni del DSP: Core dall'8ª alla 10ª (Whiskey, Coffee e Comet Lake), Ice Lake, i Pentium Jasper Lake, Core dall'11ª alla 14ª,
+/// Core Ultra serie 1 (e 200 H, S), 200 V, serie 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
 pub enum Gen {
+    Cavs18,
+    Cavs20,
+    Cavs20n,
     Cavs25,
     Ace1,
     Ace2,
@@ -31,7 +36,26 @@ pub enum Gen {
 impl Gen {
     /// Prima dei Core Ultra: registri in un altro posto, e altri modi di accendersi.
     fn old(self) -> bool {
-        self == Gen::Cavs25
+        self <= Gen::Cavs25
+    }
+
+    /// Prima dell'undicesima generazione: altra lingua.
+    fn elder(self) -> bool {
+        self < Gen::Cavs25
+    }
+
+    /// Alla partenza il consumo sale di colpo.
+    fn thirsty(self) -> bool {
+        matches!(self, Gen::Cavs20 | Gen::Cavs25)
+    }
+
+    /// I nuclei che la ROM vuole accesi alla partenza, uno per bit. Fino alla 14ª generazione.
+    fn cores(self) -> u32 {
+        match self {
+            Gen::Cavs18 | Gen::Cavs20 => 0xF,
+            Gen::Cavs20n => 3,
+            _ => 1,
+        }
     }
 
     /// Byte di registri che si usano.
@@ -43,6 +67,9 @@ impl Gen {
 /// Generazione, archivio e file del firmware, dal numero PCI del controller (di Intel, 8086).
 pub fn chip(id: u16) -> Option<(Gen, &'static str, &'static str)> {
     let (gen, file) = match id {
+        0x9DC8 | 0xA348 | 0x02C8 | 0x06C8 | 0xA3F0 => (Gen::Cavs18, "sof-cnl.ri"),
+        0x34C8 | 0x3DC8 => (Gen::Cavs20, "sof-icl.ri"),
+        0x38C8 | 0x4DC8 => (Gen::Cavs20n, "sof-jsl.ri"),
         0xA0C8 => (Gen::Cavs25, "sof-tgl.ri"),
         0x43C8 => (Gen::Cavs25, "sof-tgl-h.ri"),
         0x51C8..=0x51CF => (Gen::Cavs25, "sof-adl.ri"),
@@ -56,6 +83,8 @@ pub fn chip(id: u16) -> Option<(Gen, &'static str, &'static str)> {
         _ => return None,
     };
     let archive = match gen {
+        Gen::Cavs18 => "cavs18",
+        Gen::Cavs20 | Gen::Cavs20n => "cavs20",
         Gen::Cavs25 => "cavs25",
         Gen::Ace1 => "ace1",
         Gen::Ace2 => "ace2",
@@ -109,6 +138,8 @@ struct Regs {
 }
 
 const CAVS: Regs = Regs { from: [0xC0, 0xC4, 0xC8], to: [0xD0, 0xD4, 0xD8], rom: 0x8_0000, mail: 0xA_0000 };
+/// Nella lingua di prima: dove il DSP scrive i suoi messaggi.
+const INBOX: usize = 0x8_1000;
 const ACE1: Regs = Regs { from: [0x7_3200, 0x7_3204, 0x7_3300], to: [0x7_3210, 0x7_3214, 0x7_3380], rom: 0x16_3200, mail: 0x18_8000 };
 const ACE2: Regs = Regs { rom: 0x16_0200, ..ACE1 };
 
@@ -121,7 +152,7 @@ const CORE: usize = 0x17_8D04;
 const COPIER: [u8; 16] = [0x83, 0x0C, 0xA0, 0x9B, 0x12, 0xCA, 0x83, 0x4A, 0x94, 0x3C, 0x1F, 0xA2, 0xE8, 0x2F, 0x9D, 0xDA];
 
 /// Il file del firmware: da dove comincia ciò che si manda, numero del copiatore, quanto lavora per ogni misura di blocco
-/// (byte dentro, byte fuori, cicli).
+/// (byte dentro, byte fuori, cicli). Di quelli di prima dell'undicesima generazione conta solo da dove comincia.
 #[derive(Debug, PartialEq, Eq)]
 struct Image {
     at: usize,
@@ -132,7 +163,12 @@ struct Image {
 impl Image {
     fn parse(f: &[u8]) -> Option<Image> {
         let u32at = |at: usize| Some(u32::from_le_bytes(f.get(at..at + 4)?.try_into().ok()?));
-        let at = (u32at(0)? == 0x3145_4124).then_some(u32at(4)? as usize)?;
+        let at = u32at(4)? as usize;
+        match u32at(0)? {
+            0x6E61_4D58 if at < f.len() => return Some(Image { at, copier: 0, costs: vec![] }),
+            0x3145_4124 => {}
+            _ => return None,
+        }
         let head = at.checked_add(0x2000)?;
         let (list, n) = (head + u32at(head + 4)? as usize, u32at(head + 36)? as usize);
         let k = (0..n.min(256)).find(|k| f.get(list + 116 * k + 12..).is_some_and(|m| m.starts_with(&COPIER)))?;
@@ -263,18 +299,24 @@ pub fn card(bus: Box<dyn Bus>, kit: Kit) -> Option<Box<dyn Card>> {
 }
 
 impl Sof {
-    fn new(hda: Hda, Kit { gen, dsp, pci, mics, lines, dell, log, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
+    fn new(hda: Hda, Kit { gen, dsp, pci, mut mics, mut lines, dell, log, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
         let r = match gen {
-            Gen::Cavs25 => &CAVS,
             Gen::Ace1 => &ACE1,
+            _ if gen.old() => &CAVS,
             _ => &ACE2,
         };
+        if gen.elder() {
+            // I microfoni vanno a coppie, sempre a 32 bit; i chip SoundWire di allora non li conosciamo.
+            lines.clear();
+            mics.iter_mut().for_each(|m| (m.ch, m.bits) = (if m.ch > 2 { 4 } else { 2 }, 32));
+        }
+        let wanted = mics.is_some() || !lines.is_empty();
         let chips = Codecs::new(gen, None, &[], dell, false);
         let mut s = Sof { hda, dsp, pci, gen, r, code, size, image, mics, chips, pp: 0, spib: 0, links: None, state: State::Off, gates: vec![], news: false, log, guard: 0 };
         s.parts();
         // Flussi per il DSP, per verso: uno, o due se ci sono le cuffie con gli altoparlanti. In tutto ce ne sono sette e nove.
         let kept = 1 + !lines.is_empty() as usize;
-        if s.pp != 0 && s.spib != 0 && s.hda.streams.0 > kept && s.hda.streams.1 > kept {
+        if wanted && s.pp != 0 && s.spib != 0 && s.hda.streams.0 > kept && s.hda.streams.1 > kept {
             s.hda.kept = kept;
             s.chips = Codecs::new(gen, s.links, &lines, dell, s.mics.is_some());
             if s.ignite() {
@@ -340,7 +382,9 @@ impl Sof {
             (self.pci)(0x48, 1 << 1, 0);
             (self.pci)(0x44, 0, 1 << 2);
             edit(&*self.hda.bus, EM2, 1 << 13, 0);
-            // Il consumo sale di colpo: un flusso che gira a vuoto tiene pronta l'alimentazione.
+        }
+        if self.gen.thirsty() {
+            // Un flusso che gira a vuoto tiene pronta l'alimentazione.
             let (ear, spare) = (self.ear(), self.code.bus + self.size as u64);
             self.part(ear, true);
             self.hda.prime(Self::sd(ear), spare, 2048, 0x40, ear as u32 + 1);
@@ -385,13 +429,15 @@ impl Sof {
         let b = &*self.dsp;
         let [ask, ack, _] = self.r.to;
         let load = TOP | 0x0100_4000 | (tag - 1) << 9;
+        let cores = self.gen.cores();
+        self.next(); // l'ultimo messaggio di chi c'era prima
         if self.gen.old() {
-            edit(b, ADSPCS, 0, 1 << 16);
-            if !until(b, 50_000, ADSPCS, 1 << 24, 1 << 24) {
+            edit(b, ADSPCS, 0, cores << 16);
+            if !until(b, 50_000, ADSPCS, cores << 24, cores << 24) {
                 return false;
             }
             // I collegamenti coi codec seriali non danno loro il passo.
-            (0..3).for_each(|i| edit(b, 0x1_0004 + 0x1000 * i, 0, 0x0300_0000));
+            (0..if matches!(self.gen, Gen::Cavs20 | Gen::Cavs20n) { 6 } else { 3 }).for_each(|i| edit(b, 0x1_0004 + 0x1000 * i, 0, 0x0300_0000));
             b.write(ask, 4, load);
             edit(b, ADSPCS, 1, 0);
             if !until(b, 50_000, ADSPCS, 1, 0) {
@@ -409,18 +455,27 @@ impl Sof {
             return false;
         }
         b.write(ack, 4, b.read(ack, 4) | TOP);
+        if self.gen.old() && cores > 1 {
+            self.douse(cores & !1); // gli altri servivano solo alla ROM
+        }
         until(b, 300_000, self.r.rom, 0xFF_FFFF, READY)
     }
 
-    /// Spegne il nucleo principale. Sempre falso.
+    /// Fino alla 14ª generazione: spegne questi nuclei, uno per bit.
+    fn douse(&self, cores: u32) {
+        let b = &*self.dsp;
+        edit(b, ADSPCS, 0, cores << 8);
+        edit(b, ADSPCS, 0, cores);
+        until(b, 50_000, ADSPCS, cores, cores);
+        edit(b, ADSPCS, cores << 16, 0);
+        until(b, 50_000, ADSPCS, cores << 24, 0);
+    }
+
+    /// Spegne i nuclei. Sempre falso.
     fn off(&self) -> bool {
         let b = &*self.dsp;
         if self.gen.old() {
-            edit(b, ADSPCS, 0, 1 << 8);
-            edit(b, ADSPCS, 0, 1);
-            until(b, 50_000, ADSPCS, 1, 1);
-            edit(b, ADSPCS, 1 << 16, 0);
-            until(b, 50_000, ADSPCS, 1 << 24, 0);
+            self.douse(self.gen.cores());
         } else if b.read(CORE, 4) & 1 != 0 {
             power(b, CORE, 1, (CORE, 1 << 8), false);
         }
@@ -445,14 +500,16 @@ impl Sof {
         edit(&*self.hda.bus, self.spib + 4, 1 << feeder, 0);
         self.hda.bus.write(self.spib + 8 + 8 * feeder, 4, 0);
         self.part(feeder, false);
-        if self.gen.old() {
+        if self.gen.thirsty() {
             let ear = self.ear();
             self.hda.stop(Self::sd(ear));
             self.part(ear, false);
+            self.hda.bus.write(LTRP, 1, self.guard);
+        }
+        if self.gen.old() {
             edit(&*self.hda.bus, EM2, 0, 1 << 13);
             (self.pci)(0x48, 0, 1 << 1);
             (self.pci)(0x44, 1 << 2, 0);
-            self.hda.bus.write(LTRP, 1, self.guard);
         }
     }
 
@@ -485,7 +542,7 @@ impl Sof {
         if m & TOP == 0 {
             return None;
         }
-        let x = b.read(more, 4);
+        let x = b.read(if self.gen.elder() { INBOX + 4 } else { more }, 4);
         b.write(at, 4, m);
         edit(b, ack, TOP, if self.gen.old() { TOP } else { 0 });
         Some((m & !TOP, x))
@@ -506,17 +563,22 @@ impl Sof {
     fn ask(&self, m: u32, more: u32, body: &[u32]) -> Result<(), Error> {
         let b = &*self.dsp;
         let [at, ack, ext] = self.r.to;
+        let elder = self.gen.elder();
         if !until(b, 500_000, at, TOP, 0) {
             return Err(Error::Lost);
         }
         body.iter().enumerate().for_each(|(i, w)| b.write(self.r.mail + 4 * i, 4, *w));
-        b.write(ext, 4, more);
+        if !elder {
+            b.write(ext, 4, more);
+        }
         b.write(at, 4, m | TOP);
         let end = b.now_us() + 500_000;
         let said = loop {
             match self.next() {
-                Some((r, _)) if r >> 29 & 1 == 1 => break r,
-                Some(n) if crashed(n) => return Err(Error::Lost),
+                Some(n) if self.crashed(n) => return Err(Error::Lost),
+                Some((r, _)) if !elder && r >> 29 & 1 == 1 => break r & 0xFF_FFFF,
+                // La risposta è nella casella: lunghezza, comando, esito (sotto zero: no).
+                None if elder && b.read(ack, 4) & TOP != 0 => break b.read(self.r.mail + 8, 4) >> 31,
                 _ if b.now_us() > end => return Err(Error::Lost),
                 _ => core::hint::spin_loop(),
             }
@@ -524,7 +586,12 @@ impl Sof {
         if b.read(ack, 4) & TOP != 0 {
             b.write(ack, 4, b.read(ack, 4) | TOP);
         }
-        if said & 0xFF_FFFF == 0 { Ok(()) } else { Err(Error::Unsupported) }
+        if said == 0 { Ok(()) } else { Err(Error::Unsupported) }
+    }
+
+    /// Più messaggi nella lingua di prima, fino al primo che non va.
+    fn say(&mut self, all: &[Vec<u32>]) -> Result<(), Error> {
+        all.iter().try_for_each(|m| self.tell(0, 0, m))
     }
 
     /// Un messaggio per una catena di moduli: `what` 17 creala, 18 toglila, 19 cambia stato.
@@ -604,6 +671,12 @@ impl Sof {
     /// Costruisce la porta `k` nel DSP e la mette in moto; il flusso del controller è già pronto.
     fn build(&mut self, k: usize, index: usize) -> Result<(), Error> {
         let (input, tag, first, last) = self.road(k, index);
+        if let (true, Some(m), Some(t)) = (self.gen.elder(), &self.mics, &self.gates[k].tap) {
+            let all = ipc3::open(m.ch as u32 / 2, tag, t.buf.bus as u32, t.size as u32);
+            self.say(&all)?;
+            self.hda.go(Self::sd(index));
+            return self.say(&[ipc3::run(true)]);
+        }
         let (node, setup, shape, ch) = self.other(self.gates[k].to, input, tag)?;
         let near = if let To::Mics = self.gates[k].to { shape } else { Shape(2, 32, 32, 1) };
         let host = (input as u32) << 8 | tag - 1;
@@ -647,6 +720,13 @@ impl Sof {
     /// Ferma la porta `k` e la toglie dal DSP. Va bene anche a metà: ciò che non c'è risponde con un errore.
     fn dismantle(&mut self, k: usize, index: usize) {
         let (_, _, first, last) = self.road(k, index);
+        if let (true, Some(m)) = (self.gen.elder(), &self.mics) {
+            let pairs = m.ch as u32 / 2;
+            let _ = self.say(&[ipc3::run(false)]);
+            self.hda.stop(Self::sd(index));
+            ipc3::shut(pairs).into_iter().for_each(|m| _ = self.say(&[m]));
+            return self.part(index, false);
+        }
         let _ = self.chain(19, first, 3);
         let _ = self.chain(19, last, 3);
         self.hda.stop(Self::sd(index));
@@ -718,7 +798,8 @@ impl Sof {
         match self.state {
             State::Off => {}
             State::Loading(end) => {
-                if self.dsp.read(self.r.rom, 4) & 0xFF_FFFF == ENTERED {
+                // Si guarda di rado: può aver già parlato, e cambiato lo stato.
+                if self.dsp.read(self.r.rom, 4) & 0xFF_FFFF == ENTERED || self.dsp.read(self.r.from[0], 4) & TOP != 0 {
                     self.fed();
                     self.state = State::Greeting(now + 2_000_000);
                 } else if now > end {
@@ -726,9 +807,18 @@ impl Sof {
                     self.fail();
                 }
             }
-            // Il firmware si presenta: avviso numero 8.
+            // Il firmware si presenta: avviso numero 8, o il saluto della lingua di prima.
             State::Greeting(end) => match self.next() {
-                Some((m, _)) if m >> 24 == 27 && m >> 16 & 0xFF == 8 => {
+                Some(n) if self.crashed(n) => self.fail(),
+                Some((m, x)) if if self.gen.elder() { x == ipc3::HELLO } else { m >> 16 == 27 << 8 | 8 } => {
+                    if self.gen == Gen::Cavs20 {
+                        // Ice Lake vuole il quarto nucleo acceso, ma fermo.
+                        let b = &*self.dsp;
+                        edit(b, ADSPCS, 0, 1 << 19);
+                        until(b, 50_000, ADSPCS, 1 << 27, 1 << 27);
+                        edit(b, ADSPCS, 1 << 3, 0);
+                        until(b, 50_000, ADSPCS, 1 << 3, 0);
+                    }
                     (self.state, self.news) = (State::Ready, true);
                     if let Some(g) = self.gates.iter().find(|g| g.to == To::Mics) {
                         self.hda.ports[g.port].plugged = true;
@@ -740,7 +830,7 @@ impl Sof {
             },
             State::Ready => {
                 while let Some(n) = self.next() {
-                    if crashed(n) {
+                    if self.crashed(n) {
                         return self.fail();
                     }
                 }
@@ -750,11 +840,11 @@ impl Sof {
             }
         }
     }
-}
 
-/// Avviso numero 10: il firmware si è fermato per un errore.
-fn crashed((m, _): (u32, u32)) -> bool {
-    m >> 24 == 27 && m >> 16 & 0xFF == 10
+    /// Il firmware si è fermato per un errore: avviso numero 10, o la parola d'ordine della lingua di prima.
+    fn crashed(&self, (m, _): (u32, u32)) -> bool {
+        if self.gen.elder() { m & 0xFFF_F000 == 0xDEA_D000 } else { m >> 16 == 27 << 8 | 10 }
+    }
 }
 
 impl Card for Sof {
@@ -886,11 +976,20 @@ mod tests {
             let f = &tar[at + 512..][..usize::from_str_radix(&text(at + 124), 8).unwrap()];
             let i = Image::parse(f).unwrap();
             assert_eq!((f.len() - i.at) % 4096, 0, "{file}");
-            assert_eq!(i.copier, [4, 5, 5, 3][gen as usize], "{file}");
+            seen += 1;
+            if gen.elder() {
+                // Le caselle dei messaggi (genere, finestra, permessi, misura, posto) sono dove le cerchiamo, e i due moduli ci sono.
+                assert!(f[i.at..].starts_with(b"$CPD"), "{file}");
+                let head: Vec<u32> = f[..i.at].chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+                let window = |w: [u32; 5]| head.windows(5).any(|v| v == w);
+                assert!(window([1, 0, 0, 4096, INBOX as u32 - 0x8_0000]) && window([0, 1, 0, 8192, CAVS.mail as u32 - 0xA_0000]), "{file}");
+                assert!([ipc3::MICS_ID, ipc3::HOST_ID].iter().all(|n| f.windows(16).any(|w| w == n.map(u32::to_le_bytes).as_flattened())), "{file}");
+                continue;
+            }
+            assert_eq!(i.copier, [4, 5, 5, 3][gen as usize - 3], "{file}");
             // Due microfoni a 32 bit. I firmware più vecchi non dicono quanto costa: zero vuol dire a tutta velocità.
             assert_eq!(i.cost(0x180, 0x180) == 0, gen.old(), "{file}: {:?}", i.costs);
-            seen += 1;
         }
-        assert_eq!(seen, 20);
+        assert_eq!(seen, 29);
     }
 }

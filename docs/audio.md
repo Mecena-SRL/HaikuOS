@@ -12,7 +12,7 @@
 | Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
-| Portatili Intel dal 2020 | `haudio/src/{sof,nhlt}.rs`, `firmware/sof` | Il processore audio dentro il controller HDA, dall'11ª generazione ai Core Ultra: lo accende, gli dà il firmware di Intel e ne prende i microfoni del coperchio (§5). |
+| Portatili Intel dal 2018 | `haudio/src/{sof,ipc3,nhlt}.rs`, `firmware/sof` | Il processore audio dentro il controller HDA, dall'8ª generazione ai Core Ultra: lo accende, gli dà il firmware di Intel e ne prende i microfoni del coperchio (§5). |
 | SoundWire | `haudio/src/{sdw,sdca}.rs` | Il bus a due fili che in molti di quei portatili porta altoparlanti, cuffie e microfoni: `sdw.rs` è il bus, `sdca.rs` i chip Realtek che ci stanno attaccati (§5). |
 | Portatili AMD dal 2020 | `haudio/src/acp.rs` | I microfoni del coperchio dei Ryzen dal 4000 in poi: li raccoglie un dispositivo a parte, senza firmware (§5). |
 | Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
@@ -192,14 +192,15 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 | Cuffie Bluetooth | AAC e SBC, stereo o un canale, a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
 
-**Processore audio Intel** (`haudio/src/sof.rs`): dal 2020 i microfoni di quasi tutti i portatili Intel non passano dal codec ma da un processore dentro il controller.
+**Processore audio Intel** (`haudio/src/sof.rs`): dal 2018 i microfoni di molti portatili Intel, e dal 2020 di quasi tutti, non passano dal codec ma da un processore dentro il controller.
 
 - *Quando si accende:* solo se la tabella ACPI «NHLT» (`nhlt.rs`) dice che ci sono microfoni collegati a lui, o se il firmware del computer dichiara chip su SoundWire. Dalla NHLT viene anche il blocco di regolazioni di quel portatile, che si passa intatto.
 - *Avvio in due tempi:* fino alla consegna del firmware subito; il resto lo fa `poll`, senza fermare la scrivania. Il microfono compare come non collegato e si collega quando il firmware si presenta. Se qualcosa non risponde il processore si spegne e restano le porte del codec.
 - *I codec HDA non lo attraversano:* i loro altoparlanti e cuffie restano come prima, senza ritardo in più. Il processore usa un flusso per verso, due con SoundWire, che ai codec non si danno.
 - *Suonare e registrare:* due moduli copiatori in fila, uno dalla parte del computer e uno dalla parte del collegamento, costruiti quando qualcuno usa la porta e tolti dopo. Il ritardo dichiarato è 4 ms, non misurato.
 - *Il suono:* quei microfoni sono deboli e con un fondo fisso. Il motore (`Card::raw_mic`) toglie sotto i 40 Hz e alza di 20 dB, i valori che Intel dà ai suoi.
-- *Mancano:* i portatili prima dell'11ª generazione.
+- *Prima dell'11ª generazione* (`ipc3.rs`: Whiskey, Coffee, Comet, Ice e Jasper Lake) il firmware parla un'altra lingua e si usano solo i microfoni, a coppie e a 32 bit. La catena è una sola: microfoni, serbatoio di 2 ms, flusso. I filtri li calcola il firmware: dalla NHLT serve solo quanti microfoni ci sono. Coi soli chip SoundWire il processore resta spento.
+- *Mancano:* Skylake, Kaby Lake e Gemini Lake (6ª, 7ª e parte dell'8ª generazione, Pentium e Celeron fino al 2020). Per i primi due Intel non firma un firmware aperto; per i Gemini Lake c'è, ma i portatili che lo accettano sono quasi solo Chromebook.
 
 **SoundWire** (`haudio/src/{sdw,sdca}.rs`): un controller per collegamento, fino a quattro, dentro quel processore; i chip si presentano da soli.
 
