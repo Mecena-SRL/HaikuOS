@@ -355,7 +355,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
             Gen::Gcn5 => 1 << 21 | 7 << 15,
             Gen::Gcn3 => 7 << 15,
             Gen::Gcn2 => 3 << 16,
-            Gen::Gcn1 => 0,
+            _ => 0,
         };
         // Nelle prime due GCN l'annuncio della fine non basta (Mesa, `ac_cmdbuf.c`).
         if gen < Gen::Gcn3 {

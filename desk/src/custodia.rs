@@ -249,6 +249,10 @@ pub fn carica(fs: &mut Fs, mut disco: Box<dyn Disco>) {
                 }
             }
         };
+        // I documenti letti prima di qui non hanno la data: la dà il disco.
+        if !v.cartella {
+            fs.node_mut(id).mtime = v.mtime;
+        }
         if fs.node(id).parent == fs.trash {
             let casa = fs.home;
             fs.node_mut(id).from = Some(casa);

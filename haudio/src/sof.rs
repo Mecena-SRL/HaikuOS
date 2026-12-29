@@ -8,7 +8,7 @@
 //! copiatori in fila, uno dalla parte del computer e uno dalla parte del collegamento.
 //!
 //! Registri, messaggi e ordine delle operazioni sono quelli di Linux `sound/soc/sof` (GPL-2.0-only OR BSD-3-Clause, Copyright
-//! Intel Corporation), usato secondo la BSD-3-Clause: il testo è in `haudio/LICENSE-sof`.
+//! Intel Corporation), usato secondo la BSD-3-Clause: il testo è in `haudio/LICENSE-linux`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 

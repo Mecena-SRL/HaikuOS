@@ -86,7 +86,14 @@ Rust) danno la stessa uscita del processore vero (`cushion/tests/interprete.rs`)
 `x64` ha registri interi, SSE2 e l'x87 di `x86cpu`. CPUID dichiara un x86-64 di base: chi vuole SSE4 o AVX a tutti i
 costi non parte. La virgola mobile x87 (`long double`) è a 64 bit invece di 80.
 
-Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), il traduttore veloce, SSE per i programmi a 32 bit.
+Sul kernel ARM64 la usa `apps/x86arm`: un'app isolata (EL0) con dentro cuscinetto e interpreti, che il kernel carica in
+blocchi da 2 MB (`arm64/src/x86.rs`, feature `x86`). In QEMU girano quattro programmi Linux x86-64 senza libc, con `fork`,
+thread e segnali (`arm64/scripts/test-x86.sh`). È una prova d'avvio: niente disco, finestra o rete, e l'uscita va sul seriale.
+
+Per il traduttore il kernel lascia all'app una finestra di 4 MB: un blocco alla volta passa da scrivibile a eseguibile e
+ritorno (`svc` 101), mai insieme; il resto dell'app non cambia permessi.
+
+Mancano: aprire un programma dalla scrivania su ARM, il traduttore veloce, SSE per i programmi a 32 bit.
 
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 

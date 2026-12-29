@@ -220,7 +220,9 @@ Confronto con Note del Mac, Obsidian, GNOME Note e Marknote di KDE.
 **C'è**: note `.md` in cartelle, anche una raccolta di Obsidian; scrittura viva; `[[collegamenti]]`, «collegata da»,
 grafo, lavagna `.canvas`; etichette, task, Diario, modelli, ricerca; viste a tabella e lavagna; immagini e
 allegati; cifratura per nota; importa ed esporta; rinomina e sposta (☰ o clic sul nome sopra la nota: i
-`[[collegamenti]]` e le lavagne seguono), Cestino, nota nuova nella cartella aperta, nome preso dal titolo.
+`[[collegamenti]]` e le lavagne seguono), Cestino, nota nuova nella cartella aperta, nome preso dal titolo; le
+più recenti in cima (☰ Ordina per nome), note fissate (☰ Fissa in cima, `fissata: true` in testata, visibile anche a
+Obsidian; non per le note cifrate); «Trova nella nota» (Ctrl F, Invio e Maiusc Invio; Ctrl K cerca tra tutte).
 
 **Cartella di Obsidian** (si copia in Documenti; prova `desk/tests/appunti_obsidian.rs`): aprire non riscrive
 niente; un file cambiato tiene BOM e a capo di Windows (se misti vince il più frequente); la lavagna tiene i campi
@@ -228,10 +230,9 @@ che non usiamo; `.obsidian` resta dopo il riavvio; `%%commenti%%` e `^nomi` di b
 copiati o tolti ad app aperta si vedono subito.
 
 **Manca**, in ordine di peso:
-1. ordine per data di modifica e note fissate in cima;
-2. trova e sostituisci dentro la nota; sommario dei titoli;
-3. cartelle ad albero (ora ognuna è una riga col percorso), trascinare una nota su una cartella;
-4. note a piè di pagina, formule composte, diagrammi Mermaid (si leggono come testo);
-5. allegati dentro «Importa» (gli `.zip` importati vanno in piano: per una raccolta intera conviene estrarla);
-6. aprire una raccolta direttamente da una chiavetta; dettatura, scansione, disegno a mano;
-7. note condivise (Trama). Le estensioni di Obsidian non girano.
+1. sostituisci dentro la nota; sommario dei titoli;
+2. cartelle ad albero (ora ognuna è una riga col percorso), trascinare una nota su una cartella;
+3. note a piè di pagina, formule composte, diagrammi Mermaid (si leggono come testo);
+4. allegati dentro «Importa» (gli `.zip` importati vanno in piano: per una raccolta intera conviene estrarla);
+5. aprire una raccolta direttamente da una chiavetta; dettatura, scansione, disegno a mano;
+6. note condivise (Trama). Le estensioni di Obsidian non girano.

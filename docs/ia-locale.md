@@ -157,6 +157,12 @@ completa. Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto
 **I modelli** stanno anche in una release nostra, `modelli-N` (`.github/workflows/modelli.yml`, N in `ia/VERSIONE`):
 `ia/scarica.sh` li prende da lì e solo se manca dalle fonti.
 
+**Versione completa, senza ricomporre niente.** Un modello che non sta nella ISO si scarica dalla release
+`modelli-N` col suo `.SHA` e si copia nella cartella `HaikuOS` di una chiavetta FAT32 o exFAT: il sistema lo legge da
+lì (e l'installer lo copia sul disco). `mkiso.sh` lascia fuori il modello medio se la ISO supererebbe i 2 GB, così la
+pubblicazione non si ferma. Un file oltre i 2 GB (il 4B) non sta ancora né in una release né nel posto di memoria del
+modello.
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>

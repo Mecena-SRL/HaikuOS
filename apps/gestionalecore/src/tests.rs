@@ -352,3 +352,47 @@ fn elenco_lungo() {
         assert!(viste(&mut g).contains(&g.sel.unwrap()));
     }
 }
+
+#[test]
+fn campi_tabelle_ordine_e_calendario() {
+    let mut g = Gestionale::new(Base::parse("table Clienti\nfield Nome\ttext\nrow 1\tRossi\ntable Fatture\nfield Nome\ttext\nfield Cliente\tlink Clienti\nfield Importo\ttext\nfield Data\tdate\nfield Doppio\tformula Importo * 2\nview Care\twhere: Importo > 10\nrow 1\tB\t1\t20\t2026-12-03\nrow 2\tA\t1\tboh\t\n"));
+    g.key(K_SYS | 1200 << 12 | 700);
+    g.today = "2026-12-29".into();
+    g.open_table(1);
+    // Testo → numero: quel che non è un numero si svuota e lo si dice.
+    g.col = 2;
+    g.menu(21);
+    typ(&mut g, "2");
+    assert_eq!(g.base.tables[1].fields[2].kind, Kind::Num);
+    assert!(g.msg.starts_with("1 valori"));
+    // Rinominare aggiorna formule e viste.
+    g.menu(7);
+    typ(&mut g, "\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}Totale\n");
+    assert_eq!(g.base.tables[1].fields[4].kind, Kind::Formula("Totale * 2".into()));
+    assert_eq!(g.base.tables[1].views[0].1, "where: Totale > 10");
+    // Ordine al volo, filtro e duplica.
+    g.click_hit(Hit::Head(0));
+    assert_eq!(g.rows(), [1, 0]);
+    (g.sel, g.col) = (Some(0), 0);
+    g.menu(28);
+    assert_eq!(g.rows(), [0]);
+    g.menu(19);
+    assert_eq!(g.base.tables[1].rows.len(), 3);
+    g.menu(29);
+    // Calendario: si fa da sé la vista, due tocchi su un giorno creano la riga.
+    g.menu(53);
+    assert_eq!(g.calendar(), Some(3));
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    g.click_hit(Hit::Date(20261224));
+    g.click_hit(Hit::Date(20261224));
+    assert_eq!(g.base.tables[1].rows[3].cells[3], "2026-12-24");
+    // Togliere la tabella collegata: restano i nomi.
+    g.open_table(0);
+    g.menu(20);
+    g.paint(&mut o);
+    g.key(13);
+    assert_eq!(g.base.tables.len(), 1);
+    assert_eq!(g.base.tables[0].rows[0].cells[1], "Rossi");
+    assert_eq!(g.base.tables[0].fields[1].kind, Kind::Text);
+}
