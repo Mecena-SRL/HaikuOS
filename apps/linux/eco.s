@@ -1,9 +1,10 @@
-# Come `cat > file`: copia l'ingresso nel file dato, o sull'uscita. Serve a provare tastiera, Ctrl+C e file
+# Come `cat > file`: copia l'ingresso (o il secondo file) nel file dato, o sull'uscita. Serve a provare tastiera, Ctrl+C e file
 # (`desk/tests/linux.rs`). Gira uguale su Linux.
 .intel_syntax noprefix
 .globl _start
 _start:
     mov r12d, 1             # uscita
+    xor r13d, r13d          # ingresso
     cmp qword ptr [rsp], 2
     jl 1f
     mov rdi, [rsp + 16]
@@ -14,8 +15,17 @@ _start:
     test rax, rax
     js 3f
     mov r12, rax
-1:  xor eax, eax            # read(0, buf, 512)
-    xor edi, edi
+    cmp qword ptr [rsp], 3
+    jl 1f
+    mov rdi, [rsp + 24]
+    mov eax, 2              # open(argv[2], O_RDONLY)
+    xor esi, esi
+    syscall
+    test rax, rax
+    js 3f
+    mov r13, rax
+1:  xor eax, eax            # read(ingresso, buf, 512)
+    mov rdi, r13
     lea rsi, [rsp - 512]
     mov edx, 512
     syscall

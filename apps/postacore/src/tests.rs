@@ -118,3 +118,72 @@ fn filtri_della_ricerca() {
     let f = p.filtri().into_iter().find(|f| f.2.starts_with("da:")).unwrap();
     assert_eq!((f.2.as_str(), f.1), ("da:Giulia Rossi", n(&mut p, "non:letti da:Giulia\u{a0}Rossi ")));
 }
+
+#[test]
+fn cc_e_ccn() {
+    let mut p = ready();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(K_CTRL | 'b' as u32);
+    "cc@x.it".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(9);
+    "ccn@x.it, ".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(K_CTRL | 13);
+    let s = p.save();
+    p.load(&s);
+    let m = p.msgs.iter().find(|m| m.folder == USCITA).unwrap();
+    assert_eq!((m.to.as_str(), m.cc.as_str(), m.ccn.as_str()), ("", "cc@x.it", "ccn@x.it"));
+}
+
+#[test]
+fn firma() {
+    let mut p = ready();
+    p.firma = "Ivo".into();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(27);
+    assert!(p.msgs.iter().all(|m| m.folder != BOZZE), "solo la firma: niente bozza");
+    p.key(K_DOWN);
+    p.key('r' as u32);
+    p.key('x' as u32);
+    assert!(p.compose.as_ref().unwrap().f[2].ends_with("x\n\n-- \nIvo"));
+    let s = p.save();
+    p.firma.clear();
+    p.load(&s);
+    assert_eq!(p.firma, "Ivo");
+}
+
+#[test]
+fn due_account() {
+    let conto = |a: &str| Conto { indirizzo: a.into(), segreto: "s".into(), imap: "i".into(), smtp: "s".into() };
+    let mut p = ready();
+    p.msgs.truncate(1);
+    p.cambia(conto("a@x.it"), Some("Anna".into()), "");
+    p.msgs.push(Msg { uid: 1, subj: "di a".into(), ..Msg::default() });
+    let file_a = p.save();
+    p.altro_conto();
+    "b@x.it".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(9);
+    p.key('p' as u32);
+    p.key(13);
+    let (c, firma) = p.cambio.take().unwrap();
+    p.cambia(c, firma, "");
+    assert!(p.msgs.is_empty() && p.firma.is_empty());
+    p.cambia(conto("a@x.it"), None, &file_a);
+    assert_eq!((p.msgs.len(), p.msgs[0].subj.as_str(), p.firma.as_str()), (1, "di a", "Anna"));
+}
+
+#[test]
+fn salva_solo_i_testi_recenti() {
+    let mut p = ready();
+    p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();
+    let s = p.save();
+    assert!(s.len() < 600_000);
+    p.load(&s);
+    assert!(p.msgs.iter().any(|m| m.t == 99 && m.pronto) && p.msgs.iter().any(|m| m.t == 0 && !m.pronto && m.body.is_empty()));
+}
+
+#[test]
+fn file_da_fuori_apre_un_messaggio() {
+    let mut p = Posta::new();
+    p.allega("a.txt", [1, 2].into());
+    assert_eq!(p.compose.as_ref().map(|c| c.att.len()), Some(1));
+}

@@ -1,13 +1,24 @@
 //! Topologia di GR (`gf100_gr_oneinit` di nouveau): GPC, TPC, PPC, ROP; mappa dei tile dello
-//! schermo (`gm200_gr_oneinit_tiles`) e numerazione degli SM (`gf100_gr_oneinit_sm_id`).
+//! schermo (`gm200_gr_oneinit_tiles`) e numerazione degli SM (`gf100_gr_oneinit_sm_id`, dalle
+//! Turing `gv100_gr_oneinit_sm_id`).
 
-/// GPC, TPC per GPC e PPC per GPC al massimo, in un Pascal o in un Maxwell 2.
-pub const GPC: usize = 6;
+/// GPC, TPC per GPC e PPC per GPC al massimo, dal Maxwell 2 alle Ampere.
+pub const GPC: usize = 7;
 pub const TPC: usize = 8;
 pub const PPC: usize = 3;
 const TILES: usize = GPC * TPC;
 
-/// Ciò che cambia da un chip all'altro: le misure di `gp10x_gr` e `gp10x_grctx`, e di `gm200`.
+/// Le generazioni, dalla più vecchia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Gen {
+    /// La seconda: GTX 900.
+    Maxwell,
+    Pascal,
+    Turing,
+    Ampere,
+}
+
+/// Ciò che cambia da un chip all'altro: le misure di `gm200`, `gp10x`, `tu102` e `ga102`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chip {
     /// GPC, TPC per GPC e PPC per GPC previsti.
@@ -22,16 +33,19 @@ pub struct Chip {
     pub(crate) gfxp: u32,
     /// Vuole anche `gp102_grctx_generate_r408840`.
     pub(crate) last: bool,
-    /// Maxwell 2: qualche registro diverso, e il buffer degli attributi senza la parte di riserva.
-    pub maxwell: bool,
+    pub gen: Gen,
 }
 
 /// GTX 900 (GM200, GM204 e GM206).
-pub const GM200: Chip = Chip { gpc: 6, tpc: 4, ppc: 2, token: 0x780, alpha: 0x1000, attrib: 0x400, gfxp: 0x600, last: false, maxwell: true };
+pub const GM200: Chip = Chip { gpc: 6, tpc: 4, ppc: 2, token: 0x780, alpha: 0x1000, attrib: 0x400, gfxp: 0x600, last: false, gen: Gen::Maxwell };
 /// GTX 1080 Ti; GTX 1060, 1070 e 1080 (GP106 e GP104); GTX 1050 e GT 1030 (GP107 e GP108).
 pub const GP102: Chip = Chip { last: true, ..GP104 };
-pub const GP104: Chip = Chip { gpc: 6, tpc: 5, ppc: 3, token: 0x900, alpha: 0x800, attrib: 0x320, gfxp: 0xba8, last: false, maxwell: false };
+pub const GP104: Chip = Chip { gpc: 6, tpc: 5, ppc: 3, token: 0x900, alpha: 0x800, attrib: 0x320, gfxp: 0xba8, last: false, gen: Gen::Pascal };
 pub const GP107: Chip = Chip { gpc: 2, tpc: 3, ppc: 1, token: 0x300, attrib: 0x540, gfxp: 0xe94, ..GP104 };
+/// GTX 16, RTX 20 e i Titan e Quadro della stessa famiglia: per nouveau le misure sono uguali per ogni chip.
+pub const TU102: Chip = Chip { gpc: 6, tpc: 6, ppc: 3, token: 0xa80, alpha: 0x800, attrib: 0x700, gfxp: 0xfa8, last: false, gen: Gen::Turing };
+/// RTX 30, anche qui uguale per ogni chip.
+pub const GA102: Chip = Chip { gpc: 7, tpc: 6, ppc: 3, token: 0x1140, alpha: 0x800, attrib: 0x4a1, gfxp: 0xd28, last: false, gen: Gen::Ampere };
 
 /// Registro `r` del GPC `g` (`GPC_UNIT`).
 pub const fn gpc_unit(g: usize, r: u32) -> u32 {
@@ -63,7 +77,7 @@ pub struct Topo {
 
 impl Topo {
     /// Legge la topologia con `rd` (lettura di un registro BAR0). `None` se ha più GPC di quel
-    /// `chip`, o più TPC di `TPC` per GPC.
+    /// `chip`, o più TPC di `TPC` per GPC, o (dalle Turing) un TPC senza PPC.
     pub fn read(chip: Chip, mut rd: impl FnMut(u32) -> u32) -> Option<Topo> {
         let gpc_nr = (rd(0x40_9604) & 0x1f) as usize;
         if !(1..=chip.gpc).contains(&gpc_nr) {
@@ -111,8 +125,15 @@ impl Topo {
                 t.ppc_tpc_max = t.ppc_tpc_max.max(c);
             }
             t.ppc_total += t.ppc_nr[g] as usize;
+            if chip.gen >= Gen::Turing && t.ppc_tpc_mask[g].iter().fold(0, |a, m| a | m) as u32 != (1 << n) - 1 {
+                return None;
+            }
         }
         t.tiles();
+        if chip.gen >= Gen::Turing {
+            t.balance();
+            return Some(t);
+        }
         // SM: prima il TPC 0 di ogni GPC, poi il TPC 1, e così via.
         for tpc in 0..t.tpc_max {
             for g in 0..gpc_nr {
@@ -123,6 +144,49 @@ impl Topo {
             }
         }
         Some(t)
+    }
+
+    /// `gv100_gr_oneinit_sm_id`: uno alla volta si toglie il TPC che lascia gli altri più
+    /// equilibrati; a pari merito il primo.
+    fn balance(&mut self) {
+        let mut left: [u32; GPC] = core::array::from_fn(|g| (1 << self.tpc_nr[g]) - 1);
+        let without = |left: &[u32; GPC], g: usize, tpc: u8| {
+            let mut l = *left;
+            l[g] &= !(1 << tpc);
+            l
+        };
+        while self.sm_nr < self.tpc_total {
+            let all = (0..self.gpc_nr).flat_map(|g| (0..self.tpc_nr[g]).map(move |tpc| (g, tpc)));
+            let best = all.filter(|&(g, tpc)| left[g] >> tpc & 1 != 0).min_by_key(|&(g, tpc)| !self.worth(&without(&left, g, tpc)));
+            let Some((g, tpc)) = best else { return };
+            left = without(&left, g, tpc);
+            self.sm[self.sm_nr] = (g as u8, tpc);
+            self.sm_nr += 1;
+        }
+    }
+
+    /// `gv100_gr_scg_estimate_perf`: quanto rendono i TPC `left`. Prima conta il GPC che ha perso di
+    /// più, poi i PPC ancora vivi, poi l'equilibrio fra i GPC.
+    fn worth(&self, left: &[u32; GPC]) -> u32 {
+        let n = |g: usize| left[g].count_ones();
+        let gpcs = 0..self.gpc_nr;
+        let most = gpcs.clone().map(n).max().unwrap_or(0);
+        if most == 0 {
+            return 0;
+        }
+        let pix = gpcs.clone().map(|g| 512 * n(g) / self.tpc_nr[g] as u32).min().unwrap_or(0);
+        let alive = gpcs.clone().map(|g| self.ppc_tpc_mask[g].iter().filter(|&&m| m as u32 & left[g] != 0).count()).sum::<usize>();
+        let mean = 512 * gpcs.clone().map(n).sum::<u32>() / self.gpc_nr as u32;
+        let off = gpcs.map(|g| mean.abs_diff(512 * n(g))).sum::<u32>() / self.gpc_nr as u32;
+        pix << 20 | (512 * alive / self.ppc_total) as u32 * 1024 + (512 - off / most)
+    }
+
+    /// `gv100_gr_nonpes_aware_tpc`: il posto del TPC `tpc` contando i TPC un PPC dopo l'altro.
+    pub(crate) fn place(&self, g: usize, tpc: usize) -> usize {
+        let masks = &self.ppc_tpc_mask[g];
+        let own = masks.iter().position(|m| m >> tpc & 1 != 0).unwrap_or(0);
+        let before: u32 = masks[..own].iter().map(|m| m.count_ones()).sum();
+        (before + (masks[own] & ((1 << tpc) - 1)).count_ones()) as usize
     }
 
     /// `gm200_gr_oneinit_tiles`: tre configurazioni fisse, altrimenti l'algoritmo di NVGPU

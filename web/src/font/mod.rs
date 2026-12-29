@@ -32,7 +32,7 @@ pub type Tag = [u8; 4];
 pub struct Family {
     pub names: &'static [&'static str],
     /// Pesi (dal, al), corsivo, file.
-    pub files: &'static [(u16, u16, bool, &'static [u8])],
+    pub files: &'static [(u16, u16, bool, fn() -> &'static [u8])],
 }
 
 // --- Regole ---------------------------------------------------------------------------------------
@@ -416,9 +416,9 @@ impl FontSet {
 }
 
 /// Il file di una famiglia di sistema più vicino a quello chiesto.
-fn pick_file(f: &'static Family, w: &Want) -> Option<(&'static (u16, u16, bool, &'static [u8]), Rc<Font>)> {
+fn pick_file(f: &'static Family, w: &Want) -> Option<(&'static (u16, u16, bool, fn() -> &'static [u8]), Rc<Font>)> {
     let c = f.files.iter().min_by_key(|c| distance(w, (100.0, 100.0), c.2, (c.0, c.1)))?;
-    Some((c, Rc::new(Font::open(c.3)?)))
+    Some((c, Rc::new(Font::open((c.3)())?)))
 }
 
 /// Maiuscoletto finto: davanti a ogni carattere che non l'ha, una sua copia più piccola.
@@ -785,6 +785,13 @@ impl Face {
             }
             last = Some(i);
         }
+    }
+
+    /// Come un em si divide sopra e sotto la linea di base: lo chiede `textBaseline` di `<canvas>`.
+    pub fn em(&self) -> (f32, f32) {
+        let typo = self.cuts.iter().find_map(|c| c.font.as_ref().filter(|_| !c.caps)).and_then(|f| f.typo());
+        let (a, d) = typo.map_or((self.line.0, self.line.1), |t| (t.0 as f32, t.1 as f32));
+        (a / (a + d).max(1e-6), d / (a + d).max(1e-6))
     }
 
     /// Larghezza in px di un testo su una riga; `gap`: spazio in più dopo ogni segno e ogni spazio.

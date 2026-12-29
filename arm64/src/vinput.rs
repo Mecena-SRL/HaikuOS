@@ -1,10 +1,12 @@
-//! Tablet virtio-input su QEMU virt (virtio-mmio v2, polling). Il decodificatore è quello di
+//! Tablet virtio-input (virtio-mmio v2 e, con la scrivania, PCI; polling). Il decodificatore è quello di
 //! `sim/src/virtio_input.rs`, incluso come sorgente condiviso. Nessun heap: code e buffer sono
 //! statici, identità 1:1 con la RAM (MMU). Regole: docs/phone.md.
 
 use crate::virtio_input::{decode, Decoder, ScreenMap, EV_SYN, SYN_REPORT, FRAME_OUT};
 use crate::multitouch::Contact;
 use core::arch::asm;
+#[cfg(feature = "desk")]
+use haiku_virtio::common;
 use core::ptr::{addr_of, addr_of_mut, read_volatile as rv, write_volatile as wv};
 
 const MAGIC: u32 = 0x7472_6976;
@@ -88,8 +90,126 @@ fn w64(base: u64, off: u64, v: u64) {
     w(base, off + 4, (v >> 32) as u32);
 }
 
+/// I registri del dispositivo: agli indirizzi fissi (virtio-mmio v2) o su una scheda PCI.
+#[derive(Clone, Copy)]
+enum Regs {
+    Mmio(u64),
+    #[cfg(feature = "desk")]
+    Pci { common: u64, bell: u64, step: u64, conf: u64 },
+}
+
+impl Regs {
+    /// I dispositivi virtio-input della macchina.
+    fn all() -> impl Iterator<Item = Regs> {
+        let fixed = crate::board::get().virtio.iter().copied();
+        let fixed = fixed.filter(|&b| r(b, R_MAGIC) == MAGIC && r(b, R_VERSION) == 2 && r(b, R_DEVID) == DEV_INPUT).map(Regs::Mmio);
+        #[cfg(feature = "desk")]
+        let fixed = {
+            let mut v = alloc::vec::Vec::new();
+            crate::pci::scan(|d| {
+                let id = crate::pci::read(d.bus, d.dev, d.func, 0) >> 16;
+                if d.vendor != haiku_virtio::VENDOR || id != 0x1040 + DEV_INPUT {
+                    return;
+                }
+                let cmd = crate::pci::read(d.bus, d.dev, d.func, 4) & 0xFFFF;
+                crate::pci::write(d.bus, d.dev, d.func, 4, cmd | 0b110); // memoria, DMA
+                if let Some(haudio::virtio::Way::Pci { common, bell, step, conf }) = crate::sndpci::way(d) {
+                    v.push(Regs::Pci { common: common as u64, bell: bell as u64, step: step as u64, conf: conf as u64 });
+                }
+            });
+            fixed.chain(v)
+        };
+        fixed
+    }
+
+    fn status(self) -> u32 {
+        match self {
+            Regs::Mmio(b) => r(b, R_STATUS),
+            #[cfg(feature = "desk")]
+            Regs::Pci { common, .. } => unsafe { rv((common + common::STATUS as u64) as *const u8) as u32 },
+        }
+    }
+
+    fn set_status(self, v: u32) {
+        match self {
+            Regs::Mmio(b) => w(b, R_STATUS, v),
+            #[cfg(feature = "desk")]
+            Regs::Pci { common, .. } => unsafe { wv((common + common::STATUS as u64) as *mut u8, v as u8) },
+        }
+    }
+
+    /// Accetta solo `VERSION_1`; falso se il dispositivo non la offre.
+    fn features(self) -> bool {
+        let (base, df_select, df, gf_select, gf) = match self {
+            Regs::Mmio(b) => (b, R_DFEATSEL, R_DFEAT, R_DRVFEATSEL, R_DRVFEAT),
+            #[cfg(feature = "desk")]
+            Regs::Pci { common, .. } => (common, common::DF_SELECT as u64, common::DF as u64, common::GF_SELECT as u64, common::GF as u64),
+        };
+        w(base, df_select, 1);
+        if r(base, df) & VIRTIO_F_VERSION_1 == 0 {
+            return false;
+        }
+        w(base, gf_select, 1);
+        w(base, gf, VIRTIO_F_VERSION_1);
+        w(base, gf_select, 0);
+        w(base, gf, 0);
+        true
+    }
+
+    /// Accende la coda 0 con gli anelli statici. Restituisce il suo campanello.
+    fn queue(self) -> Option<u64> {
+        let rings = [addr_of!(DESC) as u64, addr_of!(AVAIL) as u64, addr_of!(USED) as u64];
+        match self {
+            Regs::Mmio(b) => {
+                w(b, R_QSEL, 0);
+                if r(b, R_QNUMMAX) < QN as u32 {
+                    return None;
+                }
+                w(b, R_QNUM, QN as u32);
+                [R_QDESC, R_QAVAIL, R_QUSED].iter().zip(rings).for_each(|(o, a)| w64(b, *o, a));
+                w(b, R_QREADY, 1);
+                Some(b + R_QNOTIFY)
+            }
+            #[cfg(feature = "desk")]
+            // SAFETY: registri a 16 bit della configurazione comune, dentro la finestra di `way`.
+            Regs::Pci { common: c, bell, step, .. } => unsafe {
+                let at = |o: usize| (c + o as u64) as *mut u16;
+                wv(at(common::Q_SELECT), 0);
+                if (rv(at(common::Q_SIZE)) as usize) < QN {
+                    return None;
+                }
+                wv(at(common::Q_SIZE), QN as u16);
+                [common::Q_DESC, common::Q_DRIVER, common::Q_DEVICE].iter().zip(rings).for_each(|(o, a)| w64(c, *o as u64, a));
+                let bell = bell + rv(at(common::Q_NOTIFY_OFF)) as u64 * step;
+                wv(at(common::Q_ENABLE), 1);
+                Some(bell)
+            },
+        }
+    }
+
+    fn conf(self) -> u64 {
+        match self {
+            Regs::Mmio(b) => b + R_CFG,
+            #[cfg(feature = "desk")]
+            Regs::Pci { conf, .. } => conf,
+        }
+    }
+}
+
+/// Avverte il dispositivo che la coda 0 ha posti nuovi: a 32 bit in virtio-mmio, a 16 sul PCI.
+fn ring(d: Regs, bell: u64) {
+    barrier();
+    match d {
+        Regs::Mmio(_) => w(bell, 0, 0),
+        #[cfg(feature = "desk")]
+        // SAFETY: registro di avviso trovato da `queue`.
+        Regs::Pci { .. } => unsafe { wv(bell as *mut u16, 0) },
+    }
+}
+
 pub struct VInput {
-    base: u64,
+    regs: Regs,
+    bell: u64,
     avail_idx: u16,
     used_seen: u16,
     dec: Decoder,
@@ -97,25 +217,27 @@ pub struct VInput {
 
 /// Cerca un tablet virtio-input e lo avvia. `width`×`height`: schermo a cui scalare il tocco.
 pub fn init(width: u32, height: u32) -> Option<VInput> {
-    let base = crate::board::get().virtio.iter()
-        .copied()
-        .find(|&b| r(b, R_MAGIC) == MAGIC && r(b, R_VERSION) == 2 && r(b, R_DEVID) == DEV_INPUT)?;
-    w(base, R_STATUS, 0);
-    w(base, R_STATUS, 1 | ST_DRIVER); // ACK | DRIVER
-    w(base, R_DFEATSEL, 1);
-    if r(base, R_DFEAT) & VIRTIO_F_VERSION_1 == 0 {
+    Regs::all().find_map(|d| {
+        let t = start(d, width, height);
+        if t.is_none() {
+            d.set_status(0); // tastiera, mouse o altro: si lascia spento
+        }
+        t
+    })
+}
+
+fn start(d: Regs, width: u32, height: u32) -> Option<VInput> {
+    d.set_status(0);
+    d.set_status(1 | ST_DRIVER); // ACK | DRIVER
+    if !d.features() {
         return None;
     }
-    w(base, R_DRVFEATSEL, 1);
-    w(base, R_DRVFEAT, VIRTIO_F_VERSION_1);
-    w(base, R_DRVFEATSEL, 0);
-    w(base, R_DRVFEAT, 0);
-    w(base, R_STATUS, 1 | ST_DRIVER | ST_FEATURES_OK);
-    if r(base, R_STATUS) & ST_FEATURES_OK == 0 {
+    d.set_status(1 | ST_DRIVER | ST_FEATURES_OK);
+    if d.status() & ST_FEATURES_OK == 0 {
         return None;
     }
-    let max_x = abs_max(base, 0);
-    let max_y = abs_max(base, 1);
+    let max_x = abs_max(d.conf(), 0);
+    let max_y = abs_max(d.conf(), 1);
     if max_x == 0 || max_y == 0 {
         return None;
     }
@@ -127,33 +249,30 @@ pub fn init(width: u32, height: u32) -> Option<VInput> {
         }
         wv(addr_of_mut!((*addr_of_mut!(AVAIL)).idx), QN as u16);
     }
-    w(base, R_QSEL, 0);
-    if r(base, R_QNUMMAX) < QN as u32 {
-        return None;
-    }
-    w(base, R_QNUM, QN as u32);
-    w64(base, R_QDESC, addr_of!(DESC) as u64);
-    w64(base, R_QAVAIL, addr_of!(AVAIL) as u64);
-    w64(base, R_QUSED, addr_of!(USED) as u64);
-    w(base, R_QREADY, 1);
-    w(base, R_STATUS, 1 | ST_DRIVER | ST_FEATURES_OK | ST_DRIVER_OK);
-    barrier();
-    w(base, R_QNOTIFY, 0);
+    let bell = d.queue()?;
+    d.set_status(1 | ST_DRIVER | ST_FEATURES_OK | ST_DRIVER_OK);
+    ring(d, bell);
     Some(VInput {
-        base,
+        regs: d,
+        bell,
         avail_idx: QN as u16,
         used_seen: 0,
         dec: Decoder::new(ScreenMap { width, height, max_x, max_y }),
     })
 }
 
-/// Massimo del dispositivo su un asse (0 = X, 1 = Y), dalla configurazione virtio-input.
-fn abs_max(base: u64, axis: u8) -> u32 {
+/// Massimo del dispositivo su un asse (0 = X, 1 = Y), dalla configurazione virtio-input. Zero se
+/// l'asse non c'è.
+fn abs_max(conf: u64, axis: u8) -> u32 {
     unsafe {
-        wv((base + R_CFG) as *mut u8, CFG_ABS_INFO);
-        wv((base + R_CFG + 1) as *mut u8, axis);
+        wv(conf as *mut u8, CFG_ABS_INFO);
+        wv((conf + 1) as *mut u8, axis);
+        barrier();
+        if rv((conf + 2) as *const u8) == 0 {
+            return 0;
+        }
         // struct virtio_input_absinfo: min, max, fuzz, flat, res (u32 ciascuno) a offset 8.
-        rv((base + R_CFG + 8 + 4) as *const u32)
+        rv((conf + 8 + 4) as *const u32)
     }
 }
 
@@ -192,8 +311,7 @@ impl VInput {
             self.used_seen = self.used_seen.wrapping_add(1);
         }
         if n > 0 {
-            barrier();
-            w(self.base, R_QNOTIFY, 0);
+            ring(self.regs, self.bell);
         }
         n
     }

@@ -1,9 +1,6 @@
-//! Mappa memoria BIOS (E820) lasciata da stage2 a 0x0A00: conteggio, poi voci da 24 byte.
-const COUNT: usize = 0x0A00;
-const ENTRIES: usize = 0x0A10;
-
-/// Voci della mappa lette (il loader ne copia al massimo 63, fino a 0x1000).
-const MAX_ENTRIES: usize = 63;
+//! Memoria fisica e heap del kernel, dalla mappa E820 del loader (`e820.rs`).
+use crate::e820::{COUNT, ENTRIES, MAX_ENTRIES};
+pub use crate::e820::each_ram;
 
 /// Byte di RAM utilizzabile (tipo 1, voci della mappa BIOS).
 pub fn usable() -> u64 {
@@ -20,19 +17,6 @@ pub fn usable() -> u64 {
         }
     }
     usable
-}
-
-/// Ogni pezzo di RAM utilizzabile della mappa BIOS: (inizio, byte).
-pub fn each_ram(mut f: impl FnMut(u64, u64)) {
-    // SAFETY: mappa lasciata dal loader, in identità.
-    unsafe {
-        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
-        for e in (0..n.min(MAX_ENTRIES)).map(|i| ENTRIES + i * 24) {
-            if core::ptr::read_volatile((e + 16) as *const u32) == 1 {
-                f(core::ptr::read_volatile(e as *const u64), core::ptr::read_volatile((e + 8) as *const u64));
-            }
-        }
-    }
 }
 
 /// Prima RAM che nessun altro usa: sopra l'heap grande e la riserva dei programmi Linux. Tutta alla
@@ -54,18 +38,18 @@ extern "C" {
 /// Prima pagina che l'allocatore può dare. Sotto restano, in uso:
 /// - 0..1 MB: IVT/BIOS, mappa E820 a 0x0A00, tabelle di pagina attive a 0x1000..0x5000,
 ///   lo stack di chi avvia (loader sotto 0x8F000, stage 2 sotto 0x90000), memoria video;
-/// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso.
+/// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso; poi il pacco dei file.
 /// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
 /// potrebbe restituire la PML4 o il codice del kernel.
 fn first_free_page() -> usize {
     let end = core::ptr::addr_of!(__stack_top) as usize;
-    end.max(0x10_0000).div_ceil(4096)
+    end.max(crate::pacco::fine()).div_ceil(4096)
 }
 
-/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
+/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 72 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
-const FW_BASE: usize = 0x0500_0000;
-const FW_MAX: usize = 0x00f0_0000;
+const FW_BASE: usize = 0x0480_0000;
+const FW_MAX: usize = 0x0100_0000;
 
 /// L'archivio firmware, se il loader l'ha lasciato.
 pub fn fw_module() -> Option<&'static [u8]> {
@@ -77,47 +61,32 @@ pub fn fw_module() -> Option<&'static [u8]> {
     ok.then(|| unsafe { core::slice::from_raw_parts(FW_BASE as *const u8, len) })
 }
 
-/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 96 MB e lascia a 0x6A0
-/// 'UCOD', indirizzo e byte. Lì poi sta il buffer di lavoro dello schermo: `init_heap` lo toglie.
-const UC_BASE: usize = 0x0600_0000;
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 88 MB e lascia a 0x6A0
+/// 'UCOD', indirizzo e byte. Dopo `init_phys` resta solo sulla chiavetta live, per l'installazione.
+const UC_BASE: usize = 0x0580_0000;
 const UC_MAX: usize = 0x0080_0000;
 
 pub fn ucode_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x6A8);
-    let at = rd(0x6A4);
-    let ok = rd(0x6A0) == 0x444f_4355 && (at == UC_BASE || at == FRAMES_BASE) && len > 0 && len <= UC_MAX && ram_covers(at, at + len);
-    // SAFETY: zona in identità verificata in RAM, che nessuno usa finché il segno c'è (vedi `settle_ucode`).
-    ok.then(|| unsafe { core::slice::from_raw_parts(at as *const u8, len) })
+    let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
+    // SAFETY: zona in identità verificata in RAM. Dopo `init_phys` si legge solo
+    // se `live()`: altrimenti le sue pagine sono dell'allocatore.
+    ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
 }
 
-/// Il posto dell'archivio del microcodice serve allo schermo. Sulla chiavetta live si sposta dietro l'heap grande
-/// (prima di `init_heap`, che ne tiene conto), perché l'installer lo scrive sul disco; altrove non serve più.
-fn settle_ucode() {
-    let moved = ucode_module().filter(|u| live() && ram_covers(BIG_HEAP, FRAMES_BASE + u.len()));
-    // SAFETY: memoria bassa del loader e zona dopo l'heap grande, non ancora data a nessuno; un solo core.
-    unsafe {
-        if let Some(u) = moved {
-            core::ptr::copy_nonoverlapping(u.as_ptr(), FRAMES_BASE as *mut u8, u.len());
-            core::ptr::write_volatile(0x6A4 as *mut u32, FRAMES_BASE as u32);
-        } else {
-            core::ptr::write_volatile(0x6A0 as *mut u32, 0);
-        }
-    }
-}
-
-/// L'aggiornamento scelto, copiato dopo i firmware, da tenere sempre (serve a ogni risveglio): (inizio, fine).
+/// L'aggiornamento scelto, copiato dopo l'archivio, da tenere sempre (serve a ogni risveglio): (inizio, fine).
 static mut UC_KEEP: (usize, usize) = (0, 0);
 
 /// Copia `u` in un posto suo, allineato a una pagina, e ne dà l'indirizzo. Prima di `init_phys`.
 pub fn keep_ucode(u: &[u8]) -> Option<usize> {
-    let to = (FW_BASE + fw_module().map_or(0, |m| m.len())).next_multiple_of(4096);
+    let to = (UC_BASE + ucode_module()?.len()).next_multiple_of(4096);
     let end = to + u.len();
     if end > PHYS_TOP || !ram_covers(to, end) {
         return None;
     }
-    // SAFETY: RAM oltre i firmware, non ancora data all'allocatore; un solo core.
+    // SAFETY: RAM oltre l'archivio, non ancora data all'allocatore; un solo core.
     unsafe {
         core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
         UC_KEEP = (to, end);
@@ -127,15 +96,14 @@ pub fn keep_ucode(u: &[u8]) -> Option<usize> {
 
 /// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
 /// 132 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
-const IN_BASE: usize = 0x0840_0000;
-
 pub fn inst_module() -> Option<&'static [u8]> {
+    const BASE: usize = 0x0840_0000;
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x688);
-    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == IN_BASE && len > 0 && IN_BASE + len <= BIG_HEAP;
+    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == BASE && len > 0 && BASE + len <= BIG_HEAP;
     // SAFETY: zona in identità che nessuno usa (vedi `PHYS_TOP` e `BIG_HEAP`), verificata in RAM.
-    (ok && ram_covers(IN_BASE, IN_BASE + len)).then(|| unsafe { core::slice::from_raw_parts(IN_BASE as *const u8, len) })
+    (ok && ram_covers(BASE, BASE + len)).then(|| unsafe { core::slice::from_raw_parts(BASE as *const u8, len) })
 }
 
 /// Avvio dalla chiavetta live (c'è l'archivio d'installazione): niente si scrive sui dischi
@@ -149,8 +117,10 @@ pub fn live() -> bool {
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
+    // Sulla chiavetta live il microcodice resta: l'installer lo scrive sul disco.
+    let ucode = ucode_module().filter(|_| live()).map_or((0, 0), |m| (UC_BASE, UC_BASE + m.len()));
     // Buchi in ordine di indirizzo.
-    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
+    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), ucode, unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -252,7 +222,6 @@ pub fn surface_pool() -> Option<(usize, usize)> {
 /// Inizializza il heap globale. Va chiamata una volta, prima di qualsiasi `alloc`.
 /// Con abbastanza RAM usa l'heap grande (scrivania a colori), altrimenti i 2 MB in .bss.
 pub fn init_heap() {
-    settle_ucode();
     unsafe {
         let (start, size) = if ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE) {
             (BIG_HEAP, BIG_HEAP_SIZE)
@@ -262,16 +231,15 @@ pub fn init_heap() {
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
         HEAP_TOTAL = size;
         // Quanto è lunga la RAM dopo il heap grande, a passi di 1 MB.
-        let first = ucode_module().filter(|u| u.as_ptr() as usize == FRAMES_BASE).map_or(FRAMES_BASE, |u| (FRAMES_BASE + u.len()).next_multiple_of(2 << 20));
-        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE).max(first);
+        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
         // La RAM dopo questa riserva è della memoria unificata (`unimem.rs`): se è poca, le si lascia
         // l'ultimo quarto. Le due zone non si toccano mai.
         let mut above = 0;
         each_ram(|b, n| above += (b + n).saturating_sub(b.max(end as u64)));
         if above < 64 << 20 {
-            end -= ((end - first) / 4).next_multiple_of(2 << 20).min(end - first);
+            end -= ((end - FRAMES_BASE) / 4).next_multiple_of(2 << 20).min(end - FRAMES_BASE);
         }
-        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: first, end, free: 0, count: (end - first) / 4096 };
+        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: FRAMES_BASE, end, free: 0, count: (end - FRAMES_BASE) / 4096 };
     }
 }
 

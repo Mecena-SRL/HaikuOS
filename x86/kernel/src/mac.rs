@@ -111,10 +111,20 @@ pub fn detail() -> String {
     out
 }
 
+/// Giri al minuto della prima ventola, per il Monitor attività.
+pub fn fan() -> Option<u16> {
+    mac().smc.as_mut()?.fan(0).map(|f| f.now as u16)
+}
+
+/// È un Mac: il ponte host porta il marchio Apple.
+pub fn is() -> bool {
+    pci::read(0, 0, 0, 0x2C) & 0xFFFF == 0x106B
+}
+
 /// Su un Mac (il ponte host porta il marchio Apple) o dove le tabelle ACPI dichiarano i suoi
 /// controller: altrove non si tocca niente.
 pub fn init() {
-    let apple = pci::read(0, 0, 0, 0x2C) & 0xFFFF == 0x106B;
+    let apple = is();
     let m = mac();
     let (ports, memory) = find("APP0001", 32, smc::MEMORY);
     m.smc = memory.and_then(Smc::memory).or_else(|| ports.or(apple.then_some(At::Ports(0x300))).and_then(Smc::ports));

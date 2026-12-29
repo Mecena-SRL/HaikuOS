@@ -6,6 +6,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+haiku-sistema = { path = "../../sistema", features = ["pacco"] }
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
@@ -21,6 +22,7 @@ haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }
 haiku-virtio = { path = "../../virtio" }
 haiku-net = { path = "../../net" }
+haiku-conn = { path = "../../conn" }
 haiku-router = { path = "../../router" }
 haiku-wg = { path = "../../wg" }
 # TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),
@@ -37,7 +39,7 @@ haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
-haudio = { path = "../../haudio", features = ["gm"] }
+haudio = { path = "../../haudio" }
 haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
@@ -83,6 +85,7 @@ haiku-macfs = { path = "../../fs/mac" }
 haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
+haiku-adb = { path = "../../adb", features = ["rsa"] }
 haiku-hid = { path = "../../hid" }
 haiku-gamepad = { path = "../../gamepad" }
 haiku-serial = { path = "../../serial" }
@@ -99,12 +102,16 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 ehci = []
 # UHCI e OHCI (USB 1.1) con tastiere e mouse, anche dietro un hub. Spento: vedi src/usb11.rs.
 usb11 = ["ehci"]
+# Android vero nel kernel vero, con l'immagine su un disco a parte (`scripts/test-android.sh`).
+android-test = []
 # La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
 scrivania-fuori = []
 # Messaggi fra più HaikuOS in QEMU (`scripts/duo.py`).
 duo-test = []
 # Prova del processo isolato per i driver col dispositivo `edu` di QEMU (`scripts/test-driver.sh`).
 driver-prova = []
+# Macchina virtuale: un Linux dato da `fw_cfg`, fino alla shell (scripts/test-vm.sh).
+vm-prova = []
 # Il driver Broadcom nel processo isolato, con `edu` al posto della scheda (`scripts/test-wl.sh`).
 wl-prova = []
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
@@ -167,6 +174,8 @@ tls-test = ["dns-test"]
 web-test = ["tls-test"]
 # La CA di prova e basta: Posta contro `tools/posta-prova.py` (scripts/test-posta.sh).
 posta-test = []
+# Prova dei file grandi: lista di prova, li legge tutti all'avvio (scripts/test-grandi.sh).
+prova-grandi = []
 # Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
 dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

@@ -7,7 +7,9 @@ use core::ptr::addr_of_mut;
 use kit::*;
 
 /// Pixel al massimo di una bitmap: una finestra più grande si disegna più piccola e la scrivania la ingrandisce.
-const BUDGET: usize = 1_100_000;
+/// Chi ha poco spazio (`punti-vga`, il DOS) tiene bitmap da 640×480.
+#[allow(unexpected_cfgs)]
+const BUDGET: usize = if cfg!(feature = "punti-vga") { 640 * 480 } else { 1_100_000 };
 /// Pila propria (quella utente è una pagina).
 const STACK: usize = 512 * 1024;
 const KEY_SYS: u32 = 0x8000_0000;
@@ -21,6 +23,15 @@ const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 pub trait Gioco {
     /// Nuova misura del disegno, in pixel.
     fn misura(&mut self, _w: i32, _h: i32) {}
+    /// L'utente ha dato il file `h` (Apri con): si legge con le richieste `File`.
+    fn apri(&mut self, _h: u8, _cmds: &mut [u8], _reply: &mut [u8; 16]) {}
+    /// Suono a pezzi (16 bit mono a 22050 Hz): scrive in `b` e dice quanti byte; `presi` dice quanti sono partiti.
+    fn campioni(&mut self, _b: &mut [u8]) -> usize {
+        0
+    }
+    fn presi(&mut self, _byte: usize) {}
+    /// Un giro qualunque, con la porta dei file a disposizione: per chi salva più di quanto sta in `salva`.
+    fn giro(&mut self, _ms: u32, _cmds: &mut [u8], _reply: &mut [u8; 16]) {}
     /// Un tasto (`kit::K_*` o un carattere).
     fn tasto(&mut self, k: u32);
     /// Un tasto tornato su, per chi vuole sapere cosa è tenuto.
@@ -49,6 +60,8 @@ pub trait Gioco {
     }
     /// Il tasto sinistro premuto in (x, y) del disegno.
     fn clic(&mut self, x: i32, y: i32, w: i32, h: i32);
+    /// Il puntatore nel disegno, a ogni movimento, e se il tasto sinistro è giù.
+    fn punta(&mut self, _x: i32, _y: i32, _w: i32, _h: i32, _giu: bool) {}
     /// Un giro: ridisegna `px` se qualcosa è cambiato (`nuovo`: la bitmap va rifatta comunque).
     fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool;
 }
@@ -105,6 +118,22 @@ pub fn ms() -> u32 {
     u32_at(&r, 1)
 }
 
+/// I byte `[at, at + cap)` del file `h` dritti in `va` (op 22 di Archivi); con `cap` 0 risponde la misura. Torna i primi
+/// otto byte della risposta. Si chiama quando la pagina dei comandi è libera.
+#[allow(dead_code)]
+pub fn intervallo(h: u8, va: u64, cap: u32, at: u64) -> Option<[u8; 8]> {
+    let mut p = [0; 20];
+    p[..8].copy_from_slice(&va.to_le_bytes());
+    p[8..12].copy_from_slice(&cap.to_le_bytes());
+    p[12..].copy_from_slice(&at.to_le_bytes());
+    // SAFETY: un solo thread; le richieste partono dall'inizio della pagina dati, che qui nessuno sta usando.
+    let m = unsafe { &mut *core::ptr::addr_of_mut!(MAIL) };
+    let mut d = Cmds { b: &mut m.cmds, n: 0 };
+    d.req(22, h, b"", 0, &p, &mut m.reply);
+    d.file_wait(&mut m.reply)?;
+    m.cmds[..8].try_into().ok()
+}
+
 pub fn gira(g: &mut dyn Gioco) -> ! {
     // SAFETY: un solo thread; `MAIL` e `SURF` li usa solo questo giro.
     let m = unsafe { &mut *addr_of_mut!(MAIL) };
@@ -128,6 +157,8 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
             if k & KEY_SYS == 0 {
                 if k & 0xFF00_0000 == K_MENU {
                     g.voce(k as u16);
+                } else if k & 0xFF00_0000 == K_OPEN {
+                    g.apri(k as u8, &mut m.cmds, &mut m.reply);
                 } else if k & 0xF800_0000 == 0 {
                     g.tasto(k);
                 }
@@ -160,6 +191,9 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                     g.clic(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1);
                 }
                 premuto = giu;
+                if area.0 > 0 {
+                    g.punta(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1, giu);
+                }
             }
         }
         if detto != Some(g.stato()) {
@@ -172,6 +206,14 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
         if let Some((hz, t)) = g.suono() {
             if let Some(s) = casse.get_or_insert_with(|| Suono::apri(CASSE, HZ, 1, S16, 100)) {
                 suona(s, &mut m.cmds, hz, t);
+            }
+        }
+        let n = g.campioni(&mut m.cmds);
+        if n > 0 {
+            if let Some(s) = casse.get_or_insert_with(|| Suono::apri(CASSE, HZ, 1, S16, 100)) {
+                if let Some((presi, ..)) = s.dati(n) {
+                    g.presi(presi);
+                }
             }
         }
         // Si salva da sé, al più due volte al secondo e solo se è cambiato qualcosa.
@@ -187,6 +229,7 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                 }
             }
         }
+        g.giro(ms(), &mut m.cmds, &mut m.reply);
         let (w, h) = size;
         if w > 0 {
             let buf = &mut surf[back];

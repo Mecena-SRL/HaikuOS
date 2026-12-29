@@ -17,11 +17,20 @@ pub struct Installer {
     left: bool,
     dirty: bool,
     cmd: Option<Cmd>,
+    /// Ultimo `kfs::changes` visto.
+    seen: u32,
+}
+
+/// Dischi su cui si può installare.
+fn choices() -> alloc::vec::Vec<haiku_disks::app::Disk> {
+    crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()
 }
 
 impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
-        Box::new(Installer { w: Wizard::new(crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
+        let mut wizard = Wizard::new(choices());
+        wizard.ia = crate::grandi::apri(crate::ia::MEDIO).map(|f| { let c = crate::ia::ci_sta(f.len()); (c, c) });
+        Box::new(Installer { w: wizard, s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None, seen: crate::kfs::changes() })
     }
 
     fn act(&mut self, a: Act) {
@@ -52,7 +61,7 @@ impl Installer {
                     let i = self.w.lay.unwrap_or(0);
                     self.act(Act::Layout(if key == Some(Key::Up) { (i + n - 1) % n } else { (i + 1) % n }));
                 }
-                (_, Some(Key::Left | Key::Right)) if self.w.step == Step::Confirm => self.act(Act::Take(if key == Some(Key::Left) { -1 } else { 1 })),
+                (_, Some(Key::Left | Key::Right)) if matches!(self.w.step, Step::Confirm | Step::User) => self.act(Act::Take(if key == Some(Key::Left) { -1 } else { 1 })),
                 _ => {}
             },
             Input::Mouse { dx, dy, left } => {
@@ -79,6 +88,18 @@ impl Installer {
 
     /// Disegna ed esegue le richieste. Ritorna `true` quando si torna alla scrivania.
     pub fn frame(&mut self, f: &Fb) -> bool {
+        // Un disco collegato o staccato: elenco nuovo e si sceglie di nuovo. Durante l'installazione no.
+        let now = crate::kfs::changes();
+        if now != self.seen && !matches!(self.w.step, Step::Work(_) | Step::Done | Step::Failed(_)) {
+            self.seen = now;
+            self.w.disks = choices();
+            self.w.sel = None;
+            self.cmd = None;
+            if self.w.step != Step::Welcome {
+                self.w.step = Step::Disk;
+            }
+            self.dirty = true;
+        }
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),
@@ -86,17 +107,17 @@ impl Installer {
                 self.paint(f);
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
-                let mut files = haiku_disks::install::untar(&tar);
-                // Firmware e microcodice non ci sono due volte: sono quelli con cui è partita la chiavetta.
-                files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
-                files.extend(mem::ucode_module().map(|m| ("boot/ucode.tar", m)));
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, &files, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::install_live(&dev, &tar, &crate::pacco::coda(), mem::fw_module(), mem::ucode_module(), &seed, mode, &user, take, &mut step);
+                if r.is_ok() {
+                    // Il modello medio solo se scelto.
+                    crate::grandi::copia(&dev, self.w.ia.filter(|i| !i.0).map(|_| crate::ia::MEDIO));
+                }
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
                     Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),

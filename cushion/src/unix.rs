@@ -20,6 +20,8 @@ pub(crate) struct Name {
     pass: bool,
     /// Ascolta su una porta di rete, che da fuori non si vede (`net.rs`): se è IPv6, e quale.
     port: Option<(bool, u16)>,
+    /// Il nome dato con `bind`, per `getsockname`.
+    path: Vec<u8>,
 }
 
 impl Name {
@@ -64,6 +66,28 @@ impl Session {
         };
         let r = end(&mut p.readers, r, read);
         Ok(Some(Obj::Pipe(r, end(&mut p.writers, x, flags & 3 != 0))))
+    }
+
+    /// Un socket già in ascolto su `path`, messo al descrittore `fd` del primo processo: i figli lo ereditano. Come fa `init`
+    /// di Android per i suoi servizi, che lo trovano in `ANDROID_SOCKET_<nome>`.
+    pub fn listen_at(&mut self, w: &mut World, path: &str, fd: u64) -> Result<(), i64> {
+        let (dir, f) = path.rsplit_once('/').ok_or(EINVAL)?;
+        let root = w.files.root();
+        let d = dir.split('/').filter(|p| !p.is_empty()).try_fold(root, |d, p| match w.files.child(d, p) {
+            Some(i) => Ok(i),
+            None => w.files.create(d, p, What::Dir),
+        })?;
+        let id = match w.files.child(d, f) {
+            Some(i) => i,
+            None => w.files.create(d, f, What::File)?,
+        };
+        let n = Rc::new(RefCell::new(Name { calls: Some(VecDeque::new()), path: [path.as_bytes(), &[0]].concat(), ..Default::default() }));
+        self.names.push((format!("{id}"), Rc::downgrade(&n)));
+        let open = Rc::new(RefCell::new(Open { obj: Obj::Unix(n), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
+        let fds = &mut self.p(0)?.fds;
+        fds.resize_with(fds.len().max(fd as usize + 1), || None);
+        fds[fd as usize] = Some(Fd { open, cloexec: false });
+        Ok(())
     }
 
     fn name(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Name>>, i64> {
@@ -116,6 +140,7 @@ impl Session {
     pub(crate) fn addr_of(o: &Obj, other: bool) -> Vec<u8> {
         match o {
             Obj::Pipe(Some(End(p, _)), _) => p.borrow().ports.map(|p| (p.0, if other { p.2 } else { p.1 })),
+            Obj::Unix(n) if n.borrow().port.is_none() => return [&[1, 0][..], &n.borrow().path].concat(),
             Obj::Unix(n) => n.borrow().port,
             _ => None,
         }
@@ -131,6 +156,7 @@ impl Session {
             49 => {
                 let (n, s) = (self.name(t, a[0])?, self.sun(t, a[1], a[2])?);
                 self.names.retain(|n| n.1.strong_count() > 0);
+                n.borrow_mut().path = if s.starts_with('\0') { s.clone().into_bytes() } else { [s.as_bytes(), &[0]].concat() };
                 let key = if s.starts_with('\0') {
                     if self.names.iter().any(|n| n.0 == s) {
                         return Err(Halt::E(EADDRINUSE));
@@ -168,6 +194,12 @@ impl Session {
                     self.way.enter(pid, s2, x);
                 } else if s == dbus::PATH && self.screen.size.0 > 0 {
                     self.bus.enter(self.tasks[t].pid, s2, x);
+                } else if s == "/dev/socket/logdw" {
+                    self.open_of(t, a[0])?.borrow_mut().obj = Obj::Log;
+                    return Ok(0);
+                } else if s == "/dev/socket/property_service" {
+                    self.open_of(t, a[0])?.borrow_mut().obj = Obj::Props(Default::default(), Default::default());
+                    return Ok(0);
                 } else if s == pulse::PATH {
                     self.pulse.enter(s2, x);
                 } else {
@@ -198,19 +230,22 @@ impl Session {
 
     /// I descrittori allegati a un messaggio in partenza (`msg_control` ad `a`, lungo `n`).
     pub(crate) fn attached(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<Rc<RefCell<Open>>>, i64> {
-        let b = if a == 0 { Vec::new() } else { self.m(t)?.get(a, n.min(4096))? };
+        let m = self.m(t)?;
+        // Ogni allegato comincia con quanto è lungo (un `long`) e due numeri che dicono cos'è.
+        let l = m.long() as usize;
+        let b = if a == 0 { Vec::new() } else { m.get(a, n.min(4096))? };
         let (mut v, mut i) = (Vec::new(), 0);
-        while i + 16 <= b.len() {
-            let n = le(&b, i, 8) as usize;
-            if n < 16 || n > b.len() - i {
+        while i + l + 8 <= b.len() {
+            let n = le(&b, i, l) as usize;
+            if n < l + 8 || n > b.len() - i {
                 return Err(EINVAL);
             }
-            if le(&b, i + 8, 8) == 1 << 32 | 1 {
-                for fd in b[i + 16..i + n].chunks_exact(4) {
+            if le(&b, i + l, 8) == 1 << 32 | 1 {
+                for fd in b[i + l + 8..i + n].chunks_exact(4) {
                     v.push(self.open_of(t, le(fd, 0, 4))?);
                 }
             }
-            i += n.next_multiple_of(8);
+            i += n.next_multiple_of(l);
         }
         Ok(v)
     }
@@ -232,17 +267,18 @@ impl Session {
 
     /// Quelli arrivati, dopo chi li manda, scritti in `msg_control`: quanto ne è pieno.
     pub(crate) fn detach(&mut self, t: usize, fd: u64, a: u64, n: u64, cloexec: bool) -> Result<u64, Halt> {
-        let (mut b, mut v) = (Vec::new(), Vec::new());
+        let (mut b, mut v, l) = (Vec::new(), Vec::new(), self.m(t)?.long());
+        let head = l + 8;
         if let Obj::Pipe(Some(End(p, _)), _) = &self.open_of(t, fd)?.borrow().obj {
             let mut p = p.borrow_mut();
-            if p.pass && n >= 32 {
-                b = pack(&[(28, 8), (1, 4), (2, 4), (p.who as u64, 4), (UID, 4), (UID, 4), (0, 4)]);
+            if p.pass && n >= (head + 12).next_multiple_of(l) {
+                b = pack(&[(head + 12, l as usize), (1, 4), (2, 4), (p.who as u64, 4), (UID, 4), (UID, 4), (0, l as usize - 4)]);
             }
-            let k = p.fds.iter().take_while(|f| f.0[0] < p.got).count().min(n.saturating_sub(16 + b.len() as u64) as usize / 4);
+            let k = p.fds.iter().take_while(|f| f.0[0] < p.got).count().min(n.saturating_sub(head + b.len() as u64) as usize / 4);
             v.extend(p.fds.drain(..if a == 0 { 0 } else { k }).map(|f| f.1));
         }
         if !v.is_empty() {
-            b.extend(pack(&[(16 + 4 * v.len() as u64, 8), (1, 4), (1, 4)]));
+            b.extend(pack(&[(head + 4 * v.len() as u64, l as usize), (1, 4), (1, 4)]));
         }
         for o in v {
             b.extend((self.put_fd(t, o, cloexec, 0)? as u32).to_le_bytes());

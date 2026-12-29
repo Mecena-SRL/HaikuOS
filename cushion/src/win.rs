@@ -1,4 +1,4 @@
-//! Programmi Windows x86-64 (PE) da riga di comando, senza Wine e senza passare dalle chiamate di Linux:
+//! Programmi Windows (PE) a 64 e a 32 bit (`win/x86.rs`), senza Wine e senza passare dalle chiamate di Linux:
 //! il caricatore (`win/pe.rs`) mette al posto di ogni funzione importata da una DLL di sistema un passaggio di quattro istruzioni,
 //! e la funzione è scritta qui, sopra gli stessi processi, memoria, file e terminale del cuscinetto.
 //! Comportamento preso dalla documentazione pubblica di Windows: nessun codice di Wine o di Microsoft.
@@ -6,12 +6,11 @@
 //! La libreria C (`msvcrt`, `ucrtbase`) e quella delle finestre (`user32`, `gdi32`) sono DLL nostre, `apps/hcrt` e
 //! `apps/huser`, e girano nel programma.
 //!
-//! Non ci sono: 32 bit, registro, rete, `CreateProcess`, DLL aperte a programma
-//! avviato, distruttori dei dati per thread.
 //! Una funzione che manca ferma il programma e dice il suo nome.
 pub(crate) mod image;
 mod pe;
 pub(crate) mod pipe;
+mod x86;
 pub use pe::known_dll;
 
 use super::*;
@@ -23,6 +22,10 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// Indirizzi e stato di un processo Windows.
 #[derive(Clone, Default)]
 pub(crate) struct Win {
+    /// Quanto è lungo un puntatore: 4 o 8.
+    ptr: u64,
+    /// Gli argomenti della chiamata in corso.
+    args: [u64; 9],
     /// Nomi delle funzioni importate: il posto è il numero nel passaggio.
     names: Vec<String>,
     stubs: u64,
@@ -296,6 +299,11 @@ fn prot(p: u64) -> Option<u8> {
     }
 }
 
+/// Lo stesso, al contrario.
+fn shown(p: u8) -> u64 {
+    match (p & W != 0, p & X != 0) { _ if p == 0 => 1, (true, true) => 0x40, (_, true) => 0x20, (true, _) => 4, _ => 2 }
+}
+
 impl Win {
     /// Le ore nella pagina condivisa, prima di ogni turno: parte bassa, alta, e ancora alta.
     pub(crate) fn tick(mem: &mut Mem, w: &World, tsc: Option<(u64, u64)>) {
@@ -317,11 +325,16 @@ impl Win {
         if n as u64 >= STUBS / STUB {
             return Err(ENOEXEC);
         }
-        // mov r10, rcx | rax (al ritorno di un thread) ; mov eax, n ; syscall ; ret
-        let mut b = fast(name).to_vec();
-        b.extend([0x49, 0x89, if n == EXIT { 0xC2 } else { 0xCA }, 0xB8]);
-        b.extend((n as u32).to_le_bytes());
-        b.extend([0x0F, 0x05, 0xC3]);
+        let b = if self.ptr == 4 {
+            x86::stub(name, n)
+        } else {
+            // mov r10, rcx | rax (al ritorno di un thread) ; mov eax, n ; syscall ; ret
+            let mut b = fast(name).to_vec();
+            b.extend([0x49, 0x89, if n == EXIT { 0xC2 } else { 0xCA }, 0xB8]);
+            b.extend((n as u32).to_le_bytes());
+            b.extend([0x0F, 0x05, 0xC3]);
+            b
+        };
         mem.write(at, &b)?;
         self.names.push(name.into());
         Ok(at)
@@ -400,7 +413,7 @@ impl Win {
             let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
             mem.write(to + o, &bytes)?;
         }
-        mem.write(teb + 2 * PAGE + 8 * i as u64, &to.to_le_bytes())
+        mem.write(teb + 2 * PAGE + self.ptr * i as u64, &to.to_le_bytes()[..self.ptr as usize])
     }
 
     /// Stack, `TEB` e dati per thread; dà la CPU pronta a chiamare `entry(arg)`.
@@ -413,6 +426,9 @@ impl Win {
         for i in 0..self.tls.len() {
             self.tls_fill(mem, teb, i, data)?;
             data += (self.tls[i].1 + self.tls[i].2 + 63) & !63;
+        }
+        if self.ptr == 4 {
+            return x86::thread(mem, teb, (low, top, low + len), (pid, tid, self.peb), [entry, arg, self.stubs]);
         }
         for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, teb + 2 * PAGE), (0x60, self.peb), (END, low + len)] {
             mem.write(teb + o, &v.to_le_bytes())?;
@@ -471,7 +487,8 @@ impl Session {
     /// e l'eccezione sullo stack. Vero se il programma finisce qui; `None` se non è pronto a riceverlo.
     pub(crate) fn win_fault(&mut self, t: usize, sig: u64, at: u64, need: u8) -> Option<bool> {
         let (pid, r) = (self.tasks[t].pid, self.tasks[t].cpu.regs);
-        let to = self.procs.get(&pid)?.win.as_ref()?.fault;
+        let win = self.procs.get(&pid)?.win.as_ref()?;
+        let (to, small) = (win.fault, win.ptr == 4);
         let (code, n, info) = match sig {
             _ if to == 0 => return None,
             11 if self.m(t).ok()?.get(r[RIP], 2).is_ok_and(|b| b == [0xCD, 0x29]) => {
@@ -482,14 +499,16 @@ impl Session {
             11 if need == 0 => (0xC000_0005u64, 2, [0, u64::MAX]),
             11 => (0xC000_0005, 2, [if need & X != 0 { 8 } else { (need & W != 0) as u64 }, at]),
             8 => (0xC000_0094, 0, [0; 2]),
-            5 => (0x8000_0003, 0, [0; 2]),
+            5 => (0x8000_0003 + (r[RFLAGS] >> 8 & 1), 0, [0; 2]),
             7 => (0x8000_0002, 0, [0; 2]),
             _ => (0xC000_001D, 0, [0; 2]),
         };
         // `int3` lascia il programma all'istruzione dopo; Windows dice quella.
-        let rip = r[RIP] - (sig == 5) as u64;
-        let mut b = vec![0u8; 0x5B0];
+        let rip = r[RIP] - (code == 0x8000_0003) as u64;
+        let fpu = self.tasks[t].cpu.fpu.0;
+        let mut b = if small { x86::trap(&r, &fpu, rip, (code, n, info)) } else { vec![0u8; 0x5B0] };
         let mut put = |o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        if !small {
         // Nell'ordine di Windows; i numeri sono rbx, rbp e r12..r15 (`Regs`).
         for (i, k) in [RAX, RCX, RDX, 13, RSP, 8, RSI, RDI, R8, R9, R10, crate::R11, 3, 2, 1, 0].into_iter().enumerate() {
             put(0x20 + 0x78 + 8 * i, r[k]);
@@ -503,11 +522,11 @@ impl Session {
         for (i, v) in [rip, 0x33, r[RFLAGS], r[RSP], 0x2B].into_iter().enumerate() {
             put(0x588 + 8 * i, v);
         }
-        let fpu = &self.tasks[t].cpu.fpu.0;
         b[0x20 + 0x100..0x20 + 0x300].copy_from_slice(&fpu[..512]);
         let mx: [u8; 4] = fpu[24..28].try_into().unwrap_or_default();
         b[0x20 + 0x30..0x20 + 0x38].copy_from_slice(&[&[0x0F, 0, 0x10, 0][..], &mx].concat());
-        let sp = r[RSP].wrapping_sub(0x5B0) & !15;
+        }
+        let sp = r[RSP].wrapping_sub(b.len() as u64) & !15;
         if self.m(t).ok()?.write(sp, &b).is_err() {
             self.say(pid, "ha finito lo stack");
             self.end(pid, 3 << 8);
@@ -518,11 +537,15 @@ impl Session {
         Some(false)
     }
 
-    /// La funzione Windows chiamata dal thread `t`: argomenti in r10, rdx, r8, r9 e poi sullo stack.
+    /// La funzione Windows chiamata dal thread `t`: argomenti in r10, rdx, r8, r9 e poi sullo stack; a 32 bit tutti lì.
     pub(crate) fn win_call(&mut self, w: &mut World, t: usize) -> Out {
         let pid = self.tasks[t].pid;
         let mut win = self.procs.get_mut(&pid).and_then(|p| p.win.take()).ok_or(Halt::Gone)?;
         let out = self.win_fn(w, t, &mut win);
+        // Un risultato di 8 byte, a 32 bit, sta in due registri.
+        if let (4, Ok(v)) = (win.ptr, &out) {
+            self.tasks[t].cpu.regs[RDX] = v >> 32;
+        }
         // Un puntatore sbagliato: su Windows il programma finirebbe qui, non riceverebbe un errore.
         if let Err(Halt::E(e)) = &out {
             if *e != mem::LATER {
@@ -533,7 +556,7 @@ impl Session {
             }
         }
         if let Ok(h @ 1..=0xFFFF_FFFE) = out {
-            self.inherit(t, win.names.get(self.tasks[t].cpu.regs[RAX] as usize).map_or("", |n| n), h);
+            self.inherit(t, win.names.get(self.tasks[t].cpu.regs[RAX] as usize).map_or("", |n| n), win.ptr, win.args, h);
         }
         if let Some(p) = self.procs.get_mut(&pid) {
             p.win = Some(win);
@@ -542,22 +565,21 @@ impl Session {
     }
 
     /// Dopo una chiamata riuscita: quali maniglie il programma può passare a quelli che avvia (`bInheritHandle`).
-    fn inherit(&mut self, t: usize, name: &str, h: u64) {
-        let r = self.tasks[t].cpu.regs;
-        let at = |s: &mut Self, at: u64| if at == 0 { 0 } else { s.m(t).and_then(|m| m.u64(at)).unwrap_or(0) };
+    fn inherit(&mut self, t: usize, name: &str, p: u64, a: [u64; 9], h: u64) {
+        let at = |s: &mut Self, at: u64| if at == 0 { 0 } else { s.m(t).and_then(|m| m.u32(at)).unwrap_or(0) as u64 };
         let (sa, who) = match name {
-            "CreateFileW" => (r[R9], [h, 0]),
-            "CreateEventW" | "CreateMutexW" | "CreateSemaphoreW" => (r[R10], [h, 0]),
-            "CreateFileMappingW" => (r[RDX], [h, 0]),
-            "CreatePipe" => (r[R8], [at(self, r[R10]), at(self, r[RDX])]),
+            "CreateFileW" => (a[3], [h, 0]),
+            "CreateEventW" | "CreateMutexW" | "CreateSemaphoreW" => (a[0], [h, 0]),
+            "CreateFileMappingW" => (a[1], [h, 0]),
+            "CreatePipe" => (a[2], [at(self, a[0]), at(self, a[1])]),
             "OpenProcess" => (0, [h, 0]),
-            "SetHandleInformation" if r[RDX] & 1 != 0 => (0, [r[R10], 0]),
+            "SetHandleInformation" if a[1] & 1 != 0 => (0, [a[0], 0]),
             _ => return,
         };
         let yes = match name {
-            "OpenProcess" => r[RDX] as u32 != 0,
-            "SetHandleInformation" => r[R8] & 1 != 0,
-            _ => sa != 0 && at(self, sa + 16) as u32 != 0,
+            "OpenProcess" => a[1] as u32 != 0,
+            "SetHandleInformation" => a[2] & 1 != 0,
+            _ => sa != 0 && at(self, sa + 2 * p) != 0,
         };
         for h in who {
             if let Some(Some(f)) = self.p(t).ok().and_then(|p| p.fds.get_mut((h / 4).wrapping_sub(1) as usize)) {
@@ -584,6 +606,10 @@ impl Session {
             "CONOUT$" | "CONIN$" => Obj::Tty(false),
             _ => {
                 let path = to_unix(w, cwd, raw);
+                // `nome:altro` è un secondo contenuto dello stesso file: non ne abbiamo, come una chiavetta.
+                if path.contains(':') {
+                    return Err(123);
+                }
                 let id = match Self::sought(w, cwd, &path, true) {
                     Ok(_) if how == 1 => return Err(80),
                     Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
@@ -618,11 +644,20 @@ impl Session {
         let (pid, tid) = (self.tasks[t].pid, self.tasks[t].tid);
         let r = self.tasks[t].cpu.regs;
         let teb = self.tasks[t].cpu.gs;
-        let mut a = [r[R10], r[RDX], r[R8], r[R9], 0, 0, 0, 0, 0];
-        for (i, a) in a.iter_mut().enumerate().skip(4) {
-            *a = self.m(t)?.u64(r[RSP].wrapping_add(8 + 8 * i as u64)).unwrap_or(0);
-        }
         let name = win.names.get(r[RAX] as usize).ok_or(Halt::Gone)?.clone();
+        // Quanto è lungo un puntatore del programma, e dove sta il suo ultimo errore.
+        let p = win.ptr;
+        let last = teb + if p == 4 { x86::LAST } else { LAST };
+        let a = if p == 4 {
+            x86::args(&name, &self.m(t)?.get(r[RSP] + 4, 36).unwrap_or_else(|_| vec![0; 36]))
+        } else {
+            let mut a = [r[R10], r[RDX], r[R8], r[R9], 0, 0, 0, 0, 0];
+            for (i, a) in a.iter_mut().enumerate().skip(4) {
+                *a = self.m(t)?.u64(r[RSP].wrapping_add(8 + 8 * i as u64)).unwrap_or(0);
+            }
+            a
+        };
+        win.args = a;
         let fd = |h: u64| (h / 4).wrapping_sub(1) & 0xFFFF_FFFF;
         let handle = |fd: u64| (fd + 1) * 4;
 
@@ -645,9 +680,15 @@ impl Session {
                 put!($at, &($v as u64).to_le_bytes())
             };
         }
+        // Un numero lungo quanto un puntatore.
+        macro_rules! putp {
+            ($at:expr, $v:expr) => {
+                put!($at, &($v as u64).to_le_bytes()[..p as usize])
+            };
+        }
         macro_rules! fail {
             ($e:expr, $v:expr) => {{
-                put32!(teb + LAST, $e);
+                put32!(last, $e);
                 return Ok($v);
             }};
         }
@@ -733,9 +774,9 @@ impl Session {
         }
 
         Ok(match name.as_str() {
-            "ExitThread" => {
+            "ExitThread" | "HaikuEnd" => {
                 // Stack, `TEB` e dati del thread tornano liberi (gli ultimi li libera la fine del processo).
-                let low = self.m(t)?.u64(teb + 0x10)?;
+                let low = self.m(t)?.ptr(teb + 2 * p)?;
                 let end = self.m(t)?.u64(teb + END)?;
                 let _ = self.m(t)?.unmap(low, end.saturating_sub(low));
                 if a[0] as u32 != 0 {
@@ -774,7 +815,9 @@ impl Session {
                     }
                     let f = (a[3] >> 32) as u32;
                     self.screen.last += 1;
-                    let (id, owner) = (self.screen.last, self.screen.id_of(pid, a[3] as u32));
+                    let id = self.screen.last;
+                    // Può essere di un altro suo processo.
+                    let owner = match self.screen.id_of(pid, a[3] as u32) { 0 => self.screen.windows.iter().find(|x| x.own == a[3] as u32).map_or(0, |x| x.id), o => o };
                     self.screen.windows.push(screen::Window { id, own: a[0] as u32, pid, tid, owner, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
                     return Ok(1);
                 }
@@ -806,9 +849,16 @@ impl Session {
                 if a[1] == 13 {
                     let s = utf16(&self.m(t)?.get(a[2], a[3].min(LINK) * 2)?);
                     let web = a[3] < LINK && ["http://", "https://"].iter().any(|p| s.get(..p.len()).is_some_and(|x| x.eq_ignore_ascii_case(p)));
-                    if !web || s.contains(|c: char| c.is_control() || c.is_whitespace()) {
-                        return Ok(0);
-                    }
+                    // Un documento: lo apre la scrivania, se è della persona. I programmi li avvia chi chiede.
+                    let s = if web {
+                        Some(s).filter(|s| !s.contains(|c: char| c.is_control() || c.is_whitespace()))
+                    } else {
+                        let p = to_unix(w, self.p(t)?.cwd, &s);
+                        let suo = Self::walk(w, 0, &p, true, 0).ok().and_then(|i| w.files.stat(i)).is_some_and(|f| f.what == What::File);
+                        let e = p.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                        (suo && a[3] < LINK && !["exe", "com", "bat", "cmd"].contains(&&e[..])).then_some(p)
+                    };
+                    let Some(s) = s else { return Ok(0) };
                     self.screen.link = Some(s);
                     return Ok(1);
                 }
@@ -850,7 +900,9 @@ impl Session {
                         // Il nome può avere davanti la cartella.
                         let (dir, name) = p.name.rsplit_once(['\\', '/']).unwrap_or((&p.dir, &p.name));
                         (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
-                        self.screen.pick = Some((id, p));
+                        // Chi non si vede chiede dalla finestra di cui è, e la risposta torna a lui.
+                        let host = self.screen.get(id).filter(|x| x.w == 0 && x.owner != 0).map_or(id, |x| x.owner);
+                        (self.screen.pick, self.screen.asker) = (Some((host, p)), id);
                     }
                     14 => self.screen.zoom = Some((id, a[2] != 0)),
                     15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
@@ -912,13 +964,13 @@ impl Session {
             }
             "HaikuDie" => {
                 let what = match a[0] as u32 {
-                    0xC000_0005 => format!("ha usato un indirizzo sbagliato ({:#x})", a[3]),
+                    0xC000_0005 => format!("ha usato un indirizzo sbagliato ({:#x})", a[3] & u64::MAX >> (64 - 8 * p)),
                     0xC000_00FD => "ha finito lo stack".into(),
                     0xC000_0094 => "ha diviso per zero".into(),
                     0xE06D_7363 | 0x2047_4343 => "si è chiuso per un errore che non aspettava (eccezione C++)".into(),
                     c => format!("si è chiuso per un errore (eccezione {c:#x})"),
                 };
-                self.say(pid, &format!("{what}, istruzione {:#x}", a[1]));
+                self.say(pid, &format!("{what}, istruzione {:#x}", a[1] & u64::MAX >> (64 - 8 * p)));
                 self.end(pid, 3 << 8);
                 return Err(Halt::Gone);
             }
@@ -932,29 +984,9 @@ impl Session {
             "GetCurrentThread" => THIS,
 
             // ---- Memoria ----
-            "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
-            "HeapFree" => win.release(self.m(t)?, a[2]) as u64,
-            "HeapSize" => Win::size(self.m(t)?, a[2]).map_or(BAD, |s| s.1),
-            "HeapReAlloc" => {
-                let mem = self.m(t)?;
-                let Some((room, old)) = Win::size(mem, a[2]) else { fail!(87, 0) };
-                if a[3] <= room {
-                    mem.write(a[2] - HEAD + 4, &(a[3] as u32).to_le_bytes())?;
-                    for o in (old..a[3]).step_by(CHUNK as usize).filter(|_| a[1] & 8 != 0) {
-                        mem.write(a[2] + o, &vec![0; (a[3] - o).min(CHUNK) as usize])?;
-                    }
-                    a[2]
-                } else if let Some(new) = win.alloc(mem, a[3], a[1] & 8 != 0) {
-                    for o in (0..old).step_by(CHUNK as usize) {
-                        let b = mem.get(a[2] + o, (old - o).min(CHUNK))?;
-                        mem.write(new + o, &b)?;
-                    }
-                    win.release(mem, a[2]);
-                    new
-                } else {
-                    0
-                }
-            }
+            // I pezzi piccoli non passano di qui (`apps/hcrt/src/heap.rs`).
+            "HaikuAlloc" => win.alloc(self.m(t)?, a[1], a[0] & 8 != 0).unwrap_or(0),
+            "HaikuFree" => win.release(self.m(t)?, a[0]) as u64,
             "VirtualAlloc" => {
                 let Some(p) = prot(a[3]) else { fail!(87, 0) };
                 let (at, len) = (a[0] & !(PAGE - 1), or!(mem::up(a[1].saturating_add(a[0] & (PAGE - 1))).ok_or(ENOMEM), 0));
@@ -991,19 +1023,26 @@ impl Session {
                 let data = a[2] & 0xFF == 0x40 && win.modules.iter().any(|m| (m.base..m.base + m.len).contains(&at))
                     && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
                 let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
+                let old = self.m(t)?.list().find(|x| (x.0..x.1).contains(&at)).map_or(1, |x| shown(x.2));
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
-                put32!(a[3], 4);
+                put32!(a[3], old);
                 1
             }
             "VirtualQuery" => {
                 let at = a[0] & !(PAGE - 1);
-                let hit = self.m(t)?.list().find(|x| (x.0..x.1).contains(&at));
-                let b = match hit {
-                    Some((s, e, p)) => pack(&[(at, 8), (s, 8), (4, 8), (e - at, 8), (0x1000, 4), (match p { 0 => 1, p if p & X != 0 => 0x20, p if p & W != 0 => 4, _ => 2 }, 4), (0x20000, 8)]),
-                    None => pack(&[(at, 8), (0, 8), (0, 8), (PAGE, 8), (0x10000, 4), (1, 4), (0, 8)]),
+                let end = if p == 4 { x86::TOP } else { HIGH };
+                if at >= end {
+                    fail!(87, 0);
+                }
+                // Chi comincia da qui: una libreria (c'è chi trova così la sua maniglia), un pezzo chiesto dal programma, o la zona.
+                let whole = win.modules.iter().map(|m| (m.base, m.len, 0x100_0000)).chain(win.areas.iter().map(|(&a, &n)| (a, n, 0x20000))).find(|x| (x.0..x.0 + x.1).contains(&at));
+                let hit = self.m(t)?.list().find(|x| x.1 > at);
+                let (base, n, state, prot, kind) = match hit {
+                    Some((s, e, q)) if s <= at => (whole.map_or(s, |x| x.0), e - at, 0x1000, shown(q), whole.map_or(0x20000, |x| x.2)),
+                    x => (0, x.map_or(end, |x| x.0).min(end) - at, 0x10000, 1, 0),
                 };
-                put!(a[1], &b);
-                48
+                put!(a[1], &pack(&[(at, p as usize), (base, p as usize), (4, p as usize), (n, p as usize), (state, 4), (prot, 4), (kind, p as usize)]));
+                4 * p + 8 + p
             }
             // Senza un file: memoria che possono vedere anche gli altri programmi, se ne sanno il nome.
             "CreateFileMappingW" if a[0] as i32 == -1 => {
@@ -1160,14 +1199,14 @@ impl Session {
                 if a[2] == 0 {
                     env = win.env.iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
                 }
-                let std = self.m(t)?.get(a[4], 24)?;
-                let std = [0, 8, 16].map(|o| self.open_of(t, fd(le(&std, o, 8))).unwrap_or_else(|_| Rc::new(RefCell::new(Open { obj: Obj::Null, pos: 0, flags: 2, list: Vec::new(), tries: 0 }))));
+                let std = self.m(t)?.nums(a[4], 3)?;
+                let std = [0, 1, 2].map(|i| self.open_of(t, fd(std[i])).unwrap_or_else(|_| Rc::new(RefCell::new(Open { obj: Obj::Null, pos: 0, flags: 2, list: Vec::new(), tries: 0 }))));
                 let cmd = wstr!(a[1]);
                 let path = Self::full(w, exe);
                 let img = or!(self.load_pe(w, exe, &path, Vec::new(), env, Some(&cmd)), 0);
                 // Le altre maniglie che gli passa, allo stesso posto: quelle dette, o tutte quelle che si possono passare.
                 let all = self.p(t)?.fds.iter().enumerate().filter(|(_, f)| f.as_ref().is_some_and(|f| !f.cloexec)).map(|(i, _)| i).collect();
-                let also: Vec<usize> = if a[7] == u64::MAX { all } else { self.m(t)?.get(a[6], a[7].min(256) * 8)?.chunks(8).map(|c| fd(le(c, 0, 8)) as usize).collect() };
+                let also: Vec<usize> = if a[7] == u64::MAX { all } else { self.m(t)?.nums(a[6], a[7].min(256))?.into_iter().map(|h| fd(h) as usize).collect() };
                 let mut fds: Vec<_> = std.map(|open| Some(Fd { open, cloexec: false })).into();
                 for i in also.into_iter().filter(|i| *i > 2) {
                     let Ok(open) = self.open_of(t, i as u64) else { continue };
@@ -1178,8 +1217,8 @@ impl Session {
                 }
                 let q = self.born(img, Some(pid), fds, dir, (w.mono)());
                 let done = self.procs.get(&q).map(|p| p.done.clone()).unwrap_or_default();
-                let (p, x) = (or!(self.add(t, Obj::Event(done, false), 0).map_err(|_| EMFILE), 0), or!(self.add(t, Obj::Thread(q), 0).map_err(|_| EMFILE), 0));
-                put!(a[5], &pack(&[(handle(p), 8), (handle(x), 8), (q as u64, 4), (q as u64, 4)]));
+                let (h, x) = (or!(self.add(t, Obj::Event(done, false), 0).map_err(|_| EMFILE), 0), or!(self.add(t, Obj::Thread(q), 0).map_err(|_| EMFILE), 0));
+                put!(a[5], &pack(&[(handle(h), p as usize), (handle(x), p as usize), (q as u64, 4), (q as u64, 4)]));
                 1
             }
             // Che cos'è una memoria condivisa: indirizzo, tipo e lunghezza.
@@ -1189,8 +1228,8 @@ impl Session {
                     Some(Obj::File(i)) => (0x80_0000, w.files.stat(i).map_or(0, |s| s.size)),
                     _ => return Ok(0xC000_0008),
                 };
-                put!(a[2], &pack(&[(0, 8), (kind, 8), (n, 8)]));
-                put64!(a[4], 24);
+                put!(a[2], &pack(&[(0, p as usize), (kind, p as usize), (n, 8)]));
+                putp!(a[4], 8 + 2 * p);
                 0
             }
             // Che cos'è una maniglia (2, `ObjectTypeInformation`). Il nome (1) non lo diciamo: vuoto.
@@ -1217,13 +1256,13 @@ impl Session {
                     put32!(a[4], 56);
                     return Ok(0);
                 }
-                let (head, text) = match a[1] as u32 { 1 => (16, vec![0; 2]), 2 => (0x68, wide(what)), _ => return Ok(0xC000_0003) };
+                let (head, text) = match a[1] as u32 { 1 => (2 * p, vec![0; 2]), 2 => (0x58 + 2 * p, wide(what)), _ => return Ok(0xC000_0003) };
                 let need = head + text.len() as u64;
                 put32!(a[4], need);
                 if (a[3] as u32 as u64) < need {
                     return Ok(0xC000_0004);
                 }
-                let mut o = pack(&[(text.len() as u64 - 2, 2), (text.len() as u64, 2), (0, 4), (a[2] + head, 8)]);
+                let mut o = pack(&[(text.len() as u64 - 2, 2), (text.len() as u64, 2), (0, p as usize - 4), (a[2] + head, p as usize)]);
                 o.resize(head as usize, 0);
                 o.extend(text);
                 put!(a[2], &o);
@@ -1248,18 +1287,18 @@ impl Session {
             "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
             // Inizializzazione una volta sola: 0 da fare, 1 in corso, 2 fatta (col dato negli altri bit).
             "InitOnceBeginInitialize" => {
-                let v = self.m(t)?.u64(a[0])?;
+                let v = self.m(t)?.ptr(a[0])?;
                 match v & 3 {
-                    2 => put64!(a[3], v & !3),
+                    2 => putp!(a[3], v & !3),
                     _ if a[1] & 1 != 0 => fail!(31, 0),
                     1 => return Err(Halt::Wait),
-                    _ => put64!(a[0], 1),
+                    _ => putp!(a[0], 1),
                 }
                 put32!(a[2], v & 3 == 0);
                 1
             }
             "InitOnceComplete" => {
-                put64!(a[0], if a[1] & 4 != 0 { 0 } else { a[2] | 2 });
+                putp!(a[0], if a[1] & 4 != 0 { 0 } else { a[2] | 2 });
                 1
             }
             // I processi degli altri non si vedono.
@@ -1380,7 +1419,7 @@ impl Session {
                 }
                 let n = q.borrow().len().min(a[2] as u32 as usize);
                 for (i, [key, over, bytes]) in q.borrow_mut().drain(..n).enumerate() {
-                    put!(a[1] + 32 * i as u64, &pack(&[(key, 8), (over, 8), (0, 8), (bytes, 8)]));
+                    put!(a[1] + 4 * p * i as u64, &[key, over, 0, bytes].map(|v| v.to_le_bytes()).iter().flat_map(|b| &b[..p as usize]).copied().collect::<Vec<u8>>());
                 }
                 put32!(a[3], n);
                 1
@@ -1405,7 +1444,8 @@ impl Session {
             "HaikuApc" => match win.apc.get_mut(&tid).map(|q| q.remove(0)) {
                 Some([f, x]) => {
                     win.apc.retain(|_, q| !q.is_empty());
-                    put!(a[0], &pack(&[(f, 8), (x, 8)]));
+                    putp!(a[0], f);
+                    putp!(a[0] + p, x);
                     1
                 }
                 None => 0,
@@ -1417,7 +1457,7 @@ impl Session {
                 let many = matches!(name.as_str(), "WaitForMultipleObjects" | "HaikuWaitMany");
                 let (list, all, ms) = if many {
                     let n = (a[0] as u32 as u64).min(64);
-                    (self.m(t)?.get(a[1], n * 8)?.chunks(8).map(|c| le(c, 0, 8)).collect(), a[2] as u32 != 0, a[3])
+                    (self.m(t)?.nums(a[1], n)?.into_iter().map(|h| if p == 4 { h as i32 as u64 } else { h }).collect(), a[2] as u32 != 0, a[3])
                 } else {
                     (vec![a[0]], false, a[1])
                 };
@@ -1466,28 +1506,28 @@ impl Session {
                 0
             }
             "InitializeCriticalSection" | "InitializeCriticalSectionAndSpinCount" | "InitializeCriticalSectionEx" | "DeleteCriticalSection" => {
-                put!(a[0], &[0; 40]);
+                put!(a[0], &[0; 40][..if p == 4 { 24 } else { 40 }]);
                 1
             }
             "EnterCriticalSection" | "TryEnterCriticalSection" => {
-                let owner = self.m(t)?.u64(a[0] + 16)?;
+                let owner = self.m(t)?.ptr(a[0] + p + 8)?;
                 if owner != 0 && owner != tid as u64 {
                     if name == "TryEnterCriticalSection" {
                         return Ok(0);
                     }
                     return Err(Halt::Wait);
                 }
-                let n = self.m(t)?.u32(a[0] + 12)?;
-                put32!(a[0] + 12, n.wrapping_add(1));
-                put64!(a[0] + 16, tid);
+                let n = self.m(t)?.u32(a[0] + p + 4)?;
+                put32!(a[0] + p + 4, n.wrapping_add(1));
+                putp!(a[0] + p + 8, tid);
                 1
             }
             "InitializeSRWLock" => {
-                put64!(a[0], 0);
+                putp!(a[0], 0);
                 0
             }
             "AcquireSRWLockExclusive" | "AcquireSRWLockShared" | "TryAcquireSRWLockShared" => {
-                let v = self.m(t)?.u64(a[0])?;
+                let v = self.m(t)?.ptr(a[0])?;
                 let shared = name.ends_with("Shared");
                 if if shared { v & 1 != 0 } else { v != 0 } {
                     if name.starts_with("Try") {
@@ -1495,12 +1535,12 @@ impl Session {
                     }
                     return Err(Halt::Wait);
                 }
-                put64!(a[0], if shared { v + 2 } else { 1 });
+                putp!(a[0], if shared { v + 2 } else { 1 });
                 1
             }
             "ReleaseSRWLockShared" => {
-                let v = self.m(t)?.u64(a[0])?;
-                put64!(a[0], v.saturating_sub(2));
+                let v = self.m(t)?.ptr(a[0])?;
+                putp!(a[0], v.saturating_sub(2));
                 0
             }
             "TlsAlloc" | "FlsAlloc" => {
@@ -1568,14 +1608,14 @@ impl Session {
                         o = Rc::new(RefCell::new(Open { obj, pos, flags: if write { had } else { had & !0x402 }, list: Vec::new(), tries: 0 }));
                     }
                     let i = p.fds.iter().position(Option::is_none).unwrap_or(p.fds.len());
-                    if i >= crate::sys::FOPEN {
+                    if i >= crate::sys::HANDLES {
                         fail!(4, 0);
                     }
                     if i == p.fds.len() {
                         p.fds.push(None);
                     }
                     p.fds[i] = Some(Fd { open: o, cloexec: a[5] as u32 == 0 });
-                    put64!(a[3], handle(i as u64));
+                    putp!(a[3], handle(i as u64));
                 }
                 if a[6] & 1 != 0 && a[1] < THIS {
                     self.procs.get_mut(&from).and_then(|p| p.fds.get_mut(fd(a[1]) as usize)).map(Option::take);
@@ -1583,10 +1623,9 @@ impl Session {
                 1
             }
             "CreatePipe" => {
-                self.pipe(t, a[0], 0)?;
-                let b = self.m(t)?.get(a[0], 8)?;
-                put64!(a[0], handle(le(&b, 0, 4)));
-                put64!(a[1], handle(le(&b, 4, 4)));
+                let (r, x) = self.pipe_two(t, 0)?;
+                putp!(a[0], handle(r));
+                putp!(a[1], handle(x));
                 1
             }
             "PeekNamedPipe" => {
@@ -1674,7 +1713,7 @@ impl Session {
                 let v = [(a[1], a[2] & 0xFFFF_FFFF)];
                 // Con `OVERLAPPED` la posizione sta lì dentro (e l'operazione finisce subito).
                 let pipe = matches!(obj!(a[0]), Some(Obj::Pipe(..) | Obj::Tty(_)));
-                let off = if a[4] != 0 && !pipe { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
+                let off = if a[4] != 0 && !pipe { Some(self.m(t)?.u64(a[4] + 2 * p)?) } else { None };
                 let done = if name == "ReadFile" { self.readv(w, t, fd(a[0]), &v, off) } else { self.writev(w, t, fd(a[0]), &v, off) };
                 match done {
                     // La fine: di una pipe (109), o oltre l'ultimo byte chiesto con la sua posizione (38).
@@ -1685,10 +1724,10 @@ impl Session {
                     Ok(n) => {
                         put32!(a[3], n);
                         if a[4] != 0 {
-                            put64!(a[4], 0);
-                            put64!(a[4] + 8, n);
+                            putp!(a[4], 0);
+                            putp!(a[4] + p, n);
                             // Finita subito, ma chi la aspetta lo vuole sapere lo stesso: l'evento, la coda.
-                            let e = self.m(t)?.u64(a[4] + 24)?;
+                            let e = self.m(t)?.ptr(a[4] + 2 * p + 8)?;
                             if let Some(Obj::Event(c, _)) = obj!(e & !1) {
                                 c.set(1);
                             }
@@ -1715,22 +1754,25 @@ impl Session {
                     Err(Halt::E(e)) if e != mem::LATER => (if e == EPIPE { 0xC000_014B } else { 0xC000_0022 }, 0),
                     Err(h) => return Err(h),
                 };
-                put64!(a[4], status);
-                put64!(a[4] + 8, n);
+                putp!(a[4], status);
+                putp!(a[4] + p, n);
                 status
             }
             "SetFilePointerEx" | "SetFilePointer" => {
-                let dist = if name == "SetFilePointerEx" { a[1] as i64 } else { a[1] as i32 as i64 };
+                // Quella vecchia ha la parte alta altrove, e la ridà lì.
+                let ex = name == "SetFilePointerEx";
+                let dist = if ex { a[1] as i64 } else if a[2] == 0 { a[1] as i32 as i64 } else { (self.m(t)?.u32(a[2])? as i64) << 32 | a[1] as u32 as i64 };
                 let at = match self.seek(w, t, fd(a[0]), dist, a[3] & 3) {
                     Ok(at) => at,
-                    Err(Halt::E(e)) => fail!(code(e), if name == "SetFilePointerEx" { 0 } else { 0xFFFF_FFFF }),
+                    Err(Halt::E(e)) => fail!(code(e), if ex { 0 } else { 0xFFFF_FFFF }),
                     Err(h) => return Err(h),
                 };
-                if name == "SetFilePointerEx" {
+                if ex {
                     put64!(a[2], at);
                     1
                 } else {
-                    at & 0xFFFF_FFFF
+                    put32!(a[2], at >> 32);
+                    fail!(0, at & 0xFFFF_FFFF)
                 }
             }
             "CreateFileW" => {
@@ -1742,7 +1784,7 @@ impl Session {
                 };
                 match r {
                     Ok(h) => {
-                        put32!(teb + LAST, 0);
+                        put32!(last, 0);
                         h
                     }
                     Err(e) => fail!(e, BAD),
@@ -1750,10 +1792,10 @@ impl Session {
             }
             // La forma interna: il nome può partire da una cartella aperta. L'esito è uno `NTSTATUS`.
             "NtCreateFile" | "NtOpenFile" => {
-                let (o, new) = (self.m(t)?.get(a[2], 24)?, name == "NtCreateFile");
-                let text = self.m(t)?.get(le(&o, 16, 8), 16)?;
-                let raw = utf16(&self.m(t)?.get(le(&text, 8, 8), le(&text, 0, 2))?);
-                let from = match obj!(le(&o, 8, 8)) {
+                let (o, new) = (self.m(t)?.nums(a[2], 3)?, name == "NtCreateFile");
+                let text = self.m(t)?.nums(o[2], 2)?;
+                let raw = utf16(&self.m(t)?.get(text[1], text[0] & 0xFFFF)?);
+                let from = match obj!(o[1]) {
                     Some(Obj::Dir(d)) => d,
                     _ => self.p(t)?.cwd,
                 };
@@ -1761,8 +1803,8 @@ impl Session {
                 let options = if new { a[8] } else { a[5] };
                 match self.open_win(w, t, from, raw.strip_prefix("\\??\\").unwrap_or(&raw), a[1] as u32, how, options & 0x40 == 0) {
                     Ok(h) => {
-                        put64!(a[0], h);
-                        put!(a[3], &pack(&[(0, 8), (1, 8)]));
+                        putp!(a[0], h);
+                        put!(a[3], &pack(&[(0, p as usize), (1, p as usize)]));
                         0
                     }
                     Err(e) => 0xC007_0000 | e,
@@ -1772,7 +1814,7 @@ impl Session {
             "NtQueryInformationFile" => match a[4] as u32 {
                 16 if a[3] as u32 >= 4 => {
                     put32!(a[2], 0x20);
-                    put!(a[1], &pack(&[(0, 8), (4, 8)]));
+                    put!(a[1], &pack(&[(0, p as usize), (4, p as usize)]));
                     0
                 }
                 _ => 0xC000_0003,
@@ -1939,13 +1981,22 @@ impl Session {
                 self.stirred(w, d, 3);
                 1
             }
+            // Al prossimo avvio del computer (`MOVEFILE_DELAY_UNTIL_REBOOT`): qui i file in uso non bloccano, si fa subito.
+            "MoveFileExW" if a[1] == 0 => {
+                if a[2] & 4 == 0 { fail!(87, 0); }
+                let (p, cwd) = (unix!(a[0]), self.p(t)?.cwd);
+                if let Ok(id) = Self::sought(w, cwd, &p, false) {
+                    if w.files.remove(id).is_ok() { self.orphans.push(id); }
+                }
+                1
+            }
             "MoveFileExW" | "MoveFileW" => {
                 let (from, to) = (unix!(a[0]), unix!(a[1]));
                 let cwd = self.p(t)?.cwd;
                 let id = or!(Self::sought(w, cwd, &from, false), 0);
                 let (d, n) = or!(Self::spot(w, cwd, &to), 0);
                 if let Some(old) = w.files.child(d, &n).filter(|&o| o != id) {
-                    if name == "MoveFileW" || a[2] & 1 == 0 {
+                    if name == "MoveFileW" || a[2] & 5 == 0 {
                         fail!(183, 0);
                     }
                     or!(w.files.remove(old), 0);
@@ -1979,7 +2030,7 @@ impl Session {
                 let n = wput!(a[2], a[1], s);
                 if a[3] != 0 && n < a[1] & 0xFFFF_FFFF {
                     let last = s.rsplit_once('\\').map_or(0, |(d, _)| d.encode_utf16().count() as u64 + 1);
-                    put64!(a[3], a[2] + 2 * last);
+                    putp!(a[3], a[2] + 2 * last);
                 }
                 n
             }
@@ -2036,7 +2087,7 @@ impl Session {
             "GetEnvironmentVariableW" => {
                 let k = wstr!(a[0]);
                 let Some(v) = win.env.iter().find(|e| e.0.eq_ignore_ascii_case(&k)).map(|e| e.1.clone()) else { fail!(203, 0) };
-                put32!(teb + LAST, 0);
+                put32!(last, 0);
                 wput!(a[1], a[2], v)
             }
             "SetEnvironmentVariableW" => {
@@ -2070,7 +2121,7 @@ impl Session {
                         win.handle(w, self.m(t)?, &n)
                     }
                 };
-                put64!(a[2], h.unwrap_or(0));
+                putp!(a[2], h.unwrap_or(0));
                 if h.is_none() {
                     fail!(126, 0);
                 }
@@ -2103,7 +2154,7 @@ impl Session {
                         win.tls_fill(mem, gs, i, to)?;
                     }
                 }
-                let mut b = pack(&[(order.len() as u64, 8)]);
+                let mut b = pack(&[(order.len() as u64, p as usize)]);
                 b.extend(win.starts(&order));
                 put!(a[2], &b);
                 h
@@ -2165,8 +2216,9 @@ impl Session {
                 }
             }
             "GetStartupInfoW" => {
-                let mut b = [0; 104];
-                b[0] = 104;
+                let n = if p == 4 { 68 } else { 104 };
+                let mut b = vec![0; n];
+                b[0] = n as u8;
                 put!(a[0], &b);
                 0
             }
@@ -2278,25 +2330,31 @@ impl Session {
             }
             "GetProcessAffinityMask" => {
                 let m = (1u64 << w.cores.min(63)) - 1;
-                put64!(a[1], m);
-                put64!(a[2], m);
+                putp!(a[1], m);
+                putp!(a[2], m);
                 1
             }
             "RtlGetCurrentPeb" => win.peb,
             "RtlGetVersion" | "GetVersionExW" => {
+                let size = self.m(t)?.u32(a[0])?;
                 put!(a[0].wrapping_add(4), &pack(&[(10, 4), (0, 4), (BUILD, 4), (2, 4)]));
+                // Nessun Service Pack; `VER_SUITE_SINGLEUSERTS`, `VER_NT_WORKSTATION`.
+                if size >= 276 { put!(a[0].wrapping_add(20), &[0; 256]); }
+                if size >= 284 { put!(a[0].wrapping_add(276), &pack(&[(0, 4), (0x100, 2), (1, 2)])); }
                 (name != "RtlGetVersion") as u64
             }
             "GetSystemInfo" | "GetNativeSystemInfo" => {
-                let b = pack(&[(9, 4), (PAGE, 4), (LOW, 8), (HIGH - LOW, 8), (1, 8), (w.cores as u64, 4), (8664, 4), (LOW, 4), (6, 4)]);
-                put!(a[0], &b);
+                // A 32 bit si vede un Pentium, tranne a chiedere del computer vero.
+                let (q, end, m) = if p == 4 { (4, x86::TOP - 1, (1u64 << w.cores.min(31)) - 1) } else { (8, HIGH - LOW, 1) };
+                let (cpu, kind) = if p == 4 && name == "GetSystemInfo" { (0, 586) } else { (9, 8664) };
+                put!(a[0], &pack(&[(cpu, 4), (PAGE, 4), (LOW, q), (end, q), (m, q), (w.cores as u64, 4), (kind, 4), (LOW, 4), (6, 4)]));
                 0
             }
             "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "CreateWaitableTimerExW" | "GetThreadPriority" | "IsDBCSLeadByteEx" | "IsDBCSLeadByte" => 0,
             "IsProcessorFeaturePresent" => matches!(a[0] as u32, 6 | 10 | 12) as u64,
             "EncodePointer" | "DecodePointer" => a[0],
             "InitializeSListHead" => {
-                put!(a[0], &[0; 16]);
+                put!(a[0], &[0; 16][..2 * p as usize]);
                 0
             }
 
@@ -2308,47 +2366,14 @@ impl Session {
             }
             "GlobalMemoryStatusEx" => {
                 let (all, page) = ((w.ram_mb as u64) << 20, self.max_pages as u64 * PAGE);
-                put!(a[0], &pack(&[(64, 4), (50, 4), (all, 8), (page.min(all), 8), (all, 8), (page.min(all), 8), (1 << 47, 8), (1 << 46, 8), (0, 8)]));
+                put!(a[0], &pack(&[(64, 4), (50, 4), (all, 8), (page.min(all), 8), (all, 8), (page.min(all), 8), (if p == 4 { x86::TOP } else { 1 << 47 }, 8), (if p == 4 { x86::TOP / 2 } else { 1 << 46 }, 8), (0, 8)]));
                 1
-            }
-            "MultiByteToWideChar" => {
-                let n = a[3] as i32;
-                let mut b = if n < 0 { self.m(t)?.cstr(a[2], 1 << 20)? } else { bytes!(a[2], n as u64) };
-                if n < 0 {
-                    b.push(0);
-                }
-                let out: Vec<u8> = String::from_utf8_lossy(&b).encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let len = out.len() as u64 / 2;
-                if a[5] as u32 != 0 {
-                    if (a[5] as u32 as u64) < len {
-                        fail!(122, 0);
-                    }
-                    put!(a[4], &out);
-                }
-                len
-            }
-            "WideCharToMultiByte" => {
-                let n = a[3] as i32;
-                let out = if n < 0 {
-                    let mut s = wstr!(a[2]).into_bytes();
-                    s.push(0);
-                    s
-                } else {
-                    utf16(&bytes!(a[2], n as u64 * 2)).into_bytes()
-                };
-                if a[5] as u32 != 0 {
-                    if (a[5] as u32 as usize) < out.len() {
-                        fail!(122, 0);
-                    }
-                    put!(a[4], &out);
-                }
-                out.len() as u64
             }
             "GetCPInfo" => {
-                put!(a[1], &pack(&[(4, 4), (0x3F, 4), (0, 8), (0, 4)]));
+                put!(a[1], &pack(&[(if matches!(a[0] as u32, 1252 | 28591 | 20127) { 1 } else { 4 }, 4), (0x3F, 4), (0, 8), (0, 4)]));
                 1
             }
-            "IsValidCodePage" => (a[0] as u32 == 65001) as u64,
+            "IsValidCodePage" => matches!(a[0] as u32, 65001 | 1252 | 28591 | 20127) as u64,
             "GetStringTypeW" => {
                 // `CT_CTYPE1`: maiuscola 1, minuscola 2, cifra 4, spazio 8, punteggiatura 16, controllo 32, bianco 64, esadecimale 128, lettera 256.
                 let s = if a[2] as i32 >= 0 { bytes!(a[1], a[2] & 0x7FFF_FFFF) } else { vec![] };

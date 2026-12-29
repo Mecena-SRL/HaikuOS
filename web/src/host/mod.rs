@@ -30,6 +30,7 @@ macro_rules! def {
     };
 }
 
+pub mod canvas;
 mod computed;
 pub mod event;
 pub mod faces;
@@ -44,14 +45,14 @@ pub mod node;
 mod sha;
 pub mod storage;
 pub mod style;
-mod turn;
+pub mod turn;
 pub mod url;
 pub mod view;
 pub mod webauthn;
 pub mod window;
 
 use crate::css::selector::{MatchState, Places, Selector};
-use crate::dom::{Document, NodeData, NodeId};
+use crate::dom::{Document, NodeData, NodeId, Steps};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
 use crate::js::*;
@@ -89,6 +90,12 @@ pub enum Ex {
     Ears(Vec<event::Ear>),
     /// `MutationObserver`: la sua funzione e quello che ha visto.
     Watcher(Value, Vec<Value>),
+    /// `getContext("2d")` di un `<canvas>`; `Path2D`, sfumature, motivi (con pixel di un altro sito?) e misure di un testo.
+    Canvas(NodeId),
+    Path(Rc<core::cell::RefCell<crate::svg::path::Path>>),
+    Gradient(Rc<crate::raster::Gradient>),
+    Tile(Rc<crate::svg::Tile>, bool),
+    Metrics(Box<canvas::Line>),
 }
 
 /// Segni di un nodo: sta nel documento; il suo script è già partito; ha una classe sua (`customElements`); è uno
@@ -219,6 +226,7 @@ pub struct Host {
     /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
     pub acted: bool,
     pub media: BTreeMap<NodeId, media::Media>,
+    pub easel: canvas::Easel,
     /// Fino a quando i filmati riposano, e i millisecondi passati intanto.
     pub lull: (f64, u32),
     /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
@@ -231,8 +239,6 @@ pub struct Host {
     pub store: Option<crate::storage::Shared>,
     /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
     pub seat: Option<crate::common::Seat>,
-    /// Da quando la pagina aspetta che finiscano le transazioni del sito, per parlare col suo service worker.
-    pub tied: Option<f64>,
     /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
     pub born: bool,
     pub threw: bool,
@@ -247,9 +253,11 @@ pub struct Host {
     /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
     pub mail: Vec<(u32, Vec<u8>)>,
     pub inbox: Vec<(u32, Vec<u8>)>,
-    /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
+    /// Un worker: non vuole aspettare che le pagine lascino quello di prima, gli script importati che gli mancano, e gli eventi
+    /// in corso: il loro numero e la promessa che finiscano.
     pub skip: bool,
-    pub missing: Option<String>,
+    pub missing: Vec<String>,
+    pub events_on: Vec<(u32, O)>,
     /// Niente script: né quelli della pagina né gli `on…`.
     pub mute: bool,
     /// I cookie che gli script possono leggere, e quelli che hanno scritto.
@@ -335,6 +343,7 @@ impl Host {
         st.extend(self.tools.iter().chain(&self.now));
         st.extend(self.watch.iter().map(|w| w.who));
         st.extend(self.making.iter().map(|m| m.0));
+        st.extend(self.events_on.iter().map(|e| e.1));
         st.extend(self.past.iter().filter_map(|p| p.state.obj()));
         self.media.values().for_each(|m| m.mark(st));
         self.custom.values().for_each(|c| c.mark(st));
@@ -349,7 +358,8 @@ impl Host {
         if self.mark_of(n) & (LIVE | KEEP) != 0 {
             return;
         }
-        for k in self.doc.descendants(n) {
+        let mut w = Steps::new(n);
+        while let Some(k) = w.next(&self.doc) {
             self.set_mark(k, KEEP, true);
             st.extend(self.wraps.get(k).copied().flatten());
             if let Some(c) = self.doc.element(k).and_then(|e| e.template_contents) {
@@ -364,6 +374,10 @@ impl Host {
             Ex::Event(e) => e.mark(st),
             Ex::Ears(v) => v.iter().for_each(|e| st.extend(e.f.obj())),
             Ex::Watcher(f, v) => st.extend(v.iter().chain([f]).filter_map(|v| v.obj())),
+            Ex::Canvas(n) => {
+                self.mark_tree(*n, st);
+                self.easel.mark(*n, st);
+            }
             _ => {}
         }
     }
@@ -387,6 +401,9 @@ impl Host {
                 self.doc.recycle(n);
                 self.files.remove(&n);
                 self.media.remove(&n);
+                if self.easel.sheets.remove(&n).is_some() {
+                    self.show.images.remove(&canvas::key(n));
+                }
                 if let Some(m) = self.marks.get_mut(n) {
                     *m = 0;
                 }
@@ -418,6 +435,7 @@ static JS: &[(&str, &str)] = &[
     ("", include_str!("worker.js")),
     ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
     ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
+    ("ImageData ImageBitmap ImageBitmapRenderingContext OffscreenCanvas OffscreenCanvasRenderingContext2D createImageBitmap", include_str!("canvas.js")),
 ];
 
 impl Interp {
@@ -448,12 +466,15 @@ impl Interp {
         if name == "Document" {
             ["readystatechange", "visibilitychange", "fullscreenchange", "fullscreenerror", "pointerlockchange", "pointerlockerror"].into_iter().for_each(|ty| self.put_on(p, ty));
         }
-        if name == "URL" {
-            open_table(self, c, url::STATIC);
+        match name {
+            "URL" => open_table(self, c, url::STATIC),
+            "CanvasRenderingContext2D" => [canvas::PATH, canvas::NUMBERS, canvas::KEYWORDS].into_iter().for_each(|t| open_table(self, p, t)),
+            "Path2D" => open_table(self, p, canvas::PATH),
+            _ => {}
         }
         // gli elenchi si percorrono come gli array
         let list = matches!(name, "NodeList" | "DOMTokenList");
-        if list || matches!(name, "HTMLCollection" | "NamedNodeMap" | "CSSStyleDeclaration") {
+        if list || matches!(name, "HTMLCollection" | "HTMLAllCollection" | "NamedNodeMap" | "CSSStyleDeclaration") {
             for k in ["@@iterator", "forEach", "entries", "keys", "values"].into_iter().take(if list { 5 } else { 1 }) {
                 let a = self.atom(k);
                 if let Some(v) = self.heap[self.p.array].props.get(&a).map(|p| p.v.clone()) {
@@ -515,6 +536,7 @@ impl Interp {
         builtins::table(self, o, storage::TOOLS);
         builtins::table(self, o, idb::TOOLS);
         builtins::table(self, o, motion::TOOLS);
+        builtins::table(self, o, canvas::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
             let a = self.atom(k);

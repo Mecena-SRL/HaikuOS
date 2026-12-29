@@ -12,8 +12,11 @@ mod heap;
 mod pila;
 #[path = "../../kit.rs"]
 mod kit;
+#[path = "../../rete.rs"]
+mod rete;
+use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_calendario::{days, Cal};
+use haiku_calendario::{days, Cal, Filo, Rete};
 use kit::*;
 
 const FILE: &[u8] = b"calendario.ics";
@@ -25,7 +28,7 @@ struct Out {
 }
 #[used]
 #[link_section = ".note.haiku"]
-static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x1023];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
@@ -67,6 +70,66 @@ fn save(out: &mut Out, s: &str) {
     }
 }
 
+/// Il file esportato: nuovo in Documenti (op 5, col nome libero più vicino), poi il contenuto (op 2).
+fn export(out: &mut Out, name: &str, s: &str) -> bool {
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.req(5, 0, name.as_bytes(), 0, &[], &mut out.reply);
+    let Some(1..) = d.file_wait(&mut out.reply) else { return false };
+    let h = out.cmds[0];
+    let mut off = 0;
+    for part in s.as_bytes().chunks(4000) {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(2, h, b"", off, part, &mut out.reply);
+        if d.file_wait(&mut out.reply).is_none() {
+            return false;
+        }
+        off += part.len() as u32;
+    }
+    true
+}
+
+/// La rubrica di sistema (op 60, col permesso dei contatti) dà i compleanni; vero se sono cambiati.
+fn birthdays(out: &mut Out, c: &mut Cal) -> bool {
+    let mut v = Vec::new();
+    loop {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(60, 0, b"", v.len() as u32, &[], &mut out.reply);
+        let Some(n) = d.file_wait(&mut out.reply) else { return false };
+        v.extend_from_slice(&out.cmds[..n]);
+        if n < 4096 {
+            break;
+        }
+    }
+    core::str::from_utf8(&v).is_ok_and(|s| c.birthdays(s))
+}
+
+/// La rete comune (`apps/rete.rs`) vista dal cuore.
+struct Net<'a>(rete::Rete<'a>);
+
+impl Filo for Net<'_> {
+    fn apri(&mut self, k: usize, host: &str, porta: u16, cifrato: bool) -> bool {
+        self.0.apri(k, host, porta, cifrato)
+    }
+    fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
+        self.0.scrivi(k, d)
+    }
+    fn leggi(&mut self, k: usize, b: &mut [u8]) -> Option<usize> {
+        self.0.leggi(k, b)
+    }
+    fn chiudi(&mut self, k: usize) {
+        self.0.chiudi(k)
+    }
+}
+
+impl Rete for Net<'_> {
+    fn conti(&mut self) -> String {
+        self.0.conti()
+    }
+    fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
+        self.0.salva_conto(indirizzo, dati);
+    }
+}
+
 /// Oggi (giorni dal 2000) e minuto del giorno; niente senza data.
 fn now(r: &mut [u8; 16]) -> Option<(i32, u16)> {
     call(&TIME, r);
@@ -82,6 +145,7 @@ extern "C" fn vai() -> ! {
         Ok(s) if !s.is_empty() => c.load(s),
         _ => {}
     }
+    birthdays(out, &mut c);
     let (mut v, mut redraw, mut at) = (Vec::new(), true, now(&mut out.reply));
     loop {
         if redraw {
@@ -94,9 +158,17 @@ extern "C" fn vai() -> ! {
             send(out, &v, true);
         }
         let Some(k) = next_key(&mut out.reply) else {
-            // Senza tasti si ridisegna solo quando cambia il minuto (la riga di adesso).
+            // La sincronizzazione va avanti fra un tasto e l'altro.
+            call(&TIME, &mut out.reply);
+            let ms = u32_at(&out.reply, 1);
+            let sync = c.tick(&mut Net(rete::Rete(&mut out.cmds, &mut out.reply)), ms);
+            if c.take_dirty() {
+                save(out, &c.save());
+            }
+            // Senza tasti si ridisegna solo quando cambia il minuto (la riga di adesso); la rubrica
+            // si rilegge allora (e finché il permesso non c'è).
             let t = now(&mut out.reply);
-            redraw = t.is_some() && t != at;
+            redraw = sync || t.is_some() && t != at && { birthdays(out, &mut c); true };
             at = t.or(at);
             if !redraw {
                 call(&IDLE, &mut out.reply);
@@ -110,6 +182,9 @@ extern "C" fn vai() -> ! {
             }
         } else if k & 0xF000_0000 != K_FILE && c.key(k) == Some(true) {
             save(out, &c.save());
+        }
+        if let Some((name, s)) = c.export.take() {
+            c.note = if export(out, &name, &s) { "Salvato in Documenti".into() } else { "Non sono riuscito a salvarlo in Documenti".into() };
         }
         redraw = true;
     }

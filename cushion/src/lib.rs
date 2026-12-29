@@ -9,12 +9,15 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod android;
 pub mod input;
 pub mod files;
 pub mod finto;
 pub mod mem;
 pub mod net;
 pub mod screen;
+mod binder;
+mod compat;
 mod dbus;
 mod ipc;
 mod link;
@@ -42,7 +45,7 @@ use tty::Term;
 use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
 
 macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
-errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
+errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19
 ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40 EIDRM 43
 ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
 
@@ -58,7 +61,13 @@ pub const RDX: usize = 11;
 pub const RCX: usize = 12;
 pub const RAX: usize = 14;
 pub const RIP: usize = 15;
+/// Il modo del processore: `CODE32`, o qualunque altro valore per i 64 bit. Un programma può cambiarlo da sé, con un salto lontano
+/// fra 0x23 e 0x33: a ogni fermata qui c'è quello in cui stava.
+pub const CS: usize = 16;
+pub const CODE32: u64 = 0x23;
 pub const RFLAGS: usize = 17;
+/// In `RFLAGS`: un'istruzione sola, poi `Trap::Signal(5)`.
+const TF: u64 = 0x100;
 pub const RSP: usize = 18;
 const R11: usize = 4;
 
@@ -74,7 +83,18 @@ pub struct Cpu {
     pub fs: u64,
     /// Base di GS (il `TEB` dei thread di Windows).
     pub gs: u64,
+    /// Selettori di FS e GS. Con 0 valgono le basi qui sopra; un programma a 32 bit ci mette 0x63, 0x6B o 0x73, le tre voci del
+    /// thread (`tls`, descrittori come li legge la CPU: `segment`). Uno può avere il selettore e l'altro la base.
+    pub seg: [u16; 2],
+    pub tls: [u64; 3],
     pub fpu: Fpu,
+}
+
+/// Un segmento di dati a 32 bit del programma, da `base`, lungo `limit` (in pagine se il bit 3 di `attr` è acceso). `attr` è
+/// G, D, L e AVL; `kind` sono i 4 bit del tipo.
+pub fn segment(base: u32, limit: u32, kind: u64, attr: u64) -> u64 {
+    let (b, l) = (base as u64, limit as u64);
+    l & 0xFFFF | (b & 0xFF_FFFF) << 16 | (0xF1 | kind & 6) << 40 | (l >> 16 & 15) << 48 | (attr & 13) << 52 | b >> 24 << 56
 }
 
 impl Cpu {
@@ -83,7 +103,17 @@ impl Cpu {
         (regs[RIP], regs[RSP], regs[RFLAGS]) = (rip, rsp, 0x202);
         // Valori di partenza: controllo x87 0x37F, MXCSR 0x1F80.
         (f[0], f[1], f[24], f[25]) = (0x7F, 0x03, 0x80, 0x1F);
-        Cpu { regs, fs: 0, gs: 0, fpu: Fpu(f) }
+        Cpu { regs, fs: 0, gs: 0, seg: [0; 2], tls: [0; 3], fpu: Fpu(f) }
+    }
+
+    /// Toglie quello che la CPU non potrebbe caricare: restano segmenti di dati del programma, e selettori che ne hanno uno. Chi
+    /// fa girare il programma la chiama prima.
+    pub fn tidy(&mut self) {
+        self.tls.iter_mut().filter(|d| **d >> 40 & 0xF8 != 0xF0).for_each(|d| *d = 0);
+        for s in &mut self.seg {
+            let k = (*s as usize >> 3).wrapping_sub(12);
+            *s = if *s | 3 == 0x2B || self.tls.get(k).is_some_and(|d| *d != 0) && *s & 4 == 0 { *s | 3 } else { 0 };
+        }
     }
 }
 
@@ -197,6 +227,8 @@ pub(crate) enum Obj {
     Null,
     Zero,
     Random,
+    /// `/dev/dsp`, o senza niente `/dev/mixer`.
+    Dsp(Option<Rc<RefCell<pulse::Dsp>>>),
     /// File finto col testo già pronto (`/proc/...`).
     Text(Rc<Vec<u8>>),
     /// Da dove legge e dove scrive: una pipe ha un capo solo, una `socketpair` tutti e due.
@@ -223,6 +255,12 @@ pub(crate) enum Obj {
     Input(Rc<input::Input>),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
+    /// Il centralino di Android (`binder.rs`).
+    Binder(Rc<u32>),
+    /// `logd`: dove Android scrive i suoi messaggi. Restano quelli da avviso in su.
+    Log,
+    /// Il servizio delle proprietà di Android: il messaggio che sta arrivando, e se c'è la risposta da leggere.
+    Props(Rc<RefCell<Vec<u8>>>, Rc<Cell<bool>>),
 }
 
 /// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
@@ -297,6 +335,13 @@ pub(crate) struct Proc {
     root: bool,
 }
 
+impl Proc {
+    /// È un programma Windows? Durante una sua chiamata `win` è fuori posto (`win_call`), le sue zone di memoria no.
+    fn windows(&self) -> bool {
+        self.mem.grain > PAGE
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Task {
     tid: i32,
@@ -314,9 +359,15 @@ pub(crate) struct Task {
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
+    /// Sta facendo da un'altra parte un passo solo (`Session::aside`): l'istruzione vera e la sua copia.
+    step: Option<(u64, u64)>,
     /// L'elenco dei lucchetti che il thread tiene (`set_robust_list`): se muore, chi li aspetta lo viene a sapere.
     robust: u64,
+    /// L'ultima chiamata, col numero che ha a 64 bit.
+    nr: u64,
     pending: u64,
+    /// Quali di questi ha mandato qualcuno proprio a lui (`tkill`), e chi per ultimo.
+    sent: (u64, i32),
     /// Segnali bloccati; `held` è la maschera da rimettere dopo un'attesa che la cambia.
     mask: u64,
     held: Option<u64>,
@@ -328,7 +379,7 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, step: None, robust: 0, nr: 0, pending: 0, sent: (0, 0), mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
     }
 
     /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.
@@ -422,6 +473,7 @@ pub struct Session {
     bus: dbus::Bus,
     ipc: ipc::Ipc,
     pulse: pulse::Pulse,
+    binder: binder::Binder,
     xwm: xwm::Wm,
     /// L'ambiente del primo programma, per i servizi che partono dopo.
     env: Vec<Vec<u8>>,
@@ -442,7 +494,7 @@ impl Session {
         // Ogni avvio ha numeri suoi: chi lascia scritto il suo nella casa (Steam, Firefox) e viene spento di colpo, la volta
         // dopo non deve ritrovarsi lì e credersi già aperto.
         let root = 300 + ((w.random)() % 29_700) as i32;
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), pads: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), pads: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), binder: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -497,6 +549,7 @@ impl Session {
         self.hang_up(w);
         self.clock(m, w);
         self.wayland_turn(w);
+        self.moves += self.binder.sweep() as u64;
         self.moves += 1;
         let mut now = (w.mono)();
         while self.code.is_none() && idle < self.tasks.len() {
@@ -567,6 +620,11 @@ impl Session {
         self.orphans = v;
     }
 
+    /// L'app è l'amministratore del suo mondo, e così i suoi figli: Android lo pretende. Fuori non cambia niente.
+    pub fn admin(&mut self) {
+        self.procs.values_mut().for_each(|p| p.root = true);
+    }
+
     /// Pagine vere al massimo: tutti insieme, e ognuno.
     pub fn limit(&mut self, pages: usize) {
         self.max_pages = pages;
@@ -576,6 +634,11 @@ impl Session {
     /// Pagine di tutti; quelle in comune fra più processi contano per ognuno (`over`).
     fn pages(&self) -> usize {
         self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
+    }
+
+    /// Pagine di memoria e fili di tutti i suoi processi.
+    pub fn peso(&self) -> (usize, usize) {
+        (self.pages().saturating_sub(self.twice), self.tasks.len())
     }
 
     /// Ha passato il limite. Il conto preciso, con le pagine in comune una volta sola, si fa solo quando quello svelto lo passa.
@@ -631,6 +694,9 @@ impl Session {
                     return true;
                 }
                 let trap = self.drive(m, w, t);
+                if self.tasks[t].cpu.regs[CS] == CODE32 && self.aside(t, trap) {
+                    continue;
+                }
                 let Some(p) = self.procs.get_mut(&pid) else { return true };
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
@@ -655,6 +721,10 @@ impl Session {
                     }
                 };
                 if sig != 0 {
+                    let x = &mut self.tasks[t];
+                    if let Some((real, _)) = x.step.take() {
+                        (x.cpu.regs[RIP], x.cpu.regs[RFLAGS]) = (real, x.cpu.regs[RFLAGS] & !TF);
+                    }
                     if self.win_fault(t, sig, at, need).unwrap_or_else(|| self.fault(t, sig, at)) {
                         return true;
                     }
@@ -663,7 +733,15 @@ impl Session {
             }
             let r = self.tasks[t].cpu.regs;
             let win = self.procs.get(&pid).is_some_and(|p| p.win.is_some());
-            let out = if win { self.win_call(w, t) } else { self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]]) };
+            let small = !win && r[CS] == CODE32;
+            let out = if win {
+                self.win_call(w, t)
+            } else if small {
+                self.compat(w, t)
+            } else {
+                self.tasks[t].nr = r[RAX];
+                self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]])
+            };
             if let Some(p) = self.procs.get_mut(&pid).filter(|p| !p.mem.late.is_empty()) {
                 for (a, b) in core::mem::take(&mut p.mem.late) {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
@@ -676,6 +754,8 @@ impl Session {
                 let dove = match r[RAX] { 2 | 4 | 6 | 21 | 59 | 83 | 87 | 89 => r[RDI], 257 | 262 | 263 | 267 | 332 => r[RSI], _ => 0 };
                 let dove = self.procs.get_mut(&pid).filter(|_| dove != 0).and_then(|p| p.mem.cstr(dove, 256).ok()).unwrap_or_default();
                 let o = match &out { Ok(v) => format!("{v:#x}"), Err(Halt::E(e)) => format!("-{e}"), _ => "via".into() };
+                #[rustfmt::skip]
+                let r = if small { let mut q = r; (q[RDI], q[RSI], q[RDX], q[R10], q[R8], q[R9]) = (r[13], r[RCX], r[RDX], r[RSI], r[RDI], r[8]); q } else { r };
                 self.err.extend(format!("[{tid}] {}({:x}, {:x}, {:x}, {:x}, {:x}, {:x}) = {o} {}\n", r[RAX], r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9], String::from_utf8_lossy(&dove)).into_bytes());
             }
             let v = match out {
@@ -698,15 +778,19 @@ impl Session {
             let x = &mut self.tasks[i];
             x.mask = x.held.take().unwrap_or(x.mask);
             (x.waiting, x.until, x.futex) = (false, None, None);
+            let nr = x.nr;
             let c = &mut x.cpu.regs;
-            (c[RAX], c[RIP]) = (v, c[RIP] + 2);
-            (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
+            (c[RAX], c[RIP]) = (if small { v as u32 as u64 } else { v }, c[RIP] + 2);
+            // `syscall` sporca due registri, `int 0x80` nessuno.
+            if !small {
+                (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
+            }
             did = true;
             // Dopo `clone` si riguarda chi può girare: una `vfork` ferma il padre.
             // Chi cede il posto, o chiede se un altro è ancora vivo (`kill` 0), aspetta a modo suo: tocca agli altri.
-            let poll = !win && (r[RAX] == 24 || r[RAX] == 62 && r[RSI] == 0);
-            still &= poll || !win && matches!(r[RAX], 39 | 96 | 98 | 186 | 201 | 228);
-            if core::mem::take(&mut self.pass) || i != t || poll || !win && matches!(r[RAX], 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
+            let poll = !win && (nr == 24 || nr == 62 && r[if small { RCX } else { RSI }] == 0);
+            still &= poll || !win && matches!(nr, 39 | 96 | 98 | 186 | 201 | 228);
+            if core::mem::take(&mut self.pass) || i != t || poll || !win && matches!(nr, 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
                 self.quiet = still;
                 return true;
             }
@@ -731,6 +815,29 @@ impl Session {
             p.mem.dirty = d;
         }
         ok
+    }
+
+    /// A 32 bit, chi si scioglie il codice da sé (i programmi compressi) scrive anche nella pagina in cui sta girando, e una pagina o si
+    /// scrive o si esegue. Quell'istruzione si copia in una pagina nostra e lì se ne fa una sola (`TF`). Vero se non resta altro da fare.
+    fn aside(&mut self, t: usize, trap: Trap) -> bool {
+        let x = &mut self.tasks[t];
+        let r = &mut x.cpu.regs;
+        match (x.step, trap) {
+            (None, Trap::Page(a, W)) if a / PAGE == r[RIP] / PAGE && r[RFLAGS] & TF == 0 => {
+                let Some(copy) = self.procs.get_mut(&x.pid).and_then(|p| p.mem.aside(r[RIP], x.tid as u64)) else { return false };
+                x.step = Some((r[RIP], copy));
+                (r[RIP], r[RFLAGS]) = (copy, r[RFLAGS] | TF);
+            }
+            // `rep` fa un giro alla volta, e resta lì.
+            (Some((_, copy)), Trap::Signal(5)) if r[RIP] == copy => {}
+            (Some((real, copy)), Trap::Signal(5)) => {
+                x.step = None;
+                let next = r[RIP].wrapping_sub(copy);
+                (r[RIP], r[RFLAGS]) = (if next < 16 { real + next } else { r[RIP] }, r[RFLAGS] & !TF);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Fa girare il thread `t` finché si ferma. Se è uno che calcola, sugli altri core girano insieme a lui quelli come lui: chi
@@ -1034,16 +1141,19 @@ impl Session {
         let mut h = [0u8; 64];
         let n = read(w, file, 0, &mut h);
         let le = |b: &[u8], o: usize, n: usize| b[o..o + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
-        // ELF64, x86-64; tipo 2 a indirizzo fisso, 3 PIE o libreria.
-        if n < 64 || h[..6] != *b"\x7fELF\x02\x01" || le(&h, 18, 2) != 62 || !matches!(le(&h, 16, 2), 2 | 3) || le(&h, 54, 2) != 56 {
+        // ELF64 x86-64, o ELF32 i386; tipo 2 a indirizzo fisso, 3 PIE o libreria.
+        let small = h[4] == 1;
+        let (cpu, step, phsize) = if small { (3, 32, 42) } else { (62, 56, 54) };
+        if n < 64 || h[..4] != *b"\x7fELF" || !matches!(h[4..6], [1 | 2, 1]) || le(&h, 18, 2) != cpu || !matches!(le(&h, 16, 2), 2 | 3) || le(&h, phsize, 2) != step as u64 {
             return Err(ENOEXEC);
         }
-        let (entry, phoff, phnum) = (le(&h, 24, 8), le(&h, 32, 8), le(&h, 56, 2) as usize);
-        let mut ph = alloc::vec![0u8; phnum * 56];
+        let (entry, phoff, phnum) = if small { (le(&h, 24, 4), le(&h, 28, 4), le(&h, 44, 2) as usize) } else { (le(&h, 24, 8), le(&h, 32, 8), le(&h, 56, 2) as usize) };
+        let mut ph = alloc::vec![0u8; phnum * step];
         if read(w, file, phoff, &mut ph) != ph.len() {
             return Err(ENOEXEC);
         }
-        let segs: Vec<[u64; 6]> = ph.chunks(56).map(|p| [le(p, 0, 4), le(p, 4, 4), le(p, 8, 8), le(p, 16, 8), le(p, 32, 8), le(p, 40, 8)]).collect();
+        // Tipo, permessi, dove nel file, dove in memoria, quanto nel file, quanto in memoria.
+        let segs: Vec<[u64; 6]> = ph.chunks(step).map(|p| if small { [0, 24, 4, 8, 16, 20].map(|o| le(p, o, 4)) } else { [le(p, 0, 4), le(p, 4, 4), le(p, 8, 8), le(p, 16, 8), le(p, 32, 8), le(p, 40, 8)] }).collect();
         let load = || segs.iter().filter(|s| s[0] == 1 && s[5] > 0);
         let end = load().try_fold(0, |a: u64, s| Some(a.max(mem::up(s[3].checked_add(s[5])?)?))).filter(|&e| e > 0).ok_or(ENOEXEC)?;
         let base = if h[16] == 2 { 0 } else { mem.free(end, near)? };
@@ -1079,7 +1189,8 @@ impl Session {
             }
             None => None,
         };
-        Ok(Image { base, end: base + end, entry: base.wrapping_add(entry), head, count: phnum as u64, interp })
+        let stack = segs.iter().find(|s| s[0] == 0x6474_E551).map(|s| s[1]);
+        Ok(Image { base, end: base + end, entry: base.wrapping_add(entry), head, count: phnum as u64, interp, stack })
     }
 
     /// Il programma pronto a partire: memoria nuova, librerie, stack con argomenti e ambiente.
@@ -1114,9 +1225,19 @@ impl Session {
         let mut mem = Mem::default();
         // Posti a caso (ASLR): lo stack in alto, sotto le librerie, il programma più in basso con l'heap dopo.
         let mut gap = |bits: u32| ((w.random)() & ((1 << bits) - 1)) * PAGE;
-        let (top, low, heap) = (mem::TOP - PAGE - gap(22), (1 << 39) + (1 << 37) + gap(24), gap(8));
+        // A 32 bit tutto deve stare sotto i 4 GB: gli intervalli sono più corti.
+        let small = !is_mac(&h[..n]) && h.starts_with(b"\x7fELF\x01");
+        let (top, low, heap) = if small { (compat::GATE - gap(10), 0x5700_0000 + gap(12), gap(8)) } else { (mem::TOP - PAGE - gap(22), (1 << 39) + (1 << 37) + gap(24), gap(8)) };
         (mem.stack, mem.top, mem.max) = (top, top - STACK - (1 << 20), self.max_pages);
+        if small {
+            mem.shrink();
+            mem.map(compat::GATE, PAGE, R | X)?;
+            mem.poke(compat::GATE, &compat::GATE_CODE);
+            // Un muro a cavallo dei 4 GB: niente cresce oltre.
+            mem.map(compat::GATE + PAGE, 2 * PAGE, 0)?;
+        }
         let img = self.elf(w, &mut mem, first, low)?;
+        mem.loose = small && img.stack.is_none();
         mem.brk = (img.end + heap, img.end + heap);
         let (entry, base) = match &img.interp {
             Some(p) => {
@@ -1127,7 +1248,7 @@ impl Session {
             }
             None => (img.entry, 0),
         };
-        if let Some(p) = &self.vdso {
+        if let Some(p) = self.vdso.as_ref().filter(|_| !small) {
             mem.vdso = mem.free(PAGE, mem.top)?;
             mem.map(mem.vdso, PAGE, R | X)?;
             mem.put(mem.vdso, p.clone())?;
@@ -1135,7 +1256,7 @@ impl Session {
         if args.len() + env.len() > 4096 || args.iter().chain(&env).map(|x| x.len() + 1).sum::<usize>() > 1 << 20 {
             return Err(E2BIG);
         }
-        mem.map(top - STACK, STACK, R | W)?;
+        mem.map(top - STACK, STACK, R | W | if small && img.stack.is_none_or(|f| f & 1 != 0) { X } else { 0 })?;
         let mut sp = top;
         let mut push = |mem: &mut Mem, b: &[u8]| -> Result<u64, i64> {
             sp -= b.len() as u64 + 1;
@@ -1143,39 +1264,47 @@ impl Session {
             Ok(sp)
         };
         let name = push(&mut mem, path.as_bytes())?;
-        let plat = push(&mut mem, b"x86_64")?;
+        let plat = push(&mut mem, if small { b"i686" } else { b"x86_64" })?;
         let rnd = [(w.random)().to_le_bytes(), (w.random)().to_le_bytes()].concat();
         let rnd = push(&mut mem, &rnd)?;
-        let envs = env.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
-        let argv = args.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        // Come Linux, di seguito e in salita da `argv[0]`: c'è chi ci riscrive sopra il suo nome (zygote) contando su questo.
+        let mut envs = env.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        let mut argv = args.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        envs.reverse();
+        argv.reverse();
         let mut v = alloc::vec![argv.len() as u64];
         v.extend(argv);
         v.push(0);
         v.extend(envs);
         v.push(0);
         // Vettore ausiliario: intestazioni, base dell'interprete, ingresso, identità, caso.
-        for (k, x) in [(3, img.head), (4, 56), (5, img.count), (6, PAGE), (7, base), (8, 0), (9, img.entry), (11, 1000), (12, 1000), (13, 1000), (14, 1000), (15, plat), (17, 100), (23, 0), (25, rnd), (31, name), (33, mem.vdso), (0, 0)] {
-            if k != 33 || x != 0 {
+        for (k, x) in [(3, img.head), (4, if small { 32 } else { 56 }), (5, img.count), (6, PAGE), (7, base), (8, 0), (9, img.entry), (11, 1000), (12, 1000), (13, 1000), (14, 1000), (15, plat), (16, if small { CPU686 } else { 0 }), (17, 100), (23, 0), (25, rnd), (31, name), (33, mem.vdso), (0, 0)] {
+            if !matches!(k, 16 | 33) || x != 0 {
                 v.extend([k, x]);
             }
         }
-        let sp = (sp - v.len() as u64 * 8) & !15;
-        mem.write(sp, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>())?;
+        let long = mem.long();
+        let sp = (sp - v.len() as u64 * long) & !15;
+        mem.write(sp, &v.iter().flat_map(|x| x.to_le_bytes().into_iter().take(long as usize)).collect::<Vec<_>>())?;
         let name = path.rsplit('/').next().unwrap_or(path).into();
-        Ok(Loaded { mem, cpu: Cpu::new(entry, sp), exe, name, args, win: None })
+        let mut cpu = Cpu::new(entry, sp);
+        cpu.regs[CS] = if small { CODE32 } else { 0 };
+        Ok(Loaded { mem, cpu, exe, name, args, win: None })
     }
 }
 
 /// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file. È compresso a
 /// pezzi (`apps/build.sh`), così si scioglie solo quello che serve: quanto è lungo, dove comincia ogni pezzo, i pezzi in DEFLATE.
-static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.z");
+fn dati_hmac() -> &'static [u8] {
+    haiku_sistema::grande!("../../apps/bin/hmac-x86_64.z")
+}
 const PIECE: u64 = 1 << 16;
 fn hmac(i: usize) -> usize {
-    HMAC.get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    dati_hmac().get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
 }
 fn piece(k: u64) -> Vec<u8> {
     let mut b = alloc::vec![0; (hmac(0) as u64).saturating_sub(k * PIECE).min(PIECE) as usize];
-    let n = HMAC.get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
+    let n = dati_hmac().get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
     b.truncate(n.unwrap_or(0));
     b
 }
@@ -1191,6 +1320,8 @@ pub fn is_mac(b: &[u8]) -> bool {
 
 /// Stack del primo thread; le pagine nascono quando servono.
 const STACK: u64 = 8 << 20;
+/// Quello che i programmi a 32 bit leggono in `AT_HWCAP` (i bit di CPUID): fino a SSE2, che ogni processore a 64 bit ha.
+const CPU686: u64 = 0x0783_FBFF;
 
 struct Image {
     base: u64,
@@ -1199,6 +1330,8 @@ struct Image {
     head: u64,
     count: u64,
     interp: Option<String>,
+    /// I permessi che il programma vuole per la pila, se lo dice.
+    stack: Option<u64>,
 }
 
 pub(crate) struct Loaded {

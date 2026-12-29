@@ -63,6 +63,8 @@ mod cpumk;
 mod timer;
 mod uart;
 mod user;
+#[cfg(feature = "x86")]
+mod x86;
 
 
 // Tabella dei vettori EL1 (2 KB, voci da 128 byte). Solo IRQ da SP_EL1 (voce 0x280) è usata.
@@ -647,6 +649,8 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     } else {
         "[ERRORE] app da file ELF\n"
     });
+    #[cfg(feature = "x86")]
+    puts(if x86::run() { "[ok] programmi Linux x86 su ARM64\n" } else { "[ERRORE] programmi x86\n" });
     match user::cfi_selftest(cfi.0, cfi.1) {
         (None, None) => puts("[ok] CFI: la CPU non ha BTI ne' PAC, le istruzioni restano NOP\n"),
         (b, p) if b != Some(false) && p != Some(false) => {
@@ -662,15 +666,17 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     let schermo = fb::init();
     let mut scr = Chan::<mkdev::Screen, 8, 1>::new(mkdev::Screen);
     let mut draw = |code, arg| {
-        if schermo {
+        if schermo.is_some() {
             let _ = scr.call(code, arg, &[], &mut []);
         }
     };
-    if schermo {
+    if let Some(name) = schermo {
         draw(FILL, 0x0020_2020);
-        puts("[ok] ramfb: schermo attivo\n");
+        puts("[ok] ");
+        puts(name);
+        puts(": schermo attivo\n");
     } else {
-        puts("[info] nessun ramfb\n");
+        puts("[info] nessuno schermo\n");
     }
     puts("[ok] schermo e tocco dietro il canale mk\n");
     // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
@@ -684,9 +690,15 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
     let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
     const SFONDO: u32 = 0x0020_2020;
-    match vinput::init(fb::W as u32, fb::H as u32) {
+    #[cfg(feature = "desk")]
+    ecam::init();
+    let (w, h) = fb::size();
+    match vinput::init(w as u32, h as u32) {
         #[cfg(feature = "desk")]
-        Some(tablet) if schermo => {
+        tablet if schermo.is_some() => {
+            if tablet.is_none() {
+                puts("[info] nessun tablet virtio-input: la scrivania si vede ma non si comanda\n");
+            }
             // Il motore del suono fa un giro al millesimo, nell'interrupt.
             TICK_MS.store(1, Ordering::Relaxed);
             snd::init();

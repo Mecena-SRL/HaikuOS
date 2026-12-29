@@ -1,6 +1,6 @@
 //! EDL CMX 3600, coi commenti di Avid, Premiere e Resolve (nomi, file, segni, CDL).
 //! Un passaggio comincia sul taglio: chi esce finisce lì, chi entra parte da lì.
-use crate::cantiere::{base, pezzo, Cantiere, MASSIMO};
+use crate::cantiere::{base, leggi_tc, pezzo, Cantiere, MASSIMO};
 use crate::{Errore, Resoconto};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
@@ -133,7 +133,7 @@ pub fn leggi(nome: &str, testo: &str, fps: Option<Cadenza>) -> Result<(Film, Res
         r.vicino("cadenza non scritta nella EDL: scelta dai numeri", &format!("{}/{}", c.n, c.d));
         c
     });
-    let t = |s: &str| c.leggi(s).unwrap_or(0);
+    let t = |s: &str| leggi_tc(c, s).unwrap_or(0);
     // In un passaggio il nome di chi esce sta nel commento del secondo evento.
     for i in 1..v.len() {
         if v[i].numero == v[i - 1].numero && v[i - 1].nome.is_empty() {
@@ -227,7 +227,7 @@ pub fn leggi(nome: &str, testo: &str, fps: Option<Cadenza>) -> Result<(Film, Res
             }
         }
         for (tc, colore, testo) in &e.segni {
-            let a = c.leggi(tc).unwrap_or(si);
+            let a = leggi_tc(c, tc).unwrap_or(si);
             // Il tempo del segno è quello della ripresa; Resolve scrive anche quello del film.
             let a = if (si..so.max(si + lungo)).contains(&a) { ri - zero + a - si } else { a - zero };
             let colore = colore.trim_start_matches("ResolveColor");
@@ -316,7 +316,7 @@ pub fn scrivi(film: &Film, serie: Id) -> (String, Resoconto) {
         let p = t.p;
         let ripresa = film.get::<Ripresa>(p.fonte);
         if ripresa.is_none() {
-            r.perso("pezzo senza ripresa (titolo, colore, sequenza)", &p.nome);
+            r.perso("titolo, colore o sequenza: resta un buco", &p.nome);
             continue;
         }
         let canali = match (t.specie, t.posti.as_slice()) {
@@ -347,7 +347,7 @@ pub fn scrivi(film: &Film, serie: Id) -> (String, Resoconto) {
         match passa {
             Some(q) => {
                 if q.avanti != 0 {
-                    r.vicino("passaggio a cavallo del taglio, spostato dopo", nome);
+                    r.vicino("passaggio a cavallo del taglio: comincia dal taglio", nome);
                 }
                 let tipo = match q.tipo.as_str() {
                     "dissolvenza" => "D".into(),

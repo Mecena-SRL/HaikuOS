@@ -7,22 +7,30 @@
 //! Un Maxwell non ha SEC2: l'ACR gira sul PMU, il processore che all'accensione comanda la ventola, e carica
 //! lui FECS e GPCCS. Si rifà a ogni ripartenza, e ogni volta poi il PMU torna alla ventola (`rom`).
 //!
-//! Registri, formati e ordine da nouveau (Linux, `nvkm/falcon`, `nvkm/nvfw`, `nvkm/subdev/{acr,pmu}`,
-//! `nvkm/engine/sec2`; Copyright 2016-2017 NVIDIA CORPORATION, 2019-2022 Red Hat Inc., licenza MIT).
+//! Dalle Turing l'ACR è in due: il primo, su SEC2, chiude la memoria; il secondo, sul GSP, carica SEC2. Nelle
+//! Ampere un programma protetto se lo prende il processore dalla RAM, e quale delle sue firme vale lo dice un
+//! fusibile della scheda.
+//!
+//! Registri, formati e ordine da nouveau (Linux, `nvkm/falcon`, `nvkm/nvfw`, `nvkm/subdev/{acr,pmu,gsp}`,
+//! `nvkm/engine/{sec2,nvdec}`; Copyright 2016-2017 NVIDIA CORPORATION, 2019-2022 Red Hat Inc., licenza MIT),
+//! per le Ampere anche da `open-gpu-kernel-modules` di NVIDIA (`kernel_falcon_ga102.c`, licenza MIT).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{fence, Ordering};
 
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
+use haiku_nvgr::topo::Gen::{self, *};
 
-use super::chip::{Hw, POWER, WAIT};
+use super::chip::{Hw, WAIT};
 use super::rom::{Fan, Rom};
 use super::Regs;
 
 /// Chi sono, per le firme.
 const PMU: u32 = 0;
+const GSP: u32 = 1;
 const FECS: u32 = 2;
 const GPCCS: u32 = 3;
 const SEC2: u32 = 7;
@@ -31,19 +39,35 @@ const SHARED: u32 = 1 << 24;
 /// Byte del pezzo di memoria chiuso, e della sua copia da controllare.
 const HALF: u64 = 256 << 10;
 /// Byte di un programma protetto, al massimo.
-pub const ROOM: usize = 32 << 10;
+pub const ROOM: usize = 64 << 10;
+/// Nelle Ampere, dentro alla scheda di un programma da caricare: quanto è lunga la sua firma, quanto tutta la
+/// scheda, e dove sta la firma di chi lo avvia.
+const LONG: usize = 2248;
+const CARD: usize = 4944;
+const FIRST: usize = 2328;
 
 /// Un piccolo processore.
 #[derive(Clone, Copy)]
 pub struct Falcon {
     name: &'static str,
     at: u32,
-    /// Chi lo accende fra i motori, e se ha anche un tasto suo per ripartire (SEC2).
+    /// Chi lo accende fra i motori, e se ha anche un tasto suo per ripartire (SEC2; il GSP ha solo quello).
     bit: u32,
     own: bool,
-    /// Il fusibile che dice quale firma vale.
+    /// Il fusibile che dice quale firma vale: dove non c'è, quella delle schede in vendita. Nelle Ampere ce n'è
+    /// uno per programma: vedi `sign`.
     fuse: u32,
 }
+
+impl Falcon {
+    /// Nelle Ampere, i suoi registri nuovi.
+    fn side(&self) -> u32 {
+        self.at + if self.own { 0x1000 } else { 0x1c00 }
+    }
+}
+
+/// Chi dalle Turing carica SEC2: non si accende né si spegne coi motori, e non ha un fusibile.
+const GSP_UNIT: Falcon = Falcon { name: "GSP", at: 0x11_0000, bit: 0, own: true, fuse: 0 };
 
 fn word(b: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
@@ -53,12 +77,40 @@ fn words(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
     b.chunks(4).map(|c| c.iter().rev().fold(0, |v, b| v << 8 | *b as u32))
 }
 
+/// Un pezzo di `NET_img`, il file che nelle Ampere ne raccoglie tanti, ognuno col suo numero: da `a` a `z`, che
+/// stanno di seguito.
+fn part(b: &'static [u8], a: usize, z: usize) -> Option<&'static [u8]> {
+    let find = |id| b.get(8..)?.chunks_exact(12).take(word(b, 4)?).find(|c| word(c, 0) == Some(id));
+    let (a, z) = (find(a)?, find(z)?);
+    b.get(word(a, 8)?..word(z, 8)? + word(z, 4)?)
+}
+
+/// Le firme di un programma: quella delle schede in vendita e quella dei prototipi. Nelle Ampere una per ogni
+/// versione, dalla più nuova, e per scegliere servono la versione del programma, chi lo esegue e il suo numero.
+struct Signs {
+    list: Vec<&'static [u8]>,
+    about: [u32; 3],
+}
+
+impl Signs {
+    /// Nel formato delle Ampere.
+    fn read(b: &'static [u8]) -> Option<Signs> {
+        let head = word(b, 12)?;
+        let h = |i: usize| word(b, head + 4 * i);
+        let (from, len, n, m) = (h(0)? + word(b, h(3)?)?, h(1)?, word(b, h(6)?)?, h(4)?);
+        let each = len.checked_div(n).filter(|n| *n > 0)?;
+        let about = [word(b, m)? as u32, word(b, m + 4)? as u32, word(b, m + 8)? as u32];
+        let known = about[1] & 0x405 != 0 && (1..=16).contains(&about[2]);
+        known.then_some(Signs { list: b.get(from..from + len)?.chunks_exact(each).collect(), about })
+    }
+}
+
 /// Un programma che gira in modo protetto.
 struct Guard {
     image: &'static [u8],
-    /// Dove va la firma: quella delle schede in vendita, o quella dei prototipi.
+    /// Dove va la firma, e quali ha.
     spot: usize,
-    signs: [&'static [u8]; 2],
+    signs: Signs,
     /// Parti del programma: aperta, protetta, dati. La prima comincia dal posto `base`.
     base: usize,
     open: (usize, usize),
@@ -67,21 +119,32 @@ struct Guard {
 }
 
 impl Guard {
-    /// Nel formato più vecchio, quello del Maxwell, il posto della firma è scritto lì e non altrove.
-    fn read(b: &'static [u8]) -> Option<Guard> {
+    fn read(b: &'static [u8], gen: Gen) -> Option<Guard> {
         let (head, from, len) = (word(b, 12)?, word(b, 16)?, word(b, 20)?);
         let (h, image) = (|i: usize| word(b, head + 4 * i), b.get(from..from + len)?);
-        let see = match word(b, 0)? {
-            0x10de => |b, at| word(b, at),
-            0x3b1d_14f0 => |_: &[u8], v| Some(v),
-            _ => return None,
+        let l = |list: usize, i: usize| word(b, list + 4 * i);
+        let (g, even) = if gen >= Ampere {
+            // Non ha una parte aperta; ciò che ha se lo prende il processore, a pezzi da 256 byte.
+            let list = h(7)?;
+            let g = Guard { image, spot: word(b, h(2)?)?, signs: Signs::read(b)?, base: 0, open: (0, 0), shut: (l(list, 5)?, l(list, 6)?), data: (l(list, 2)?, l(list, 3)?) };
+            let even = if g.spot < g.data.0 { 1 } else { g.shut.0 | g.shut.1 | g.data.0 | g.data.1 };
+            (g, even)
+        } else {
+            // Nel formato più vecchio, quello del Maxwell, il posto della firma è scritto lì e non altrove.
+            let see = match word(b, 0)? {
+                0x10de => |b, at| word(b, at),
+                0x3b1d_14f0 => |_: &[u8], v| Some(v),
+                _ => return None,
+            };
+            let (spot, signs, n, list) = (see(b, h(4)?)?, see(b, h(5)?)?, h(3)?, h(6)?);
+            let sign = |skip: usize| b.get(signs + skip..signs + skip + n);
+            let signs = Signs { list: [sign(h(2)?)?, sign(h(0)?)?].into(), about: [0; 3] };
+            let g = Guard { image, spot, signs, base: l(list, 0)?, open: (0, l(list, 1)?), shut: (l(list, 5)?, l(list, 5 + l(list, 4)?)?), data: (l(list, 2)?, l(list, 3)?) };
+            let even = g.open.1 | g.shut.1;
+            (g, even)
         };
-        let (spot, signs, n, list) = (see(b, h(4)?)?, see(b, h(5)?)?, h(3)?, h(6)?);
-        let sign = |skip: usize| b.get(signs + skip..signs + skip + n);
-        let l = |i: usize| word(b, list + 4 * i);
-        let g = Guard { image, spot, signs: [sign(h(2)?)?, sign(h(0)?)?], base: l(0)?, open: (0, l(1)?), shut: (l(5)?, l(5 + l(4)?)?), data: (l(2)?, l(3)?) };
-        let fits = [g.open, g.shut, g.data, (spot, n)].iter().all(|&(at, n)| image.get(at..at + n).is_some());
-        (fits && (g.open.1 | g.shut.1) % 256 == 0 && len <= ROOM).then_some(g)
+        let fits = [g.open, g.shut, g.data, (g.spot, g.signs.list.first()?.len())].iter().all(|&(at, n)| image.get(at..at + n).is_some());
+        (fits && even % 256 == 0 && len <= ROOM).then_some(g)
     }
 }
 
@@ -100,71 +163,122 @@ struct Work {
     code: (usize, usize),
     data: (usize, usize),
     flags: usize,
+    /// Nelle Ampere le firme di chi lo avvia, se gira in modo protetto anche lui.
+    first: Option<Signs>,
 }
 
 /// I programmi di NVIDIA, letti e controllati.
 pub struct Files {
-    /// Sono di un Maxwell.
-    old: bool,
+    gen: Gen,
     /// Chi avvia l'ACR: il suo programma e il suo posto.
     boot: (&'static [u8], usize),
     acr: Guard,
-    /// Chi apre la memoria chiusa: nel Pascal quella dell'accensione, nel Maxwell quella che ha chiuso l'ACR.
+    /// La seconda metà dell'ACR, dalle Turing.
+    last: Option<Guard>,
+    /// Chi apre la memoria chiusa: quella dell'accensione, o nel Maxwell quella che ha chiuso l'ACR.
     free: Guard,
     work: Vec<Work>,
-    /// Ciò che si scrive nel motore di calcolo: registri fissi, stato di partenza, comandi, metodi.
-    pub lists: [&'static [u8]; 4],
+    /// Ciò che si scrive nel motore di calcolo: registri fissi, stato di partenza, comandi, metodi; dalle
+    /// Turing i comandi per ognuno dei 64 spazi di una coda, e nelle Ampere altri con due parole.
+    pub lists: [&'static [u8]; 6],
 }
 
 impl Files {
     /// Quelli di `chip`. `Err`: il nome di quello che manca o non va.
-    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>, old: bool, chip: &str) -> Result<Files, String> {
+    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>, gen: Gen, chip: &str) -> Result<Files, String> {
         let dir = chip.to_ascii_lowercase();
         let open = |name: &str| get(&format!("{dir}/{name}.bin")).ok_or_else(|| String::from(name));
-        let guard = |name: &str| Guard::read(open(name)?).ok_or_else(|| String::from(name));
-        let graph = |who, name: &str| {
-            let part = |what: &str| open(&format!("gr/{name}_{what}"));
-            Work::graph(who, part("bl")?, part("inst")?, part("data")?, part("sig")?).ok_or_else(|| String::from(name))
+        let guard = |name: &str| Guard::read(open(name)?, gen).ok_or_else(|| String::from(name));
+        let new = gen >= Ampere;
+        let net = if new { open("gr/NET_img")? } else { &[] };
+        let net = |a, z| part(net, a, z).ok_or_else(|| String::from("gr/NET_img"));
+        let graph = |who, name: &str, id: usize| {
+            let file = |what: &str| open(&format!("gr/{name}_{what}"));
+            let (inst, data) = if new { (net(id + 1, id + 1)?, net(id, id)?) } else { (file("inst")?, file("data")?) };
+            Work::graph(who, file("bl")?, inst, data, file("sig")?, new).ok_or_else(|| String::from(name))
         };
         let list = |what: &str| open(&format!("gr/sw_{what}"));
-        let mut work = alloc::vec![graph(FECS, "fecs")?, graph(GPCCS, "gpccs")?];
-        if !old {
-            work.push(Work::helper(open("sec2/desc")?, open("sec2/image")?, open("sec2/sig")?).ok_or("sec2")?);
+        let mut work = alloc::vec![graph(FECS, "fecs", 0)?, graph(GPCCS, "gpccs", 2)?];
+        if gen > Maxwell {
+            let first = if new { Some(Signs::read(open("sec2/hs_bl_sig")?).ok_or("sec2/hs_bl_sig")?) } else { None };
+            work.push(Work::helper(open("sec2/desc")?, open("sec2/image")?, open("sec2/sig")?, first).ok_or("sec2")?);
         }
+        let two = gen >= Turing;
         let f = Files {
-            old,
-            boot: loader(open("acr/bl")?).ok_or("acr/bl")?,
-            acr: guard("acr/ucode_load")?,
-            free: guard(if old { "acr/ucode_unload" } else { "nvdec/scrubber" })?,
+            gen,
+            boot: if new { (&[], 0) } else { loader(open("acr/bl")?).ok_or("acr/bl")? },
+            acr: guard(if two { "acr/ucode_ahesasc" } else { "acr/ucode_load" })?,
+            last: if two { Some(guard("acr/ucode_asb")?) } else { None },
+            free: guard(if gen == Maxwell { "acr/ucode_unload" } else { "nvdec/scrubber" })?,
             work,
-            lists: [list("nonctx")?, list("ctx")?, list("bundle_init")?, list("method_init")?],
+            lists: if new {
+                [net(48, 51)?, net(5, 5)?, net(4, 4)?, net(7, 7)?, net(28, 28)?, net(34, 34)?]
+            } else {
+                [list("nonctx")?, list("ctx")?, list("bundle_init")?, list("method_init")?, if two { list("veid_bundle_init")? } else { &[] }, &[]]
+            },
         };
-        let fits = f.work.iter().all(|w| w.sign.len() == if old { 76 } else { 192 })
-            && f.work.iter().map(|w| w.size + 8192).sum::<usize>() <= HALF as usize
+        let fits = f.work.iter().all(|w| w.sign.len() == if gen == Maxwell { 76 } else if new { LONG } else { 192 })
+            && f.work.iter().map(|w| w.size + (10 << 10)).sum::<usize>() <= HALF as usize
+            && f.work.iter().filter_map(|w| w.first.as_ref()).all(|s| s.list[0].len() <= 512)
             && f.acr.image.len() >= f.acr.data.0 + 0x23c;
         fits.then_some(f).ok_or("misure".into())
     }
 
     /// Il pezzo di memoria da chiudere, che starà a `at`: chi c'è, le firme, i programmi, e per ognuno le
-    /// istruzioni di chi lo avvia.
-    fn book(&self, at: u64) -> Vec<u8> {
+    /// istruzioni di chi lo avvia. `first` è la firma di chi avvia SEC2, se ne ha una.
+    fn book(&self, at: u64, first: &[u8]) -> Vec<u8> {
         let mut b = alloc::vec![0; HALF as usize];
         let put = |b: &mut [u8], at: usize, v: &[usize]| b[at..].chunks_mut(4).zip(v).for_each(|(b, v)| b.copy_from_slice(&(*v as u32).to_le_bytes()));
-        // Undici voci davanti, anche se qui sono meno; poi le firme, più corte nel Maxwell, che non ha versioni.
-        let (one, boss, mut free) = if self.old { (20, PMU, 0x100) } else { (24, SEC2, 0x300usize) };
+        // Voci in più davanti, qui vuote; poi le firme, più corte nel Maxwell, che non ha versioni. Nelle Ampere
+        // ogni pezzo comincia dicendo cos'è e quanto è lungo, in due parole.
+        let (old, new) = (self.gen == Maxwell, self.gen >= Ampere);
+        let (one, boss, mut free) = match self.gen {
+            Maxwell => (20, PMU, 0x100),
+            Pascal => (24, SEC2, 0x300usize),
+            Turing => (24, GSP, 0x300),
+            Ampere => (32, GSP, 0x400),
+        };
+        // Le parti da dividere con altri: nessuna.
+        match self.gen {
+            Turing => put(&mut b, 0x200, &[!0]),
+            Ampere => put(&mut b, 0x300, &[2 << 16 | 3, 20, !0]),
+            _ => {}
+        }
+        let ahead = if new { 8 } else { 0 };
         for (i, w) in self.work.iter().enumerate() {
             let sign = free;
-            let image = (sign + 240).next_multiple_of(4096);
+            let image = (sign + if new { CARD } else { 240 }).next_multiple_of(4096);
             let note = (image + w.size).next_multiple_of(256);
             free = note + 256;
             let helper = w.who == SEC2;
-            // L'ultima parola è lo stato: da copiare. Prima, se lo carica più tardi `boss`, e la versione.
-            let head = [w.who as usize, sign, boss as usize, (!helper && !self.old) as usize, word(w.sign, 0x50).unwrap_or(0), 1];
-            put(&mut b, one * i, &head[..4]);
-            put(&mut b, one * i + 16, if self.old { &head[5..] } else { &head[4..] });
-            b[sign..][..w.sign.len()].copy_from_slice(w.sign);
+            // L'ultima parola è lo stato: da copiare. Prima, se resta da caricare a richiesta, e la versione.
+            let later = self.gen >= Turing || self.gen == Pascal && !helper;
+            let version = word(w.sign, if new { 2176 } else { 0x50 }).unwrap_or(0);
+            let head = [w.who as usize, sign, boss as usize, later as usize, version, 1];
+            put(&mut b, one * i + ahead, &head[..4]);
+            put(&mut b, one * i + ahead + 16, if old { &head[5..] } else { &head[4..] });
+            if new {
+                put(&mut b, one * i, &[2 << 16 | 2, one]);
+                put(&mut b, sign, &[2 << 16 | 4, CARD]);
+                if helper {
+                    let [version, who, id] = w.first.as_ref().map_or([0; 3], |s| s.about.map(|v| v as usize));
+                    put(&mut b, sign + FIRST, &[1, 1 << 16, who, id, version]);
+                    b[sign + FIRST + 20..][..first.len()].copy_from_slice(first);
+                }
+            }
+            b[sign + ahead..][..w.sign.len()].copy_from_slice(w.sign);
             let data = w.data.0.next_multiple_of(256) + w.boot;
-            put(&mut b, sign + w.sign.len(), &[image, data, w.app_size + w.boot - data, w.boot, w.boot_at, note, 256, w.app + w.code.0, w.code.1, w.app + w.data.0, w.data.1, w.flags]);
+            let tail = [image, data, w.app_size + w.boot - data, w.boot, w.boot_at, note, 256];
+            let app = [w.app + w.code.0, w.code.1, w.app + w.data.0, w.data.1];
+            let to = sign + ahead + w.sign.len();
+            put(&mut b, to, &tail);
+            if new {
+                // Misure intere, e i posti dove vanno, che sono da 0.
+                put(&mut b, to + 32, &[app[0], app[1].next_multiple_of(256), app[2], app[3].next_multiple_of(256), 0, 0, w.flags]);
+            } else {
+                put(&mut b, to + 28, &app);
+                put(&mut b, to + 44, &[w.flags]);
+            }
             for (part, skip) in w.parts {
                 b[image + skip..][..part.len()].copy_from_slice(part);
             }
@@ -176,7 +290,11 @@ impl Files {
                 put(&mut b, note + 0x4c, &[1, SHARED as usize]);
             }
         }
-        put(&mut b, one * self.work.len(), &[!0]);
+        let end = one * self.work.len();
+        if new {
+            put(&mut b, end, &[2 << 16 | 2, one]);
+        }
+        put(&mut b, end + ahead, &[!0]);
         b
     }
 }
@@ -223,33 +341,39 @@ fn loader(b: &'static [u8]) -> Option<(&'static [u8], usize)> {
 impl Work {
     fn signed(self) -> Option<Work> {
         let fits = self.parts.iter().all(|(p, at)| at + p.len() <= self.size);
-        (fits && word(self.sign, 0x48)? == self.who as usize).then_some(self)
+        (fits && word(self.sign, if self.sign.len() == LONG { 8 } else { 0x48 })? == self.who as usize).then_some(self)
     }
 
     /// FECS e GPCCS: chi li avvia, il programma, i dati.
-    fn graph(who: u32, boot: &'static [u8], inst: &'static [u8], data: &'static [u8], sign: &'static [u8]) -> Option<Work> {
+    fn graph(who: u32, boot: &'static [u8], inst: &'static [u8], data: &'static [u8], sign: &'static [u8], new: bool) -> Option<Work> {
         let (head, from) = (word(boot, 12)?, word(boot, 16)?);
-        let n = word(boot, head + 12)?.next_multiple_of(256);
-        let start = boot.get(from..)?;
+        // Chi li avvia: da dove, quanto, e dove va. Nelle Ampere il posto non è scritto nel file.
+        let (from, n, boot_at) = if new {
+            (head, from, if who == GPCCS { 0x3400 } else { 0x7e00 })
+        } else {
+            (from, word(boot, head + 12)?, word(boot, head)? << 8)
+        };
+        let (start, n) = (boot.get(from..)?, n.next_multiple_of(256));
         let (code, rest) = (inst.len().next_multiple_of(256), data.len().next_multiple_of(256));
         let parts = [(&start[..n.min(start.len())], 0), (inst, n), (data, n + code)];
         let flags = if who == GPCCS { 8 } else { 0 };
-        Work { who, sign, parts, size: n + code + rest, boot: n, boot_at: word(boot, head)? << 8, app: n, app_size: code + rest, entry: 0, code: (0, code), data: (code, rest), flags }.signed()
+        Work { who, sign, parts, size: n + code + rest, boot: n, boot_at, app: n, app_size: code + rest, entry: 0, code: (0, code), data: (code, rest), flags, first: None }.signed()
     }
 
-    /// SEC2: un'immagine sola, con la sua descrizione.
-    fn helper(about: &'static [u8], image: &'static [u8], sign: &'static [u8]) -> Option<Work> {
-        let d = |i: usize| word(about, 0x50 + 4 * i);
+    /// SEC2: un'immagine sola, con la sua descrizione; se chi lo avvia ha delle firme, comincia dicendolo.
+    fn helper(about: &'static [u8], image: &'static [u8], sign: &'static [u8], first: Option<Signs>) -> Option<Work> {
+        let skip = first.is_some() as usize;
+        let d = |i: usize| word(about, 0x50 + 4 * (i + skip));
         let (app, code, data) = (d(4)?, (d(9)?, d(10)?), (d(11)?, d(12)?));
         let fits = [code, data].iter().all(|&(at, n)| app + at + n <= image.len());
-        let w = Work { who: SEC2, sign, parts: [(image, 0), (&[], 0), (&[], 0)], size: image.len(), boot: d(1)?.next_multiple_of(256), boot_at: d(2)?, app, app_size: d(5)?.next_multiple_of(256), entry: d(7)?, code, data, flags: 0 };
+        let w = Work { who: SEC2, sign, parts: [(image, 0), (&[], 0), (&[], 0)], size: image.len(), boot: d(1)?.next_multiple_of(256), boot_at: d(2)?, app, app_size: d(5)?.next_multiple_of(256), entry: d(7)?, code, data, flags: 0, first };
         fits.then_some(w)?.signed()
     }
 }
 
 /// Chi carica FECS e GPCCS quando il motore di calcolo riparte.
 pub enum Desk {
-    /// Nel Pascal SEC2, che resta acceso col suo programma: le code dei comandi e delle risposte.
+    /// Dal Pascal SEC2, che resta acceso col suo programma: le code dei comandi e delle risposte.
     Stays { f: Falcon, ask: Queue, answer: Queue },
     /// Nel Maxwell l'ACR, ogni volta: chi lo esegue, se ha già chiuso la memoria, e ciò che dice la ROM.
     Again { f: Falcon, seal: Seal, shut: bool, fan: Option<Fan>, calm: Vec<(u32, u32)> },
@@ -267,13 +391,14 @@ pub struct Queue {
 impl<H: Host, R: Regs> Hw<H, R> {
     /// Chi esegue l'ACR, e chi al massimo libera la memoria all'inizio: SEC2 e NVDEC, o il PMU.
     pub fn falcons(&self) -> Option<[Falcon; 2]> {
-        if self.old {
+        if self.gen == Maxwell {
             return Some([Falcon { name: "PMU", at: 0x10_a000, bit: 1 << 13, own: false, fuse: 0xc08 }; 2]);
         }
         let (s, n) = (self.find(13)?, self.find(16)?);
         Some([
-            Falcon { name: "SEC2", at: s.at, bit: s.bit, own: true, fuse: 0x408 },
-            Falcon { name: "NVDEC", at: n.at, bit: n.bit, own: false, fuse: 0xd00 },
+            // Dalle Turing si sono spostati, e la tabella dei motori non sempre lo sa.
+            Falcon { name: "SEC2", at: if self.gen >= Turing { 0x84_0000 } else { s.at }, bit: s.bit, own: true, fuse: 0x408 },
+            Falcon { name: "NVDEC", at: if self.gen >= Ampere { 0x84_8000 } else { n.at }, bit: n.bit, own: false, fuse: 0xd00 },
         ])
     }
 
@@ -286,26 +411,77 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Lo accende, e aspetta che le sue memorie siano a zero.
     fn wake(&mut self, f: Falcon) -> Result<(), Error> {
-        self.set(POWER, 0, f.bit);
-        self.io.r32(POWER);
+        self.motors(f.bit, true);
         self.set(f.at + 0x40, 0, 0);
-        if !self.until(10_000, |h| h.io.r32(f.at + 0x10c) & 6 == 0) {
+        let (at, busy) = if self.gen >= Ampere { (0xf4, 1 << 12) } else { (0x10c, 6) };
+        if !self.until(20_000, |h| h.io.r32(f.at + at) & busy == 0) {
             return Err(self.fail(f, "non si accende"));
         }
+        self.choose(f);
         let chip = self.io.r32(0);
         self.io.w32(f.at + 0x84, chip);
         Ok(())
     }
 
     fn sleep(&mut self, f: Falcon) {
+        self.choose(f);
         self.set(f.at + 0x48, 3, 0);
         self.io.w32(f.at + 0x14, !0);
-        self.set(POWER, f.bit, 0);
+        if self.gen >= Ampere {
+            // Il tempo di finire ciò che fa; non sempre dice che ha finito.
+            self.io.r32(f.at + 0xf4);
+            self.until(150, |h| h.io.r32(f.at + 0xf4) >> 31 != 0);
+        }
+        self.motors(f.bit, false);
         if f.own {
             self.set(f.at + 0x3c0, 0, 1);
             self.pause(10);
             self.set(f.at + 0x3c0, 1, 0);
         }
+    }
+
+    /// Nelle Ampere SEC2 e GSP hanno dentro due processori diversi: serve il falcon.
+    fn choose(&mut self, f: Falcon) {
+        let at = f.side() + 0x668;
+        if self.gen >= Ampere && f.own && self.io.r32(at) & 1 << 4 != 0 {
+            self.io.w32(at, 0);
+            self.until(10_000, |h| h.io.r32(at) & 1 != 0);
+        }
+    }
+
+    /// La firma che vale per questa scheda. Nelle Ampere un fusibile per programma dice da quale versione in poi
+    /// sono buoni; nelle altre, se la scheda è un prototipo.
+    fn sign(&mut self, f: Falcon, s: &Signs) -> Result<&'static [u8], Error> {
+        let i = if self.gen >= Ampere {
+            let [version, who, id] = s.about;
+            let at = if who & 1 != 0 { 0x82_4140 } else if who & 4 != 0 { 0x82_4100 } else { 0x82_41c0 };
+            match 32 - self.io.r32(at + 4 * (id - 1)).leading_zeros() {
+                0 => s.list.len() - 1,
+                v => version.wrapping_sub(v) as usize,
+            }
+        } else if f.fuse != 0 {
+            self.wake(f)?;
+            (self.io.r32(f.at + f.fuse) >> 20 & 1) as usize
+        } else {
+            0
+        };
+        s.list.get(i).copied().ok_or_else(|| self.fail(f, "non ha una firma per questa scheda"))
+    }
+
+    /// Un processore delle Ampere si prende da sé `len` byte di RAM, da `bus` + `from`, 256 per volta, e li
+    /// mette in una delle sue memorie, da 0. Ogni pezzo di programma ha il numero del suo posto in RAM.
+    fn haul(&mut self, f: Falcon, bus: u64, from: usize, len: usize, how: u32) -> Result<(), Error> {
+        self.io.w32(f.at + 0x110, (bus >> 8) as u32);
+        self.io.w32(f.at + 0x128, (bus >> 40) as u32);
+        for i in (0..len as u32).step_by(256) {
+            for (at, v) in [(0x114, i), (0x11c, from as u32 + i), (0x118, 6 << 8 | how)] {
+                self.io.w32(f.at + at, v);
+            }
+            if !self.until(WAIT, |h| h.io.r32(f.at + 0x118) & 2 != 0) {
+                return Err(self.fail(f, "non legge la RAM"));
+            }
+        }
+        Ok(())
     }
 
     /// Scrive un pezzo di programma, 256 byte per volta, sempre interi, ognuno col suo numero.
@@ -334,11 +510,11 @@ impl<H: Host, R: Regs> Hw<H, R> {
         core::array::from_fn(|_| self.io.r32(p))
     }
 
-    /// Lo fa leggere dallo spazio di indirizzi di `who`.
+    /// Lo fa leggere dallo spazio di indirizzi di `who`. Le Ampere non lo usano.
     fn bind(&mut self, f: Falcon, who: u64) -> bool {
         self.set(f.at + 0x48, 0, 1);
-        let who = 1 << 30 | (who >> 12) as u32;
-        if self.old {
+        let (who, old) = (1 << 30 | (who >> 12) as u32, self.gen == Maxwell);
+        if old {
             for (at, v) in [(0xe00, 4), (0xe04, 0), (0xe08, 4), (0xe0c, 5), (0xe10, 6)] {
                 self.io.w32(f.at + at, v);
             }
@@ -352,13 +528,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         // A che punto è: 5 = fatto, 0 = pronto.
         let step = |h: &mut Self| {
-            let at = if h.old { 0x20c } else { 0xdc };
-            if h.old {
+            let at = if old { 0x20c } else { 0xdc };
+            if old {
                 h.io.w32(f.at + 0x200, 0x30e);
             }
             h.io.r32(f.at + at) >> 12 & 7
         };
-        let bound = self.until(10_000, |h| (h.old || h.io.r32(f.at + 8) & 8 != 0) && step(h) == 5);
+        let bound = self.until(10_000, |h| (old || h.io.r32(f.at + 8) & 8 != 0) && step(h) == 5);
         self.set(f.at + 4, 0, 8);
         self.set(f.at + 0x58, 0, 2);
         bound && self.until(10_000, |h| step(h) == 0)
@@ -367,22 +543,36 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Fa girare un programma in modo protetto, fino in fondo. `ram` ne tiene una copia: con `seal` se la
     /// legge lui, che la vede a `seal.va`, e se `shut` è l'ACR, che chiude la memoria.
     fn guard(&mut self, f: Falcon, g: &Guard, ram: &mut [u8], seal: Option<(&Seal, bool)>) -> Result<(), Error> {
-        self.wake(f)?;
-        let sign = g.signs[(self.io.r32(f.at + f.fuse) >> 20 & 1) as usize];
+        let sign = self.sign(f, &g.signs)?;
         let image = &mut ram[..g.image.len()];
         image.copy_from_slice(g.image);
         image[g.spot..][..sign.len()].copy_from_slice(sign);
         self.sleep(f);
         self.wake(f)?;
         let shut = g.shut.0.next_multiple_of(256);
-        let start = if let Some((s, acr)) = seal {
+        if let Some((s, true)) = seal {
             // Quale memoria chiudere, chi la può leggere e scrivere, dove sta la copia da controllare: il
             // Maxwell non ne vuole, e guarda un po' prima.
-            let (at, n) = if self.old { (g.data.0 + 0x200, 10) } else { (g.data.0 + 0x210, 11) };
+            let (at, n) = if self.gen == Maxwell { (g.data.0 + 0x200, 10) } else { (g.data.0 + 0x210, 11) };
             let zone = [1, 0, 0, 2, s.zone >> 8, (s.zone + HALF) >> 8, 1, 0xf, 0xc, 2, (s.zone - HALF) >> 8];
-            for (i, v) in zone.into_iter().take(if acr { n } else { 0 }).enumerate() {
+            for (i, v) in zone.into_iter().take(n).enumerate() {
                 image[at + 4 * i..][..4].copy_from_slice(&(v as u32).to_le_bytes());
             }
+        }
+        // La copia in RAM è finita, prima che la legga lui.
+        fence(Ordering::SeqCst);
+        let start = if self.gen >= Ampere {
+            self.set(f.at + 0x624, 0, 1 << 7);
+            self.io.w32(f.at + 0x10c, 0);
+            self.set(f.at + 0x600, 0x1_0007, 5); // la RAM com'è, senza tabelle
+            self.haul(f, self.tray, g.shut.0, g.shut.1, 0x14)?;
+            self.haul(f, self.tray + g.data.0 as u64, 0, g.data.1, 0)?;
+            let [_, who, id] = g.signs.about;
+            for (at, v) in [(0x210, (g.spot - g.data.0) as u32), (0x19c, who), (0x198, id), (0x180, 1)] {
+                self.io.w32(f.side() + at, v);
+            }
+            g.shut.0
+        } else if let Some((s, _)) = seal {
             let (code, tag) = s.boot;
             let top = ((self.io.r32(f.at + 0x108) & 0x1ff) << 8) as usize;
             if !self.bind(f, s.who) || top < code.len() {
@@ -413,10 +603,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// libera un programma protetto. `ram` serve solo qui.
     pub fn unlock(&mut self, files: &Files, nvdec: Falcon, ram: &mut [u8]) -> Result<(), Error> {
         let closed = |h: &mut Self| {
+            if h.gen >= Turing {
+                return h.io.r32(0x1f_a80c) & 0x10 != 0;
+            }
             h.io.w32(0x10_0cd0, 2);
             h.io.r32(0x10_0cd0) & 0x10 != 0
         };
-        if !self.old && closed(self) {
+        if self.gen > Maxwell && closed(self) {
             self.guard(nvdec, &files.free, ram, None)?;
             if closed(self) {
                 return Err(self.fail(nvdec, "non libera la memoria"));
@@ -425,18 +618,23 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Ok(())
     }
 
-    /// Prepara chi caricherà FECS e GPCCS. `at` è dove sta il pezzo da chiudere, e nel Pascal prima la sua
+    /// Prepara chi caricherà FECS e GPCCS. `at` è dove sta il pezzo da chiudere, e dal Pascal prima la sua
     /// copia da controllare; `ram`, che `f` vede a `va` nello spazio di `who`, serve solo mentre gira l'ACR.
     pub fn secure(&mut self, files: &Files, f: Falcon, at: u64, who: u64, ram: &mut [u8], va: u64) -> Result<Desk, Error> {
-        let seal = Seal { boot: files.boot, va, who, zone: if self.old { at } else { at + HALF } };
-        for (i, w) in (0..).zip(words(&files.book(seal.zone))) {
+        let old = self.gen == Maxwell;
+        let seal = Seal { boot: files.boot, va, who, zone: if old { at } else { at + HALF } };
+        let first = match files.work.iter().find_map(|w| w.first.as_ref()) {
+            Some(s) => self.sign(f, s)?,
+            None => &[],
+        };
+        for (i, w) in (0..).zip(words(&files.book(seal.zone, first))) {
             self.put(at + 4 * i, w);
-            if !self.old {
+            if !old {
                 self.put(seal.zone + 4 * i, 0);
             }
         }
         self.land();
-        if self.old {
+        if old {
             // La ROM si legge solo mentre la scheda non la usa per sé.
             self.set(0x8_8050, 1, 0);
             let rom = Rom::read(|at| self.io.r32(0x30_0000 + at as u32));
@@ -454,17 +652,22 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// L'ACR: controlla le firme e chiude la memoria di `seal`.
     fn shut(&mut self, files: &Files, f: Falcon, seal: &Seal, ram: &mut [u8]) -> Result<(), Error> {
         self.guard(f, &files.acr, ram, Some((seal, true)))?;
-        self.io.w32(f.at + 4, 0x10);
+        if self.gen < Turing {
+            self.io.w32(f.at + 4, 0x10);
+        }
         let edge = |h: &mut Self, i| {
-            h.io.w32(0x10_0cd4, i);
-            (h.io.r32(0x10_0cd4) as u64 & !0xff) << 8
+            let at = if h.gen >= Ampere { 0x1f_a814 + 4 * i } else { 0x10_0cd4 };
+            if h.gen < Ampere {
+                h.io.w32(at, i);
+            }
+            (h.io.r32(at) as u64 & !0xff) << 8
         };
         let zone = (edge(self, 2), edge(self, 3) + 0x2_0000);
         if zone != (seal.zone, seal.zone + HALF) {
             self.io.note(format_args!("memoria chiusa da {:#x} a {:#x} invece che da {:#x}", zone.0, zone.1, seal.zone));
             return Err(Error::Lost);
         }
-        Ok(())
+        files.last.as_ref().map_or(Ok(()), |g| self.guard(GSP_UNIT, g, ram, Some((seal, false))))
     }
 
     /// Carica FECS e GPCCS, che il motore di calcolo spegnendosi ha perso. `ram`: vedi `secure`.
@@ -508,7 +711,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Lascia tutto com'era prima di `secure`, per quanto si può. Il motore di calcolo è già spento.
     pub fn leave(&mut self, desk: &mut Desk, files: &Files, ram: &mut [u8]) {
         match desk {
-            Desk::Stays { f, .. } => self.sleep(*f),
+            Desk::Stays { f, .. } => {
+                self.sleep(*f);
+                // Fermo dall'accensione, ma vede ancora le nostre tabelle.
+                if self.gen >= Turing {
+                    self.sleep(GSP_UNIT);
+                }
+            }
             // Se non risponde, la scheda è già persa.
             Desk::Again { .. } => drop(self.again(desk, files, ram, false)),
         }
@@ -516,21 +725,23 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Fa partire SEC2 col suo programma, che si presenta e dice dove sono le code.
     fn desk(&mut self, f: Falcon) -> Result<Desk, Error> {
+        let [asks, says] = if self.gen >= Turing { [0xc00, 0xc80] } else { [0xa00, 0xa30] }.map(|at| f.at + at);
         self.io.w32(f.at + 0x14, !0);
         self.go(f.at);
-        if !self.until(1_000_000, |h| h.io.r32(f.at + 0xa30) != h.io.r32(f.at + 0xa34)) {
+        if !self.until(1_000_000, |h| h.io.r32(says) != h.io.r32(says + 4)) {
             return Err(self.fail(f, "non si presenta"));
         }
-        let read = self.io.r32(f.at + 0xa34);
+        let read = self.io.r32(says + 4);
         let m: [u32; 6] = self.read(f, read);
-        self.io.w32(f.at + 0xa34, read + 32);
+        let size = if self.gen >= Ampere { 64 } else { 32 };
+        self.io.w32(says + 4, read + size);
         let mut q = [Queue::default(); 2];
         for d in m[2..].chunks_exact(2) {
             let (i, answer) = (8 * (d[1] >> 16 & 0xff), d[1] >> 24 == 1);
-            let from = f.at + if answer { 0xa30 } else { 0xa00 } + i;
+            let from = if answer { says } else { asks } + i;
             q[answer as usize] = Queue { wrote: from, read: from + 4, at: d[0], len: d[1] & 0xffff };
         }
-        if m[0] & 0xffff != 32 << 8 | 1 || m[1] & 0xff != 0 || q.iter().any(|q| q.wrote == 0) {
+        if m[0] & 0xffff != size << 8 | 1 || m[1] & 0xff != 0 || q.iter().any(|q| q.wrote == 0) {
             return Err(self.fail(f, "si presenta male"));
         }
         Ok(Desk::Stays { f, ask: q[0], answer: q[1] })
@@ -547,12 +758,17 @@ impl<H: Host, R: Regs> Hw<H, R> {
         // SEC2 risponde a ogni comando prima di quello dopo: la coda è vuota, può solo essere finito il
         // giro.
         let mut at = self.io.r32(q.wrote);
-        if at + 16 + 4 > q.at + q.len {
+        let (acr, size) = match self.gen {
+            Ampere => (7, 24),
+            Turing => (7, 16),
+            _ => (8, 16),
+        };
+        if at + size + 4 > q.at + q.len {
             self.write(f, at, [4 << 8].into_iter());
             at = q.at;
         }
-        self.write(f, at, [3 << 16 | 16 << 8 | 8, 0, 0, who].into_iter());
-        self.io.w32(q.wrote, at + 16);
+        self.write(f, at, [3 << 16 | size << 8 | acr, 0, 0, who, 0, 0].into_iter().take(size as usize / 4));
+        self.io.w32(q.wrote, at + size);
         let q = answer;
         if !self.until(1_000_000, |h| h.io.r32(q.wrote) != h.io.r32(q.read)) {
             return Err("SEC2 non risponde");

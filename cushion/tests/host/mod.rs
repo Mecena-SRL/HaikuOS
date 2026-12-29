@@ -3,7 +3,7 @@
 use haiku_cushion::files::{Files, Stat, Tree, What};
 use haiku_cushion::mem::{Page, R, W, X};
 use haiku_cushion::net::Net;
-use haiku_cushion::{Cpu, Machine, Session, Trap, World, ENOENT, RAX, RIP};
+use haiku_cushion::{Cpu, Machine, Session, Trap, World, CODE32, CS, ENOENT, RAX, RIP};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,15 +68,19 @@ const HOST: [usize; 20] = [0, 1, 2, 3, 6, 7, 8, 9, 4, 14, 13, 12, 11, 5, 10, 16,
 
 struct Space {
     pid: i32,
-    pages: BTreeMap<u64, u8>,
-    fpu: Vec<u8>,
+    /// Permessi, e il posto nel file di memoria.
+    pages: BTreeMap<u64, (u8, u64)>,
     /// `mmap` ancora da fare, e la memoria divisa dove il processo guidato le legge.
     fila: Vec<[u64; 7]>,
     tavola: *mut [u64; 7],
-    /// Quello che `Cpu` non tiene (AVX-512, che qui i programmi vedono), un posto per thread: li distingue `fs`.
-    filo: u64,
-    fili: BTreeMap<u64, Vec<u8>>,
+    /// La FPU intera di ogni thread, con quello che `Cpu` non tiene (AVX-512, che qui i programmi vedono): li distingue `fs`; 0 è quella di partenza.
+    fili: Fili,
+    chi: u64,
+    tls: [u64; 3],
+    /// Lo stesso programma in altri processi, per i thread che girano insieme.
+    altri: Vec<Space>,
 }
+type Fili = std::rc::Rc<RefCell<BTreeMap<u64, Vec<u8>>>>;
 
 impl Space {
     unsafe fn metti(&mut self) {
@@ -86,7 +90,8 @@ impl Space {
             let n = (v.len() - da).min(FILA);
             std::ptr::copy_nonoverlapping(v[da..].as_ptr(), self.tavola, n);
             let mut r = regs(self.pid);
-            (r[2], r[3], r[15], r[16]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64);
+            (r[2], r[3], r[15], r[16], r[17]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64, 0x33);
+            r[18] &= !0x100; // Mai un passo alla volta (`TF`), qui.
             libc::ptrace(libc::PTRACE_SETREGS, self.pid, 0, r.as_ptr());
             loop {
                 libc::ptrace(libc::PTRACE_CONT, self.pid, 0, 0);
@@ -105,6 +110,135 @@ impl Space {
                 self.pages.retain(|&a, _| a >= haiku_cushion::mem::TOP || v[da..].iter().any(|m| (m[1]..m[1] + m[2]).contains(&a)));
                 self.metti();
             }
+        }
+    }
+    unsafe fn new(come: Option<&Space>) -> Space {
+        let tavola = libc::mmap(std::ptr::null_mut(), FILA * 56, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast();
+        let pid = libc::fork();
+        if pid == 0 {
+            libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
+            // Il turno finisce ogni 5 ms.
+            let t = libc::timeval { tv_sec: 0, tv_usec: 5000 };
+            libc::setitimer(libc::ITIMER_REAL, &libc::itimerval { it_interval: t, it_value: t }, std::ptr::null_mut());
+            libc::raise(libc::SIGSTOP);
+            libc::_exit(1);
+        }
+        let st = wait(pid);
+        assert!(libc::WIFSTOPPED(st));
+        libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL);
+        let mut s = Space { pid, pages: BTreeMap::new(), fila: Vec::new(), tavola, fili: Fili::default(), chi: 0, tls: [0; 3], altri: Vec::new() };
+        if let Some(c) = come {
+            s.fili = c.fili.clone();
+            c.pages.iter().for_each(|(&va, &p)| s.pagina(va, Some(p)));
+        } else {
+            let mut fpu = vec![0u8; 16384];
+            let mut v = libc::iovec { iov_base: fpu.as_mut_ptr().cast(), iov_len: fpu.len() };
+            assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, pid, 0x202, &mut v), 0);
+            fpu.truncate(v.iov_len);
+            s.fili.borrow_mut().insert(0, fpu);
+        }
+        s
+    }
+    fn pagina(&mut self, va: u64, p: Option<(u8, u64)>) {
+        match p {
+            Some((prot, off)) => {
+                assert!(prot & (W | X) != W | X, "pagina scrivibile ed eseguibile");
+                self.pages.insert(va, (prot, off));
+                let (l, hw) = (POOL.lock().unwrap(), (prot & (R | W | X)) as u64);
+                match self.fila.last_mut() {
+                    Some(m) if m[0] == 9 && m[1] + m[2] == va && m[3] == hw && m[6] + m[2] == off => m[2] += 4096,
+                    _ => self.fila.push([9, va, 4096, hw, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, l.0 as u64, off]),
+                }
+            }
+            None => {
+                self.pages.remove(&va);
+                match self.fila.last_mut() {
+                    Some(m) if m[0] == 11 && m[1] + m[2] == va => m[2] += 4096,
+                    _ => self.fila.push([11, va, 4096, 0, 0, 0, 0]),
+                }
+            }
+        }
+    }
+    /// Mette memoria e registri, e lo lascia andare.
+    unsafe fn parti(&mut self, cpu: &mut Cpu) {
+        self.metti();
+        let mut r = regs(self.pid);
+        let ss = r[20];
+        HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
+        cpu.tidy();
+        (r[15], r[17], r[20]) = (u64::MAX, if cpu.regs[CS] == CODE32 { CODE32 } else { 0x33 }, ss);
+        // I segmenti del thread: Linux vuole ogni voce scomposta, e la base di chi ha un selettore.
+        for (i, d) in cpu.tls.into_iter().enumerate() {
+            if self.tls[i] == d {
+                continue;
+            }
+            let base = |d: u64| (d >> 16 & 0xFF_FFFF | d >> 56 << 24) as u32;
+            let bit = |n: u64| (d >> n & 1) as u32;
+            let v = if d == 0 { [12 + i as u32, 0, 0, 0x28] } else { [12 + i as u32, base(d), (d & 0xFFFF | d >> 32 & 0xF_0000) as u32, bit(54) | bit(42) << 1 | (bit(41) ^ 1) << 3 | bit(55) << 4 | bit(52) << 6] };
+            assert_eq!(libc::ptrace(26, self.pid, 12 + i, v.as_ptr()), 0, "set_thread_area");
+            self.tls[i] = d;
+        }
+        for (i, base) in [cpu.fs, cpu.gs].into_iter().enumerate() {
+            let sel = cpu.seg[i] as u64;
+            let d = cpu.tls.get((sel as usize >> 3).wrapping_sub(12)).copied().unwrap_or(0);
+            (r[21 + i], r[25 + i]) = (if sel == 0 { base } else { d >> 16 & 0xFF_FFFF | d >> 56 << 24 }, sel);
+        }
+        (r[23], r[24]) = (0x2B, 0x2B);
+        libc::ptrace(libc::PTRACE_SETREGS, self.pid, 0, r.as_ptr());
+        // I programmi Linux tengono i dati del thread in `fs`, quelli di Windows e del Mac in `gs`.
+        self.chi = cpu.fs ^ cpu.gs ^ cpu.tls[0];
+        let mut f = self.fili.borrow_mut();
+        let pulita = f[&0].clone();
+        let fpu = f.entry(self.chi).or_insert(pulita);
+        let high = fpu[512] & !7;
+        fpu[..832].copy_from_slice(&cpu.fpu.0);
+        fpu[512] = cpu.fpu.0[512] & 7 | high;
+        let v = libc::iovec { iov_base: fpu.as_mut_ptr().cast(), iov_len: fpu.len() };
+        assert_eq!(libc::ptrace(libc::PTRACE_SETREGSET, self.pid, 0x202, &v), 0);
+        libc::ptrace(libc::PTRACE_SYSEMU, self.pid, 0, 0);
+    }
+    /// Si è fermato: i registri, e perché.
+    unsafe fn torna(&mut self, cpu: &mut Cpu, st: i32) -> Trap {
+        assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
+        let r = regs(self.pid);
+        HOST.iter().enumerate().for_each(|(i, &h)| cpu.regs[i] = r[h]);
+        let (chi, mut f) = (self.chi, self.fili.borrow_mut());
+        let fpu = f.get_mut(&chi).unwrap();
+        let mut v = libc::iovec { iov_base: fpu.as_mut_ptr().cast(), iov_len: fpu.len() };
+        cpu.seg = [r[25] as u16, r[26] as u16];
+        if cpu.seg[0] == 0 {
+            cpu.fs = r[21];
+        }
+        assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, self.pid, 0x202, &mut v), 0);
+        cpu.fpu.0.copy_from_slice(&fpu[..832]);
+        match libc::WSTOPSIG(st) {
+            0x85 => {
+                (cpu.regs[RAX], cpu.regs[RIP]) = (r[15], r[16] - 2);
+                Trap::Syscall
+            }
+            libc::SIGALRM => Trap::Slice,
+            libc::SIGSEGV => {
+                let mut i: libc::siginfo_t = std::mem::zeroed();
+                libc::ptrace(libc::PTRACE_GETSIGINFO, self.pid, 0, &mut i);
+                let a = i.si_addr() as u64;
+                if i.si_code == 0x80 {
+                    return Trap::Signal(11);
+                }
+                // Linux non dice se era lettura o scrittura: si capisce dalla pagina.
+                let have = self.pages.get(&(a & !4095)).map_or(0, |p| p.0);
+                let code = a >= r[16] && a < r[16] + 15 && (a == r[16] || a % 4096 == 0);
+                Trap::Page(a, if code && have & X == 0 { X } else if have & R == 0 { R } else { W })
+            }
+            n => Trap::Signal(n as u8),
+        }
+    }
+}
+impl Drop for Space {
+    fn drop(&mut self) {
+        unsafe {
+            libc::kill(self.pid, libc::SIGKILL);
+            wait(self.pid);
+            libc::munmap(self.tavola.cast(), FILA * 56);
         }
     }
 }
@@ -152,127 +286,60 @@ impl Machine for Host {
     fn tsc(&self) -> Option<(u64, u64)> {
         Some((0, hz()))
     }
-    /// Qui uno dopo l'altro, ma chi li serve non lo sa: le prove passano tutte anche da lì.
     fn crew(&self) -> usize {
         3
     }
     fn space(&mut self) -> Option<u32> {
-        unsafe {
-            let tavola = libc::mmap(std::ptr::null_mut(), FILA * 56, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast();
-            let pid = libc::fork();
-            if pid == 0 {
-                libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
-                // Il turno finisce ogni 5 ms.
-                let t = libc::timeval { tv_sec: 0, tv_usec: 5000 };
-                libc::setitimer(libc::ITIMER_REAL, &libc::itimerval { it_interval: t, it_value: t }, std::ptr::null_mut());
-                libc::raise(libc::SIGSTOP);
-                libc::_exit(1);
-            }
-            let st = wait(pid);
-            assert!(libc::WIFSTOPPED(st));
-            libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL);
-            let mut fpu = vec![0u8; 16384];
-            let mut v = libc::iovec { iov_base: fpu.as_mut_ptr().cast(), iov_len: fpu.len() };
-            assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, pid, 0x202, &mut v), 0);
-            fpu.truncate(v.iov_len);
-            self.next += 1;
-            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu, fila: Vec::new(), tavola, filo: 0, fili: BTreeMap::new() });
-            Some(self.next)
-        }
+        self.next += 1;
+        self.spaces.insert(self.next, unsafe { Space::new(None) });
+        Some(self.next)
     }
     fn drop_space(&mut self, s: u32) {
-        let s = self.spaces.remove(&s).unwrap();
-        unsafe {
-            libc::kill(s.pid, libc::SIGKILL);
-            wait(s.pid);
-            libc::munmap(s.tavola.cast(), FILA * 56);
-        }
+        self.spaces.remove(&s).unwrap();
     }
     fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool {
         self.maps += 1;
         let s = self.spaces.get_mut(&s).unwrap();
-        match p {
-            Some((p, prot)) => {
-                assert!(prot & (W | X) != W | X, "pagina scrivibile ed eseguibile");
-                s.pages.insert(va, prot);
-                let (l, hw) = (POOL.lock().unwrap(), (prot & (R | W | X)) as u64);
-                let off = (&*p.0 as *const _ as usize - l.1) as u64;
-                match s.fila.last_mut() {
-                    Some(m) if m[0] == 9 && m[1] + m[2] == va && m[3] == hw && m[6] + m[2] == off => m[2] += 4096,
-                    _ => s.fila.push([9, va, 4096, hw, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, l.0 as u64, off]),
-                }
-            }
-            None => {
-                s.pages.remove(&va);
-                match s.fila.last_mut() {
-                    Some(m) if m[0] == 11 && m[1] + m[2] == va => m[2] += 4096,
-                    _ => s.fila.push([11, va, 4096, 0, 0, 0, 0]),
-                }
-            }
-        }
+        let p = p.map(|(p, prot)| (prot, (&*p.0 as *const _ as usize - POOL.lock().unwrap().1) as u64));
+        s.altri.iter_mut().for_each(|s| s.pagina(va, p));
+        s.pagina(va, p);
         true
     }
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap {
         self.runs += 1;
         let s = self.spaces.get_mut(&s).unwrap();
         unsafe {
-            s.metti();
-            let mut r = regs(s.pid);
-            let (cs, ss) = (r[17], r[20]);
-            HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
-            (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
-            r[22] = cpu.gs;
-            libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
-            // I programmi Linux tengono i dati del thread in `fs`, quelli di Windows e del Mac in `gs`.
-            let chi = cpu.fs ^ cpu.gs;
-            if s.filo != chi {
-                let nuovo = s.fili.remove(&chi).unwrap_or_else(|| s.fpu.clone());
-                s.fili.insert(s.filo, std::mem::replace(&mut s.fpu, nuovo));
-                s.filo = chi;
-            }
-            let high = s.fpu[512] & !7;
-            s.fpu[..832].copy_from_slice(&cpu.fpu.0);
-            s.fpu[512] = cpu.fpu.0[512] & 7 | high;
-            let mut v = libc::iovec { iov_base: s.fpu.as_mut_ptr().cast(), iov_len: s.fpu.len() };
-            assert_eq!(libc::ptrace(libc::PTRACE_SETREGSET, s.pid, 0x202, &v), 0);
-            libc::ptrace(libc::PTRACE_SYSEMU, s.pid, 0, 0);
+            s.parti(cpu);
             let st = wait(s.pid);
-            assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
-            r = regs(s.pid);
-            HOST.iter().enumerate().for_each(|(i, &h)| cpu.regs[i] = r[h]);
-            cpu.fs = r[21];
-            assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, s.pid, 0x202, &mut v), 0);
-            cpu.fpu.0.copy_from_slice(&s.fpu[..832]);
-            match libc::WSTOPSIG(st) {
-                0x85 => {
-                    (cpu.regs[RAX], cpu.regs[RIP]) = (r[15], r[16] - 2);
-                    Trap::Syscall
-                }
-                libc::SIGALRM => Trap::Slice,
-                libc::SIGSEGV => {
-                    let mut i: libc::siginfo_t = std::mem::zeroed();
-                    libc::ptrace(libc::PTRACE_GETSIGINFO, s.pid, 0, &mut i);
-                    let a = i.si_addr() as u64;
-                    if i.si_code == 0x80 {
-                        return Trap::Signal(11);
-                    }
-                    // Linux non dice se era lettura o scrittura: si capisce dalla pagina.
-                    let have = s.pages.get(&(a & !4095)).copied().unwrap_or(0);
-                    let code = a >= r[16] && a < r[16] + 15 && (a == r[16] || a % 4096 == 0);
-                    Trap::Page(a, if code && have & X == 0 { X } else if have & R == 0 { R } else { W })
-                }
-                n => Trap::Signal(n as u8),
-            }
+            s.torna(cpu, st)
         }
     }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        for s in std::mem::take(&mut self.spaces).into_values() {
-            unsafe {
-                libc::kill(s.pid, libc::SIGKILL);
-                wait(s.pid);
+    /// Insieme davvero, un processo per thread. Il primo che si ferma ferma gli altri.
+    fn together(&mut self, jobs: &mut [(u32, &mut Cpu, Trap)]) {
+        self.runs += jobs.len();
+        unsafe {
+            let mut via: Vec<(i32, usize)> = Vec::new();
+            for j in 0..jobs.len() {
+                let k = jobs[..j].iter().filter(|x| x.0 == jobs[j].0).count();
+                let s = self.spaces.get_mut(&jobs[j].0).unwrap();
+                if k > s.altri.len() {
+                    let n = Space::new(Some(s));
+                    s.altri.push(n);
+                }
+                let s = if k == 0 { s } else { &mut s.altri[k - 1] };
+                s.parti(jobs[j].1);
+                via.push((s.pid, k));
+            }
+            for n in 0..via.len() {
+                let mut st = 0;
+                let pid = libc::waitpid(-1, &mut st, libc::__WNOTHREAD);
+                let j = via.iter().position(|x| x.0 == pid).unwrap();
+                if n == 0 {
+                    via.iter().filter(|x| x.0 != pid).for_each(|x| { libc::kill(x.0, libc::SIGALRM); });
+                }
+                let s = self.spaces.get_mut(&jobs[j].0).unwrap();
+                let s = if via[j].1 == 0 { s } else { &mut s.altri[via[j].1 - 1] };
+                jobs[j].2 = s.torna(jobs[j].1, st);
             }
         }
     }
@@ -524,6 +591,9 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
     };
     s.limit(std::env::var("PAGINE").map_or(1 << 18, |p| p.parse().unwrap()));
     s.screen.size = (1280, 800);
+    if std::env::var_os("ADMIN").is_some() {
+        s.admin();
+    }
     if tty.is_some() {
         s.type_in(input.as_bytes());
     } else {

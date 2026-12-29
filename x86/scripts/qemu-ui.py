@@ -2,7 +2,7 @@
 # Scrivania in QEMU (512 MB, disco Kintsugi build/kintsugi.img) guidata da tastiera.
 # Uso: qemu-ui.py <seriale.log> <passi...>, con i passi:
 #   wait:<testo> (una volta in più sulla seriale)  absent:<testo>  key:<qcode>[+qcode]  type:<testo>
-#   shot:<file.ppm>  wake (risveglia da S3)  sleep:<secondi>  rel:<dx>,<dy> (mouse PS/2, a pezzi piccoli)  click.   Esce con 1 al primo passo fallito.
+#   shot:<file.ppm>  wake (risveglia da S3)  sleep:<secondi>  rel:<dx>,<dy> (mouse PS/2, a pezzi piccoli)  click  rclick.   Esce con 1 al primo passo fallito.
 # QEMU_EXTRA = altri argomenti per QEMU (es. la rete).
 import json, os, socket, subprocess, sys, time
 X = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,10 +52,12 @@ for st in steps:
             cmd("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", sx), ("y", sy)) if v])
             time.sleep(0.08); dx -= sx; dy -= sy
         time.sleep(0.5)
-    elif op == "click":
+    elif op in ("click", "rclick"):
         for down in (True, False):
-            cmd("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}]); time.sleep(0.2)
+            cmd("input-send-event", events=[{"type": "btn", "data": {"button": "right" if op[0] == "r" else "left", "down": down}}]); time.sleep(0.2)
         time.sleep(0.6)
+    elif op == "press" or op == "release":  # tasto sinistro giù e su, per trascinare
+        cmd("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": op == "press"}}]); time.sleep(0.6)
     elif op == "shot": cmd("screendump", filename=arg)
     elif op == "wake":  # aspetta che la macchina dorma (S3), poi la sveglia
         for _ in range(100):

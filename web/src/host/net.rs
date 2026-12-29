@@ -25,11 +25,13 @@ pub struct Fetch {
     pub cors: bool,
     /// I cookie partono anche verso un altro sito.
     pub creds: bool,
+    /// Arriva in fondo anche se la pagina intanto si chiude (`keepalive`).
+    pub keep: bool,
 }
 impl Fetch {
     /// Una richiesta semplice, di qualcosa che la pagina mostra e non legge.
     pub fn get(url: &str, sort: Sort) -> Self {
-        Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true }
+        Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true, keep: false }
     }
     /// La stessa richiesta dopo un rimando con codice `status`.
     pub fn follow(&mut self, status: u16, to: &Url) {
@@ -138,10 +140,21 @@ pub struct Load {
     asked: BTreeMap<String, bool>,
     /// Quelle che si chiedono solo quando stanno per vedersi.
     lazy: Vec<NodeId>,
+    /// Gli `<img>` rimasti senza: l'indirizzo non c'è, o non ha dato un'immagine.
+    pub lost: BTreeSet<NodeId>,
+    /// Le immagini di cui gli script possono leggere i pixel: di questo sito, o date da un altro col suo permesso.
+    clean: BTreeSet<String>,
     /// `img.decode()` che aspettano la loro immagine.
     pub decoding: Vec<(NodeId, O)>,
     /// Immagini arrivate (o perse) di cui gli elementi non sanno ancora.
     done: Vec<(NodeId, bool)>,
+}
+
+/// Davanti all'indirizzo di quello che si chiede a un altro sito per leggerlo (`crossorigin`), e non solo per mostrarlo.
+const CORS: &str = "cors ";
+/// Si chiede per leggerlo? E il suo indirizzo.
+fn plain(key: &str) -> (bool, &str) {
+    key.strip_prefix(CORS).map_or((false, key), |u| (true, u))
 }
 
 const MAX_SCRIPT: usize = 16 << 20;
@@ -150,10 +163,14 @@ const MAX_FONT: usize = 2 << 20;
 const MAX_FILM: usize = 24 << 20;
 /// Oltre queste, le immagini si chiedono solo quando stanno per vedersi.
 const EAGER: usize = 40;
+/// Richieste di una pagina in viaggio insieme, e immagini: le altre aspettano qui, così chi è più urgente le passa.
+const MANY: usize = 96;
+const SOME: usize = 32;
 
-fn rank(s: Sort) -> usize {
+/// L'urgenza di una richiesta: 0 tiene ferma la pagina.
+pub fn rank(s: Sort) -> usize {
     match s {
-        Sort::Stylesheet => 0,
+        Sort::Document | Sort::Stylesheet => 0,
         Sort::Script => 1,
         Sort::Xhr => 2,
         Sort::Font => 3,
@@ -202,6 +219,9 @@ fn script_type(e: &crate::dom::Element) -> Option<bool> {
 }
 
 impl Load {
+    pub fn is_clean(&self, url: &str) -> bool {
+        url.starts_with("data:") || url.starts_with("blob:") || self.clean.contains(url)
+    }
     pub fn mark(&self, st: &mut Marks) {
         st.extend(self.open.values().filter_map(|w| if let What::Js(o) = w { Some(*o) } else { None }));
         st.extend(self.scripts.iter().filter_map(|s| s.run));
@@ -219,6 +239,23 @@ impl Load {
     /// Quante richieste non hanno ancora avuto risposta.
     pub fn busy(&self) -> usize {
         self.open.len()
+    }
+    /// Quante risposte sono arrivate, e quante cose la pagina ha chiesto finora.
+    pub fn progress(&self) -> (u32, u32) {
+        (self.next - self.open.len() as u32, self.next)
+    }
+    /// Qualcuno aspetta ancora la risposta a questa?
+    pub fn waits(&self, id: u32) -> bool {
+        self.open.contains_key(&id)
+    }
+    /// Non chiede più niente; torna quello che stava aspettando.
+    pub fn stop(&mut self) -> Vec<u32> {
+        self.queue = Default::default();
+        self.open.keys().copied().collect()
+    }
+    /// La pagina si chiude: le richieste che devono partire lo stesso.
+    pub fn last(&mut self) -> Vec<Fetch> {
+        self.queue.iter_mut().flat_map(|q| core::mem::take(q)).filter(|f| f.keep).collect()
     }
     /// Sta arrivando qualche carattere?
     pub fn fonting(&self) -> bool {
@@ -238,16 +275,30 @@ impl Host {
         l.queue[rank(sort)].push_back(Fetch { id: l.next, cors, creds: !cors, ..Fetch::get(url, sort) });
         l.next
     }
-    fn ask_image(&mut self, url: String) {
-        if self.load.asked.insert(url.clone(), true) != Some(true) {
-            self.ask(&url.clone(), Sort::Image, false, What::Image(url));
+    fn ask_image(&mut self, key: String) {
+        if self.load.asked.insert(key.clone(), true) != Some(true) {
+            let (cors, url) = plain(&key);
+            self.ask(&url.to_string(), Sort::Image, cors, What::Image(key));
+        }
+    }
+    /// Come si chiede `url` per un elemento: con `crossorigin` un altro sito deve dire di sì.
+    fn key(&self, n: NodeId, url: &str) -> String {
+        let other = self.attr(n, "crossorigin").is_some() && Url::parse(url).is_ok_and(|u| !matches!(u.scheme(), "data" | "blob") && u.origin() != self.origin());
+        [if other { CORS } else { "" }, url].concat()
+    }
+    /// Gli script possono leggere quello che è arrivato?
+    fn readable(&self, a: &Answer, cors: bool) -> bool {
+        match &*a.kind {
+            "" => cors || matches!(a.url.split(':').next(), Some("data" | "blob")) || Url::parse(&a.url).is_ok_and(|u| u.origin() == self.origin()),
+            k => !k.starts_with("opaque"),
         }
     }
     /// Il filmato di un elemento: quello di prima non serve più.
     pub fn ask_media(&mut self, n: NodeId, url: &str) {
         let old: Vec<u32> = self.load.open.iter().filter(|w| matches!(w.1, What::Media(m, _) if *m == n)).map(|w| *w.0).collect();
         old.into_iter().for_each(|id| self.load.drop(id));
-        self.ask(url, Sort::Media, false, What::Media(n, url.into()));
+        let key = self.key(n, url);
+        self.ask(url, Sort::Media, plain(&key).0, What::Media(n, key));
     }
     /// Qualche foglio che serve sta ancora arrivando?
     pub fn styling(&self) -> bool {
@@ -293,7 +344,9 @@ impl Interp {
     pub fn next_fetch(&mut self) -> Option<Fetch> {
         let end = self.clock() + BUDGET;
         while self.clock() < end {
-            let f = self.host.load.queue.iter_mut().find_map(VecDeque::pop_front)?;
+            let l = &mut self.host.load;
+            let out = l.open.len().saturating_sub(l.queue.iter().map(VecDeque::len).sum());
+            let f = l.queue.iter_mut().take(if out < SOME { 5 } else if out < MANY { 4 } else { 0 }).find_map(VecDeque::pop_front)?;
             match self.host.local(&f.url) {
                 Some(r) => self.arrived(f.id, r),
                 None => return Some(f),
@@ -368,9 +421,15 @@ impl Interp {
                     self.later(n, if main && !ok { "error" } else { "load" });
                 }
             }
-            What::Image(u) => {
-                let pic = r.ok().filter(Answer::ok).and_then(|a| Pic::load(a.body, self.host.show.fonts, self.host.limit));
-                self.picture_in(u, pic);
+            What::Image(k) => {
+                let (cors, u) = plain(&k);
+                let a = r.ok().filter(Answer::ok);
+                // con lo stesso indirizzo resta la prima, o quella col permesso
+                if let Some(a) = a.as_ref().filter(|_| cors || self.host.show.images.find(u).is_none()) {
+                    if self.host.readable(a, cors) { self.host.load.clean.insert(u.into()) } else { self.host.load.clean.remove(u) };
+                }
+                let pic = a.and_then(|a| Pic::load(a.body, self.host.show.fonts, self.host.limit));
+                self.picture_in(k, pic);
             }
             What::Sprite(u) => {
                 if let Some(s) = good.and_then(|a| crate::svg::Sprite::load(&a.body, self.host.limit)) {
@@ -388,10 +447,12 @@ impl Interp {
                     self.host.touch();
                 }
             }
-            What::Media(n, u) => {
+            What::Media(n, k) => {
+                let (cors, u) = plain(&k);
                 let ok = good.is_some_and(|a| a.body.len() <= MAX_FILM);
+                let clean = ok && r.as_ref().is_ok_and(|a| self.host.readable(a, cors));
                 let body = r.ok().filter(|_| ok).map(|a| a.body);
-                self.media_in(n, &u, body);
+                self.media_in(n, u, body, clean);
             }
         }
         self.rest();
@@ -624,35 +685,42 @@ impl Interp {
         let h = &mut self.host;
         let Some(url) = h.picture(n) else {
             h.load.pics.remove(&n);
-            return;
+            return h.lose(n, true);
         };
-        if h.load.pics.get(&n) == Some(&url) {
+        let key = h.key(n, &url);
+        if h.load.pics.get(&n) == Some(&key) {
             return;
         }
-        let known = h.show.images.find(&url).is_some();
-        if known || h.load.asked.get(&url) == Some(&false) {
+        let known = h.show.images.find(&url).is_some() && (!plain(&key).0 || h.load.is_clean(&url));
+        if known || h.load.asked.get(&key) == Some(&false) {
             h.load.pics.remove(&n);
+            h.lose(n, !known);
             return self.later(n, if known { "load" } else { "error" });
         }
-        h.load.pics.insert(n, url.clone());
-        h.load.fans.entry(url.clone()).or_default().push(n);
+        h.lose(n, false);
+        h.load.pics.insert(n, key.clone());
+        h.load.fans.entry(key.clone()).or_default().push(n);
         let lazy = h.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy")) || h.load.asked.len() >= EAGER;
         if lazy && !url.starts_with("data:") {
             h.load.lazy.push(n);
         } else {
-            h.ask_image(url);
+            h.ask_image(key);
         }
     }
     /// È arrivata un'immagine: la sanno tutti gli elementi che la mostrano.
-    fn picture_in(&mut self, url: String, pic: Option<Pic>) {
+    fn picture_in(&mut self, key: String, pic: Option<Pic>) {
         let (ok, l) = (pic.is_some(), &mut self.host.load);
-        let v = l.fans.remove(&url).unwrap_or_default();
-        l.done.extend(v.into_iter().filter(|n| l.pics.get(n) == Some(&url)).map(|n| (n, ok)));
-        l.asked.insert(url.clone(), false);
+        let v = l.fans.remove(&key).unwrap_or_default();
+        l.done.extend(v.into_iter().filter(|n| l.pics.get(n) == Some(&key)).map(|n| (n, ok)));
         if let Some(p) = pic {
-            self.host.show.images.insert(url, p);
+            let images = &mut self.host.show.images;
+            match plain(&key) {
+                (true, url) => images.replace(url, p),
+                (_, url) => images.insert(url.into(), p),
+            }
             self.host.touch();
         }
+        self.host.load.asked.insert(key, false);
     }
     /// Gli avvisi delle immagini arrivate. Mentre la pagina aspetta uno script stanno fermi: nella lettura vera gli
     /// elementi dopo di lui non ci sarebbero ancora.
@@ -665,6 +733,7 @@ impl Interp {
             self.soon(|it, _, _| {
                 let (Some(n), ok) = (it.node_of(&it.bound(0)), truthy(&it.bound(1))) else { return Ok(Value::Undef) };
                 if it.host.load.pics.remove(&n).is_some() {
+                    it.host.lose(n, !ok);
                     it.tell(n, if ok { "load" } else { "error" }, 0);
                     let (mine, rest) = core::mem::take(&mut it.host.load.decoding).into_iter().partition(|d| d.0 == n);
                     it.host.load.decoding = rest;
@@ -701,27 +770,31 @@ impl Interp {
             if h.show.page.box_of(n, &h.view()).is_some_and(|r| r.y < bottom && r.bottom() > top) {
                 near.push(u);
             } else {
-                far.insert(u);
+                far.insert(plain(&u).1.to_string());
                 h.load.lazy.push(n);
             }
         }
-        for u in want.into_iter().filter(|u| !far.contains(u)).chain(near) {
-            if !h.load.asked.contains_key(&u) && h.show.images.find(&u).is_none() {
+        for u in near.into_iter().chain(want.into_iter().filter(|u| !far.contains(u))) {
+            if !h.load.asked.contains_key(&u) && h.show.images.find(&u).is_none() && !h.load.asked.contains_key(&[CORS, &u].concat()) {
                 h.ask_image(u);
-            }
-        }
-        for (_, src) in h.show.images.fonts.wanted().into_iter().take(64) {
-            if !h.load.open.values().any(|w| matches!(w, What::Font(v, _) if *v == src)) {
-                match src.first().and_then(|u| h.resolve(u)) {
-                    Some(u) => drop(h.ask(&u.as_string(), Sort::Font, true, What::Font(src, 0))),
-                    None => drop(h.show.images.fonts.settle_src(&src, None)),
-                }
             }
         }
         if let Some(b) = h.base() {
             for u in crate::sprite_links(&h.doc, &b).into_iter().take(8).map(|u| u.as_string()) {
                 if h.load.asked.insert(u.clone(), false).is_none() {
                     h.ask(&u.clone(), Sort::Image, false, What::Sprite(u));
+                }
+            }
+        }
+        self.need_fonts();
+    }
+    pub fn need_fonts(&mut self) {
+        let h = &mut self.host;
+        for (_, src) in h.show.images.fonts.wanted().into_iter().take(64) {
+            if !h.load.open.values().any(|w| matches!(w, What::Font(v, _) if *v == src)) {
+                match src.first().and_then(|u| h.resolve(u)) {
+                    Some(u) => drop(h.ask(&u.as_string(), Sort::Font, true, What::Font(src, 0))),
+                    None => drop(h.show.images.fonts.settle_src(&src, None)),
                 }
             }
         }

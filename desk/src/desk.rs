@@ -10,6 +10,7 @@ use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods, Tono};
+use crate::misure::luogo;
 use crate::player::{self, Tasto};
 use crate::paint::{Bitmap, Mano, Painter};
 use crate::raster::Seg;
@@ -30,6 +31,8 @@ mod barra;
 mod blocco;
 mod giorno;
 mod indice;
+mod mac;
+mod misura;
 pub(crate) use indice::quando;
 mod isole;
 mod lavori;
@@ -58,6 +61,8 @@ struct WinAnim {
 pub struct Win {
     pub id: u32,
     pub app: Box<dyn App>,
+    /// Il suo conto del tempo (`misure`).
+    posto: crate::misure::Posto,
     pub frame: Rect,
     pub space: usize,
     pub min: bool,
@@ -312,6 +317,8 @@ const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 /// 45 è già «Versioni…» (`fogli::VERSIONI`).
 pub const SOSPENDI: u16 = 937;
+/// 940-947 sono le voci del vassoio.
+pub const MONITOR: u16 = 916;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
@@ -427,7 +434,7 @@ pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages | AppKind::Monitor)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -627,6 +634,10 @@ pub struct Desk {
     pub power: Option<fn(bool, &str)>,
     /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
     pub can_sleep: bool,
+    /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
+    pub mac: bool,
+    /// C'è un trackpad che conta le dita (lo dice il kernel).
+    pub trackpad: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -716,8 +727,9 @@ pub struct Desk {
     held: u32,
     /// Lettore di schermo: l'ultima frase detta (anche come sottotitolo in fondo).
     pub detto: String,
-    /// Sveglia o timer che suona: da quando (ms) e campioni usciti. Al più un minuto.
-    pub(crate) squillo: Option<(u32, u32)>,
+    /// Sveglia o timer che suona, e se il suo bordo ora si vede.
+    pub(crate) squillo: Option<crate::squillo::Squillo>,
+    lampo: bool,
     /// Voce del lettore (`haiku_voce`, 16 kHz mono) e quanti campioni a 48 kHz sono già usciti.
     parla: Vec<i16>,
     parla_pos: usize,
@@ -795,6 +807,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
             ctrl: $s.mods.ctrl,
+            trackpad: $s.trackpad,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             siti: &$s.siti,
@@ -988,6 +1001,8 @@ impl Desk {
             home: None,
             power: None,
             can_sleep: false,
+            mac: false,
+            trackpad: false,
             sleep: false,
             battery: None,
             reset_pw: None,
@@ -1054,6 +1069,7 @@ impl Desk {
             foglio_giorno: None,
             alarms: Vec::new(),
             squillo: None,
+            lampo: false,
             predefinite: Vec::new(),
             nascosti: Vec::new(),
             ricerche: Vec::new(),
@@ -1305,6 +1321,9 @@ impl Desk {
     }
 
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
+        if matches!(k, AppKind::Editor | AppKind::Documents | AppKind::Notes | AppKind::Mail | AppKind::Messages) {
+            crate::dizionario::parole();
+        }
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.exists(f)).unwrap_or(fs.home), fs)),
             // Foto fuori dal kernel quando il kernel collega le app isolate (Ivan, 21/12/2026: a parità).
@@ -1340,6 +1359,9 @@ impl Desk {
             AppKind::Disks => Box::new(apps::about::About::new()),
             // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
+            AppKind::Dos => Box::new(apps::iso::Iso::with_file(apps::iso::DOS, file)),
+            AppKind::Console => Box::new(apps::iso::Iso::with_file(apps::iso::CONSOLE, file)),
+            AppKind::Macchina => Box::new(apps::macchina::Macchina::new(file)),
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
@@ -1366,6 +1388,9 @@ impl Desk {
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
+            AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
+            AppKind::Monitor if apps::iso::ready() && crate::misure::ganci().is_some() => Box::new(apps::iso::Iso::new(apps::iso::MONITOR)),
+            AppKind::Monitor => Box::new(apps::monitor::Monitor::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
@@ -1374,11 +1399,15 @@ impl Desk {
             AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
             // Solo fuori dal kernel: senza, gli archivi li estrae la scrivania.
             AppKind::Archivi => Box::new(apps::iso::Iso::with_file(apps::iso::ARCHIVI, file)),
+            AppKind::Proiettore => Box::new(apps::iso::Iso::with_file(apps::iso::PROIETTORE, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
-            AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            AppKind::Pkg(n) => match crate::pacchetti::app(n).and_then(|a| a.site) {
+                Some(url) => Box::new(apps::web::Web::sito(n, &url)),
+                None => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            },
         }
     }
 
@@ -1397,7 +1426,7 @@ impl Desk {
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
         let file = match file {
-            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi) => match self.locale(f) {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi | AppKind::Proiettore) && !self.da_dove_sta(k, f) => match self.locale(f) {
                 None => return 0,
                 c => c,
             },
@@ -1505,7 +1534,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, posto: crate::misure::Posto::nuovo(), frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch != Launch::Dot && !self.running_before(k, id) {
@@ -1524,6 +1553,10 @@ impl Desk {
     fn locale(&mut self, f: Id) -> Option<Id> {
         // Una copia ancora in viaggio si legge subito, se la si apre.
         let _ = self.fs.arriva(f);
+        if let Err(e) = crate::custodia::porta(&mut self.fs, f) {
+            self.notify(AppKind::Files, "File non aperto", &format!("{}: {}", self.fs.node(f).name, e));
+            return None;
+        }
         if !self.fs.is_remote(f) || !self.fs.read_only(f) {
             return Some(f);
         }
@@ -1540,11 +1573,32 @@ impl Desk {
         }
     }
 
+    /// Un programma installato legge dal disco a pezzi: `f` non deve prima entrare in memoria, né essere copiato in Download
+    /// (da una chiavetta solo se è grande: quello piccolo si copia, così lo si può cambiare).
+    fn da_dove_sta(&mut self, k: AppKind, f: Id) -> bool {
+        if !matches!(k, AppKind::Pkg(_)) || !self.fs.exists(f) || self.fs.arriva(f).is_err() {
+            return false;
+        }
+        self.fs.a_tratti(f) && (!self.fs.read_only(f) || self.fs.node(f).size > crate::linux::FILE_MAX as u64)
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
         // Un archivio su un volume si sfoglia dov'è, senza copiarlo.
         if crate::apps::iso::ready() && self.fs.a_pezzi(f) && crate::archivi::archivio(&self.fs.node(f).name) {
             self.open(AppKind::Archivi, Some(f));
+            return;
+        }
+        // Un film si guarda, e un'immagine di un sistema si avvia, da dov'è: si legge a pezzi.
+        if self.fs.a_tratti(f) {
+            if let k @ (AppKind::Proiettore | AppKind::Macchina) = self.app_per(f) {
+                self.open(k, Some(f));
+                return;
+            }
+        }
+        let k = self.app_per(f);
+        if self.da_dove_sta(k, f) {
+            self.open(k, Some(f));
             return;
         }
         let Some(f) = self.locale(f) else { return };
@@ -1581,22 +1635,11 @@ impl Desk {
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
     /// estensione (se la sa aprire), se no quella del sistema.
     pub fn apps_per(&self, f: Id) -> Vec<AppKind> {
-        if let Some(n) = crate::pacchetti::di(&self.fs, f) {
-            return vec![AppKind::Pkg(n)];
-        }
-        let n = self.fs.node(f);
-        let mut v = apps_for_file(&n.kind, &n.name);
-        let e = estensione(&n.name);
-        if let Some(i) = self.predefinite.iter().find(|p| p.0 == e).and_then(|p| v.iter().position(|&a| a == p.1)) {
-            let a = v.remove(i);
-            v.insert(0, a);
-        }
-        v
+        apps_di(&self.fs, f, &self.predefinite)
     }
 
     pub fn app_per(&self, f: Id) -> AppKind {
-        let n = self.fs.node(f);
-        crate::pacchetti::di(&self.fs, f).map_or_else(|| app_predefinita(&n.kind, &n.name, &self.predefinite), AppKind::Pkg)
+        self.apps_per(f)[0]
     }
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
@@ -1871,7 +1914,7 @@ impl Desk {
     fn dai_misura(&mut self, id: u32, w: i32, h: i32, centra: bool) {
         let Some(i) = self.index(id).filter(|&i| !self.forma.fissa() && !self.wins[i].full) else { return };
         let (wk, f) = (self.work(), self.wins[i].frame);
-        let (w, h) = (w.min(wk.w), (h + self.top_h(i) + self.foot_h(i)).min(wk.h));
+        let (w, h) = (w.min(wk.w), (h + self.testa_h(i) + self.foot_h(i)).min(wk.h));
         let (x, y) = if centra { (f.cx() - w / 2, f.cy() - h / 2) } else { (f.x, f.y) };
         self.wins[i].frame = Rect::new(x.min(wk.r() - w).max(wk.x), y.min(wk.b() - h).max(wk.y), w, h);
         (self.wins[i].saved, self.scene_ok) = (None, false);
@@ -1997,7 +2040,7 @@ impl Desk {
     /// Ctrl+Alt+Canc: schermata del sistema, che nessuna app riceve o imita (blocca, cambia
     /// persona, termina un foglio, spegni).
     pub fn system_screen(&mut self) {
-        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::sep()];
+        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::new("Monitor attività", "Ctrl Maiusc Esc", MONITOR).sym(Sym::Cruscotto), MenuItem::sep()];
         for (k, w) in self.wins.iter().enumerate().take(10) {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
@@ -2288,7 +2331,10 @@ impl Desk {
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
-        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(match a {
+            AppKind::Pkg(n) => format!("apri {e} {}\n", crate::pacchetti::chiave(*n)),
+            a => format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?),
+        })).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.ricerche.iter().filter_map(|(a, t)| Some(format!("ricerca {} {t}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
@@ -2363,8 +2409,9 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("sfondo ") {
                 self.sfondo = self.fs.resolve(crate::fs::ROOT, r);
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
-                if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
-                    self.predefinita(e.into(), Some(a));
+                let a = k.parse::<usize>().map_or_else(|_| crate::pacchetti::con_chiave(&self.fs, k).map(AppKind::Pkg), |k| ALL_APPS.get(k).copied());
+                if a.is_some() {
+                    self.predefinita(e.into(), a);
                 }
             } else if let Some((a, v)) = l.strip_prefix("posti ").and_then(|r| r.split_once(' ')) {
                 let mut v = v.split(' ').map(|n| n.parse().unwrap_or(0));
@@ -2459,17 +2506,22 @@ impl Desk {
     fn ring_alarms(&mut self) {
         let now = self.adesso();
         // Alle 0:00 del Calendario: dura tutto il giorno, non suona e resta nel foglio fino a sera.
-        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 == 0;
+        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 <= 1;
         let passato = |a: &(AppKind, u32, String)| a.1 + if intero(a) { 86_400 } else { 0 } <= now;
+        // Calendario: l'ultima cifra dei secondi dice se suona (1 = solo nel Foglio del giorno).
+        let muto = |a: &(AppKind, u32, String)| intero(a) || a.0 == AppKind::Calendar && a.1 % 60 == 1;
         if !self.alarms.iter().any(passato) {
             return;
         }
         let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(passato);
         self.alarms = rest;
-        for (app, _, s) in due.into_iter().filter(|a| !intero(a) && now - a.1 < 600) {
+        for (app, _, s) in due.into_iter().filter(|a| !muto(a) && now - a.1 < 600) {
             // Sveglie e timer: suonano finché non si tocca qualcosa, e Orologio viene davanti.
             if app == AppKind::Clock {
-                self.squillo = Some((self.now, 0));
+                if self.media.playing {
+                    self.tono(Tono::Suona); // la musica si mette in pausa
+                }
+                self.squillo = Some(crate::squillo::Squillo::new(self.now, crate::squillo::TUTTO));
                 self.open(app, None);
             }
             let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
@@ -2792,8 +2844,16 @@ impl Desk {
         core::mem::take(&mut self.sleep)
     }
 
+    /// I file di casa cambiati vanno su disco (`custodia`).
+    pub fn custodisci(&mut self) {
+        if let Err(n) = crate::custodia::custodisci(&mut self.fs) {
+            self.notify(AppKind::Files, "File non salvato su disco", &n);
+        }
+    }
+
     pub fn lock(&mut self) {
         self.save_all();
+        self.custodisci();
         self.overlay = Overlay::Lock;
         self.suonava = self.media.playing;
         self.reset_pw = None;
@@ -3073,6 +3133,12 @@ impl Desk {
                         self.wins[i].app.go(&to);
                     }
                 }
+                Req::Dizionario(w) => {
+                    let id = self.open(AppKind::Dictionary, None);
+                    if let Some(i) = self.index(id) {
+                        self.wins[i].app.restore(&w);
+                    }
+                }
                 Req::Tab(k, keep) => {
                     let from = self.top_index().map(|i| self.wins[i].id);
                     let id = self.open(k, None);
@@ -3097,16 +3163,26 @@ impl Desk {
                         self.toggle_full(id);
                     }
                 }
+                Req::Forma(w, h) => {
+                    let (wk, di) = (self.work(), self.wins.iter().find(|x| x.app.sotto_testa().is_some()).map(|x| x.id));
+                    if let Some(id) = di {
+                        // La sua misura, o quella che ci sta: mai così stretta che i tasti non ci stiano.
+                        let (w, h) = (w.max(1) as i64, h.max(1) as i64);
+                        let k = (wk.w as i64 * 3072 / 4 / w).min(wk.h as i64 * 3072 / 4 / h).min(1024).max(480 * 1024 / w);
+                        self.dai_misura(id, (w * k / 1024) as i32, (h * k / 1024) as i32, true);
+                    }
+                }
                 Req::Restyle => self.restyle(),
                 Req::Silence(on) => {
                     self.focus_mode = on;
                     self.scene_ok = false;
                 }
                 Req::Alarms(app, v) => {
-                    // Quelli arrivati restano: li suona `ring_alarms`, anche se l'app l'ha visto prima del sistema.
+                    // Quelli arrivati restano: li suona `ring_alarms`, anche se l'app l'ha visto prima del sistema
+                    // (quelli di un giorno intero del Calendario tornano con la nuova dichiarazione).
                     let now = self.adesso();
-                    self.alarms.retain(|a| a.0 != app || a.1 <= now);
-                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
+                    self.alarms.retain(|a| a.0 != app || a.1 <= now && !(app == AppKind::Calendar && a.1 % 86_400 <= 1));
+                    self.alarms.extend(v.into_iter().take(48).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
                     self.rinfresca_cartellini();
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
@@ -3123,6 +3199,9 @@ impl Desk {
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
+                Req::Finestra(id, 0) => self.close(id),
+                Req::Finestra(id, 1) => self.terminate(id),
+                Req::Finestra(id, _) => self.focus_id(id),
                 Req::Luce(a, s) => {
                     self.luci.retain(|l| l.0 != a);
                     self.luci.extend(s.map(|s| (a, s)));
@@ -3148,6 +3227,7 @@ impl Desk {
                 }
                 // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
                 Req::NowPlaying => {}
+                Req::ProvaSveglia => self.squillo = Some(crate::squillo::Squillo::new(self.now, 1_400)),
             }
         }
     }
@@ -3159,15 +3239,24 @@ impl Desk {
     pub fn avanza(&mut self, ns: u64) -> bool {
         let n = self.wins.len();
         self.giro = self.giro.wrapping_add(1);
-        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+        self.ql_avanza(ns) || (0..n).any(|i| {
+            let w = &mut self.wins[(self.giro + i) % n];
+            let _t = w.conto();
+            w.app.avanza(&mut self.fs, ns)
+        })
     }
 
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
     pub fn tick(&mut self, now_ms: u32) -> bool {
+        let _t = crate::misure::conto(0, luogo::SCRIVANIA);
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
         crate::linux::coperta(self.overlay != Overlay::None);
         self.segui_app();
+        // Ogni due secondi: ciò che è cambiato in casa va su disco.
+        if now_ms / 2000 != now_ms.wrapping_sub(dt) / 2000 {
+            self.custodisci();
+        }
         let dur = self.cfg.anim_ms.max(1);
         // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
         let mut busy = self.overlay == Overlay::Lock && self.acc.users().iter().filter(|u| !u.disabled).nth(self.login_sel).is_some_and(|u| self.acc.wait(&u.name, now_ms) > 0);
@@ -3224,6 +3313,11 @@ impl Desk {
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
+        }
+        // La sveglia si vede anche senza scheda audio: un bordo color sigillo che lampeggia.
+        let lampo = self.suona_ora() && now / 500 % 2 == 0;
+        if self.lampo != lampo {
+            (self.lampo, self.scene_ok, busy) = (lampo, false, true);
         }
         if self.ascolta != crate::suono::registra() {
             (self.ascolta, self.scene_ok, busy) = (!self.ascolta, false, true);
@@ -3310,6 +3404,7 @@ impl Desk {
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
+                let _t = w.conto();
                 w.app.background(w.min);
                 any |= w.app.tick(&mut cx);
                 if let Some(d) = &mut w.divisa {
@@ -3368,8 +3463,20 @@ impl Desk {
             }
         }
         busy |= self.ql_tick(dt);
-        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
-        self.suono.passo(&self.fs, m, dt);
+        if let Some(mut p) = self.ql_prendi_pdf() {
+            let mut cx = ctx!(self);
+            p.app.tick(&mut cx);
+            self.ql_pdf(p);
+            busy = true;
+        }
+        let ql = self.overlay == Overlay::QuickLook && self.ql_media().track.is_some();
+        let chi = if ql { 0 } else { self.suona_per() };
+        let m = if ql { self.ql.suona() } else { &mut self.media };
+        {
+            let _t = crate::misure::conto(chi, luogo::SUONO);
+            self.suono.passo(&self.fs, m, dt, self.cfg.volume_pari);
+        }
+        crate::misure::passo(now as u64, |g, o| self.conti(g, o));
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
         any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());
         any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
@@ -3748,9 +3855,11 @@ impl Desk {
     }
 
     pub fn event(&mut self, ev: Event) {
+        let di = if let Event::Key(..) = ev { self.top_index() } else { self.win_at(self.mx, self.my) };
+        let _t = di.map_or_else(|| crate::misure::conto(0, luogo::SCRIVANIA), |i| self.wins[i].conto());
         self.toccato = self.now;
         // Un tasto o un clic zittisce la sveglia (non nel primo secondo: si può star scrivendo).
-        if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) > 1500) {
+        if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.as_ref().is_some_and(|s| s.zittibile(self.now)) {
             self.squillo = None;
         }
         if !matches!(ev, Event::Motion(..)) {
@@ -3758,6 +3867,26 @@ impl Desk {
         }
         match ev {
             Event::Key(Key::Suono(t), _) => self.tono(t),
+            Event::Key(k, m) if self.mac => {
+                self.lone = 0;
+                let terminale = self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Terminal);
+                match mac::tasto(k, m, terminale) {
+                    mac::Mac::Tasto(k, m) => {
+                        self.mods = m;
+                        self.key(k, m)
+                    }
+                    mac::Mac::Azione(id) => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.menu_action(id)
+                        }
+                    }
+                    mac::Mac::Cerca => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.indice()
+                        }
+                    }
+                }
+            }
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
@@ -3768,6 +3897,7 @@ impl Desk {
                 self.tasto_su(Some(k))
             }
             Event::ModsDown(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
@@ -3777,6 +3907,7 @@ impl Desk {
                 }
             }
             Event::ModsUp(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
                 self.tasto_su(None);
@@ -4339,6 +4470,20 @@ impl Desk {
             return SLIM;
         }
         self.fascia_h(i) + self.head_h() + self.righe_h(i) + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h * (1024 - self.su_e(i).0) / 1024 } else { 0 }
+    }
+
+    /// L'intestazione sta sopra al contenuto e va e viene (`App::sotto_testa`): quanto si vede. Il puntatore fuori la toglie,
+    /// se il video va.
+    pub(super) fn velata(&self, i: usize) -> Option<i32> {
+        if self.wins[i].full || !self.seal() || self.pollice() || self.wins[i].stack != 0 {
+            return None;
+        }
+        self.wins[i].app.sotto_testa()
+    }
+
+    /// Quanto spazio toglie l'intestazione al contenuto.
+    pub(super) fn testa_h(&self, i: usize) -> i32 {
+        if self.velata(i).is_some() { 0 } else { self.top_h(i) }
     }
 
     /// Barra unica: quanto la riga degli strumenti è salita nell'intestazione (0..=1024, 200 ms come
@@ -5362,6 +5507,12 @@ impl Desk {
             return;
         }
         if let Some(i) = self.win_at(self.mx, self.my) {
+            if self.mods.shift {
+                let (x, y) = (self.mx, self.my);
+                let m = self.meta(i);
+                let mut cx = ctx!(self);
+                return self.wins[i].app_in(m, x, y).wheel_x(&mut cx, x, y, d);
+            }
             if self.rotella_schede(i, d) {
                 return;
             }
@@ -5465,6 +5616,10 @@ impl Desk {
         // Ctrl+Alt+Canc: la schermata del sistema, prima di ogni app (nessuna la riceve).
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
+        }
+        // Ctrl+Maiusc+Esc: chi lavora e quanto pesa, anche quando l'app davanti non risponde.
+        if k == Key::Esc && m.ctrl && m.shift && !m.alt {
+            return self.menu_action(MONITOR);
         }
         // Alt+F4 chiude il foglio davanti, come ovunque (prima dell'app: F4 in File è il terminale).
         if k == Key::F(4) && m.alt && !m.ctrl && !m.sup && self.overlay == Overlay::None {
@@ -6525,8 +6680,12 @@ impl Desk {
             }
             3 | 6 => self.lock(),
             SOSPENDI => self.ask_sleep(),
+            MONITOR => {
+                self.open(AppKind::Monitor, None);
+            }
             4 | 5 => {
                 self.save_all();
+                self.custodisci();
                 if let Some(p) = self.power {
                     p(id == 4, &self.tables_text());
                 }
@@ -6863,7 +7022,7 @@ impl Desk {
         if let Some(val) = haiku_calcolatrice::calcola(&q) {
             v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
-        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts]).chain(self.installate()) {
+        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts, AppKind::Installer]).chain(self.installate()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
                 v.push((a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a)));
             }
@@ -7272,6 +7431,23 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Un tasto del suono, da tastiere e telecomandi (usage HID «consumer»). Il volume va anche a schermo bloccato; un
+    /// passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        use crate::bluetooth::Tasto::*;
+        let suona = self.media.playing;
+        self.cuffie(match usage {
+            0xE9 | 0xEA => Volume((self.media.volume + if usage == 0xE9 { 50 } else { -50 }).clamp(0, 1000)),
+            0xE2 => Muto,
+            0xCD => Suona,
+            0xB0 if !suona => Suona,
+            0xB1 | 0xB7 => Ferma,
+            0xB5 => Avanti,
+            0xB6 => Indietro,
+            _ => return,
+        });
+    }
+
     /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
     fn cuffie(&mut self, t: crate::bluetooth::Tasto) {
         use crate::bluetooth::Tasto::*;
@@ -7530,6 +7706,15 @@ impl Desk {
         r.or(Some((0, 0, Vec::new(), Vec::new())))
     }
 
+    /// Una foto per volta per le persone (`volti::passo`): il numero del file di casa (se lo è) e le impronte.
+    pub fn volti_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.persone.da_fare.is_empty() {
+            return None;
+        }
+        let r = crate::volti::passo(&mut self.fs);
+        Some(r.map_or((0, Vec::new()), |(id, d)| (self.fs.numero(id).unwrap_or(0), d)))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {
@@ -7642,7 +7827,19 @@ impl Desk {
         self.icons.trim();
     }
 
+    /// Il bordo della sveglia che suona, sopra tutto.
+    fn paint_lampo(&self, p: &mut Painter) {
+        if self.lampo {
+            p.stroke(Rect::new(0, 0, self.w, self.h), 0, 8, self.th.seal);
+        }
+    }
+
     fn paint(&mut self, p: &mut Painter) {
+        self.paint_tutto(p);
+        self.paint_lampo(p);
+    }
+
+    fn paint_tutto(&mut self, p: &mut Painter) {
         if self.overlay == Overlay::Lock {
             self.paint_lock(p);
             return;
@@ -7840,6 +8037,7 @@ impl Desk {
 
     /// Il foglio `i`, col puntatore solo se gli sta sopra: i controlli del sistema si accendono da soli.
     fn paint_window(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let _t = crate::misure::conto(self.wins[i].posto.0, luogo::GRAFICA);
         let (x, y) = (self.mx, self.my);
         let mano = (self.overlay == Overlay::None && self.win_at(x, y) == Some(i)).then(|| {
             let (_, gx, gy, _) = self.last_click;
@@ -7897,7 +8095,8 @@ impl Desk {
         self.wins[i].app.cerca_mut().into_iter().for_each(|c| c.togli());
         self.wins[i].app.campi().into_iter().for_each(|c| c.togli());
         self.wins[i].prova.iter().for_each(|p| p.campo.togli());
-        let tip = if seal { self.paint_head(p, i, focus) } else { None };
+        let velata = self.velata(i);
+        let mut tip = if seal && velata.is_none() { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let (tbh, hh, fh) = (self.top_h(i), th.head_h + self.righe_h(i), if seal { self.fascia_h(i) } else { 0 });
@@ -8015,6 +8214,12 @@ impl Desk {
             if fa {
                 self.paint_suggeriti(p, i, content, &th);
             }
+            if let Some(l) = velata.filter(|&l| l > 0) {
+                let o = core::mem::replace(&mut p.opacity, l as u32 * 215 / 255);
+                p.mano = mano;
+                tip = self.paint_head(p, i, focus);
+                p.opacity = o;
+            }
             self.paint_foot(p, i);
             // Cartellino dei tasti a sola icona dell'app, come quello dei verbi.
             let tip = tip.or_else(|| self.cartellino_at(self.mx, self.my).filter(|_| p.s >= 200 && self.overlay == Overlay::None && self.win_at(self.mx, self.my) == Some(i)));
@@ -8031,7 +8236,10 @@ impl Desk {
         // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
             if !self.pollice() && !self.slim(i) {
+                let o = p.opacity;
+                p.opacity = o * velata.unwrap_or(255) as u32 / 255;
                 self.paint_seal(p, i, focus);
+                p.opacity = o;
             }
             return;
         }
@@ -9033,7 +9241,16 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) < 60_000) || !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        self.suona_ora() || !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+    }
+
+    fn suona_ora(&self) -> bool {
+        self.squillo.as_ref().is_some_and(|s| s.suona(self.now))
+    }
+
+    /// Il volume da dare alla scheda: mentre suona la sveglia il suo, se no quello del computer.
+    pub fn volume_uscita(&self) -> i32 {
+        if self.suona_ora() { self.cfg.sveglia_vol * 10 } else { self.media.volume }
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
@@ -9050,14 +9267,8 @@ impl Desk {
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
             lr.fill(v as i16);
             self.parla_pos += 1;
-            // Quattro bip ogni secondo e mezzo: onda triangolare a 880 Hz, senza file.
-            if let Some((_, n)) = &mut self.squillo {
-                let t = *n % 72_000;
-                if t < 38_400 && t % 9600 < 4800 {
-                    let f = (t * 880 % 48_000) as i32;
-                    lr.fill(((f - 24_000).abs() - 12_000) as i16);
-                }
-                *n = n.wrapping_add(1);
+            if let Some(s) = &mut self.squillo {
+                lr.fill(s.campione(self.cfg.sveglia_suono));
             }
         }
     }
@@ -9331,6 +9542,7 @@ impl Desk {
     /// schermo (pixel del dispositivo). `out` è RAM che non si vede mentre si dipinge, ed è quella dell'altra volta, o nuova (a
     /// zero): per un'altra ancora, prima `invalidate`.
     pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Vec<Rect> {
+        let _t = crate::misure::conto(0, luogo::SCRIVANIA);
         // Ogni pixel dipinto è opaco.
         if out[0] >> 24 == 0 {
             self.invalidate();
@@ -9415,6 +9627,9 @@ const NEW_SHEETS: [(AppKind, &str); 4] = [(AppKind::Documents, "Documento"), (Ap
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
+        AppKind::Dos => "Programmi e giochi del DOS",
+        AppKind::Console => "I giochi delle console d'epoca",
+        AppKind::Macchina => "Avviare un altro sistema",
         AppKind::Photos => "Galleria fotografica",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
@@ -9448,6 +9663,8 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
+        AppKind::Assistente => "L'IA del computer",
+        AppKind::Monitor => "Chi lavora, quanto pesa e com'è fatto il sistema",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",
@@ -9455,6 +9672,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
         AppKind::Diapason => "Scrivere, registrare e mixare musica",
         AppKind::Archivi => "Aprire e creare archivi compressi",
+        AppKind::Proiettore => "Guardare i filmati",
         AppKind::Installer => "Installa e apre le app scaricate",
         AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Proprieta => "Tipo, app, posizione e dettagli di un file",
@@ -10023,7 +10241,7 @@ impl Desk {
         let n = rec.frames.len() as u32;
         let (w, h) = (rec.frames[0].w, rec.frames[0].h);
         self.fs.captures.extend(rec.frames);
-        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let name = format!("Registrazione schermo {}.avi", self.stamp());
         let name = self.fs.free_name(self.fs.desktop, &name);
         let desk = self.fs.desktop;
         let now = self.now_min();

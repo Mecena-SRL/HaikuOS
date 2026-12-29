@@ -37,14 +37,14 @@ unsafe fn walk(o: Ref, w: *mut Walk) -> usize {
     (*w).changes = if let List(v, _) = body(o) { (v as *const Vec<Ref>).cast::<usize>().add(count_at()) } else { &raw const (*w).more[0] };
     n
 }
-unsafe fn ask(b: usize, x: Ref, i: usize, stop: &mut bool) -> bool { core::mem::transmute::<usize, extern "C" fn(usize, Ref, usize, *mut bool) -> bool>((*(b as *const block::Block)).run)(b, x, i, stop) }
-unsafe fn versus(b: usize, x: Ref, y: Ref) -> core::cmp::Ordering { core::mem::transmute::<usize, extern "C" fn(usize, Ref, Ref) -> isize>((*(b as *const block::Block)).run)(b, x, y).cmp(&0) }
+unsafe fn ask(b: usize, x: Ref, i: usize, stop: &mut bool) -> bool { core::mem::transmute::<usize, extern "C" fn(usize, Ref, usize, *mut bool) -> bool>(arm::to((*(b as *const block::Block)).run))(b, x, i, stop) }
+unsafe fn versus(b: usize, x: Ref, y: Ref) -> core::cmp::Ordering { core::mem::transmute::<usize, extern "C" fn(usize, Ref, Ref) -> isize>(arm::to((*(b as *const block::Block)).run))(b, x, y).cmp(&0) }
 unsafe fn in_line(v: &mut [Ref], by: Ref) {
     let d = things(by);
     v.sort_by(|&x, &y| { for &d in &d { match send!(d, "compareObject:toObject:", x, y => isize) { 0 => continue, c => return c.cmp(&0) } } core::cmp::Ordering::Equal });
 }
 unsafe fn by_sel(v: &mut [Ref], s: Sel) { v.sort_by(|&x, &y| core::mem::transmute::<*const (), extern "C" fn(Ref, Sel, Ref) -> isize>(objc_msgSend as *const ())(x, s, y).cmp(&0)) }
-unsafe fn by_fn(v: &mut [Ref], f: usize, a: usize) { let f = core::mem::transmute::<usize, extern "C" fn(Ref, Ref, usize) -> isize>(f); v.sort_by(|&x, &y| f(x, y, a).cmp(&0)) }
+unsafe fn by_fn(v: &mut [Ref], f: usize, a: usize) { let f = core::mem::transmute::<usize, extern "C" fn(Ref, Ref, usize) -> isize>(arm::to(f)); v.sort_by(|&x, &y| f(x, y, a).cmp(&0)) }
 unsafe fn sorted(o: Ref, f: impl FnOnce(&mut [Ref])) -> Ref { let mut v = things(o); f(&mut v); listing(v) }
 unsafe fn place(o: Ref, x: Ref) -> usize { list(o).0.iter().position(|&y| y == x || CFEqual(y, x) != 0).unwrap_or(isize::MAX as usize) }
 unsafe fn slice(o: Ref, r: Range) -> Vec<Ref> { let v = &list(o).0; within("-[NSArray subarrayWithRange:]", r.at.saturating_add(r.n), v.len()); v[r.at as usize..(r.at + r.n) as usize].to_vec() }
@@ -115,9 +115,9 @@ unsafe extern "C" fn v_fill_set(o: Ref, _s: Sel, x: Ref, va: fmt::Va) -> Ref { l
 unsafe extern "C" fn v_map(c: Ref, s: Sel, x: Ref, va: fmt::Va) -> Ref { auto(v_fill_map(born(c), s, x, va)) }
 unsafe extern "C" fn v_fill_map(o: Ref, _s: Sel, first: Ref, va: fmt::Va) -> Ref { let mut m = Map::new(usual(), usual()); let mut x = first; while x != 0 { let k = fmt::next(va) as Ref; add(&mut m, k, x); x = fmt::next(va) as Ref; } fill(o, Dict(m)) }
 variadic! { _hmac_list 3 v_list; _hmac_fill_list 3 v_fill_list; _hmac_set 3 v_set; _hmac_fill_set 3 v_fill_set; _hmac_map 3 v_map; _hmac_fill_map 3 v_fill_map; }
-loose! { NSArray; + "arrayWithObjects:" "Ref;Ref" _hmac_list; - "initWithObjects:" "Ref;Ref" _hmac_fill_list; }
-loose! { NSSet; + "setWithObjects:" "Ref;Ref" _hmac_set; - "initWithObjects:" "Ref;Ref" _hmac_fill_set; }
-loose! { NSDictionary; + "dictionaryWithObjectsAndKeys:" "Ref;Ref" _hmac_map; - "initWithObjectsAndKeys:" "Ref;Ref" _hmac_fill_map; }
+loose! { NSArray; + "arrayWithObjects:" "Ref|Ref|Sel|Ref" _hmac_list; - "initWithObjects:" "Ref|Ref|Sel|Ref" _hmac_fill_list; }
+loose! { NSSet; + "setWithObjects:" "Ref|Ref|Sel|Ref" _hmac_set; - "initWithObjects:" "Ref|Ref|Sel|Ref" _hmac_fill_set; }
+loose! { NSDictionary; + "dictionaryWithObjectsAndKeys:" "Ref|Ref|Sel|Ref" _hmac_map; - "initWithObjectsAndKeys:" "Ref|Ref|Sel|Ref" _hmac_fill_map; }
 
 class! { NSMutableArray: NSArray;
     + "arrayWithCapacity:"(c, _n: usize) -> Ref { auto(fill(born(c), List(Vec::new(), usual()))) }

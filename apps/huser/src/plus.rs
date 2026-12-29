@@ -104,14 +104,15 @@ unsafe fn written(i: &Image, id: *const [u8; 16]) -> Option<Vec<u8>> {
 }
 /// Le schede dei formati (`ImageCodecInfo`), coi testi in fondo. Senza `out`: quanto posto serve.
 unsafe fn codecs(out: *mut u8) -> usize {
-    let mut at = 104 * KINDS.len();
+    const ONE: usize = off(104, 76);
+    let mut at = ONE * KINDS.len();
     for (i, k) in KINDS.iter().enumerate() {
         let format = [k.1, 0x3C, 0x6B, 0xB9, 0x28, 7, 0xD3, 0x11, 0x9D, 0x7B, 0, 0, 0xF8, 0x1E, 0xF3, 0x2E];
-        let o = out.wrapping_add(104 * i);
-        if !out.is_null() { o.write_bytes(0, 104); (o as *mut [u8; 16]).write(encoder(k.0)); (o as *mut [u8; 16]).add(1).write(format); (o.add(72) as *mut [u32; 2]).write([0x1_0001, 1]); }
-        for (p, t) in [(32, k.2), (48, k.2), (56, k.3), (64, k.4)] {
+        let o = out.wrapping_add(ONE * i);
+        if !out.is_null() { o.write_bytes(0, ONE); (o as *mut [u8; 16]).write(encoder(k.0)); (o as *mut [u8; 16]).add(1).write(format); (o.add(32 + 5 * P) as *mut [u32; 2]).write([0x1_0001, 1]); }
+        for (p, t) in [(0, k.2), (2, k.2), (3, k.3), (4, k.4)] {
             let t = wide(t.as_bytes());
-            if !out.is_null() { let to = out.add(at); copy(&t[..t.len() - 1], to as *mut u16, t.len()); (o.add(p) as *mut usize).write(to as usize); }
+            if !out.is_null() { let to = out.add(at); copy(&t[..t.len() - 1], to as *mut u16, t.len()); (o.add(32 + p * P) as *mut usize).write(to as usize); }
             at += 2 * t.len();
         }
     }

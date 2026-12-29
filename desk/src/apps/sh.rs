@@ -9,19 +9,21 @@ use crate::officina::Officina;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use web::js::regex::Regex;
 
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
+    ("adb", "adb devices | shell comando... | pull file-del-telefono [file] | push file percorso-del-telefono | install app.apk"),
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... (di Ubuntu o Flathub) | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh, .flatpakref) | apt remove programma..."),
+    ("apt", "apt install programma... (di Ubuntu o Flathub) | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh, .jar, .py, .flatpakref) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | scollega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -56,14 +58,17 @@ pub const CMDS: &[(&str, &str)] = &[
     ("help", "help"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
+    ("ia", "ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav> | ia detta"),
     ("hostname", "hostname"),
     ("id", "id"),
     ("ip", "ip"),
+    ("kill", "kill finestra... (il numero lo dà ps; chiude subito, senza salvare)"),
     ("less", "less [file...]"),
     ("ls", "ls [-laA1RtSrdF] [percorso...]"),
     ("lscpu", "lscpu"),
     ("man", "man comando"),
     ("mkdir", "mkdir [-p] cartella..."),
+    ("monitor", "monitor [app | dove | parti | richieste | tutto] [-s] (-s: anche sulla porta seriale)"),
     ("more", "more [file...]"),
     ("mv", "mv da... a"),
     ("nl", "nl [file...]"),
@@ -72,6 +77,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("paste", "paste [-d sep] file..."),
     ("printenv", "printenv [NOME]"),
     ("printf", "printf '%s %5d\\n' argomenti..."),
+    ("ps", "ps"),
     ("pwd", "pwd"),
     ("realpath", "realpath percorso..."),
     ("rev", "rev [file...]"),
@@ -91,6 +97,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("tar", "tar -czf a.tar.gz file... | -xf a.tar[.gz] [-C cartella] | -tf a.tar"),
     ("tee", "tee [-a] file..."),
     ("test", "test -f file | test a = b | test 3 -gt 2"),
+    ("top", "top"),
     ("touch", "touch file..."),
     ("tr", "tr [-cds] insieme1 [insieme2]"),
     ("tree", "tree [cartella]"),
@@ -120,7 +127,7 @@ const NO: &[(&str, &str)] = &[
     ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb, .rpm, .AppImage o .sh"),
     ("chmod chown chgrp umask ln", "i file della scrivania non hanno permessi Unix né collegamenti"),
     ("sudo su", "qui sei già tu: le cartelle di sistema le cambia solo un amministratore, dalle Impostazioni"),
-    ("ps top htop kill killall jobs bg fg nohup", "le app aperte si vedono e si chiudono con Ctrl+Alt+Canc"),
+    ("htop killall jobs bg fg nohup", "le app aperte si vedono con «ps» e si chiudono con «kill», o nel Monitor attività"),
     ("curl wget git python3 perl vim nano emacs make cmake", "non c'è: si installa con «apt install», seguito dal suo nome"),
     ("ping dig traceroute ssh scp nc python node vi gcc cc clang ld", "non c'è: si installa con «apt install», seguito dal nome del suo pacchetto Ubuntu"),
     ("reboot shutdown poweroff halt", "si spegne dal menu di sistema"),
@@ -197,6 +204,7 @@ struct Resto {
 }
 
 /// `wifi` in corso: la radio lavora in secondo piano e la riga aspetta.
+#[derive(Default)]
 pub struct Radio {
     id: u32,
     /// Dopo la ricerca, la rete a cui collegarsi e la password scritta.
@@ -207,8 +215,34 @@ pub struct Radio {
     nome: Option<String>,
     /// È il Bluetooth: `poi` è il dispositivo da abbinare, `nome` quello che si sta abbinando.
     bt: bool,
+    /// È un telefono sul cavo (`adb`), e che cosa fare quando ha finito.
+    adb: Option<(crate::adb::Lavoro, Dopo)>,
+    /// Sono le misure del sistema (`monitor`, `ps`).
+    misure: Option<Misure>,
     resto: Option<Resto>,
 }
+
+/// Due letture fresche, a un secondo l'una dall'altra: le differenze dicono adesso.
+struct Misure {
+    cosa: String,
+    seriale: bool,
+    /// Quella che c'era già, e la prima fresca.
+    vecchia: Option<Arc<str>>,
+    prima: Option<Arc<str>>,
+}
+
+/// Dopo un lavoro di `adb`.
+enum Dopo {
+    /// Si scrive quello che ha detto.
+    Mostra,
+    /// Si salva nel file.
+    Salva(String),
+    /// Il pacchetto è arrivato: si installa. Vero: è già quello che si sta facendo.
+    Installa(bool),
+}
+
+/// Dove passa un'app da installare.
+const APK: &str = "/data/local/tmp/haikuos.apk";
 
 /// Testo scritto e vero se è un errore.
 pub type Shown = Vec<(String, bool)>;
@@ -228,6 +262,10 @@ pub struct Sh {
     pub wait: Option<Wait>,
     /// `wifi` in corso.
     pub radio: Option<Radio>,
+    /// L'IA sta rispondendo: la riga di stato, e se ha già scritto qualcosa.
+    pub ia: Option<(String, bool)>,
+    /// `ia detta`: il microfono aperto, prima della risposta.
+    pub detta: Option<crate::ia::Dettatura>,
     /// `apt install` in corso, e gli altri nomi da installare dopo.
     pub officina: Option<Officina>,
     pub in_fila: Vec<String>,
@@ -566,7 +604,7 @@ pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, ia: None, detta: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
     }
 
     /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
@@ -622,6 +660,12 @@ impl Sh {
         if self.radio.as_ref()?.bt {
             return self.bt_tick(cx);
         }
+        if self.radio.as_ref()?.adb.is_some() {
+            return self.adb_tick(cx);
+        }
+        if self.radio.as_ref()?.misure.is_some() {
+            return self.misure_tick(cx);
+        }
         let e = crate::wifi::esito(self.radio.as_ref()?.id)?;
         let mut w = self.radio.take()?;
         let mut r = w.resto.take()?;
@@ -630,7 +674,7 @@ impl Sh {
             if let Some((nome, pw)) = w.poi.take() {
                 let rete = v.iter().find(|x| x.nome == nome).ok_or("rete non trovata")?;
                 let id = crate::wifi::collega(rete, &pw, crate::apps::passwords::unix(cx.time) * 1000)?;
-                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), bt: false, resto: None }));
+                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), ..Radio::default() }));
             }
             match w.nome {
                 Some(n) => r.io.say(&format!("collegata a {n}")),
@@ -659,6 +703,54 @@ impl Sh {
             }
         };
         self.riprendi(cx, r, false, &mut v);
+        Some(v)
+    }
+
+    /// Le misure del sistema (docs/monitor.md), le stesse del Monitor attività.
+    fn misure(&mut self, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        let o = opts(&a[1..], "s", "")?;
+        let cosa = match (a[0].as_str(), o.rest.first().map(String::as_str)) {
+            ("monitor", c @ (None | Some("app" | "dove" | "parti" | "richieste" | "tutto"))) => c.unwrap_or("top"),
+            (c @ ("ps" | "top"), None) => c,
+            (c, _) => return Err(format!("uso: {}", usage(c))),
+        };
+        crate::misure::ganci().ok_or("questo sistema non dà ancora le sue misure")?;
+        if !fore || io.input.is_some() {
+            return Err("si usa all'inizio di una riga di comando: misura per un secondo".into());
+        }
+        let m = Misure { cosa: cosa.into(), seriale: o.has('s'), vecchia: crate::misure::testo(), prima: None };
+        self.radio = Some(Radio { testo: crate::lang::tr("Misuro per un secondo…").into(), misure: Some(m), ..Radio::default() });
+        Ok(0)
+    }
+
+    fn misure_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        use haiku_monitor::{foto::{Foto, Passo}, rapporto as r};
+        let t = crate::misure::testo()?;
+        let m = self.radio.as_mut()?.misure.as_mut()?;
+        if [&m.vecchia, &m.prima].into_iter().flatten().any(|v| Arc::ptr_eq(v, &t)) {
+            return None;
+        }
+        let Some(prima) = m.prima.take() else {
+            m.prima = Some(t);
+            return None;
+        };
+        let p = &Passo { ora: &Foto::leggi(&t), prima: &Foto::leggi(&prima) };
+        let t = match m.cosa.as_str() {
+            "ps" | "app" => r::app(p),
+            "dove" => r::dove(p),
+            "parti" => r::parti(p),
+            "richieste" => r::richieste(p),
+            "tutto" => r::intero(p, &Default::default()),
+            _ => r::testa(p) + "\n" + &r::app(p),
+        };
+        if let Some(g) = crate::misure::ganci().filter(|_| m.seriale) {
+            (g.seriale)(&t);
+        }
+        let mut w = self.radio.take()?.resto?;
+        w.io.say(t.trim_end());
+        let mut v = Vec::new();
+        self.status = 0;
+        self.riprendi(cx, w, false, &mut v);
         Some(v)
     }
 
@@ -737,19 +829,18 @@ impl Sh {
                 b::rispondi(false);
                 return Ok(0);
             }
-            ["dimentica", nome] => {
+            [fai @ ("collega" | "scollega" | "dimentica"), nome] => {
                 let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::dimentica(&d.id);
-                return Ok(0);
-            }
-            ["collega", nome] => {
-                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::collega(&d.id);
+                match fai {
+                    "dimentica" => b::dimentica(&d.id),
+                    _ if !b::acceso() => return Err("è spento: «bluetooth accendi»".into()),
+                    _ => b::collega(&d.id, fai == "collega"),
+                }
                 return Ok(0);
             }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "collega" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "dimentica" | "collega" | "scollega"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {
@@ -762,8 +853,111 @@ impl Sh {
             return Err("un abbinamento è già in corso: «bluetooth annulla»".into());
         }
         b::cerca();
-        self.radio = Some(Radio { id: 0, poi, testo: crate::lang::tr(testo).into(), nome: None, bt: true, resto: None });
+        self.radio = Some(Radio { poi, testo: crate::lang::tr(testo).into(), bt: true, ..Radio::default() });
         Ok(0)
+    }
+
+    /// `adb`: un telefono Android sul cavo. La riga aspetta il telefono senza fermare la scrivania.
+    fn adb(&mut self, cx: &mut Ctx, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        use crate::adb::{telefoni, Job, Lavoro};
+        let v = telefoni();
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let nessuno = || String::from("nessun telefono: accendi «Debug USB» nelle Opzioni sviluppatore e collega il cavo");
+        let (job, dopo) = match a[..] {
+            ["devices"] => {
+                if v.is_empty() {
+                    return Err(nessuno());
+                }
+                v.iter().for_each(|t| io.say(&format!("{}  {}", t.nome, crate::lang::tr(if t.collegato { "collegato" } else if t.da_autorizzare { "da autorizzare sul telefono" } else { "pronto" }))));
+                return Ok(0);
+            }
+            ["shell", ref c @ ..] if !c.is_empty() => (Job::Shell(c.join(" ")), Dopo::Mostra),
+            ["pull", f] | ["pull", f, "."] => (Job::Pull(f.into()), Dopo::Salva(f.rsplit('/').next().unwrap_or(f).into())),
+            ["pull", f, qui] => {
+                let dir = cx.fs.resolve(self.cwd, qui).is_some_and(|i| cx.fs.node(i).is_dir());
+                let nome = if dir { format!("{}/{}", qui.trim_end_matches('/'), f.rsplit('/').next().unwrap_or(f)) } else { qui.into() };
+                (Job::Pull(f.into()), Dopo::Salva(nome))
+            }
+            ["push", f, la] => {
+                let i = self.at(cx, f)?;
+                let b = bytes(cx.fs, i).ok_or(format!("{f}: non si legge"))?;
+                // Una cartella del telefono, scritta con la barra in fondo.
+                let la = if la.ends_with('/') { format!("{la}{}", cx.fs.node(i).name) } else { la.into() };
+                (Job::Push(la, b, 0o644, crate::apps::passwords::unix(cx.time) as u32), Dopo::Mostra)
+            }
+            ["install", f] => {
+                let b = bytes(cx.fs, self.at(cx, f)?).filter(|b| b.starts_with(b"PK")).ok_or(format!("{f}: non è un pacchetto Android"))?;
+                (Job::Push(APK.into(), b, 0o644, crate::apps::passwords::unix(cx.time) as u32), Dopo::Installa(false))
+            }
+            _ => return Err(format!("uso: {}", usage("adb"))),
+        };
+        let [t] = &v[..] else { return Err(if v.is_empty() { nessuno() } else { "più di un telefono: lasciane attaccato uno".into() }) };
+        if !fore {
+            return Err("si usa solo dalla riga di comando: il telefono ci mette un momento".into());
+        }
+        if io.input.is_some() {
+            return Err("non legge da «|» né da «<»: usa «adb push»".into());
+        }
+        let l = Lavoro::nuovo(t.id, job).ok_or("il telefono è occupato, o non risponde: stacca e riattacca il cavo")?;
+        self.radio = Some(Radio { adb: Some((l, dopo)), ..Radio::default() });
+        Ok(0)
+    }
+
+    /// Il telefono lavora: la riga dice a che punto è, e finita riprende.
+    fn adb_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        use crate::adb::{Job, Lavoro, Passo};
+        let tr = crate::lang::tr;
+        let w = self.radio.as_mut()?;
+        let (l, dopo) = w.adb.as_mut()?;
+        let fine = match l.passo() {
+            Passo::Chiave => {
+                w.testo = tr("Preparo la chiave di questo computer, solo la prima volta…").into();
+                return None;
+            }
+            Passo::Consenso => {
+                w.testo = tr("Tocca «Consenti» sul telefono").into();
+                return None;
+            }
+            Passo::Fa(n) => {
+                w.testo = if matches!(dopo, Dopo::Installa(true)) { tr("Installo…").into() } else if n < 1 << 20 { String::new() } else { human_size(n as u64) };
+                return None;
+            }
+            Passo::Fatto(r) => r,
+        };
+        let id = l.id();
+        let mut w = self.radio.take()?;
+        let (lavoro, dopo) = w.adb.take()?;
+        // Prima si lascia questo, poi se ne può cominciare un altro.
+        drop(lavoro);
+        let mut r = w.resto.take()?;
+        r.io.name = "adb".into();
+        let e = match (fine, dopo) {
+            (Ok(_), Dopo::Installa(false)) => match Lavoro::nuovo(id, Job::Shell(format!("pm install -r {APK}; e=$?; rm {APK}; exit $e"))) {
+                Some(l) => {
+                    self.radio = Some(Radio { adb: Some((l, Dopo::Installa(true))), resto: Some(r), ..w });
+                    return None;
+                }
+                None => Err("il telefono non risponde".into()),
+            },
+            (Ok(o), Dopo::Salva(f)) => {
+                r.io.say(&format!("{f}: {}", human_size(o.uscita.len() as u64)));
+                self.save(cx, &f, o.uscita, false).map(|_| 0)
+            }
+            (Ok(o), _) => {
+                // I telefoni vecchi finiscono le righe con \r\n.
+                r.io.out.extend(o.uscita.into_iter().filter(|&c| c != b'\r'));
+                r.io.err.extend(lines(&o.errori));
+                Ok(o.codice as i32)
+            }
+            (Err(e), _) => Err(e),
+        };
+        self.status = e.unwrap_or_else(|e| {
+            r.io.fail(&e);
+            1
+        });
+        let mut v = Vec::new();
+        self.riprendi(cx, r, false, &mut v);
+        Some(v)
     }
 
     /// `wifi`: la riga aspetta la radio senza fermare la scrivania.
@@ -787,7 +981,7 @@ impl Sh {
         if !fore {
             return Err("si usa solo dalla riga di comando: la radio ci mette qualche secondo".into());
         }
-        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, bt: false, resto: None });
+        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), ..Radio::default() });
         Ok(0)
     }
 
@@ -964,6 +1158,8 @@ impl Sh {
             Some(p) => self.launch(cx, p, a, io, fore),
             None if a[0] == "wifi" => self.wifi(&a[1..], fore),
             None if a[0] == "bluetooth" => self.bluetooth(&a[1..], io, fore),
+            None if a[0] == "adb" => self.adb(cx, &a[1..], io, fore),
+            None if matches!(a[0].as_str(), "monitor" | "ps" | "top") => self.misure(a, io, fore),
             None => self.cmd(cx, &a[0], &a[1..], io),
         };
         self.status = r.unwrap_or_else(|e| {
@@ -1260,7 +1456,7 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(self.at(cx, &n)?) } else { None };
+        let file = if (crate::officina::pacchetto(&n) || crate::officina::archivio(&n)) && !crate::officina::link(&n) { Some(self.at(cx, &n)?) } else { None };
         self.officina = Some(Officina::nuova(cx.fs, &n, file)?);
         Ok(true)
     }
@@ -1404,6 +1600,19 @@ impl Sh {
                 let all = [('s', "HaikuOS"), ('n', "haiku"), ('r', "0.4"), ('m', arch)];
                 let v: Vec<&str> = all.iter().filter(|x| o.has('a') || o.has(x.0) || (o.f.is_empty() && x.0 == 's')).map(|x| x.1).collect();
                 io.say(&v.join(" "));
+            }
+            "kill" => {
+                need(1)?;
+                use haiku_monitor::foto::{Foto, Tipo, APP_FIN};
+                let f = crate::misure::testo().map(|t| Foto::leggi(&t));
+                // I segnali di Unix qui sono uno solo: si ferma.
+                for n in a.iter().filter(|n| !n.starts_with('-')) {
+                    let id: u32 = n.parse().map_err(|_| format!("{n}: non è il numero di una finestra"))?;
+                    if f.as_ref().is_some_and(|f| !f.di(Tipo::App).any(|x| x.n(APP_FIN) == Some(id as u64))) {
+                        return Err(format!("{n}: nessuna app ha questo numero, li dice «ps»"));
+                    }
+                    cx.reqs.push(Req::Finestra(id, 1));
+                }
             }
             "nproc" | "free" | "lscpu" => {
                 let h = crate::sysinfo::get().ok_or("la macchina non si descrive")?;
@@ -1592,6 +1801,28 @@ impl Sh {
                     let i = self.at(cx, p)?;
                     cx.reqs.push(Req::Open(i));
                 }
+            }
+            "ia" => {
+                if a.is_empty() {
+                    return Err("uso: ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav> | ia detta".into());
+                }
+                // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Senza un nome di file è una domanda.
+                match a {
+                    [verbo] if verbo == "detta" => self.detta = Some(crate::ia::Dettatura::new()?),
+                    [verbo, p] if verbo == "leggi" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
+                        let i = self.at(cx, p)?;
+                        let Kind::Image { cap, .. } = cx.fs.node(i).kind else { return Err("non è un'immagine".into()) };
+                        let foto = crate::foto_casa::pixel(cx.fs, i, cap, 2048).ok_or("di quest'immagine non ci sono i punti")?;
+                        crate::ia::leggi(&foto.px, foto.w as usize)?;
+                    }
+                    [verbo, p] if verbo == "ascolta" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
+                        let file = bytes(cx.fs, self.at(cx, p)?).ok_or("il file non si legge")?;
+                        let (suono, hz) = crate::ia::wav(&file).ok_or("per ora solo WAV a 16 bit")?;
+                        crate::ia::ascolta(&suono, hz)?;
+                    }
+                    _ => crate::ia::chiedi(&a.join(" "))?,
+                }
+                self.ia = Some((String::new(), false));
             }
             "ls" => self.ls(cx, a, io)?,
             "tree" => {

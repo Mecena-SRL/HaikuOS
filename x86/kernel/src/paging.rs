@@ -13,12 +13,12 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 76 MB: coprono l'immagine del kernel con bss e stack (`ASSERT` in `linker.ld`);
-/// da 76 in su la ISO tiene il suo caricatore.
-const NPT: usize = 38;
+/// Pagine da 4 KB per i primi 68 MB: coprono l'immagine del kernel con bss e stack (`ASSERT` in `linker.ld`);
+/// da 68 in su la ISO tiene il suo caricatore.
+const NPT: usize = 34;
 
 #[repr(C, align(4096))]
-struct Table([u64; 512]);
+pub struct Table([u64; 512]);
 
 const EMPTY: Table = Table([0; 512]);
 static mut PML4: Table = EMPTY;
@@ -82,7 +82,7 @@ pub fn harden() -> Result<bool, &'static str> {
     let (text_end, ro_end, img_end) =
         unsafe { (&__text_end as *const u8 as u64, &__rodata_end as *const u8 as u64, &__stack_top as *const u8 as u64) };
     if img_end > NPT as u64 * MB2 {
-        return Err("immagine del kernel oltre 76 MB");
+        return Err("immagine del kernel oltre 68 MB");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
     let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;
@@ -206,13 +206,13 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
 
 /// Tabelle dei processi grandi (la scrivania fuori dal kernel, un driver isolato): PML4, PDPT, PD e
 /// quattro PT per le finestre a pagine da 4 KB.
-static mut GRANDI: [[Table; 7]; 2] = [const { [EMPTY; 7] }; 2];
+static mut GRANDI: [[Table; 7]; 4] = [const { [EMPTY; 7] }; 4];
 /// PDPT e PD degli ultimi 2 GB di un processo grande (PML4[511], PDPT[510]).
 static mut ALTE: [[Table; 2]; 2] = [const { [EMPTY; 2] }; 2];
 /// Byte che le finestre a 4 KB di un processo grande possono coprire in tutto.
 pub const FINESTRE: usize = 4 * 512 * 4096;
 
-/// Spazio del processo grande `quale` (0 scrivania, 1 driver), entro 1 GB da `USER_BASE`. `parti`:
+/// Spazio del processo grande `quale` (0 scrivania, 1 driver, 2 IA, 3 macchina virtuale), entro 1 GB da `USER_BASE`. `parti`:
 /// (scostamento, fisico, byte, scrivibile) a pagine da 2 MB; le scrivibili non si eseguono.
 /// `registri`: (fisico, byte) dei registri di una scheda, a pagine da 4 KB senza cache, in fila da
 /// `registri_a`.
@@ -261,6 +261,35 @@ pub fn big_space(quale: usize, parti: &[(usize, u64, usize, bool)], registri_a: 
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
         pml4.0[511] = 0;
         Ok(pml4 as *const Table as u64)
+    }
+}
+
+/// Aggiunge al processo grande `quale`, `gb` GB dopo `USER_BASE`, le pagine sparse `phys` (4 KB, scrivibili se `w`,
+/// mai eseguibili). Torna le tabelle, da tenere finché il processo vive. Dopo `big_space`, a processo fermo.
+pub fn big_lent(quale: usize, gb: usize, phys: &[u64], w: bool) -> Option<alloc::vec::Vec<alloc::boxed::Box<Table>>> {
+    const PER: usize = 512 * 512;
+    if gb == 0 || gb + phys.len().div_ceil(PER) > 512 {
+        return None;
+    }
+    // SAFETY: tabelle di `quale`, scritte mentre il suo processo è fermo; quelle nuove stanno nel heap del
+    // kernel, in identità.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX))?;
+        let updpt = &mut (*addr_of_mut!(GRANDI))[quale][1];
+        let flags = P | U | nx | if w { W } else { 0 };
+        let mut tables = alloc::vec::Vec::new();
+        for (g, chunk) in phys.chunks(PER).enumerate() {
+            let mut pd = alloc::boxed::Box::new(EMPTY);
+            for (i, pages) in chunk.chunks(512).enumerate() {
+                let mut pt = alloc::boxed::Box::new(EMPTY);
+                pt.0.iter_mut().zip(pages).for_each(|(e, &p)| *e = p | flags);
+                pd.0[i] = &*pt as *const Table as u64 | P | W | U;
+                tables.push(pt);
+            }
+            updpt.0[gb + g] = &*pd as *const Table as u64 | P | W | U;
+            tables.push(pd);
+        }
+        Some(tables)
     }
 }
 

@@ -18,6 +18,8 @@ use haiku_posta::{stamp, Posta, Rete};
 use kit::*;
 
 const FILE: &[u8] = b"posta";
+/// Gli allegati dei messaggi non ancora partiti.
+const USCITE: &[u8] = b"posta-uscite";
 
 #[repr(C)]
 struct Out {
@@ -42,11 +44,11 @@ fn send(out: &mut Out, v: &[u8], declare: bool) {
 }
 
 /// Le cartelle salvate (`Posta::save`), a pezzi da 4 KB.
-fn load(out: &mut Out) -> Vec<u8> {
+fn load(out: &mut Out, nome: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
     loop {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.file(false, FILE, v.len() as u32, &[], &mut out.reply);
+        d.file(false, nome, v.len() as u32, &[], &mut out.reply);
         let Some(n) = d.file_wait(&mut out.reply) else { return v };
         v.extend_from_slice(&out.cmds[..n]);
         if n < 4096 {
@@ -56,16 +58,36 @@ fn load(out: &mut Out) -> Vec<u8> {
 }
 
 /// Riscrive tutto: ogni scrittura taglia il file dove comincia.
-fn save(out: &mut Out, s: &str) {
+fn save(out: &mut Out, nome: &[u8], s: &str) {
     let mut off = 0;
     for part in s.as_bytes().chunks(4000).chain(s.is_empty().then_some(&b""[..])) {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.file(true, FILE, off, part, &mut out.reply);
+        d.file(true, nome, off, part, &mut out.reply);
         if d.file_wait(&mut out.reply).is_none() {
             return;
         }
         off += part.len() as u32;
     }
+}
+
+/// Il file `h` scelto dall'utente: nome (n u8 + UTF-8) e byte, a pezzi.
+fn allega(out: &mut Out, p: &mut Posta, h: u16) {
+    let mut v = Vec::new();
+    loop {
+        let Some(n) = Filo(out).chiedi(44, h as usize, &[], v.len() as u32, &[]) else { return };
+        v.extend_from_slice(&out.cmds[..n]);
+        if n < 4096 || v.len() > 9 << 20 {
+            break;
+        }
+    }
+    let Some(nome) = v.first().and_then(|&n| v.get(1..1 + n as usize)).and_then(|b| core::str::from_utf8(b).ok()) else { return };
+    p.allega(nome, v[1 + nome.len()..].to_vec());
+}
+
+/// Il file della posta di un account non a vista.
+fn file_di(indirizzo: &str) -> Vec<u8> {
+    let pulito = |c: u8| if c.is_ascii_alphanumeric() || b"@.-_+".contains(&c) { c } else { b'_' };
+    b"posta-".iter().copied().chain(indirizzo.bytes().take(48).map(pulito)).collect()
 }
 
 /// La rete dell'app vista dal cuore: una richiesta `File` per volta, i byte passano dalla memoria dell'app.
@@ -106,8 +128,15 @@ impl Rete for Filo<'_> {
         self.chiedi(34, k, &[], 0, &[]);
     }
     fn conti(&mut self) -> String {
-        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
-        core::str::from_utf8(&self.0.cmds[..n]).unwrap_or("").into()
+        // A pezzi: coi gettoni di rinnovo gli account sono lunghi.
+        let mut v = Vec::new();
+        while let Some(n) = self.chiedi(41, 0, &[], v.len() as u32, &[]) {
+            v.extend_from_slice(&self.0.cmds[..n]);
+            if n < 4096 || v.len() > 64 << 10 {
+                break;
+            }
+        }
+        core::str::from_utf8(&v).unwrap_or("").into()
     }
     fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool {
         // Nomi lunghi: si tiene la coda, con l'estensione.
@@ -143,10 +172,11 @@ extern "C" fn vai() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let mut p = Posta::new();
-    if let Ok(s) = core::str::from_utf8(&load(out)) {
+    if let Ok(s) = core::str::from_utf8(&load(out, FILE)) {
         p.load(s);
     }
     let (mut v, mut redraw, mut ultimo_giro) = (Vec::new(), true, 0u32);
+    p.carica_uscite(core::str::from_utf8(&load(out, USCITE)).unwrap_or(""));
     loop {
         if redraw {
             p.now = now(&mut out.reply);
@@ -158,10 +188,29 @@ extern "C" fn vai() -> ! {
         // Tutti i tasti in coda (un testo incollato), poi un disegno solo.
         redraw = false;
         while let Some(k) = next_key(&mut out.reply) {
-            if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
-                save(out, &p.save());
+            if k & 0xFF00_0000 == K_OPEN {
+                allega(out, &mut p, k as u16);
+            } else if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
+                save(out, FILE, &p.save());
             }
             redraw = true;
+        }
+        if core::mem::take(&mut p.scegli_file) {
+            // Il file lo sceglie l'utente in un menu del sistema; arriva poi col tasto `K_OPEN`.
+            Filo(out).chiedi(43, 0, &[], 0, &[]);
+        }
+        if let Some((c, firma)) = p.cambio.take() {
+            // Ogni account ha il suo file; `FILE` è quello dell'account a vista.
+            if let Some(prima) = &p.conto {
+                save(out, &file_di(&prima.indirizzo), &p.save());
+            }
+            let salvato = load(out, &file_di(&c.indirizzo));
+            p.cambia(c, firma, core::str::from_utf8(&salvato).unwrap_or(""));
+            save(out, FILE, &p.save());
+            redraw = true;
+        }
+        if core::mem::take(&mut p.uscite_nuove) {
+            save(out, USCITE, &p.salva_uscite());
         }
         // La rete cinque volte al secondo.
         let (ms, secondi) = orologio(&mut out.reply);
@@ -169,7 +218,7 @@ extern "C" fn vai() -> ! {
             (ultimo_giro, p.secondi) = (ms, secondi);
             if p.giro(&mut Filo(out), ms) {
                 redraw = true;
-                save(out, &p.save());
+                save(out, FILE, &p.save());
                 p.pulito();
             }
         }

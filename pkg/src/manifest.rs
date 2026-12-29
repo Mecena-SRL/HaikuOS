@@ -60,6 +60,12 @@ pub struct Manifest<'a> {
     pub window: Option<(u16, u16)>,
     /// Nomi che il Terminale capisce, separati da virgole (`commands`): solo app Linux.
     commands: &'a str,
+    /// Le anteprime che l'app sa fare (`previews`): `estensioni:comando;…`, solo app Linux.
+    previews: &'a str,
+    /// Le estensioni dei file che l'app apre, separate da spazi: solo app Linux.
+    pub opens: &'a str,
+    /// L'app è questo sito, `https://…`: `entry` è chi lo apre.
+    pub site: Option<&'a str>,
 }
 
 fn string(v: &str) -> Result<&str, Error> {
@@ -89,6 +95,7 @@ fn cap(n: &str) -> Result<Caps, Error> {
         "pictures" => Caps::PICTURES,
         "music" => Caps::MUSIC,
         "microphone" => Caps::MIC,
+        "contacts" => Caps::CONTACTS,
         _ => return Err(Error::Manifest),
     })
 }
@@ -159,7 +166,7 @@ impl<'a> Manifest<'a> {
     pub fn parse(t: &'a str) -> Result<Self, Error> {
         let (mut id, mut name, mut ver, mut entry) = (None, None, None, None);
         let (mut arch, mut caps, mut q, mut icon) = (0u8, Caps::none(), None, None);
-        let (mut from, mut win, mut cmds) = (Origin::Haiku, None, "");
+        let (mut from, mut win, mut cmds, mut site, mut prev, mut apre) = (Origin::Haiku, None, "", None, "", "");
         let mut seen = 0u16;
         for line in t.lines() {
             let line = line.split_once('#').map_or(line, |(a, _)| a).trim();
@@ -168,7 +175,7 @@ impl<'a> Manifest<'a> {
             }
             let (k, v) = line.split_once('=').ok_or(Error::Manifest)?;
             let (k, v) = (k.trim(), v.trim());
-            const KEYS: [&str; 11] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon", "origin", "window", "commands"];
+            const KEYS: [&str; 14] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon", "origin", "window", "commands", "previews", "opens", "site"];
             let i = KEYS.iter().position(|x| *x == k).ok_or(Error::Manifest)?;
             if seen & (1 << i) != 0 {
                 return Err(Error::Manifest);
@@ -202,7 +209,10 @@ impl<'a> Manifest<'a> {
                 7 => icon = Some(safe_path(string(v)?.as_bytes())?),
                 8 => from = origin(string(v)?)?,
                 9 => win = Some(window(string(v)?)?),
-                _ => cmds = string(v)?,
+                10 => cmds = string(v)?,
+                11 => prev = string(v)?,
+                12 => apre = string(v)?,
+                _ => site = Some(string(v)?).filter(|s| s.len() > 8 && s.starts_with("https://") && s.bytes().all(|c| c.is_ascii_graphic())),
             }
         }
         let id = id.filter(|i| id_ok(i)).ok_or(Error::Manifest)?;
@@ -222,12 +232,20 @@ impl<'a> Manifest<'a> {
             origin: from,
             window: win,
             commands: cmds,
+            previews: prev,
+            opens: apre,
+            site,
         })
     }
 
     /// Comandi per il Terminale: nome e file nel pacchetto (`nome` da solo sta in `usr/bin`).
     pub fn commands(&self) -> impl Iterator<Item = &'a str> {
         self.commands.split(',').map(str::trim).filter(|c| safe_path(c.as_bytes()).is_ok())
+    }
+
+    /// Estensioni (separate da spazi) e comando di ogni anteprima, come le scrive `apps/officina/src/anteprime.rs`.
+    pub fn previews(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.previews.split(';').filter_map(|p| p.split_once(':'))
     }
 
     pub fn has_arch(&self, a: &str) -> bool {

@@ -1,14 +1,16 @@
 //! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
 //! dispositivo. Polling senza interrupt. I controller li tiene tutti `usbhid.rs`; chi muove dati per conto
 //! suo (audio, rete, Wi-Fi, Bluetooth) ha il proprio anello di eventi (`Hc::lane`).
+use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 
 use haiku_usb::hub::Path;
 
-use crate::blkdev::{wait_until, window, Dma};
+use crate::blkdev::{wait_until, window, Dma, Mem};
 use crate::pci;
 
 // Memoria del controller (32 KB).
@@ -197,8 +199,13 @@ pub struct Dev {
     /// È un hub: porte e tempo del traduttore, per il contesto di slot.
     pub hub: Option<(u8, u8)>,
     pub mem: Dma,
-    ep0: Ring,
+    ep0: UnsafeCell<Ring>,
+    /// Le richieste sono ferme su una rifiutata: da dove si riparte (`revive`). Zero = non sono ferme.
+    pub broken: AtomicU64,
 }
+
+// SAFETY: cambia solo l'anello delle richieste, e lo tocca uno alla volta (`request`).
+unsafe impl Sync for Dev {}
 
 impl Dev {
     pub fn at(&self, off: usize) -> usize {
@@ -211,17 +218,20 @@ impl Dev {
     }
 
     /// Accoda una richiesta di controllo con i dati a `buf`; gli eventi vanno all'interrupter `ir`.
-    /// Ritorna il TRB che la chiude. Il campanello (1) lo suona chi chiama.
-    pub fn request(&mut self, setup: [u8; 8], buf: u64, ir: u32) -> u64 {
+    /// Ritorna il TRB che la chiude e il posto dopo. Il campanello (1) lo suona chi chiama. Una webcam la usano in
+    /// due, la Fotocamera e il motore audio: la si chiama da un giro del motore, o coi giri fermi (`snd::hold`).
+    pub fn request(&self, setup: [u8; 8], buf: u64, ir: u32) -> (u64, u64) {
+        // SAFETY: uno alla volta, come sopra; il riferimento finisce qui.
+        let ep0 = unsafe { &mut *self.ep0.get() };
         let len = u16::from_le_bytes([setup[6], setup[7]]) as u32;
         let input = setup[0] & 0x80 != 0;
         let trt = if len == 0 { 0 } else if input { 3 } else { 2 };
-        self.ep0.push(u64::from_le_bytes(setup), 8 | ir << 22, TRB_SETUP << 10 | IDT | trt << 16);
+        ep0.push(u64::from_le_bytes(setup), 8 | ir << 22, TRB_SETUP << 10 | IDT | trt << 16);
         if len > 0 {
-            self.ep0.push(buf, len | ir << 22, TRB_DATA << 10 | (input as u32) << 16 | ISP);
+            ep0.push(buf, len | ir << 22, TRB_DATA << 10 | (input as u32) << 16 | ISP);
         }
         let dir = if len > 0 && input { 0 } else { 1 };
-        self.ep0.push(0, ir << 22, TRB_STATUS << 10 | dir << 16 | IOC)
+        (ep0.push(0, ir << 22, TRB_STATUS << 10 | dir << 16 | IOC), ep0.enqueue())
     }
 }
 
@@ -243,6 +253,8 @@ pub struct Hc {
     lanes: (u32, u32),
     cmd: Ring,
     pub ports: usize,
+    /// Memoria DMA per il controller e per i suoi dispositivi.
+    pub pool: Mem,
 }
 
 impl Hc {
@@ -295,11 +307,30 @@ impl Hc {
 
     /// Prende il controller a `base`: lo toglie al firmware, lo reimposta e lo avvia.
     pub fn init(base: u64) -> Option<Hc> {
+        Hc::init_in(base, 0, Mem::System)
+    }
+
+    /// Controller collegato da fuori, registri lunghi `len`: memoria DMA solo da `pool`, e gli
+    /// scostamenti che dichiara devono stare nei suoi registri.
+    pub fn hot(base: u64, len: u64, pool: Mem) -> Option<Hc> {
+        Hc::init_in(base, len as usize, pool)
+    }
+
+    fn init_in(base: u64, len: usize, pool: Mem) -> Option<Hc> {
         let b = base as usize;
         let cap = |o: usize| unsafe { read_volatile((b + o) as *const u32) };
         let (caplen, hcs1, hcs2, hcc1) = (cap(0) & 0xFF, cap(0x04), cap(0x08), cap(0x10));
-        legacy_handoff(b, hcc1);
-        let mem = Dma::new(3)?;
+        if pool.external() {
+            let (db, rt) = ((cap(0x14) & !3) as usize, (cap(0x18) & !0x1F) as usize);
+            let ports = caplen as usize + 0x400 + 0x10 * (hcs1 >> 24) as usize;
+            // Campanelli: 256 da 4 byte. Interrupter: 32 da 32 byte dopo i primi 0x20.
+            if hcs1 == u32::MAX || db.max(ports) + 0x400 > len || rt + 0x420 > len {
+                return None;
+            }
+        } else {
+            legacy_handoff(b, hcc1);
+        }
+        let mem = pool.alloc(3)?;
         let (rt, m) = (b + (cap(0x18) & !0x1F) as usize, mem.phys as usize);
         let mut u = Hc {
             base,
@@ -314,6 +345,7 @@ impl Hc {
             late: VecDeque::new(),
             lanes: (1, (hcs1 >> 8 & 0x7FF).min(32)),
             ports: (hcs1 >> 24) as usize,
+            pool,
         };
         // Ferma e reimposta il controller.
         u.opw(0, u.opr(0) & !1);
@@ -331,8 +363,8 @@ impl Hc {
             if n_scratch > 64 {
                 return None;
             }
-            let arr = Dma::new(0)?;
-            let pages = Dma::new(6)?;
+            let arr = u.pool.alloc(0)?;
+            let pages = u.pool.alloc(6)?;
             for i in 0..n_scratch {
                 unsafe { write_volatile((arr.phys as usize + 8 * i) as *mut u64, pages.phys + 4096 * i as u64) };
             }
@@ -388,7 +420,13 @@ impl Hc {
                     if e.kind() != EVT_COMMAND && e.ep() != 1 && self.late.len() < 64 {
                         self.late.push_back(e);
                     }
+                    // Un controller che non smette di mandare eventi non ci tiene qui.
+                    if crate::timer::now_us() > end {
+                        return None;
+                    }
                 }
+                // Staccato: non risponderà più.
+                None if self.pool.external() && self.opr(4) == u32::MAX => return None,
                 None if crate::timer::now_us() > end => return None,
                 None => core::hint::spin_loop(),
             }
@@ -404,22 +442,29 @@ impl Hc {
 
     /// Richiesta di controllo su EP0 di `d`. `len` byte di dati (IN se `rt & 0x80`) nel buffer di
     /// controllo (`ctrl_buf`). Byte trasferiti.
-    pub fn control(&mut self, d: &mut Dev, rt: u8, req: u8, value: u16, index: u16, len: u16) -> Option<usize> {
+    pub fn control(&mut self, d: &Dev, rt: u8, req: u8, value: u16, index: u16, len: u16) -> Option<usize> {
         let ([v0, v1], [i0, i1], [l0, l1]) = (value.to_le_bytes(), index.to_le_bytes(), len.to_le_bytes());
-        let status = d.request([rt, req, v0, v1, i0, i1, l0, l1], self.at(CTRL_BUF) as u64, 0);
+        let (status, after) = crate::snd::hold(|| d.request([rt, req, v0, v1, i0, i1, l0, l1], self.at(CTRL_BUF) as u64, 0));
         self.ring_db(d.slot, 1);
         // Con ISP il dato corto genera un evento a parte: si aspetta quello dello stato.
         let slot = d.slot;
         let mut got = len as usize;
+        let end = crate::timer::now_us() + 500_000;
         loop {
-            let e = self.wait(500_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == 1)?;
+            let Some(e) = self.wait(5_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == 1) else {
+                // Forse è ferma dietro una del motore audio, rifiutata.
+                if self.mend(d) || crate::timer::now_us() < end {
+                    continue;
+                }
+                return None;
+            };
             match e.code() {
                 1 if e.param == status => return Some(got),
                 1 => {}
                 13 => got = (len as usize).saturating_sub((e.status & 0xFF_FFFF) as usize),
                 _ => {
                     // Richiesta rifiutata: EP0 è fermo, e deve servire alla prossima.
-                    self.revive(d);
+                    self.revive(d, after);
                     return None;
                 }
             }
@@ -482,8 +527,8 @@ impl Hc {
         wait_until(10_000, || false);
         let speed = path.speed;
         let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
-        let mem = Dma::new(2)?;
-        let mut d = Dev { slot: e.slot(), port, path, hub: None, ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
+        let mem = self.pool.alloc(2)?;
+        let mut d = Dev { slot: e.slot(), port, path, hub: None, ep0: UnsafeCell::new(Ring::new(mem.phys as usize + EP0_RING)), broken: AtomicU64::new(0), mem };
         unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, d.mem.phys) };
         let mps0 = match speed {
             2 => 8,
@@ -528,16 +573,35 @@ impl Hc {
         self.command(0, TRB_RESET_EP << 10 | c).is_some() && self.command(ring.enqueue(), TRB_SET_DEQUEUE << 10 | c).is_some()
     }
 
-    /// Rimette in moto EP0 dopo una richiesta rifiutata.
-    pub fn revive(&mut self, d: &mut Dev) {
+    /// Rimette in moto EP0 dopo una richiesta rifiutata, da `after`: ciò che aspettava dietro riparte.
+    fn revive(&mut self, d: &Dev, after: u64) {
         let c = (d.slot as u32) << 24 | 1 << 16;
         let _ = self.command(0, TRB_RESET_EP << 10 | c);
-        let _ = self.command(d.ep0.enqueue(), TRB_SET_DEQUEUE << 10 | c);
+        let _ = self.command(after, TRB_SET_DEQUEUE << 10 | c);
+        self.ring_db(d.slot, 1);
+    }
+
+    /// Lo stesso, se a farsi rifiutare è stato il motore audio.
+    pub fn mend(&mut self, d: &Dev) -> bool {
+        let after = d.broken.swap(0, Ordering::Relaxed);
+        if after != 0 {
+            self.revive(d, after);
+        }
+        after != 0
     }
 
     /// Libera lo slot del dispositivo (non lo si usa): il controller non scrive più nella sua memoria.
     pub fn disable(&mut self, d: Dev) {
         self.free_slot(d.slot);
+    }
+
+    /// Uno in meno a usare `d`, coi suoi endpoint `eps`: l'ultimo libera lo slot.
+    pub fn leave(&mut self, d: &Arc<Dev>, eps: &[u8]) {
+        if Arc::strong_count(d) == 1 {
+            self.free_slot(d.slot);
+        } else if !eps.is_empty() {
+            self.endpoints(d, &[], eps);
+        }
     }
 
     pub fn free_slot(&mut self, slot: u8) {
@@ -554,18 +618,21 @@ impl Hc {
 
     /// Attiva gli endpoint `eps` = (indirizzo, tipo xHCI, pacchetto max, intervallo, anello) e la
     /// configurazione `config`. Tipi: 1 isocrono OUT, 2 bulk OUT, 3 interrupt OUT, 5 isocrono IN, 6 bulk IN, 7 interrupt IN.
-    pub fn configure(&mut self, d: &mut Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
+    pub fn configure(&mut self, d: &Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
         self.endpoints(d, eps, &[]) && self.control(d, 0x00, 9, config as u16, 0, 0).is_some()
     }
 
     /// Aggiunge gli endpoint `add` e toglie quelli in `drop` (indirizzi), senza toccare la
     /// configurazione: per le impostazioni alternative (webcam). Il pacchetto max è quello del
     /// descrittore: i bit 11-12 sono le transazioni in più per micro-frame (isocrono high speed).
-    pub fn endpoints(&mut self, d: &mut Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
+    /// I bit 16-19 sono la raffica SuperSpeed (pacchetti in più senza conferma, `ss_burst`).
+    pub fn endpoints(&mut self, d: &Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
         for &e in drop {
             // Fermo prima di toglierlo: può avere trasferimenti in coda.
             let _ = self.command(0, TRB_STOP_EP << 10 | (d.slot as u32) << 24 | dci(e) << 16);
+            // Ciò che aveva finito non è di chi lo riaccende: l'anello riparte dagli stessi posti.
+            self.late.retain(|x| (x.slot(), x.ep()) != (d.slot, dci(e)));
         }
         self.clear_in_ctx();
         let a = add.iter().fold(1u32, |m, e| m | 1 << dci(e.0));
@@ -579,7 +646,7 @@ impl Hc {
         let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
         self.in_ctx(1, [(slot0 & !(0x1F << 27)) | hub | last << 27, slot1 | ports, slot2 | think, 0, 0, 0, 0, 0]);
         for &(addr, kind, w, interval, ring) in add {
-            let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
+            let (mps, burst) = (w & 0x7FF, (w >> 11 & 3).max(w >> 16 & 0xF));
             let iso = kind & 3 == 1;
             let avg = match kind & 3 {
                 3 => 8 | mps << 16,

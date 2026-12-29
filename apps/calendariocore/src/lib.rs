@@ -1,6 +1,6 @@
 //! Cuore del Calendario come Merkuro e KOrganizer (KDE): viste Mese, Settimana, Giorno e Agenda,
 //! eventi con l'ora o per tutto il giorno, luogo, calendari colorati (Personale, Lavoro, Famiglia)
-//! che si nascondono, ripetizione (ogni giorno, settimana, mese, anno), Cerca (nella casella del
+//! che si nascondono, ripetizioni come in RFC 5545, attività, avvisi con preavviso, inviti, fusi, Cerca (nella casella del
 //! titolo se la disegna il sistema, `SYS_CERCA`), Canc con Ctrl+Z e il
 //! mese a lato per spostarsi. Si salva in iCalendar (`.ics`, RFC 5545) come KOrganizer: un `.ics`
 //! dell'utente si importa con Apri con. Sugli schermi stretti un foglio alla volta.
@@ -9,15 +9,28 @@
 #![no_std]
 extern crate alloc;
 
+mod altro;
+mod conto;
 mod draw;
 mod ics;
+mod modifica;
+mod rrule;
+mod sync;
+mod zone;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_sync;
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+pub use modifica::{Edit, F};
+pub use zone::Zone;
+pub use conto::Form;
+pub use haiku_dav::Filo;
+pub use sync::{Rete, Sync};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mese", "Settimana", "Giorno", "Agenda"];
@@ -25,13 +38,12 @@ pub const MESE: u8 = 0;
 pub const SETTIMANA: u8 = 1;
 pub const GIORNO: u8 = 2;
 pub const AGENDA: u8 = 3;
-/// Calendari: il nome va nel `.ics` come CATEGORIES.
+/// I calendari di partenza: il nome va nel `.ics` come CATEGORIES.
 pub const CALS: [&str; 3] = ["Personale", "Lavoro", "Famiglia"];
-pub const REPEAT: [&str; 5] = ["Mai", "Ogni giorno", "Ogni settimana", "Ogni mese", "Ogni anno"];
 pub const MONTHS: [&str; 12] = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 pub const DAYS: [&str; 7] = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"];
-/// Campi dell'evento aperto: Titolo, Luogo, Giorno, Tutto il giorno, Dalle, Alle, Calendario, Ripeti.
-pub const FIELDS: [&str; 8] = ["Titolo", "Luogo", "Giorno", "Tutto il giorno", "Dalle", "Alle", "Calendario", "Ripeti"];
+/// Attività senza scadenza.
+pub const SENZA: i32 = i32::MIN;
 
 /// Giorni dal 1° gennaio 2000 (un sabato).
 pub fn days(y: i32, m: u32, d: u32) -> i32 {
@@ -98,85 +110,81 @@ fn low(s: &str) -> String {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Ev {
     pub uid: String,
-    /// Giorno (`days`), minuti d'inizio e di fine (fine fino a 1440).
+    /// Inizio e fine nel fuso `tz`: giorno (`days`), minuti (la fine fino a 1440), e quanti giorni dopo finisce.
     pub day: i32,
     pub from: u16,
     pub to: u16,
+    pub span: u16,
     pub all: bool,
-    /// Indice in `REPEAT` e in `CALS`.
-    pub rep: u8,
+    /// Indice in `Cal::books`.
     pub cal: u8,
     pub title: String,
     pub place: String,
+    pub note: String,
+    /// RRULE («» = non si ripete), i giorni tolti (EXDATE) e, per una ripetizione cambiata, il suo giorno.
+    pub rule: String,
+    r: Option<rrule::Rule>,
+    pub ex: Vec<i32>,
+    pub orig: Option<i32>,
+    /// Avviso: minuti rispetto all'inizio (negativi = prima).
+    pub alarm: Option<i32>,
+    /// Attività (VTODO): `day` è la scadenza.
+    pub todo: bool,
+    pub done: bool,
+    pub people: Vec<Person>,
+    /// TZID, «Z», o «» (ora di qui).
+    pub tz: String,
+    pub seq: u32,
+    /// Righe del file che qui non si usano, riscritte come sono.
+    pub extra: String,
+    /// Sul server: indirizzo, versione, e se è cambiato qui.
+    pub href: String,
+    pub etag: String,
+    pub changed: bool,
+}
+
+/// Invitato: indirizzo, nome, risposta (indice di `ics::PARTSTAT`), organizzatore.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Person {
+    pub addr: String,
+    pub name: String,
+    pub part: u8,
+    pub org: bool,
+}
+
+/// Un calendario; `url` «» = solo su questo computer.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Book {
+    pub name: String,
+    pub url: String,
+    pub ctag: String,
+    /// L'account (indirizzo) che lo sincronizza.
+    pub account: String,
+    pub hidden: bool,
+}
+
+/// Una ripetizione, in ora di qui.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Occ {
+    /// Il giorno nel fuso dell'evento (per cambiare o togliere solo questa).
+    pub src: i32,
+    pub day: i32,
+    pub from: u16,
+    pub end: i32,
+    pub to: u16,
 }
 
 impl Ev {
-    /// Vero se l'evento cade nel giorno `n` (ripetizioni comprese).
-    pub fn on(&self, n: i32) -> bool {
-        if n < self.day {
-            return false;
-        }
-        let (a, b) = (ymd(n), ymd(self.day));
-        match self.rep {
-            0 => n == self.day,
-            1 => true,
-            2 => (n - self.day) % 7 == 0,
-            3 => a.2 == b.2,
-            _ => (a.1, a.2) == (b.1, b.2),
-        }
+    pub fn set_rule(&mut self, r: &str) {
+        self.rule = r.into();
+        self.r = rrule::Rule::parse(r, self.day);
     }
 
-    /// «09:00–10:30» o «Tutto il giorno».
-    pub fn hours(&self) -> String {
-        if self.all { "Tutto il giorno".into() } else { format!("{}–{}", hm(self.from), hm(self.to)) }
-    }
-}
-
-/// Evento aperto: copia da cambiare, campo col fuoco, evento di partenza (`None` = nuovo).
-pub struct Edit {
-    pub e: Ev,
-    pub at: usize,
-    pub i: Option<usize>,
-}
-
-impl Edit {
-    fn skip(&self, k: usize) -> bool {
-        self.e.all && (k == 4 || k == 5)
-    }
-
-    fn move_at(&mut self, d: i32) {
-        loop {
-            self.at = (self.at as i32 + d).rem_euclid(FIELDS.len() as i32) as usize;
-            if !self.skip(self.at) {
-                return;
-            }
-        }
-    }
-
-    fn text(&mut self) -> Option<&mut String> {
-        match self.at {
-            0 => Some(&mut self.e.title),
-            1 => Some(&mut self.e.place),
-            _ => None,
-        }
-    }
-
-    /// Frecce su un campo a scelta: giorno, sì/no, ore a passi di 15 minuti (l'inizio sposta
-    /// anche la fine), calendario, ripetizione.
-    fn step(&mut self, d: i32) {
-        let e = &mut self.e;
-        match self.at {
-            2 => e.day += d,
-            3 => e.all = !e.all,
-            4 => {
-                let len = e.to.saturating_sub(e.from).max(15) as i32;
-                let f = (e.from as i32 + 15 * d).clamp(0, 1440 - 15);
-                (e.from, e.to) = (f as u16, (f + len).min(1440) as u16);
-            }
-            5 => e.to = (e.to as i32 + 15 * d).clamp(e.from as i32 + 15, 1440) as u16,
-            6 => e.cal = (e.cal as i32 + d).rem_euclid(CALS.len() as i32) as u8,
-            7 => e.rep = (e.rep as i32 + d).rem_euclid(REPEAT.len() as i32) as u8,
-            _ => {}
+    /// Una ripetizione comincia il giorno `s` (del fuso dell'evento).
+    pub fn starts(&self, s: i32) -> bool {
+        match &self.r {
+            Some(r) => r.on(self.day, s) && !self.ex.contains(&s),
+            None => s == self.day,
         }
     }
 }
@@ -186,6 +194,7 @@ enum Hit {
     /// Casella del mese (anche l'intestazione dei giorni nelle viste a ore), giorno del mese a lato.
     Day(i32),
     Mini(i32),
+    Connect,
     /// Colonna di un giorno nelle viste a ore: l'ora dal punto.
     Col(i32),
     Ev(usize, i32),
@@ -197,6 +206,8 @@ enum Hit {
     Step(usize, i32),
     Done,
     Delete,
+    Check(usize),
+    Input(usize),
     Find,
     Nothing,
 }
@@ -209,6 +220,19 @@ pub struct Cal {
     pub min: u16,
     /// Evento scelto (indice in `evs`) e riga scelta nell'Agenda.
     pub pick: Option<usize>,
+    pub books: Vec<Book>,
+    pub zones: Vec<Zone>,
+    /// I miei indirizzi (per gli inviti) e le risorse tolte qui ma non ancora sul server: (calendario, href, etag).
+    pub me: Vec<String>,
+    pub sync: Sync,
+    pub form: Option<Form>,
+    /// Il file da scrivere in Documenti (nome, contenuto): lo fa l'app.
+    pub export: Option<(String, String)>,
+    /// L'evento preso col mouse (indice, giorno), il minuto sotto il puntatore e se si è già mosso.
+    grab: Option<(usize, i32)>,
+    grab_min: Option<i32>,
+    moved: bool,
+    pub gone: Vec<(String, String, String)>,
     pub row: usize,
     /// Oggi e adesso (minuti), dalla scrivania o dal kernel.
     pub today: i32,
@@ -219,8 +243,6 @@ pub struct Cal {
     pub finding: bool,
     /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'Agenda.
     pub cerca: bool,
-    /// Calendari nascosti, un bit per calendario.
-    pub hide: u8,
     pub m: Metrics,
     posti: Posti,
     pub note: String,
@@ -231,8 +253,8 @@ pub struct Cal {
     vis: i32,
     /// Viste a ore: alto della prima ora e altezza di un'ora (per il clic).
     grid: (i32, i32),
-    /// Ultimo evento eliminato (posto, evento), per Ctrl+Z.
-    undo: Option<(usize, Ev)>,
+    /// Com'era (uid, i suoi eventi) prima dell'ultima eliminazione, per Ctrl+Z.
+    undo: Option<(String, Vec<Ev>)>,
     dirty: bool,
     hits: Vec<([i32; 4], Hit)>,
 }
@@ -258,7 +280,16 @@ impl Cal {
             find: None,
             finding: false,
             cerca: false,
-            hide: 0,
+            books: CALS.iter().map(|n| Book { name: (*n).into(), ..Book::default() }).collect(),
+            zones: Vec::new(),
+            me: Vec::new(),
+            sync: Sync::default(),
+            form: None,
+            export: None,
+            grab: None,
+            grab_min: None,
+            moved: false,
+            gone: Vec::new(),
             m: Metrics::default(),
             posti: Posti::lato(760),
             note: String::new(),
@@ -282,83 +313,174 @@ impl Cal {
         self.posti.se(!(self.narrow() && self.ed.is_some()))
     }
 
-    /// Oggi e adesso; la prima volta sceglie oggi e, senza un calendario salvato, mette gli esempi.
+    /// Oggi e adesso; la prima volta sceglie oggi.
     pub fn set_now(&mut self, day: i32, min: u16) {
         (self.today, self.now) = (day, min.min(1439));
         if !self.started {
             self.started = true;
             (self.sel, self.min) = (day, (min / 60 * 60).min(23 * 60));
-            if !self.loaded && self.evs.is_empty() {
-                self.sample();
+        }
+    }
+
+    /// Esempi intorno a oggi, per le anteprime e le prove (il sistema vero parte vuoto).
+    pub fn sample(&mut self) {
+        if self.loaded || !self.evs.is_empty() {
+            return;
+        }
+        let t = self.today;
+        let (y, _, _) = ymd(t);
+        let ev = |k: usize, day, from: u16, to: u16, rule: &str, cal, title: &str, place: &str| {
+            let mut e = Ev { uid: format!("esempio-{k}@haikuos"), day, from, to, all: from == to, cal, title: title.into(), place: place.into(), ..Ev::default() };
+            e.alarm = (!e.all).then_some(0);
+            e.set_rule(rule);
+            e
+        };
+        self.evs = alloc::vec![
+            ev(1, t, 510, 540, "", 0, "Caffè con Giulia", "Bar Centrale"),
+            ev(2, t, 600, 690, "", 1, "Revisione di HaikuOS", "Sala piccola"),
+            ev(3, t + 1, 1080, 1140, "FREQ=WEEKLY", 0, "Palestra", ""),
+            ev(4, t + 2, 1200, 1320, "", 2, "Cena dai nonni", "Via Roma 12"),
+            ev(5, t - 1, 1020, 1080, "FREQ=WEEKLY", 0, "Lezione di chitarra", ""),
+            ev(6, t - 2, 0, 0, "", 1, "Consegna della PSP", ""),
+            ev(7, t + 3, 540, 780, "", 1, "Laboratorio", "Aula 3"),
+            ev(8, t + 5, 0, 0, "FREQ=YEARLY", 2, "Compleanno di Marco", ""),
+            ev(9, days(y, 12, 25), 0, 0, "FREQ=YEARLY", 2, "Natale", ""),
+        ];
+    }
+
+    /// La ripetizione di `evs[i]` che tocca il giorno `n` (di qui).
+    pub fn occ(&self, i: usize, n: i32) -> Option<Occ> {
+        let e = &self.evs[i];
+        if e.todo || e.all {
+            let span = if e.todo { 0 } else { e.span as i32 };
+            let src = (n - span..=n).rev().find(|&s| self.has(e, s))?;
+            return Some(Occ { src, day: src, from: e.from, end: src + span, to: e.to });
+        }
+        // Il fuso può spostare di un giorno.
+        let far = e.span as i32 + 1;
+        (n - far..=n + 1).rev().filter(|&s| self.has(e, s)).find_map(|s| {
+            let o = self.at(e, s);
+            let last = if o.to == 0 && o.end > o.day { o.end - 1 } else { o.end };
+            (o.day <= n && n <= last).then_some(o)
+        })
+    }
+
+    fn has(&self, e: &Ev, s: i32) -> bool {
+        e.starts(s) && (e.r.is_none() || !self.evs.iter().any(|x| x.orig == Some(s) && x.uid == e.uid))
+    }
+
+    /// La ripetizione che comincia il giorno `s` del suo fuso, in ora di qui.
+    fn at(&self, e: &Ev, s: i32) -> Occ {
+        if e.all || e.todo {
+            return Occ { src: s, day: s, from: e.from, end: s + e.span as i32, to: e.to };
+        }
+        let (day, from) = zone::local(&self.zones, &e.tz, s, e.from);
+        let (mut end, mut to) = zone::local(&self.zones, &e.tz, s + e.span as i32, e.to);
+        // La mezzanotte è la fine del giorno prima.
+        if to == 0 && end > day {
+            (end, to) = (end - 1, 1440);
+        }
+        Occ { src: s, day, from, end, to }
+    }
+
+    /// Ore di `evs[i]` nel giorno `n`: da, a.
+    pub fn times(&self, i: usize, n: i32) -> (u16, u16) {
+        match self.occ(i, n) {
+            Some(o) => (if n == o.day { o.from } else { 0 }, if n == o.end { o.to } else { 1440 }),
+            None => (self.evs[i].from, self.evs[i].to),
+        }
+    }
+
+    /// «09:00–10:30», «Tutto il giorno» o «Attività».
+    pub fn when_text(&self, i: usize, n: i32) -> String {
+        let e = &self.evs[i];
+        match () {
+            _ if e.todo => (if e.done { "Fatta" } else { "Da fare" }).into(),
+            _ if e.all => "Tutto il giorno".into(),
+            _ => {
+                let (a, b) = self.times(i, n);
+                format!("{}–{}", hm(a), hm(b))
             }
         }
     }
 
-    /// Esempi intorno a oggi, come un calendario già usato.
-    fn sample(&mut self) {
-        let t = self.today;
-        let (y, _, _) = ymd(t);
-        let ev = |k: usize, day, from: u16, to: u16, rep, cal, title: &str, place: &str| Ev {
-            uid: format!("esempio-{k}@haikuos"),
-            day,
-            from,
-            to,
-            all: from == to,
-            rep,
-            cal,
-            title: title.into(),
-            place: place.into(),
-        };
-        self.evs = alloc::vec![
-            ev(1, t, 510, 540, 0, 0, "Caffè con Giulia", "Bar Centrale"),
-            ev(2, t, 600, 690, 0, 1, "Revisione di HaikuOS", "Sala piccola"),
-            ev(3, t + 1, 1080, 1140, 2, 0, "Palestra", ""),
-            ev(4, t + 2, 1200, 1320, 0, 2, "Cena dai nonni", "Via Roma 12"),
-            ev(5, t - 1, 1020, 1080, 2, 0, "Lezione di chitarra", ""),
-            ev(6, t - 2, 0, 0, 0, 1, "Consegna della PSP", ""),
-            ev(7, t + 3, 540, 780, 0, 1, "Laboratorio", "Aula 3"),
-            ev(8, t + 5, 0, 0, 4, 2, "Compleanno di Marco", ""),
-            ev(9, days(y, 12, 25), 0, 0, 4, 2, "Natale", ""),
-        ];
+    fn shown(&self, e: &Ev) -> bool {
+        self.books.get(e.cal as usize).is_none_or(|b| !b.hidden)
     }
 
     /// Eventi visibili del giorno `n` (calendari accesi, Cerca), prima quelli di tutto il giorno.
     pub fn of(&self, n: i32) -> Vec<usize> {
         let f = low(self.find.as_deref().unwrap_or(""));
-        let mut v: Vec<usize> = (0..self.evs.len())
+        let mut v: Vec<(bool, u16, usize)> = (0..self.evs.len())
             .filter(|&i| {
                 let e = &self.evs[i];
-                self.hide >> e.cal & 1 == 0 && e.on(n) && (f.is_empty() || low(&e.title).contains(&*f) || low(&e.place).contains(&*f))
+                self.shown(e) && (f.is_empty() || [&e.title, &e.place, &e.note].iter().any(|s| low(s).contains(&*f)))
             })
+            .filter_map(|i| self.occ(i, n).map(|_| (!(self.evs[i].all || self.evs[i].todo), self.times(i, n).0, i)))
             .collect();
-        v.sort_by_key(|&i| (!self.evs[i].all, self.evs[i].from, self.evs[i].to));
-        v
+        v.sort_unstable();
+        v.into_iter().map(|x| x.2).collect()
     }
 
-    /// I prossimi eventi per il sistema (secondi di qui dal 2000, «Titolo: luogo»): il Foglio del
-    /// giorno li mostra e avvisa quando cominciano. Alle 0:00 quelli che durano tutto il giorno.
+    /// Per il sistema, i prossimi due mesi: (secondi di qui dal 2000, testo). L'ultima cifra dei secondi dice
+    /// che farne (`desk::giorno`): 0 nel Foglio del giorno e avvisa, 1 solo nel Foglio, 2 solo avvisa.
     pub fn in_arrivo(&self) -> Vec<(u32, String)> {
-        let mut v = Vec::new();
-        for n in self.today..self.today + 62 {
-            let da = v.len();
-            for e in self.evs.iter().filter(|e| self.hide >> e.cal & 1 == 0 && (e.all || n > self.today || e.from > self.now) && e.on(n)) {
-                let s = if e.place.is_empty() { e.title.clone() } else { format!("{}: {}", e.title, e.place) };
-                v.push((n.max(0) as u32 * 86_400 + if e.all { 0 } else { e.from as u32 * 60 }, s));
+        let mut v: Vec<(u32, String)> = Vec::new();
+        let secs = |d: i32, m: i64| (d as i64 * 86_400 + m * 60).max(0) as u32;
+        let next = |v: &mut Vec<(u32, String)>, t: u32, s: String| {
+            if t / 86_400 >= self.today as u32 {
+                v.push((t, s));
             }
-            v[da..].sort();
-            if v.len() >= 32 {
+        };
+        for n in self.today..self.today + 62 {
+            for i in self.of_all(n) {
+                let e = &self.evs[i];
+                let Some(o) = self.occ(i, n).filter(|o| o.day == n && !e.done) else { continue };
+                let (allday, start) = (e.all || e.todo, if e.all || e.todo { 0 } else { o.from as i64 });
+                let gone = !allday && n == self.today && o.from <= self.now;
+                let s = if e.place.is_empty() { e.title.clone() } else { format!("{}: {}", e.title, e.place) };
+                match e.alarm {
+                    // All'inizio: una voce sola (per un giorno intero non suona, come «solo nel Foglio»).
+                    Some(0) if !allday && !gone => next(&mut v, secs(n, start), s),
+                    Some(a) if a != 0 => {
+                        let ring = secs(n, start + a as i64);
+                        if ring > secs(self.today, self.now as i64) {
+                            let when = if allday { day_name(n, ymd(self.today).0) } else { format!("alle {}", hm(o.from)) };
+                            let when = if e.place.is_empty() { when } else { format!("{when} · {}", e.place) };
+                            v.push((ring + 2, format!("{}: {when}", e.title)));
+                        }
+                        if !gone {
+                            next(&mut v, secs(n, start) + 1, s);
+                        }
+                    }
+                    _ if !gone => next(&mut v, secs(n, start) + 1, s),
+                    _ => {}
+                }
+            }
+            if v.len() >= 40 {
                 break;
             }
         }
-        v.truncate(32);
+        v.sort();
+        v.truncate(40);
         v
     }
 
-    /// Righe dell'Agenda (giorno, evento): due mesi dal giorno scelto; con Cerca un anno prima e
-    /// uno dopo.
+    /// Come `of`, senza Cerca.
+    fn of_all(&self, n: i32) -> Vec<usize> {
+        (0..self.evs.len()).filter(|&i| self.shown(&self.evs[i]) && self.occ(i, n).is_some()).collect()
+    }
+
+    /// Righe dell'Agenda (giorno, evento): le attività senza scadenza, poi due mesi dal giorno scelto; con Cerca
+    /// un anno prima e uno dopo.
     pub fn agenda(&self) -> Vec<(i32, usize)> {
-        let (a, b) = if self.find.as_deref().is_some_and(|f| !f.is_empty()) { (self.sel - 366, self.sel + 366) } else { (self.sel, self.sel + 62) };
-        (a..b).flat_map(|n| self.of(n).into_iter().map(move |i| (n, i))).take(300).collect()
+        let find = low(self.find.as_deref().unwrap_or(""));
+        let (a, b) = if !find.is_empty() { (self.sel - 366, self.sel + 366) } else { (self.sel, self.sel + 62) };
+        let undated = (0..self.evs.len()).filter(|&i| {
+            let e = &self.evs[i];
+            e.todo && e.day == SENZA && !e.done && self.shown(e) && (find.is_empty() || low(&e.title).contains(&*find))
+        });
+        undated.map(|i| (SENZA, i)).chain((a..b).flat_map(|n| self.of(n).into_iter().map(move |i| (n, i)))).take(300).collect()
     }
 
     /// Titolo del periodo in corso: «Dicembre 2026», «14 – 20 dicembre 2026», «lunedì 14 dicembre 2026».
@@ -429,65 +551,6 @@ impl Cal {
         };
     }
 
-    /// Nuovo evento nel giorno scelto (all'ora scelta nelle viste a ore, se no alle 9).
-    fn new_ev(&mut self) {
-        let from = if matches!(self.view, SETTIMANA | GIORNO) { self.min } else { 9 * 60 };
-        let uid = format!("{}-{}-{}@haikuos", self.today as i64 * 1440 + self.now as i64, self.sel, self.evs.len());
-        let e = Ev { uid, day: self.sel, from, to: (from + 60).min(1440), ..Ev::default() };
-        (self.ed, self.finding) = (Some(Edit { e, at: 0, i: None }), false);
-    }
-
-    fn open(&mut self, i: usize) {
-        if let Some(e) = self.evs.get(i) {
-            (self.ed, self.pick, self.finding) = (Some(Edit { e: e.clone(), at: 0, i: Some(i) }), Some(i), false);
-        }
-    }
-
-    /// Fatto: senza titolo l'evento resta aperto.
-    fn done(&mut self) {
-        let Some(ed) = self.ed.take() else { return };
-        if ed.e.title.trim().is_empty() {
-            self.note = "Scrivi un titolo".into();
-            self.ed = Some(ed);
-            return;
-        }
-        let e = ed.e;
-        self.sel = e.day;
-        let i = match ed.i.filter(|&i| i < self.evs.len()) {
-            Some(i) => {
-                self.evs[i] = e;
-                i
-            }
-            None => {
-                self.evs.push(e);
-                self.evs.len() - 1
-            }
-        };
-        (self.pick, self.dirty) = (Some(i), true);
-    }
-
-    /// Canc: elimina l'evento scelto (o quello aperto); Ctrl+Z lo rimette.
-    fn delete(&mut self) {
-        let i = match &self.ed {
-            Some(ed) => ed.i,
-            None if self.view == AGENDA => self.agenda().get(self.row).map(|r| r.1),
-            None => self.pick,
-        };
-        let Some(i) = i.filter(|&i| i < self.evs.len()) else { return };
-        let e = self.evs.remove(i);
-        self.note = format!("Eliminato «{}»: Ctrl+Z lo rimette", e.title);
-        (self.undo, self.pick, self.ed, self.dirty) = (Some((i, e)), None, None, true);
-    }
-
-    fn restore(&mut self) {
-        if let Some((i, e)) = self.undo.take() {
-            let i = i.min(self.evs.len());
-            self.sel = e.day;
-            self.evs.insert(i, e);
-            (self.pick, self.dirty) = (Some(i), true);
-        }
-    }
-
     fn start_find(&mut self) {
         self.find.get_or_insert_with(String::new);
         self.finding = true;
@@ -497,15 +560,15 @@ impl Cal {
     /// Invio: apre l'evento scelto; se non c'è ne crea uno (sul telefono dal mese si va al giorno).
     fn enter(&mut self) {
         if self.view == AGENDA {
-            if let Some(&(_, i)) = self.agenda().get(self.row) {
-                self.open(i);
+            if let Some(&(n, i)) = self.agenda().get(self.row) {
+                self.open(i, n);
             }
             return;
         }
         match self.pick {
-            Some(i) => self.open(i),
+            Some(i) => self.open(i, self.sel),
             None if self.narrow() && self.view == MESE => self.set_view(GIORNO),
-            None => self.new_ev(),
+            None => self.new_ev(false),
         }
     }
 
@@ -536,6 +599,10 @@ impl Cal {
         if !matches!(h, Hit::Find) {
             self.finding = false;
         }
+        (self.grab, self.grab_min, self.moved) = (None, None, false);
+        if let Hit::Ev(i, n) = h {
+            self.grab = Some((i, n));
+        }
         match h {
             // Un secondo clic sul giorno scelto crea un evento (sul telefono apre il giorno).
             Hit::Day(n) if n == self.sel && self.pick.is_none() => self.enter(),
@@ -546,21 +613,24 @@ impl Cal {
             Hit::Col(n) => {
                 let m = (((y - self.grid.0) * 60 / self.grid.1.max(1) + self.top * 60) / 30 * 30).clamp(0, 1410) as u16;
                 if (n, m) == (self.sel, self.min) && self.pick.is_none() {
-                    self.new_ev();
+                    self.new_ev(false);
                 } else {
                     (self.sel, self.min, self.pick) = (n, m, None);
                 }
             }
             Hit::Ev(i, n) if self.pick == Some(i) => {
                 self.sel = n;
-                self.open(i);
+                self.open(i, n);
             }
             Hit::Ev(i, n) => (self.sel, self.pick) = (n, Some(i)),
             Hit::Row(k) if k == self.row => self.enter(),
             Hit::Row(k) => self.row = k,
             Hit::View(v) => self.set_view(v),
             Hit::Go(k) => self.go(k),
-            Hit::Cal(c) => self.hide ^= 1 << c,
+            Hit::Cal(c) => self.toggle_book(c as usize),
+            Hit::Check(i) => self.check(i),
+            Hit::Connect => (self.form, self.ed, self.finding) = (Some(Form::default()), None, false),
+            Hit::Input(k) => self.form.iter_mut().for_each(|f| f.at = k),
             Hit::Field(k) => {
                 if let Some(ed) = &mut self.ed {
                     ed.at = k;
@@ -569,8 +639,8 @@ impl Cal {
             Hit::Step(k, d) => {
                 if let Some(ed) = &mut self.ed {
                     ed.at = k;
-                    ed.step(d);
                 }
+                self.step(d);
             }
             Hit::Done => self.done(),
             Hit::Delete => self.delete(),
@@ -587,7 +657,9 @@ impl Cal {
             return Some(false);
         }
         let used = if k & K_SYS != 0 {
-            if k & SYS_CERCA != 0 {
+            if k & haiku_orologio::SYS_QUI != 0 {
+                haiku_orologio::set_qui(k & 0xFF);
+            } else if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.cerca = true;
                 if k & 1 != 0 {
@@ -605,6 +677,13 @@ impl Cal {
         } else if k & K_MENU != 0 {
             self.note.clear();
             return self.menu(k as u16);
+        } else if k & K_CLICK != 0 && k & K_SHIFT != 0 {
+            // Trascinamento: se la pressione aveva aperto l'evento, lo richiude.
+            if self.grab.is_some() && !self.moved {
+                self.ed = None;
+            }
+            self.drag((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            true
         } else if k & K_CLICK != 0 {
             self.note.clear();
             self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
@@ -620,6 +699,9 @@ impl Cal {
         let (ctrl, alt, shift) = (k & K_CTRL != 0, k & K_ALT != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if self.form.is_some() {
+            return self.form_key(b, ch, ctrl, shift);
+        }
         if self.ed.is_some() {
             return self.edit_key(b, ch, ctrl, shift);
         }
@@ -636,7 +718,8 @@ impl Cal {
             return true;
         }
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
-            (_, Some('n')) if ctrl => self.new_ev(),
+            (_, Some('n')) if ctrl => self.new_ev(shift),
+            (_, Some(' ')) if self.picked().is_some_and(|i| self.evs[i].todo) => self.check(self.picked().unwrap_or(0)),
             (_, Some('t')) if ctrl => self.go(0),
             (_, Some('f')) if ctrl => self.start_find(),
             (_, Some('z')) if ctrl => self.restore(),
@@ -654,36 +737,12 @@ impl Cal {
         true
     }
 
-    /// Tasti con un evento aperto: Tab e frecce su e giù tra i campi, destra e sinistra (e lo
-    /// spazio) cambiano i valori, Invio salva, Esc annulla, Ctrl+Canc elimina.
-    fn edit_key(&mut self, b: u32, ch: Option<char>, ctrl: bool, shift: bool) -> bool {
-        match b {
-            13 => self.done(),
-            27 => self.ed = None,
-            K_DEL if ctrl => self.delete(),
-            _ => {
-                let Some(ed) = &mut self.ed else { return false };
-                let text = ed.at < 2;
-                match (b, ch) {
-                    (9, _) => ed.move_at(if shift { -1 } else { 1 }),
-                    (K_UP, _) => ed.move_at(-1),
-                    (K_DOWN, _) => ed.move_at(1),
-                    (K_LEFT, _) => ed.step(-1),
-                    (K_RIGHT, _) => ed.step(1),
-                    (8, _) => _ = ed.text().map(String::pop),
-                    (_, Some(' ')) if !text => ed.step(1),
-                    (_, Some(c)) if text && !ctrl => _ = ed.text().map(|t| t.push(c)),
-                    _ => return false,
-                }
-            }
-        }
-        true
-    }
-
     /// Voci del ☰ e dei verbi (`declare`).
     pub fn menu(&mut self, id: u16) -> Option<bool> {
         match id {
-            1 => self.new_ev(),
+            1 => self.new_ev(false),
+            5 => self.picked().into_iter().for_each(|i| self.check(i)),
+            6 => self.new_ev(true),
             2 if self.view == AGENDA || self.pick.is_some() => self.enter(),
             3 => self.delete(),
             4 => self.restore(),
@@ -692,9 +751,16 @@ impl Cal {
             15 => self.go(-1),
             16 => self.go(1),
             17 => self.start_find(),
-            20..=22 => self.hide ^= 1 << (id - 20),
+            20..=29 => self.toggle_book(id as usize - 20),
+            30 if self.form.is_some() => self.form_save(),
             30 => self.done(),
-            31 => self.ed = None,
+            31 => (self.ed, self.form) = (None, None),
+            7 => self.export_picked(),
+            42 => self.name_book(None),
+            60..=69 => self.name_book(Some(id as usize - 60)),
+            40 => (self.form, self.ed, self.finding) = (Some(Form::default()), None, false),
+            41 => (self.sync.wanted, self.sync.new_account) = (true, Some(Default::default())),
+            50..=59 => self.disconnect(id as usize - 50),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -705,13 +771,17 @@ impl Cal {
         if !self.note.is_empty() {
             return self.note.clone();
         }
+        if self.sync.state.contains(':') || self.syncing() {
+            return self.sync.state.clone();
+        }
         if self.ed.is_some() {
             return "Invio salva, Esc annulla, frecce cambiano i valori".into();
         }
-        match self.of(self.today).into_iter().map(|i| &self.evs[i]).find(|e| !e.all && e.to > self.now) {
-            Some(e) if e.from <= self.now => format!("Adesso: {}", e.title),
-            Some(e) => format!("Prossimo: {} {}", hm(e.from), e.title),
+        let next = self.of(self.today).into_iter().filter(|&i| !self.evs[i].all && !self.evs[i].todo).map(|i| (self.times(i, self.today), i)).find(|x| x.0 .1 > self.now);
+        match next {
+            Some(((a, _), i)) if a <= self.now => format!("Adesso: {}", self.evs[i].title),
+            Some(((a, _), i)) => format!("Prossimo: {} {}", hm(a), self.evs[i].title),
             None => "Nessun altro evento oggi".into(),
-        }
+                }
     }
 }

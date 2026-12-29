@@ -50,7 +50,11 @@ pub enum AppIcon {
     Officina,
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
+    /// Moviola (la pellicola tagliata con la testina, su glicine).
+    Moviola,
     Archivi,
+    /// Proiettore: lo schermo acceso col fascio di luce.
+    Proiettore,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -63,6 +67,8 @@ pub enum AppIcon {
     Server,
     /// Installa (pacchetto su ardesia).
     Package,
+    /// Monitor attività (il battito su ardesia).
+    Monitor,
     /// Punto, l'app isolata d'esempio (bersaglio su glicine).
     Punto,
     /// App installata (`pacchetti`): la sua icona, o la tessera con l'iniziale.
@@ -207,7 +213,12 @@ pub enum Sym {
     Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
-    Mouse,
+    Mouse, Pad, Cuffie,
+    /// Il computer da dentro (Monitor attività): misure, strati, processore, memoria, scheda grafica.
+    Cruscotto, Strati, Processore, Memoria, SchedaGrafica,
+    /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
+    Passaggio,
+    Telefono, Onda,
 }
 
 pub struct Icons {
@@ -359,7 +370,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩◔▤▣▥▦⋈▭≋";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -534,6 +545,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
             }
+            AppIcon::Proiettore => {
+                // Lo schermo con «avvia», sul blu della sala.
+                let r = plate(&mut p, n, LAGO);
+                rr(&mut p, r, 16, 24, 68, 44, 6, white);
+                shape(&mut p, r, &[Seg::M(43.0, 34.0), Seg::L(61.0, 46.0), Seg::L(43.0, 58.0), Seg::Z], rgb(LAGO));
+                rr(&mut p, r, 34, 75, 32, 5, 2, rgba(ink, 150));
+            }
             AppIcon::Archivi => {
                 // La scatola col coperchio e la linguetta.
                 let r = plate(&mut p, n, SABBIA);
@@ -552,6 +570,18 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 }
                 shape(&mut p, r, &[Seg::M(31.5, 44.0), Seg::C(31.5, 70.0, 68.5, 70.0, 68.5, 44.0), Seg::L(59.5, 44.0), Seg::C(59.5, 58.0, 40.5, 58.0, 40.5, 44.0), Seg::Z], white);
                 ln(&mut p, r, 50, 62, 50, 82, 9, white);
+            }
+            AppIcon::Moviola => {
+                let r = plate(&mut p, n, GLICINE);
+                // Due pezzi di pellicola; il secondo si è appena staccato, e nel taglio sta la testina.
+                for (x, y, c) in [(16, 27, white), (55, 33, rgba(ink, 150))] {
+                    rr(&mut p, r, x, y, 29, 46, 5, c);
+                    for i in 0..4 {
+                        rr(&mut p, r, x + 6 + i % 2 * 11, y + 6 + i / 2 * 29, 6, 5, 2, rgb(GLICINE));
+                    }
+                }
+                ln(&mut p, r, 50, 24, 50, 86, 5, white);
+                circ(&mut p, r, 50, 20, 8, white);
             }
             AppIcon::Documents => {
                 let r = plate(&mut p, n, SABBIA);
@@ -594,6 +624,11 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 shape(&mut p, r, &[Seg::M(50.0, 16.0), Seg::L(80.0, 31.0), Seg::L(80.0, 69.0), Seg::L(50.0, 84.0), Seg::L(20.0, 69.0), Seg::L(20.0, 31.0), Seg::Z], white);
                 for (x0, y0, x1, y1) in [(22, 33, 50, 47), (50, 47, 78, 33), (50, 47, 50, 81)] { ln(&mut p, r, x0, y0, x1, y1, 5, rgb(ARDESIA)); }
             }
+            AppIcon::Monitor => {
+                let r = plate(&mut p, n, ARDESIA);
+                rr(&mut p, r, 15, 21, 70, 58, 9, white);
+                for (x0, y0, x1, y1) in [(24, 53, 36, 53), (36, 53, 44, 34), (44, 34, 56, 67), (56, 67, 63, 48), (63, 48, 76, 48)] { ln(&mut p, r, x0, y0, x1, y1, 6, rgb(ARDESIA)); }
+            }
             AppIcon::Punto => {
                 let r = plate(&mut p, n, GLICINE);
                 circ(&mut p, r, 50, 50, 31, white);
@@ -607,7 +642,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                         let m = n * 8 / 100;
                         let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
                         p.shadow(r, r.w * 26 / 100, (n / 28).max(1), n / 56, rgba(0, 55));
-                        p.image(&b, r, r.w * 26 / 100);
+                        // Una sagoma, che non arriva vicino agli angoli, sta su una tessera di carta.
+                        let c = |x: i32, y: i32| b.px[(b.h * y / 100 * b.w + b.w * x / 100) as usize] >> 24 > 200;
+                        let sagoma = [(12, 12), (87, 12), (12, 87), (87, 87)].iter().any(|&(x, y)| !c(x, y));
+                        if sagoma {
+                            p.rrect(r, r.w * 26 / 100, rgb(0xFFFFFF));
+                        }
+                        p.image(&b, if sagoma { r.inset(r.w / 12) } else { r }, if sagoma { 0 } else { r.w * 26 / 100 });
                     }
                     None => {
                         plate(&mut p, n, pigmento(crate::pacchetti::nome(k), dark));
@@ -846,6 +887,11 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::WifiSpento => "wifi-assente",
         Sym::Bluetooth => "bluetooth",
         Sym::Mouse => "mouse",
+        Sym::Pad => "pad",
+        Sym::Cuffie => "cuffie",
+        Sym::Passaggio => "passaggio",
+        Sym::Telefono => "telefono",
+        Sym::Onda => "onda",
         Sym::Battery => "batteria",
         Sym::Moon => "luna",
         Sym::Sun => "sole",
@@ -938,6 +984,11 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Legami => "collegamento",
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
+        Sym::Cruscotto => "cruscotto",
+        Sym::Strati => "strati",
+        Sym::Processore => "processore",
+        Sym::Memoria => "memoria",
+        Sym::SchedaGrafica => "scheda-grafica",
         Sym::Avviso => "avviso",
         Sym::Contagocce => "contagocce",
         Sym::Tinta => "tinta",
@@ -1057,7 +1108,7 @@ mod tests {
 
     #[test]
     fn un_glifo_per_segno() {
-        assert_eq!(GLIFI.chars().count(), Sym::Mouse as usize + 1);
+        assert_eq!(GLIFI.chars().count(), Sym::Onda as usize + 1);
     }
 
     #[test]

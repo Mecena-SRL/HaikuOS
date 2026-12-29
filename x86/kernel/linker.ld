@@ -13,6 +13,10 @@ SECTIONS
     __rodata_end = .;
     .data : ALIGN(16) { *(.data .data.*) }
 
+    /* Qui, in coda all'immagine, arriva il pacco dei file (src/pacco.rs). */
+    . = ALIGN(4096);
+    __pak = .;
+
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.bss .bss.*) *(COMMON)
@@ -29,4 +33,4 @@ SECTIONS
 }
 
 /* Oltre non c'e' W^X (NPT in paging.rs), e nella ISO c'e' il loader. */
-ASSERT(__stack_top <= 0x4C00000, "il kernel in memoria supera i 76 MB")
+ASSERT(__stack_top <= 0x4400000, "il kernel in memoria supera i 68 MB")

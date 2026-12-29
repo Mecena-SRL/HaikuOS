@@ -11,7 +11,7 @@ use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{dhcpv4, dns, icmp, tcp, udp};
 use smoltcp::wire::DnsQueryType;
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 pub use core::net::IpAddr;
@@ -133,6 +133,8 @@ pub struct Link<N: Nic> {
     pub lease: Option<Lease>,
     /// L'indirizzo scritto a mano: finché c'è, il DHCP non conta.
     pub manual: Option<Lease>,
+    /// L'ora dell'ultimo giro.
+    now: Instant,
 }
 
 fn v4(a: [u8; 4]) -> Ipv4Address {
@@ -155,7 +157,7 @@ impl<N: Nic> Link<N> {
                 let _ = a.push(IpCidr::Ipv6(ll));
             });
         }
-        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None, manual: None }
+        Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None, manual: None, now: Instant::from_millis(now_ms) }
     }
 
     /// Chiede un indirizzo con DHCP (il risultato arriva con `poll`).
@@ -294,10 +296,22 @@ impl<N: Nic> Link<N> {
         }
     }
 
+    /// Nessuno aspetta più quella risposta.
+    pub fn resolve_cancel(&mut self, q: QueryHandle) {
+        if let Some(h) = self.dns {
+            self.sockets.get_mut::<dns::Socket>(h).cancel_query(q);
+        }
+    }
+
+    fn turn(&mut self) -> bool {
+        let mut dev = Dev { nic: &mut self.nic, rx: [0; MTU] };
+        self.iface.poll(self.now, &mut dev, &mut self.sockets) == PollResult::SocketStateChanged
+    }
+
     /// Un giro: frame in ingresso e in uscita, timer, DHCP. `true` se qualcosa è cambiato.
     pub fn poll(&mut self, now_ms: i64) -> bool {
-        let mut dev = Dev { nic: &mut self.nic, rx: [0; MTU] };
-        let changed = self.iface.poll(Instant::from_millis(now_ms), &mut dev, &mut self.sockets) == PollResult::SocketStateChanged;
+        self.now = Instant::from_millis(now_ms);
+        let changed = self.turn();
         if let Some(h) = self.dhcp {
             let ev = self.sockets.get_mut::<dhcpv4::Socket>(h).poll().map(|e| match e {
                 dhcpv4::Event::Configured(c) => Some(Lease {
@@ -323,7 +337,22 @@ impl<N: Nic> Link<N> {
 
     /// Come `tcp_connect`, IPv4 o IPv6.
     pub fn tcp_connect_ip(&mut self, ip: IpAddr, port: u16, local: u16) -> Result<SocketHandle, NetError> {
-        let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUF]), tcp::SocketBuffer::new(vec![0; TCP_BUF]));
+        self.tcp_open(ip, port, local, TCP_BUF, TCP_BUF)
+    }
+
+    /// Come `tcp_connect_ip`, per un cliente che non aspetta: `rx` e `tx` byte di posto, quello che si scrive parte subito, e se
+    /// dall'altra parte non c'è più nessuno ce ne si accorge in poco più di un minuto.
+    pub fn tcp_client(&mut self, ip: IpAddr, port: u16, local: u16, rx: usize, tx: usize) -> Result<SocketHandle, NetError> {
+        let h = self.tcp_open(ip, port, local, rx, tx)?;
+        let s = self.tcp(h);
+        s.set_nagle_enabled(false);
+        s.set_keep_alive(Some(Duration::from_secs(30)));
+        s.set_timeout(Some(Duration::from_secs(75)));
+        Ok(h)
+    }
+
+    fn tcp_open(&mut self, ip: IpAddr, port: u16, local: u16, rx: usize, tx: usize) -> Result<SocketHandle, NetError> {
+        let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; rx]), tcp::SocketBuffer::new(vec![0; tx]));
         let h = self.sockets.add(s);
         let cx = self.iface.context();
         let r = self.sockets.get_mut::<tcp::Socket>(h).connect(cx, (IpAddress::from(ip), port), local);
@@ -346,10 +375,16 @@ impl<N: Nic> Link<N> {
         self.sockets.get_mut::<tcp::Socket>(h)
     }
 
-    /// Chiude e libera il socket.
+    /// Chiude e libera il socket, dicendolo all'altro capo.
     pub fn tcp_remove(&mut self, h: SocketHandle) {
         self.sockets.get_mut::<tcp::Socket>(h).abort();
+        self.turn();
         self.sockets.remove(h);
+    }
+
+    /// Il nostro indirizzo IPv4 su questa scheda.
+    pub fn ip4(&self) -> Option<[u8; 4]> {
+        self.iface.ipv4_addr().map(|a| a.octets())
     }
 
     /// Socket UDP sulla porta locale `port`.
@@ -724,7 +759,7 @@ mod tests {
     fn tcp_trasferisce_200_kb_in_entrambi_i_versi() {
         let (mut a, mut b) = pair();
         let srv = b.tcp_listen(80).unwrap();
-        let cli = a.tcp_connect([10, 0, 0, 2], 80, 49152).unwrap();
+        let cli = a.tcp_client(IpAddr::from([10, 0, 0, 2]), 80, 49152, 4 * TCP_BUF, TCP_BUF).unwrap();
         let data: Vec<u8> = (0..200_000u32).map(|i| (i * 31 % 251) as u8).collect();
         let (mut sent, mut got, mut back, mut got_back) = (0, Vec::new(), 0, Vec::new());
         let now = Cell::new(0i64);
@@ -754,6 +789,9 @@ mod tests {
         }
         assert!(got == data, "client -> server: {} byte", got.len());
         assert!(got_back == data, "server -> client: {} byte", got_back.len());
+        a.tcp_remove(cli);
+        b.poll(now.get());
+        assert_eq!(b.tcp(srv).state(), TcpState::Closed, "chi lascia lo dice");
     }
 
     #[test]

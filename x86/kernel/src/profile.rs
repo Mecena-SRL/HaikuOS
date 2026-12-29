@@ -232,7 +232,7 @@ fn put_hex16(v: u16) {
 
 /// Gradi del processore adesso (sensore digitale Intel: distanza dal massimo). AMD e macchine
 /// virtuali non lo dichiarano.
-fn temperature() -> Option<u32> {
+pub fn temperature() -> Option<u32> {
     use core::arch::x86_64::__cpuid;
     // «Genu»ineIntel con il sensore (foglia 6).
     if __cpuid(0).ebx != 0x756E_6547 || __cpuid(6).eax & 1 == 0 {

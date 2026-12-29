@@ -11,10 +11,10 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 
 | Pezzo | Dove | Cosa fa |
 |---|---|---|
-| Rete | `http.rs`, `h2.rs`, `net.rs`, `inflate.rs`, `brotli.rs` | HTTP/1.1 e HTTP/2, gzip e Brotli, cookie, HSTS, cache, blocco dei contenuti misti ([internet.md](internet.md)) |
+| Rete | `client.rs`, `http.rs`, `h2.rs`, `net.rs`, `inflate.rs`, `brotli.rs` | tante richieste insieme senza fermare la pagina, HTTP/1.1 e HTTP/2, gzip e Brotli, cookie, HSTS, cache, blocco dei contenuti misti ([internet.md](internet.md)) |
 | Pubblicità e traccianti | `adblock.rs` | regole in stile EasyList, prima di ogni richiesta |
 | Documento | `html/`, `dom.rs`, `field.rs`, `charset.rs` | HTML5 com'è nella specifica, stato vero dei campi, codifiche a un byte |
-| Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, animazioni e transizioni (`motion.rs`, `play.rs`) |
+| Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, colori in ogni spazio (`color.rs`), animazioni e transizioni (`motion.rs`, `play.rs`) |
 | Impaginazione | `layout.rs`, `layout/` | blocchi, righe, float, flex, griglie (fino a 10.000 righe, come Firefox), tabelle, posizioni fisse e adesive, scorrimenti interni |
 | Caratteri | `font/` | TrueType, CFF, WOFF2, assi variabili, legature, emoji a strati |
 | Disegni e immagini | `svg/`, `image/`, `raster.rs`, crate `prisma` | SVG vettoriale, PNG, JPEG, GIF, WebP; video e audio ([video.md](video.md)) |
@@ -70,6 +70,13 @@ pagina può averne da leggere 16 MB. Chi va nella cronologia ha 50 ms per finire
 cambiano i dati sotto, tornando si riapre da capo. I service worker rispondono in un colpo solo: se la pagina sta scrivendo
 sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
 
+**Il disegno libero (`<canvas>`).** Un foglio è un blocco di pixel (`canvas.rs`) con lo stesso pittore di SVG: percorsi,
+tratti, sfumature, motivi e caratteri passano da `svg/`, quindi una correzione vale per tutti e due. `host/canvas.rs` ha
+lo stato e legge gli argomenti, `host/canvas.js` le classi intorno (`ImageData`, `ImageBitmap`, `OffscreenCanvas`).
+Un'immagine di un altro sito si vede, ma chiude il foglio: da lì in poi nessuno script ne rilegge i pixel, a meno che quel
+sito lo permetta (CORS). Ogni disegno ha un tetto di punti e di pixel. Curve e tratteggi seguono la direzione vera della
+linea: misurati contro l'area esatta sbagliano meno di Chromium.
+
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
@@ -77,7 +84,7 @@ sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
   che non c'è (Temporal, memoria condivisa, `eval` in altri mondi…). Di `intl402` ne passano 703 su 1.091.
 - **Web app offline**: `web/tests/offline.rs`. Contro Chromium: idb, idb-keyval, Dexie, localForage, PouchDB, e una web app
   intera con Preact, Dexie, MiniSearch e Workbox (installata, senza rete, riavviata, in due schede): stesse righe.
-- **Pagine maligne**: `web/tests/limiti.rs`, 35 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
+- **Pagine maligne**: `web/tests/limiti.rs`, 40 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
 - **Librerie vere**: 35 pacchetti npm (React, Vue, jQuery, D3, Lodash, Day.js…) danno gli stessi risultati di Node.
 - **Pagine a confronto con Chromium**: stessa pagina, stessi gesti, console riga per riga (`web/examples/viva.rs`,
   `naviga.rs`); riquadro di ogni elemento e foto affiancate (`apps/browser/examples/foto.rs`, `SALVA=1`). A Chromium
@@ -85,17 +92,24 @@ sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
 - **Nella scrivania**: `HAIKU_SITES="pypi.org nodejs.org/en" cargo run --release --example preview 1280 800 DIR siti`.
 - **Nel kernel**: `x86/scripts/test-web.sh SITO`; i dati dei siti dopo un'interruzione di corrente, `x86/scripts/test-siti.sh` (1 minuto).
 
-Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su 666, pkg.go.dev 4 su 378,
-nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
+- **Come risponde Chromium**: `web/tests/come_chromium.rs` tiene domande e risposte vere (pagine vecchie, immagini
+  mancanti, prima lettera…): chi cambia l'impaginazione se ne accorge subito.
+- **Poca memoria**: la stessa pagina maligna con sempre meno byte liberi (una zavorra) trova chi chiede senza domandare prima.
+
+Terza prova, 28/12: 43 siti fotografati accanto a Chromium, 25 circa uguali a occhio. Un nodo aggiunto solo per impaginare
+(`::before`, il segno di un'immagine mancante, la prima lettera) sta in `css/made.rs` e sparisce a pagina fatta: gli
+script non lo vedono mai. Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su
+666, pkg.go.dev 4 su 378, nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 ## Cosa manca, in ordine
 
-1. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
-   Uno script lungo va sospeso e ripreso, non lasciato finire.
-2. **Interfacce che le app usano**: AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
-   (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
-3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
-   giapponese (nessun carattere di sistema, nessuna codifica a più byte).
+1. **Risposte a pezzi**: oggi una risposta si usa quando è arrivata intera. Servono la pagina disegnata mentre scende,
+   `EventSource`, i flussi veri di `fetch`; poi la cache sul disco. Uno script lungo va sospeso e ripreso, e una pagina
+   grande va impaginata solo dove cambia (Wikipedia, 1,7 MB, si ridispone tutta a ogni script).
+2. **Interfacce che le app usano**: Shadow DOM vero (oggi i figli stanno in chiaro), scegliere e copiare il testo della
+   pagina col mouse, WebAssembly, WebSocket, `Worker`, `<iframe>`, AVIF, `contenteditable`, WebGL.
+3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, codifiche a
+   più byte.
 4. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.
 5. **Film**: comandi sopra il filmato, HLS e MediaSource.
 6. **Il resto**: HTTP/3, `zstd`, multicolonna, `writing-mode`, animazioni SMIL, `feTurbulence`, WPT come suite.

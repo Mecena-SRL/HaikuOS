@@ -228,6 +228,11 @@ pub fn typing(code: u8) {
     }
 }
 
+/// Le scelte delle Impostazioni › Trackpad. Vero se c'è un touchpad.
+pub fn scelte(c: haiku_touch::pad::Scelte) -> bool {
+    ctls().iter_mut().fold(false, |any, x| x.bus.scelte(c) | any)
+}
+
 /// Dopo S3: controller e dispositivi hanno perso tutto.
 pub fn wake() {
     let Some(a) = battery::aml() else { return };

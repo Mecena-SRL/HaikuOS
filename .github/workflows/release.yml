@@ -39,7 +39,7 @@ jobs:
           R=$(printf 'haikuos-hpk-root-v1%s' "$S" | sha256sum | cut -c1-64 | cargo run -q --release --manifest-path devtools/Cargo.toml --bin devtools -- pubkey)
           echo "HAIKU_PKG_ROOTKEY=$R" >> "$GITHUB_ENV"; echo "radice pubblica dei pacchetti $R"
       - if: env.SEED == 'si'
-        run: bash x86/scripts/mkiso.sh
+        run: sh ia/scarica.sh x86/build/grandi && sh dizionario/scarica.sh x86/build/grandi && bash x86/scripts/mkiso.sh
         # Chiave GPG di avvio ricavata dalla stessa frase (x86/scripts/bootkey.py): mai pubblicata.
         env: { HAIKU_BOOT_SEED: '${{ secrets.HAIKU_UPDATE_SEED }}' }
       - if: env.SEED == 'si'

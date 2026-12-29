@@ -9,8 +9,13 @@ mod chessmode;
 mod studiomode;
 mod diskmode;
 mod installmode;
+mod pacco;
+mod dizionario;
+mod grandi;
 mod update;
 mod ata;
+mod atadisk;
+mod carta;
 mod fb;
 mod comp;
 mod input;
@@ -20,13 +25,16 @@ mod rtc;
 mod boot;
 mod docs;
 mod fs;
+mod e820;
 mod mem;
+mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
 mod pcie;
+mod hotdisk;
 mod agpu;
 mod ahci;
 mod timer;
@@ -35,6 +43,8 @@ mod desk;
 #[cfg(feature = "scrivania-fuori")]
 mod scrivania;
 mod driver;
+mod ia;
+mod hv;
 mod processo;
 mod kfs;
 mod idt;
@@ -74,6 +84,8 @@ mod usb11;
 mod usbbus;
 mod usbradio;
 mod usbhid;
+mod usbadb;
+mod usbflow;
 mod usbprint;
 mod usbpad;
 mod usbtouch;
@@ -110,6 +122,7 @@ mod kpti;
 mod spectre;
 mod linux;
 mod linuxnet;
+mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -214,6 +227,9 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::write_volatile(kmain as usize as *mut u8, 0xC3);
     }
     mem::init_heap();
+    if !pacco::monta() {
+        senza_pacco();
+    }
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);
@@ -256,6 +272,7 @@ pub extern "C" fn kmain() -> ! {
     pstate::init();
     snd::init();
     let cores = smp::start();
+    misure::parti();
     microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -501,9 +518,13 @@ pub extern "C" fn kmain() -> ! {
     });
     // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
     pcie::init();
+    #[cfg(feature = "android-test")]
+    linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
+    #[cfg(feature = "prova-grandi")]
+    grandi::prova();
     system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
@@ -591,6 +612,8 @@ pub extern "C" fn kmain() -> ! {
                 driver::prova();
                 #[cfg(feature = "wl-prova")]
                 driver::prova_wl();
+                #[cfg(feature = "vm-prova")]
+                hv::prova();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));
@@ -957,6 +980,23 @@ fn halt() -> ! {
     loop {
         unsafe { asm!("hlt", options(nomem, nostack)) };
     }
+}
+
+/// Il pacco dei file manca o non è di questo kernel: si dice e ci si ferma. Lo slot in prova non
+/// viene confermato, quindi al riavvio torna la versione di prima.
+fn senza_pacco() -> ! {
+    use haiku_gui::{layout::Rect, palette::Tok, render::Canvas};
+    const RIGHE: [&str; 3] = ["File di sistema mancanti o rovinati.", "Spegni e riaccendi: se hai appena aggiornato,", "torna la versione di prima. Se no, reinstalla HaikuOS."];
+    kprintln!("[ERRORE] file di sistema mancanti o rovinati: sistema fermo");
+    if let Some(f) = fb::init() {
+        let mut c = f.canvas(0);
+        c.fill(Rect::new(0, 0, f.w / f.scale, f.h / f.scale), Tok::T0);
+        for (i, r) in RIGHE.iter().enumerate() {
+            c.text(24, 24 + 20 * i as i32, r, Tok::T3);
+        }
+        f.flush();
+    }
+    halt()
 }
 
 /// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.

@@ -14,13 +14,13 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | App (modello) | Dove gira | Mattoni | Cosa manca | Uscita |
 |---|---|---|---|---|
 | Testo (Kate) | Isolata | Sì | più schede e vista divisa da studiare | F |
-| Calcolatrice (GNOME) | Isolata | Sì | appunti, modi Programmatore e Finanza, valute | F |
+| Calcolatrice (GNOME) | Isolata | Sì | elenco chiuso, vedi [calcolatrice.md](calcolatrice.md) | F |
 | Orologio (GNOME Orologi) | Isolata | Sì | studiata a fondo: vedi [orologio.md](orologio.md) | F |
-| Calendario (Merkuro) | Isolata | Sì | sincronizzazione; ripetizioni solo semplici, niente attività | F |
-| Contatti (GNOME) | Isolata | Sì | foto, gruppi, più rubriche | F |
+| Calendario (Merkuro) | Isolata | Sì | Google e Outlook; vedi [calendario.md](calendario.md) | F |
+| Contatti (GNOME) | Isolata | Sì | foto, CardDAV; vedi [contatti.md](contatti.md) | F |
 | Posta (KMail) | Isolata | Sì | posta vera in rete da verificare | F |
 | Telefono | Isolata | Sì | modem finto: serve quello vero | F |
-| Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
+| Dizionario (Mac) | Isolata | Sì | [studiato](dizionario.md): manca ascolto e Cerca da Browser e Carta | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
 | Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
 | Musica (GNOME Musica) | Isolata | Sì (comandi) | vedi [musica.md](musica.md) | F |
@@ -37,6 +37,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Password | Interna | In parte | codice a tempo da sé, togliere una persona dal cassetto | P (`passwordcore` c'è) |
 | Appunti | Interna | In parte | da studiare | P (`appunticore` c'è) |
 | Gestionale e Officina | Interna | In parte | vedi `docs/gestionale.md` | P (`gestionalecore` c'è) |
+| Monitor attività (Monitor di sistema, Task Manager) | Isolata | Sì | nata il 28/12/2026: vedi [monitor.md](monitor.md) | F |
 | Informazioni | Interna | Sì | temperature, frequenze, nomi delle schede | P |
 | Caratteri | Interna | Sì | fatto (`docs/carta-e-luce.md`); resta la scelta nei menu di Carta e Scena | P |
 | Server (Cockpit) | Interna | Sì | permessi per servizio non applicati; 2 servizi su 6 collegati | G |

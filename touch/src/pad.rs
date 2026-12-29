@@ -2,6 +2,8 @@
 //! (dy verso il basso, rotella positiva = su), gli stessi del protocollo boot USB.
 //!
 //! - due dita che si allargano o si stringono: pizzico, cioè la rotella col segno [`PINCH`];
+//! - due dita di lato: la rotella col segno [`SIDE`]; alzate di slancio, lo scorrimento continua e rallenta;
+//! - tre dita che scorrono: un gesto solo, [`UP`], [`TO_LEFT`] o [`TO_RIGHT`];
 //! - un dito muove il puntatore, con accelerazione; due dita scorrono (il contenuto segue le dita);
 //! - tocco breve con uno, due o tre dita: clic sinistro, destro, centrale;
 //! - tocco e poi dito giù: trascinamento; due tocchi: doppio clic;
@@ -37,6 +39,39 @@ pub const PINCH: u8 = 8;
 /// Quanto deve cambiare la distanza fra due dita perché sia un pizzico, e di quanto scorrono per escluderlo.
 const OPEN: i32 = 1_500;
 const SCROLL: i32 = 2_000;
+/// Nel primo byte: la rotella è di lato, negativa se le dita vanno a sinistra.
+pub const SIDE: u8 = 128;
+/// Nel primo byte, tre dita che scorrono, una volta per gesto: in su (tutte le finestre), verso il tavolo di
+/// sinistra o di destra. Come sul Mac, le dita vanno dalla parte opposta.
+pub const UP: u8 = 16;
+pub const TO_LEFT: u8 = 32;
+pub const TO_RIGHT: u8 = 64;
+/// Quanta strada fanno tre dita prima che scatti.
+const SWIPE: i32 = 8_500;
+/// Passo dell'inerzia (µs), e la velocità (µm per passo) da cui parte e a cui si ferma.
+const COAST: u64 = 16_000;
+const FLING: i32 = 430;
+const STILL: i32 = 85;
+
+/// Le scelte delle Impostazioni › Trackpad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scelte {
+    /// Velocità del puntatore, in percento.
+    pub velocita: i32,
+    pub tocco: bool,
+    pub destro: bool,
+    /// Il contenuto segue le dita.
+    pub naturale: bool,
+    pub inerzia: bool,
+    pub zoom: bool,
+    pub tre: bool,
+}
+
+impl Default for Scelte {
+    fn default() -> Scelte {
+        Scelte { velocita: 100, tocco: true, destro: true, naturale: true, inerzia: true, zoom: true, tre: true }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Finger {
@@ -75,6 +110,7 @@ enum Two {
 /// Stato di un touchpad.
 #[derive(Clone, Debug)]
 pub struct Pad {
+    pub scelte: Scelte,
     /// Micrometri per unità, in 1/256.
     scale: (i64, i64),
     min: (i32, i32),
@@ -92,6 +128,15 @@ pub struct Pad {
     rest: (i64, i64),
     wheel: i32,
     two: Two,
+    /// Scorrimento di lato o no, deciso all'inizio; la sua velocità (µm per `COAST`) e quando si è mosso.
+    side: Option<bool>,
+    speed: i32,
+    scrolled: u64,
+    /// Inerzia: quando tocca al prossimo passo.
+    coast: Option<u64>,
+    /// Le dita al massimo in questo tocco, la strada di tre, e se il gesto è già scattato.
+    most: usize,
+    swipe: (i32, i32, bool),
 }
 
 impl Pad {
@@ -110,6 +155,7 @@ impl Pad {
         let sane = |um: u32| (20_000..400_000).contains(&um);
         let scale = if sane(um.0) && sane(um.1) { (w.1, h.1) } else { (100_000 * 256 / w.0, 100_000 * 256 / w.0) };
         Pad {
+            scelte: Scelte::default(),
             scale: (scale.0.max(1), scale.1.max(1)),
             min: (x.0, y.0),
             fingers: [None; MAX_CONTACTS],
@@ -123,6 +169,12 @@ impl Pad {
             rest: (0, 0),
             wheel: 0,
             two: Two::Scroll,
+            side: None,
+            speed: 0,
+            scrolled: 0,
+            coast: None,
+            most: 0,
+            swipe: (0, 0, false),
         }
     }
 
@@ -148,7 +200,12 @@ impl Pad {
             return;
         }
         self.sent = b;
-        let pinch = if wheel != 0 && matches!(self.two, Two::Pinch(_)) { PINCH } else { 0 };
+        let kind = match self.two {
+            _ if wheel == 0 => 0,
+            Two::Pinch(_) => PINCH,
+            _ if self.side == Some(true) => SIDE,
+            _ => 0,
+        };
         // La rotella del pacchetto PS/2 va da -8 a 7.
         let cut = |v: &mut i32, m: i32| {
             let c = (*v).clamp(-m, m);
@@ -156,26 +213,41 @@ impl Pad {
             c as i8 as u8
         };
         loop {
-            out([b | pinch, cut(&mut x, 127), cut(&mut y, 127), cut(&mut w, 7)]);
+            out([b | kind, cut(&mut x, 127), cut(&mut y, 127), cut(&mut w, 7)]);
             if (x, y, w) == (0, 0, 0) {
                 return;
             }
         }
     }
 
-    /// Il tempo passa: lascia il pulsante di un tocco. Da chiamare anche senza fotogrammi.
+    /// `d` micrometri di rotella: gli scatti che fanno.
+    fn notches(&mut self, d: i32) -> i32 {
+        self.wheel += d;
+        let n = self.wheel / NOTCH;
+        self.wheel -= n * NOTCH;
+        n
+    }
+
+    /// Il tempo passa: lascia il pulsante di un tocco, e porta avanti lo scorrimento che continua da sé.
+    /// Da chiamare anche senza fotogrammi.
     pub fn tick(&mut self, now: u64, out: &mut dyn FnMut([u8; 4])) {
         if matches!(self.tap, Tap::Click { until } if now >= until) {
             self.tap = Tap::Idle;
             self.soft = 0;
             self.send((0, 0), 0, out);
         }
+        if let Some(t) = self.coast.filter(|&t| now >= t) {
+            let n = self.notches(self.speed);
+            self.send((0, 0), n, out);
+            self.speed = self.speed * 31 / 32;
+            self.coast = (self.speed.abs() > STILL).then_some(t.max(now.saturating_sub(COAST)) + COAST);
+        }
     }
 
     /// Lascia tutto: il dispositivo è sparito o si riparte.
     pub fn release(&mut self, out: &mut dyn FnMut([u8; 4])) {
         self.fingers = [None; MAX_CONTACTS];
-        (self.tap, self.soft, self.hard) = (Tap::Idle, 0, 0);
+        (self.tap, self.soft, self.hard, self.coast, self.most) = (Tap::Idle, 0, 0, None, 0);
         self.send((0, 0), 0, out);
     }
 
@@ -220,14 +292,29 @@ impl Pad {
         let count = self.down();
         if before == 0 && count > 0 {
             self.ignore = self.typed.is_some_and(|t| now.saturating_sub(t) < TYPING);
-            (self.rest, self.wheel) = ((0, 0), 0);
+            (self.rest, self.wheel, self.most) = ((0, 0), 0, 0);
+            (self.side, self.speed, self.swipe) = (None, 0, (0, 0, false));
         }
+        self.most = self.most.max(count);
+        // Toccare mentre scorre da sé lo ferma, e non è un clic.
+        let stopped = count > 0 && self.coast.take().is_some();
         if fresh || before != count {
             self.two = self.spread().map_or(Two::Scroll, |(gap, at)| Two::Start(gap, at));
         }
         self.button(f.buttons, count);
         if !self.ignore || self.hard != 0 {
             self.taps(before, count, now, out);
+        }
+        if stopped && self.hard == 0 {
+            self.tap = Tap::Moved;
+        }
+        // Due dita alzate di slancio: lo scorrimento continua.
+        if before > 0 && count == 0 {
+            let fling = self.scelte.inerzia && self.most == 2 && self.hard == 0 && !self.ignore;
+            if fling && self.side.is_some() && now.saturating_sub(self.scrolled) < 80_000 && self.speed.abs() > FLING {
+                self.coast = Some(now + COAST);
+            }
+            self.most = 0;
         }
         if (self.ignore && self.hard == 0) || n == 0 {
             return self.send((0, 0), 0, out);
@@ -240,10 +327,30 @@ impl Pad {
         }
         let mut notches = 0;
         if count == 2 {
-            let d = self.two(sum.1 / 2);
-            self.wheel += d;
-            notches = self.wheel / NOTCH;
-            self.wheel -= notches * NOTCH;
+            let d = (sum.0 / 2, sum.1 / 2);
+            if d != (0, 0) {
+                self.side.get_or_insert(d.0.abs() > d.1.abs());
+            }
+            let along = if self.side == Some(true) { d.0 } else { d.1 } * if self.scelte.naturale { 1 } else { -1 };
+            let step = self.two(along);
+            if matches!(self.two, Two::Pinch(_)) {
+                self.speed = 0;
+            } else if along != 0 {
+                self.speed = (self.speed + (along as i64 * COAST as i64 / dt).clamp(-20_000, 20_000) as i32) / 2;
+                self.scrolled = now;
+            }
+            notches = self.notches(step);
+        } else if self.scelte.tre && !self.swipe.2 {
+            let k = count as i32;
+            (self.swipe.0, self.swipe.1) = (self.swipe.0 + sum.0 / k, self.swipe.1 + sum.1 / k);
+            let (x, y, _) = self.swipe;
+            if x.abs().max(y.abs()) > SWIPE {
+                self.swipe.2 = true;
+                let way = if x.abs() > y.abs() { if x < 0 { TO_RIGHT } else { TO_LEFT } } else if y < 0 { UP } else { 0 };
+                if way != 0 {
+                    out([self.soft | way, 0, 0, 0]);
+                }
+            }
         }
         self.send((0, 0), notches, out)
     }
@@ -263,7 +370,7 @@ impl Pad {
             Two::Start(first, from) => {
                 // Un dito fermo e l'altro che si muove è un pizzico: il centro fa metà strada.
                 let (open, gone) = ((gap - first).abs(), ((at.0 - from.0).abs() + (at.1 - from.1).abs()) / 2);
-                if open > OPEN && open > gone * 3 / 2 {
+                if self.scelte.zoom && open > OPEN && open > gone * 3 / 2 {
                     self.two = Two::Pinch(gap);
                     self.wheel = 0;
                     return gap - first;
@@ -287,7 +394,8 @@ impl Pad {
             self.hard = 0;
         } else if self.hard == 0 {
             self.hard = match (b, count) {
-                (LEFT, 2) => RIGHT,
+                (LEFT, 2) if self.scelte.destro => RIGHT,
+                (LEFT, 2) => LEFT,
                 (LEFT, 3..) => MIDDLE,
                 _ => b & 7,
             };
@@ -328,9 +436,10 @@ impl Pad {
                     self.send((0, 0), 0, out);
                 }
                 self.tap = Tap::Idle;
-                if now - since < TAP {
+                if self.scelte.tocco && now - since < TAP {
                     self.soft = match most {
                         1 => LEFT,
+                        2 if !self.scelte.destro => LEFT,
                         2 => RIGHT,
                         _ => MIDDLE,
                     };
@@ -353,6 +462,7 @@ impl Pad {
         let len = ax.max(ay) + ax.min(ay) * 3 / 8;
         let speed = (len * 1000 / dt).min(SPEED);
         let gain = SLOW * 65_536 + (FAST - SLOW) * 65_536 * speed / SPEED;
+        let gain = gain * self.scelte.velocita as i64 / 100;
         let one = |v: i32, rest: &mut i64| {
             *rest += v as i64 * gain / 1000;
             let whole = *rest / 65_536;

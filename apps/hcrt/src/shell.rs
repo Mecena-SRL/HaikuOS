@@ -1,5 +1,6 @@
 //! Quello che `shell32`, `ole32` e `oleaut32` fanno senza finestre: cartelle speciali, riga di comando, testi e memoria di
 //! COM. Il resto (scegliere un file o una cartella) è in `apps/huser/src/shell.rs`.
+use crate::ole::{Variant, EMPTY};
 use crate::*;
 use alloc::format;
 use core::ptr::{copy_nonoverlapping as copy, null_mut};
@@ -11,12 +12,11 @@ extern "system" {
 
 /// Il posto che il `TEB` tiene per COM: di ogni filo com'è entrato (`[5]`, lo leggono anche i programmi da soli) e quante
 /// volte (`[8]`).
-const OLE: usize = 0x1758;
 unsafe fn com(how: u32) -> i32 {
     if teb(OLE) == 0 {
         let p = HeapAlloc(GetProcessHeap(), 8, 64);
         if p.is_null() { return 0x8007_000Eu32 as i32; }
-        core::arch::asm!("mov gs:[{}], {}", in(reg) OLE, in(reg) p, options(nostack));
+        set_teb(OLE, p as usize);
     }
     let c = &mut *(teb(OLE) as *mut [u32; 16]);
     let want = if how & 2 != 0 { 0x80 } else { 0x140 };
@@ -27,7 +27,7 @@ unsafe fn com(how: u32) -> i32 {
 
 /// Le cartelle speciali: numero vecchio (`CSIDL`), inizio di quello nuovo (`KNOWNFOLDERID`), posto. Senza `C:` stanno nella
 /// cartella dell'app.
-const FOLDERS: [(u32, u32, &str); 31] = [
+const FOLDERS: [(u32, u32, &str); 38] = [
     (0x00, 0xB4BF_CC3A, "Desktop"), (0x10, 0, "Desktop"), (0x05, 0xFDD3_9AD0, "Documents"), (0xFF, 0x374D_E290, "Downloads"),
     (0x0D, 0x4BD8_D571, "Music"), (0x27, 0x33E2_8130, "Pictures"), (0x0E, 0x1898_9B1D, "Videos"), (0x06, 0x1777_F761, "Favorites"),
     (0x1A, 0x3EB6_85DB, "AppData\\Roaming"), (0x1C, 0xF1B3_2785, "AppData\\Local"), (0xFE, 0xA520_A1A4, "AppData\\LocalLow"),
@@ -39,12 +39,15 @@ const FOLDERS: [(u32, u32, &str); 31] = [
     (0xFD, 0xDFDF_76A2, "C:\\Users\\Public"), (0x24, 0xF38B_F404, "C:\\Windows"), (0x25, 0x1AC1_4E77, "C:\\Windows\\System32"),
     (0x29, 0xD652_31B0, "C:\\Windows\\System32"), (0x14, 0xFD22_8CB7, "C:\\Windows\\Fonts"), (0x26, 0x905E_63B6, "C:\\Program Files"),
     (0x26, 0x6D80_9377, "C:\\Program Files"), (0x2A, 0x7C5A_40EF, "C:\\Program Files (x86)"), (0x2B, 0xF7F1_ED05, "C:\\Program Files\\Common Files"),
-    (0x2C, 0xDE97_4D24, "C:\\Program Files (x86)\\Common Files"),
+    (0x2C, 0xDE97_4D24, "C:\\Program Files (x86)\\Common Files"), (0x09, 0x8983_036C, "AppData\\Roaming\\Microsoft\\Windows\\SendTo"),
+    (0x16, 0xA411_5719, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu"), (0x17, 0x0139_D44E, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+    (0x18, 0x82A5_EA35, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"), (0x2D, 0xB942_37E7, "C:\\ProgramData\\Microsoft\\Windows\\Templates"),
+    (0x35, 0x3214_FAB5, "C:\\Users\\Public\\Music"), (0x36, 0xB6EB_FB86, "C:\\Users\\Public\\Pictures"),
 ];
 /// Il posto di una cartella speciale; quelle dell'app ci sono sempre.
 unsafe fn folder(find: impl Fn(&(u32, u32, &str)) -> bool) -> Option<Vec<u16>> {
     let p = FOLDERS.iter().find(|f| find(f))?.2;
-    if p.starts_with("C:") { return Some(wide(p.as_bytes())); }
+    if p.starts_with("C:") { let r = wide(p.as_bytes()); make(&r); return Some(r); }
     let mut b = [0u16; 512];
     let n = GetEnvironmentVariableW(wide(b"USERPROFILE").as_ptr(), b.as_mut_ptr(), 512) as usize;
     let home = String::from_utf16_lossy(&b[..n.min(511)]);
@@ -62,6 +65,9 @@ unsafe fn make(p: &[u16]) -> i32 {
     }
     ok
 }
+/// Un programma di installazione si apre come amministratore (`desk/src/linux.rs` lo scrive come fa Windows): molti se no si rifiutano.
+/// Quello che fa resta nella sua sandbox.
+pub unsafe fn admin() -> bool { GetEnvironmentVariableW(wide(b"__COMPAT_LAYER").as_ptr(), null_mut(), 0) != 0 }
 unsafe fn csidl(id: u32) -> Option<Vec<u16>> {
     folder(|f| f.0 == id & 0xFF)
 }
@@ -127,6 +133,11 @@ k! {
     }
     fn SHGetSpecialFolderLocation(_h: usize, id: u32, o: *mut *mut u16) -> i32 { *o = if id & 0xFF == 0 { hand(&[0]) } else if id & 0xFF == 17 { let p: Vec<u16> = [2 * PC.len() as u16 + 6, SIGN].into_iter().chain(PC.encode_utf16()).chain([0, 0]).collect(); hand(&p) } else { csidl(id).map_or(null_mut(), |p| ILCreateFromPathW(p.as_ptr())) }; if (*o).is_null() { BAD } else { 0 } }
     fn SHGetFolderLocation(h: usize, id: u32, _t: usize, _f: u32, o: *mut *mut u16) -> i32 { SHGetSpecialFolderLocation(h, id, o) }
+    fn SHCloneSpecialIDList(h: usize, id: u32, _make: i32) -> *mut u16 { let mut o = null_mut(); SHGetSpecialFolderLocation(h, id, &mut o); o }
+    fn SHSimpleIDListFromPath(p: *const u16) -> *mut u16 { ILCreateFromPathW(p) }
+    fn ILCreateFromPathA(p: *const u8) -> *mut u16 { ILCreateFromPathW(wide(bytes(p)).as_ptr()) }
+    fn SHAlloc(n: usize) -> *mut u8 { CoTaskMemAlloc(n) }
+    fn SHFree(p: *mut u8) { CoTaskMemFree(p); }
     fn ILCreateFromPathW(p: *const u16) -> *mut u16 {
         let (p, mut v) = (units(p), Vec::new());
         let pc: Vec<u16> = PC.encode_utf16().collect();
@@ -183,20 +194,20 @@ k! {
     fn GetSidSubAuthorityCount(s: *mut u8) -> *mut u8 { s.add(1) }
     fn CopySid(n: u32, to: *mut u8, s: *const u8) -> i32 { let k = GetLengthSid(s); if k > n { SetLastError(122); return 0; } copy(s, to, k as usize); 1 }
     fn EqualSid(a: *const u8, b: *const u8) -> i32 { let n = GetLengthSid(a) as usize; (*a.add(1) == *b.add(1) && core::slice::from_raw_parts(a, n) == core::slice::from_raw_parts(b, n)) as i32 }
-    fn CheckTokenMembership(_t: usize, _s: *const u8, in_: *mut i32) -> i32 { *in_ = 0; 1 }
-    fn IsUserAnAdmin() -> i32 { 0 }
+    fn CheckTokenMembership(_t: usize, s: *const u8, in_: *mut i32) -> i32 { *in_ = (admin() && GetLengthSid(s) == 16 && *(s.add(12) as *const u32) == 544) as i32; 1 }
+    fn IsUserAnAdmin() -> i32 { admin() as i32 }
     /// `SECURITY_DESCRIPTOR`: versione, segni, poi proprietario, gruppo, controlli e permessi.
     fn InitializeSecurityDescriptor(d: *mut [usize; 5], v: u32) -> i32 { *d = [v as usize, 0, 0, 0, 0]; 1 }
     fn SetSecurityDescriptorOwner(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[1] = s; 1 }
     fn SetSecurityDescriptorGroup(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[2] = s; 1 }
     /// `TRUSTEE_W`: uno indicato col suo SID.
-    fn BuildTrusteeWithSidW(t: *mut [usize; 4], sid: usize) { *t = [0, 0, 0, sid]; }
+    fn BuildTrusteeWithSidW(t: *mut [usize; if SMALL { 5 } else { 4 }], sid: usize) { *t = [0; _]; *(t as *mut usize).add((*t).len() - 1) = sid; }
     // Di chi è un file e chi può usarlo lo sa solo il sistema.
-    fn GetNamedSecurityInfoW() -> u32 { 50 }
-    fn GetSecurityInfo() -> u32 { 50 }
-    fn GetEffectiveRightsFromAclW() -> u32 { 50 }
+    fn GetNamedSecurityInfoW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> u32 { 50 }
+    fn GetSecurityInfo(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> u32 { 50 }
+    fn GetEffectiveRightsFromAclW(_a: usize, _b: usize, _c: usize) -> u32 { 50 }
     fn DuplicateToken(_t: usize, _l: i32, _o: usize) -> i32 { 0 }
-    fn AccessCheck() -> i32 { 0 }
+    fn AccessCheck(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> i32 { 0 }
     fn MapGenericMask(m: *mut u32, g: *const [u32; 4]) { let g = *g; for i in 0..4 { if *m & 1 << (31 - i) != 0 { *m = *m & !(1 << (31 - i)) | g[i as usize]; } } }
     fn SetSecurityDescriptorDacl(d: *mut [usize; 5], on: i32, acl: usize, _def: i32) -> i32 { (*d)[0] |= if on != 0 { 4 << 16 } else { 0 }; (*d)[4] = acl; 1 }
 
@@ -261,13 +272,13 @@ k! {
     fn SysFreeString(b: *mut u16) { if !b.is_null() { CoTaskMemFree((b as *mut u8).sub(8)); } }
     fn SysStringByteLen(b: *const u16) -> u32 { if b.is_null() { 0 } else { *(b as *const u32).sub(1) } }
     fn SysStringLen(b: *const u16) -> u32 { SysStringByteLen(b) / 2 }
-    fn VariantInit(v: *mut [u64; 3]) { *v = [0; 3]; }
+    fn VariantInit(v: *mut Variant) { *v = EMPTY; }
     /// Un testo si copia, un oggetto ha uno in più che lo tiene.
-    fn VariantCopy(to: *mut [u64; 3], v: *const [u64; 3]) -> i32 {
+    fn VariantCopy(to: *mut Variant, v: *const Variant) -> i32 {
         let (mut n, p) = (*v, (*v)[1] as usize);
         match n[0] as u16 {
             8 if p != 0 => n[1] = SysAllocStringByteLen(p as _, SysStringByteLen(p as _)) as u64,
-            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "C" fn(usize) -> u32>(*(*(p as *const *const usize)).add(1))(p); }
+            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(p as *const *const usize)).add(1))(p); }
             _ => {}
         }
         VariantClear(to);
@@ -275,14 +286,14 @@ k! {
         0
     }
     /// Testi e oggetti si lasciano, il resto è solo un numero.
-    fn VariantClear(v: *mut [u64; 3]) -> i32 {
+    fn VariantClear(v: *mut Variant) -> i32 {
         let p = (*v)[1] as usize;
         match (*v)[0] as u16 {
             8 => SysFreeString(p as _),
-            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "C" fn(usize) -> u32>(*(*(p as *const *const usize)).add(2))(p); }
+            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(p as *const *const usize)).add(2))(p); }
             _ => {}
         }
-        *v = [0; 3];
+        *v = EMPTY;
         0
     }
 }

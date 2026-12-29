@@ -85,6 +85,15 @@ da solo di che striscia è, da che parte gira e il numero della sua figura. Dove
 alla scheda, e poi le disegna. Un filo solo (`figure`) guarda quante figure stanno ancora nelle memorie date dall'app e porta avanti il conto; poi ogni
 vertice sa da sé dove va il suo. Una figura che non ci sta tutta non si salva, e la posizione è quella detta dal programma, prima della vista.
 
+**Programmi di geometria.** L'app può mettere un programma suo fra i vertici e i triangoli: riceve una figura intera, coi suoi vicini se li vuole, e ne
+crea altre (fili d'erba, contorni, le sei facce di un cubo di riflessi). `geometria` prende il posto di `vertici`, con un filo per figura che entra. Ogni
+filo ha il posto per tutto ciò che può creare; i posti vuoti stanno alle spalle di chi guarda, e `triangoli` li butta senza sapere niente. Se i
+vertici si salvano, `figure` conta quante figure ha dato ogni filo e `copia` le porta nelle memorie, senza buchi e in ordine. Il programma può tenere fino
+a quattro **file** di vertici: si salvano e si contano tutte, se ne disegna una.
+
+**Strati e riquadri.** Una figura può dire su quale strato della tela va e in quale di 16 riquadri: glielo dice un suo valore, quello del vertice che dà
+il tono (`Fase::sceglie`). La passata si ripete per ogni strato, e ognuno butta subito le figure degli altri. Chi disegna su una tela semplice non paga niente.
+
 **Bordi lisci.** Un pixel può avere 2, 4 o 8 campioni, negli stessi posti su ogni scheda. Ognuno ha la sua immagine, una dopo l'altra: i conti di un
 campione restano una somma, a vettori. Ogni campione prova da sé profondità e stampo, coi lati esatti anche fuori dal centro. Il colore si calcola
 **una volta per triangolo** e va ai campioni che copre; una volta per campione solo se il programma lo chiede. Se i campioni di un pixel vedono tutti lo
@@ -92,18 +101,21 @@ stesso triangolo, `visibile` scrive un nome solo. Anche la trasparenza può dire
 pixel vicini, e le sfumature sono quattro volte tante. La media, alla fine, dà l'immagine da mostrare.
 
 **Ogni immagine ha la sua misura.** La tela dice fin dove si disegna; colori, profondità e stampo possono essere più grandi, ognuno per conto suo, e
-ciò che avanza resta com'era. Al posto della mescolanza un'uscita può fare un'operazione fra i bit di prima e quelli nuovi (`Miscela::Bit`).
+ciò che avanza resta com'era. Al posto della mescolanza un'uscita può fare un'operazione fra i bit di prima e quelli nuovi (`Miscela::Bit`). Per la
+prima uscita un programma può dare anche un secondo colore (`Tinta::secondo`), che dice quanto conta ogni canale del primo: vetri colorati, caratteri nitidi.
 
 **Chi non usa una cosa non la paga.** `Modo` dice prima di scrivere il programma se ci sono stampo, profondità a gradini, conti, linee, punti o più campioni: chi
 disegna triangoli normali fa girare un programma dove non se ne parla.
 
 **Derivate.** Per scegliere quanto rimpicciolire un'immagine serve sapere di quanto cambia fra un pixel e il vicino. Le schede colorano quattro pixel
 insieme, anche quelli fuori dal triangolo. Da noi `Pixel::accanto` dà il punto dei due vicini, e si calcolano lì solo i valori che servono: niente
-pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
+pixel sprecati e nessuna istruzione nuova da chiedere alle schede. I vicini seguono i rami di questo pixel: dove prenderebbero un'altra strada le schede
+vedono un salto e sfocano l'orlo, noi no.
 
 **Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Un lettore solo, con le nostre
 formule, sa fare ciò che chiede Vulkan: righe, piane, a tre dimensioni, cubi e file; pixel più vicino o sfumato, anche fra due misure; ogni modo di
-uscire dal bordo; confronti (ombre), quattro pixel in un colpo; 66 formati. Venti parole descrivono un'immagine e otto dicono come leggerla: ciò che
+uscire dal bordo; confronti (ombre), quattro pixel in un colpo; 66 formati. Un'immagine piana vista di sbieco (filtro anisotropo) si legge in più punti,
+fino a 16, lungo il lato lungo di ciò che il pixel copre, e il lato corto sceglie il livello: è la formula di Vulkan. Venti parole descrivono un'immagine e otto dicono come leggerla: ciò che
 si sa già quando si scrive il programma non costa niente (`parola.rs`), il resto lo decide leggendo quelle parole. La curva di sRGB la segue una
 retta più un polinomio: sbaglia di un ventesimo di gradino a 8 bit quando si legge e di un decimo quando si scrive (quanto concede Direct3D), e i 256
 valori vanno e tornano identici. Le unità apposta delle schede si useranno dove
@@ -120,7 +132,7 @@ il driver le offre.
 **Come si prova.** Un disegnatore scritto a parte, coi numeri a 64 bit, rifà scene a caso con ogni prova di profondità, stampo, mescolanza, figura e modo
 di dare i vertici, e confronta ogni pixel, ogni campione e ogni conto; `GIRI=3000` ne fa migliaia, `SEME=7` altri. Pavimenti che passano dietro a chi guarda e piani a quadretti contano quante volte si
 tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Le letture delle immagini si
-rifanno a parte allo stesso modo: 765.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
+rifanno a parte allo stesso modo: 900.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
 
 **Che cosa manca:** immagini compresse; vertici in comune calcolati una volta sola.
 
@@ -169,11 +181,11 @@ differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno 
 **Immagini** (`traduci/figure.rs`). Ogni istruzione che legge o scrive un pixel diventa una domanda al lettore del motore 3D. Un descrittore porta alle
 parole che descrivono l'immagine e a quelle del lettore: il formato, se il programma non lo dice, si scopre mentre gira.
 
-**Vertici e pixel** (`disegno.rs`). Un programma di vertici e uno di pixel diventano insieme un `Fase` del motore 3D: solo i valori che i pixel
-leggono passano da uno all'altro. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
+**Vertici, geometria e pixel** (`disegno.rs`). I programmi di un disegno diventano insieme un `Fase` del motore 3D: solo i valori che i pixel
+leggono passano da uno all'altro. In quello di geometria `EmitVertex` mette da parte i valori che le uscite hanno in quel momento, in qualunque ciclo o ramo. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
 I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza spezzare triangoli.
 
-**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`). Un array si tiene nei registri: leggerlo con un indice che si sa solo
+**Mancano:** tassellazione; numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`). Un array si tiene nei registri: leggerlo con un indice che si sa solo
 mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
 
 ### La libreria
@@ -182,7 +194,8 @@ mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
 **il cubo di prova di Khronos (`vkcube`) gira così com'è**, e viene uguale a quello di Mesa.
 
 - `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
-  altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
+  altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola. Il registro è quello di
+  Vulkan 1.4.363 (`vk.xml` di `libvulkan-dev` di Debian e Ubuntu nuovi, preso dal pacchetto senza installarlo: `vk.py FILE`).
 - `istanza.rs`: che cosa la scheda dice di sapere (solo ciò che è vero) e il dispositivo. `memoria.rs`: tutta la memoria di un'app è un tratto solo,
   riservato e non occupato finché non lo si tocca; la prima pagina resta vuota, e lì porta un descrittore mai scritto.
 - `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
@@ -208,14 +221,15 @@ Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a 
 caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
 `hvk/prove/disegni.py` (disegni a caso: programmi, vertici, figure, linee, mescolanze, profondità, stampo, tagli, conti, disegni letti dalla memoria,
 immagini di misure diverse, stati detti dalla pipeline o coi comandi; `LISCI=1`: tutti con 4 campioni) e `hvk/prove/salvate.py` (vertici salvati e
-disegni a condizione, a caso: 5.000 scene uguali, parola per parola). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+disegni a condizione, a caso: 5.000 scene uguali, parola per parola) e `hvk/prove/geometria.py` (programmi di geometria a caso, con strati, riquadri,
+file e conti: 6.000 scene uguali). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 
 I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
 qua o di là. Di 2.000 disegni, 68 milioni di pixel, ne sono diversi 231. Sui bordi, contro i conti esatti, sbaglia più
 Mesa di noi. Le altre differenze trovate sono sue, e il generatore le salta dicendo perché: linee alle spalle di chi guarda, contorni senza area,
-il resto dei tratteggi lungo una striscia. Con 4 campioni sono uguali anche le soglie della trasparenza. Mesa ne sa solo 1 e 4: 2 e 8 li controlla il disegnatore di `h3d/tests`.
+il resto dei tratteggi lungo una striscia, i riquadri della scena di prima, la profondità delle linee con più campioni. Con 4 campioni sono uguali anche le soglie della trasparenza. Mesa ne sa solo 1 e 4: 2 e 8 li controlla il disegnatore di `h3d/tests`.
 
 **Quanto va**, fotogrammi al secondo di vkmark a 800×600, quattro core da 2,1 GHz senza scheda, le tre misure una dopo l'altra (`cubo` di vkcube a 1080
 righe: 432 contro 428). La macchina del cloud cambia passo da un'ora all'altra: contano i rapporti su una riga, non i numeri fra righe.
@@ -229,6 +243,8 @@ righe: 432 contro 428). La macchina del cloud cambia passo da un'ora all'altra: 
 | desktop | 202 | 258 | 349 | 342 |
 | cube, clear | 865, 1486 | 1643, 2485 | 1899, 2428 | 1669, 2237 |
 
+Il filtro anisotropo è arrivato dopo: con `anisotropy=16` adesso sono 582 contro 493 di Mesa, le altre scene non cambiano.
+
 Che cosa ha contato: gli indirizzi dei pixel di un'immagine senza scelte (la posizione resta sempre positiva e dentro limiti che l'ottimizzatore vede),
 le curve di sRGB con un polinomio che parte piatto invece di due rami, otto letture sparse con un'istruzione sola, e i prodotti per zero tolti: un
 programma che pesa zero un'immagine non la legge più.
@@ -238,8 +254,7 @@ OpenCL 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
 
 ### OpenGL
 
-Lo fa **Zink**, di Mesa, coi pacchetti di Ubuntu: traduce OpenGL in Vulkan, e sotto trova noi. Oggi c'è tutto **OpenGL 3.1 e OpenGL ES 3.0**; Zink ne
-annuncia già 3.2 e 3.1, ma i programmi di geometria mancano. Per provarlo:
+Lo fa **Zink**, di Mesa, coi pacchetti di Ubuntu: traduce OpenGL in Vulkan, e sotto trova noi. Oggi dà **OpenGL 3.3 e OpenGL ES 3.1**. Per provarlo:
 `VK_DRIVER_FILES=manifesto.json MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_ALWAYS_SOFTWARE=1 es2gears_x11` (la terza perché siamo un processore: se no Zink
 ci scarta). Va lanciato con `MESA_SHADER_CACHE_DISABLE=true`: con la memoria dei programmi piena una prova fa cadere Mesa stessa. Si misura con
 **piglit**, le prove di Mesa, stesso Zink sopra di noi e sopra lavapipe (che ha già OpenGL 4.5). Quante ne passano:
@@ -247,17 +262,30 @@ ci scarta). Va lanciato con `MESA_SHADER_CACHE_DISABLE=true`: con la memoria dei
 | Prove | Noi | Lavapipe |
 |---|---|---|
 | OpenGL 1.0 e 1.1 | 274 | 257 |
-| tutte le altre (`quick_gl`, 7.515) | 5.974 | 6.187 |
+| tutte le altre (`quick_gl`, 7.515) | 6.305 | 6.187 |
 | programmi, GLSL 1.10 e 1.20 (3.144) | 3.139 | 3.139 |
-| programmi più nuovi, senza tassellazione e numeri a 64 bit (`quick_shader`, 10.665) | 3.069 | 10.103 |
+| programmi più nuovi, senza tassellazione e numeri a 64 bit (`quick_shader`, 10.665) | 4.858 | 10.103 |
 
-Dei programmi più nuovi 5.900 si saltano, perché vogliono OpenGL 3.3 o più, e quasi 1.700 vogliono i programmi di geometria.
+Dei programmi più nuovi 5.800 si saltano, perché vogliono OpenGL 4; degli altri ne restano quattro: una caduta di Mesa coi numeri a 64 bit, un
+programma enorme che non finisce in tempo, i numeri vicinissimi a zero, che noi teniamo e la prova vuole spariti, e una derivata fra due vicini che
+prendono rami diversi. A OpenGL 4.0 manca la tassellazione.
 
-| Per avere | Mancano |
-|---|---|
-| OpenGL 3.2 | programmi di geometria: danno anche i lati nascosti dei poligoni di OpenGL 1 |
-| OpenGL 3.3 | due colori da mescolare insieme (`dualSrcBlend`) |
-| OpenGL 4.0 | tassellazione |
+**Giochi veri**, quelli dei pacchetti di Ubuntu, a 1280×720 su quattro core da 2,1 GHz senza scheda. `hvk/prove/partite.sh` registra una partita e la rifà
+identica su di noi e su Mesa: le foto sono uguali, a parte qualche pixel ai bordi. Fotogrammi al secondo:
+
+| Gioco | Con | Noi | Mesa |
+|---|---|---|---|
+| Warzone 2100 | Vulkan | 15 | 1 (il suo filtro anisotropo è esatto e lentissimo) |
+| SuperTuxKart | OpenGL 3.3 | 56 | 45 |
+| SuperTuxKart, tutti gli effetti | OpenGL 3.3 | 17 | 17 |
+| Neverball | OpenGL 1 | 44 | 62 |
+| Minetest | OpenGL 2 | 7 | 12 |
+| OpenArena | OpenGL 1 | 9 | 19 |
+
+Dove Mesa vince ci sono tanti disegni piccoli e tanti triangoli piccoli: è il prossimo lavoro.
+
+**Se un'app non va:** `HVK_DIRE=1` racconta che cosa le manca (2: anche le funzioni che cerca; 3: ogni disegno), `HVK_SALVA=cartella` tiene ogni suo
+programma SPIR-V.
 
 Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento ma completo. È anche il nostro confronto, immagine per immagine.
 
@@ -265,7 +293,7 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
-3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Sopra, OpenGL 3.1 con Zink: **fatto**. Poi OpenGL 3.3 e 4.
+3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Sopra, OpenGL 3.3 con Zink: **fatto**, coi primi giochi. Poi OpenGL 4.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 

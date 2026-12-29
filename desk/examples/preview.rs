@@ -1,5 +1,7 @@
 //! Anteprime della scrivania sull'host: `preview <larghezza> <altezza> <cartella>`.
 //! Scrive una PNG per scena (desktop, file, foto, musica, impostazioni, overlay).
+#[path = "common/misure.rs"]
+mod misure;
 #[path = "common/png.rs"]
 mod png;
 use haiku_desk::app::AppKind;
@@ -1820,6 +1822,11 @@ fn main() {
         c(&mut d).page = true;
         k(&mut d).sync();
         shot(&mut d, &dir, "contatti_scheda");
+        c(&mut d).menu(2);
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_modifica");
+        c(&mut d).menu(31);
+        k(&mut d).sync();
         // Chiama dalla scheda: il Telefono si apre e compone.
         d.key(Key::Enter, Mods { ctrl: true, ..Mods::NONE });
         d.settle();
@@ -2434,6 +2441,19 @@ fn main() {
             c.c.key(if ch == '\n' { 13 } else { ch as u32 });
         }
         shot(&mut d, &dir, "gestionale_campo");
+        c.c.key(27);
+        c.c.menu(200);
+        (c.c.sel, c.c.col, c.c.today) = (None, 8, "2026-12-21".into());
+        c.c.menu(53);
+        shot(&mut d, &dir, "gestionale_calendario");
+        c.c.menu(200);
+        (c.c.col, c.c.sel) = (3, Some(1));
+        c.c.menu(27);
+        c.c.menu(21);
+        shot(&mut d, &dir, "gestionale_tipo");
+        c.c.key(27);
+        c.c.menu(20);
+        shot(&mut d, &dir, "gestionale_togli");
     }
     if want("costruttore") {
         // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
@@ -2864,6 +2884,35 @@ fn main() {
         d.open(AppKind::About, None);
         d.settle();
         shot(&mut d, &dir, "informazioni");
+    }
+    if ["monitor", "monitor_mappa", "monitor_app", "monitor_pezzo", "monitor_elenco", "monitor_memoria", "monitor_processore", "monitor_avanzate"].iter().any(|n| want(n)) {
+        // Monitor attività (docs/monitor.md): una macchina inventata (`misure.rs`), un minuto e mezzo di letture.
+        use haiku_desk::app::App;
+        use haiku_monitor::{strati::Strato, Sel, Vista};
+        let mut d = new(10);
+        let id = d.open(AppKind::Monitor, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::monitor::Monitor) };
+        for s in 0..90 {
+            c.c.leggi(&misure::lettura(s));
+        }
+        let app = |n: &str| Sel::App(n.into());
+        for (nome, vista, sel, avanzata) in [
+            ("monitor", Vista::Cruscotto, Sel::Tutto, false),
+            ("monitor_mappa", Vista::Mappa, Sel::Tutto, false),
+            ("monitor_app", Vista::Mappa, app("w1"), false),
+            ("monitor_pezzo", Vista::Mappa, Sel::Pezzo(Strato::Micro, "gpu"), false),
+            ("monitor_elenco", Vista::App, app("w2"), false),
+            ("monitor_memoria", Vista::Risorsa(1), Sel::Pezzo(Strato::Hardware, "ram"), false),
+            ("monitor_processore", Vista::Risorsa(0), Sel::Pezzo(Strato::Hardware, "cpu"), false),
+            ("monitor_avanzate", Vista::Tempi, app("w1"), true),
+        ] {
+            if want(nome) {
+                (c.c.avanzata, c.c.sel) = (avanzata, sel);
+                c.c.vai(vista);
+                shot(&mut d, &dir, nome);
+            }
+        }
     }
     if want("calcolatrice") {
         use haiku_desk::app::App;
@@ -4528,7 +4577,7 @@ fn main() {
         static RADIO: Radio = Radio {
             stato: || {
                 let f = FASE.load(Relaxed);
-                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Pad rosso", Cosa::Gamepad, false, None, false), d1(9, "BT-2041", Cosa::Ignoto, false, None, false), d1(8, "Bilancia", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
                 let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
                 (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
@@ -4537,8 +4586,8 @@ fn main() {
             cerca: || {},
             abbina: |_| {},
             rispondi: |_| {},
+            collega: |_, _| {},
             dimentica: |_| {},
-            collega: |_| {},
             tasto: || None,
             chiavi: || vec![],
             cambiate: || false,
@@ -5323,6 +5372,11 @@ fn main() {
         let ora = |d: &mut Desk, hour, min| d.set_time(Time { year: 2026, month: 12, day: 19, hour, min, sec: 0 });
         ora(&mut d, 13, 27);
         let id = d.open(AppKind::Phone, None);
+        d.settle(); // Il primo giro legge l'ora e la rubrica; poi i dati di prova delle tavole.
+        let a = phone_of(&mut d, id);
+        a.t.ph.modem.online = true;
+        a.t.esempio();
+        a.sync();
         shot(&mut d, &dir, "tel_chiamate");
         // La tastiera: 333 482 19 e l'ultima tessera accesa; sotto chi corrisponde.
         d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });

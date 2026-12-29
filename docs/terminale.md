@@ -8,6 +8,7 @@ Riferimenti: Konsole, Ghostty. Codice: `desk/src/apps/terminal.rs` (finestra), `
 - Scelta col mouse (parola, riga, oltre il bordo), Copia e Incolla (Ctrl+Maiusc+C/V), avviso prima di incollare più righe.
 - Testo più grande o piccolo (Ctrl + − 0, Ctrl+rotella), ricordato; cronologia ricordata (Ctrl+R; una riga che comincia con uno spazio no).
 - Salva il testo nei Documenti (Ctrl+Maiusc+S), Ctrl+clic su indirizzi e file, file trascinati.
+- Chi lavora nel sistema: `ps`, `top`, `monitor`, `kill` ([monitor.md](monitor.md)).
 - Emulatore xterm: 256 e 24 bit, schermo a parte, zona che scorre, fermate di Tab, mouse (1000/1002/1006), incolla fra parentesi, titolo (OSC 0/2), forma del cursore, righe lunghe rimpaginate nella storia, ideogrammi ed emoji su due celle.
 - Colori: quelli del sistema, carta di giorno e inchiostro di sera.
 

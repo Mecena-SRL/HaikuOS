@@ -13,3 +13,33 @@ codegen-units = 1
 
 [profile.dev]
 panic = "abort"
+
+[dependencies]
+haiku-memcore = { path = "../../memcore" }
+haiku-mk = { path = "../../mk" }
+haiku-blk = { path = "../../blk" }
+haiku-profile = { path = "../../profile" }
+haiku-hwdb = { path = "../../hwdb" }
+haiku-accounts = { path = "../../accounts" }
+blake2 = { version = "0.10", default-features = false }
+kintsugi = { path = "../../kintsugi" }
+haiku-disks = { path = "../../apps/disks" }
+haiku-gui = { path = "../../gui" }
+haiku-engine = { path = "../../engine" }
+web = { path = "../../web" }
+haiku-desk = { path = "../../desk", default-features = false, features = ["snella"] }
+haiku-net = { path = "../../net" }
+haiku-conn = { path = "../../conn" }
+haiku-router = { path = "../../router" }
+haiku-nicdrv = { path = "../../nicdrv" }
+haiku-updfetch = { path = "../../updfetch" }
+rustls = { version = "0.23", default-features = false }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", default-features = false, features = ["custom"] }
+haudio = { path = "../../haudio" }
+haiku-virtio = { path = "../../virtio" }
+
+[features]
+# Prova del suono all'avvio (snd.rs).
+audio-test = []

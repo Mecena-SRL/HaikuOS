@@ -184,6 +184,11 @@ impl Trackpad {
         }
     }
 
+    /// Le scelte delle Impostazioni › Trackpad.
+    pub fn scelte(&mut self, c: crate::pad::Scelte) {
+        self.pad.scelte = c;
+    }
+
     pub fn release(&mut self, out: &mut dyn FnMut([u8; 4])) {
         self.last = [None; MAX_CONTACTS];
         self.pad.release(out);

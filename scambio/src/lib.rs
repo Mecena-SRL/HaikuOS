@@ -5,12 +5,16 @@
 extern crate alloc;
 
 mod aaf;
+pub mod aaf_scrive;
 mod ale;
+mod avb;
 mod cantiere;
-mod cfb;
+pub mod cfb;
+mod drp;
 mod edl;
 mod fcpxml;
 mod otio;
+mod prproj;
 mod xmeml;
 mod xml;
 
@@ -69,8 +73,14 @@ pub enum Formato {
     Fcpxml,
     /// OpenTimelineIO.
     Otio,
-    /// AAF di Avid (e di Premiere e Resolve). Solo lettura.
+    /// AAF, per Avid e Pro Tools (e lo aprono Premiere e Resolve).
     Aaf,
+    /// Il progetto di Premiere. Solo lettura.
+    Prproj,
+    /// Il contenitore di Avid. Solo lettura.
+    Avb,
+    /// Il progetto di DaVinci Resolve. Solo lettura.
+    Drp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +104,12 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
     let est = nome.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     if byte.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
         Some(Formato::Aaf)
+    } else if byte.starts_with(&[0x1f, 0x8b]) {
+        Some(Formato::Prproj)
+    } else if byte.get(2..8) == Some(b"Domain") {
+        Some(Formato::Avb)
+    } else if byte.starts_with(b"PK\x03\x04") {
+        Some(Formato::Drp)
     } else if t.starts_with("Heading") {
         Some(Formato::Ale)
     } else if t.starts_with('{') && (est == "otio" || t.contains("OTIO_SCHEMA")) {
@@ -102,6 +118,8 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
         Some(Formato::Edl)
     } else if t.starts_with('<') && t.contains("<xmeml") {
         Some(Formato::Xmeml)
+    } else if t.starts_with('<') && t.contains("<PremiereData") {
+        Some(Formato::Prproj)
     } else if t.starts_with('<') && t.contains("<fcpxml") {
         Some(Formato::Fcpxml)
     } else {
@@ -121,14 +139,25 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
         Formato::Fcpxml => fcpxml::leggi(base, &testo(byte))?,
         Formato::Otio => otio::leggi(base, &testo(byte))?,
         Formato::Aaf => aaf::leggi(base, byte)?,
+        Formato::Prproj => prproj::leggi(base, byte)?,
+        Formato::Avb => avb::leggi(base, byte)?,
+        Formato::Drp => drp::leggi(base, byte)?,
     };
     Ok(Letto { formato, film, resoconto })
 }
 
-/// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto.
-pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> Option<(Vec<u8>, Resoconto)> {
+/// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto. `ora`: i secondi dal 1970.
+///
+/// Un AAF rimanda ai file delle riprese; per metterci dentro il suono c'è [`aaf_scrive`].
+pub fn scrivi(film: &Film, serie: Id, formato: Formato, ora: u64) -> Option<(Vec<u8>, Resoconto)> {
     let (s, r) = match formato {
-        Formato::Aaf => return None,
+        Formato::Prproj | Formato::Avb | Formato::Drp => return None,
+        Formato::Aaf => {
+            let mut n = cfb::Nastro::default();
+            let (mut b, r) = aaf_scrive::chiudi(film, serie, (0, film.lunga(serie)), ora, &mut n, None);
+            b.append(&mut n.esce);
+            return Some((b, r));
+        }
         Formato::Edl => edl::scrivi(film, serie),
         Formato::Ale => ale::scrivi(film),
         Formato::Xmeml => xmeml::scrivi(film, serie),

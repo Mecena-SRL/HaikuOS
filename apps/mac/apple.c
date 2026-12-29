@@ -59,6 +59,12 @@ static void sums(void) {
 }
 
 typedef struct kind { size_t size; unsigned short align, kind; struct kind **parts; } Kind; typedef struct { int abi; unsigned n; Kind **args, *ret; unsigned bytes, flags; } Call;
+// Il modo di chiamare di ogni processore, per libffi.
+#ifdef __aarch64__
+#define ABI 1
+#else
+#define ABI 2
+#endif
 extern Kind ffi_type_void, ffi_type_sint32, ffi_type_uint8, ffi_type_sint8, ffi_type_double, ffi_type_float, ffi_type_sint64, ffi_type_pointer, ffi_type_longdouble; int ffi_prep_cif(Call *, int, unsigned, Kind *, Kind **), ffi_prep_closure_loc(void *, Call *, void (*)(Call *, void *, void **, void *), void *, void *);
 void ffi_call(Call *, void *, void *, void **), *ffi_closure_alloc(size_t, void **), ffi_closure_free(void *);
 typedef struct { double x; int n; } Mix; typedef struct { long v[3]; } Big; typedef struct { float a, b, c; } Three;
@@ -69,14 +75,14 @@ static void calls(void) {
     Kind *p1[] = {&ffi_type_double, &ffi_type_sint32, 0}, *p2[] = {&ffi_type_sint64, &ffi_type_sint64, &ffi_type_sint64, 0}, *p3[] = {&ffi_type_float, &ffi_type_float, &ffi_type_float, 0}, kmix = {0, 0, 13, p1}, kbig = {0, 0, 13, p2}, kthree = {0, 0, 13, p3}, *L = &ffi_type_sint64;
     char a = -1; double b = 1.5, r; Mix m = {2.5, 3}; long l[5] = {1, 2, 3, 4, 5}; Big h = {{7, 8, 9}}; float i = .5f; Call c, q; long back; int n = 6;
     Kind *t[] = {&ffi_type_sint8, &ffi_type_double, &kmix, L, L, L, L, L, &kbig, &ffi_type_float}; void *v[] = {&a, &b, &m, l, l + 1, l + 2, l + 3, l + 4, &h, &i};
-    T(!ffi_prep_cif(&c, 2, 10, &ffi_type_double, t) && kmix.size == 16 && kbig.size == 24); ffi_call(&c, many, &r, v); T(r == many(a, b, m, 1, 2, 3, 4, 5, h, i));
-    Kind *one[] = {&ffi_type_sint32}; void *vn[] = {&n}; Mix rm; T(!ffi_prep_cif(&c, 2, 1, &kmix, one)); ffi_call(&c, mix, &rm, vn); T(rm.x == 6.5 && rm.n == -6);
-    Kind *ol[] = {L}; void *vl[] = {l + 4}; Big rb; T(!ffi_prep_cif(&c, 2, 1, &kbig, ol)); ffi_call(&c, big, &rb, vl); T(rb.v[0] == 5 && rb.v[2] == 7);
-    Kind *th[] = {&kthree}; Three x = {1, 2, 3}, y; void *vt[] = {&x}; T(!ffi_prep_cif(&c, 2, 1, &kthree, th)); ffi_call(&c, three, &y, vt); T(y.a == 3 && y.b == 2 && y.c == 1);
-    Kind *dl[] = {&ffi_type_longdouble, &ffi_type_sint32}; long double z = 1.25L, rz; void *vz[] = {&z, &n}; T(!ffi_prep_cif(&c, 2, 2, &ffi_type_longdouble, dl)); ffi_call(&c, ld, &rz, vz); T(rz == 7.5L);
-    T(!ffi_prep_cif(&c, 2, 0, &ffi_type_sint8, 0)); ffi_call(&c, tiny, &back, 0); T(back == -5);
+    T(!ffi_prep_cif(&c, ABI, 10, &ffi_type_double, t) && kmix.size == 16 && kbig.size == 24); ffi_call(&c, many, &r, v); T(r == many(a, b, m, 1, 2, 3, 4, 5, h, i));
+    Kind *one[] = {&ffi_type_sint32}; void *vn[] = {&n}; Mix rm; T(!ffi_prep_cif(&c, ABI, 1, &kmix, one)); ffi_call(&c, mix, &rm, vn); T(rm.x == 6.5 && rm.n == -6);
+    Kind *ol[] = {L}; void *vl[] = {l + 4}; Big rb; T(!ffi_prep_cif(&c, ABI, 1, &kbig, ol)); ffi_call(&c, big, &rb, vl); T(rb.v[0] == 5 && rb.v[2] == 7);
+    Kind *th[] = {&kthree}; Three x = {1, 2, 3}, y; void *vt[] = {&x}; T(!ffi_prep_cif(&c, ABI, 1, &kthree, th)); ffi_call(&c, three, &y, vt); T(y.a == 3 && y.b == 2 && y.c == 1);
+    Kind *dl[] = {&ffi_type_longdouble, &ffi_type_sint32}; long double z = 1.25L, rz; void *vz[] = {&z, &n}; T(!ffi_prep_cif(&c, ABI, 2, &ffi_type_longdouble, dl)); ffi_call(&c, ld, &rz, vz); T(rz == 7.5L);
+    T(!ffi_prep_cif(&c, ABI, 0, &ffi_type_sint8, 0)); ffi_call(&c, tiny, &back, 0); T(back == -5);
     void *f, *g; long with = 1000; void *k = ffi_closure_alloc(64, &f), *j = ffi_closure_alloc(64, &g); Kind *ht[] = {&ffi_type_sint32, &ffi_type_double, &kmix, &kbig, L, L, L, L, L, L};
-    T(k && j && f != g && !ffi_prep_cif(&c, 2, 10, &ffi_type_double, ht) && !ffi_prep_closure_loc(k, &c, hook, &with, f) && !ffi_prep_cif(&q, 2, 1, &kbig, one) && !ffi_prep_closure_loc(j, &q, hook, 0, g));
+    T(k && j && f != g && !ffi_prep_cif(&c, ABI, 10, &ffi_type_double, ht) && !ffi_prep_closure_loc(k, &c, hook, &with, f) && !ffi_prep_cif(&q, ABI, 1, &kbig, one) && !ffi_prep_closure_loc(j, &q, hook, 0, g));
     T(((double (*)(int, double, Mix, Big, long, long, long, long, long, long))f)(1, .5, m, h, 1, 2, 3, 4, 5, 60) == 1 + .5 + 3 + 8 + 60 + 1000); Big o = ((Big (*)(int))g)(77); T(o.v[0] == 1 && o.v[2] == 77); ffi_closure_free(k); ffi_closure_free(j);
 }
 

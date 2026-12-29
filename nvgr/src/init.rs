@@ -1,10 +1,11 @@
-//! Registri iniziali di GR (`gf100_gr_init` con le funzioni di `gm200_gr`, `gp102_gr`, `gp104_gr` e
-//! `gp107_gr`, che cambiano solo in ciò che dice `Chip`): MMU dei GPC, lista `sw_nonctx`, zcull,
+//! Registri iniziali di GR (`gf100_gr_init` con le funzioni di `gm200_gr`, `gp102_gr`, `gp104_gr`,
+//! `gp107_gr`, `tu102_gr` e `ga102_gr`, che cambiano solo in ciò che dice `Chip`): MMU dei GPC, lista `sw_nonctx`, zcull,
 //! LTC e FBP attivi, maschera PES, eccezioni di FECS, GPC, TPC, PPC e ROP; poi avvio di FECS e
 //! GPCCS già caricati e verificati dalla scheda (`gf100_gr_init_ctxctl_ext`). ZBC (tabelle di cancellazione rapida
 //! per il 3D) è saltato: il calcolo non lo usa.
 
-use crate::topo::{gpc_unit, Topo};
+use crate::ctx;
+use crate::topo::{gpc_unit, Gen, Topo};
 
 /// Accesso a BAR0 della scheda.
 pub trait Bar {
@@ -21,13 +22,11 @@ pub trait Bar {
 }
 
 /// Un controllo di `gf100_gr_wait_idle`: GR spento nel PMC, oppure né occupato né in cambio di
-/// contesto (stato del motore 0 in `0x002640`).
-pub fn idle<B: Bar>(b: &mut B) -> bool {
+/// contesto (stato del motore 0 in `0x002640`). Nelle Ampere quei due registri non ci sono più.
+pub fn idle<B: Bar>(b: &mut B, gen: Gen) -> bool {
     b.rd(0x40_0700);
-    let enabled = b.rd(0x200) & 0x1000 != 0;
-    let chsw = b.rd(0x2640) & 0x8000_8000 == 0x8000_8000;
-    let busy = b.rd(0x40_060c) & 1 != 0;
-    !enabled || (!busy && !chsw)
+    let (on, chsw) = if gen >= Gen::Ampere { (true, false) } else { (b.rd(0x200) & 0x1000 != 0, b.rd(0x2640) & 0x8000_8000 == 0x8000_8000) };
+    !on || (b.rd(0x40_060c) & 1 == 0 && !chsw)
 }
 
 const fn gpc_bcast(r: u32) -> u32 {
@@ -47,11 +46,14 @@ const ESR: u32 = 0xc000_0000;
 
 /// `gf100_gr_init` fino alle eccezioni dei ROP comprese; `nonctx` = lista `sw_nonctx`.
 pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>) -> Result<(), &'static str> {
+    let (old, new, last) = (t.chip.gen == Gen::Maxwell, t.chip.gen >= Gen::Turing, t.chip.gen >= Gen::Ampere);
     b.mask(0x40_0500, 0x0001_0001, 0);
     // `gm200_gr_init_gpc_mmu`: la MMU dei GPC copia quella del framebuffer.
-    let v = b.rd(0x10_0c80) & 0xf000_1fff;
+    let v = b.rd(0x10_0c80) & if new { 0xf800_1fff } else { 0xf000_1fff };
     b.wr(0x41_8880, v);
-    b.wr(0x41_8890, 0);
+    if !last {
+        b.wr(0x41_8890, 0);
+    }
     b.wr(0x41_8894, 0);
     for (to, from) in [(0x41_88b4, 0x10_0cc8), (0x41_88b8, 0x10_0ccc), (0x41_88b0, 0x10_0cc4)] {
         let v = b.rd(from);
@@ -65,15 +67,16 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
     }
     b.wr(gpc_unit(0, 0x3018), 1); // `gk104_gr_init_vsc_stream_master`
     zcull(b, t);
-    // `gm200_gr_init_num_active_ltcs`, `gp100_gr_init_rop_active_fbps`.
-    for (to, from) in [(gpc_bcast(0x08ac), 0x10_0800), (gpc_bcast(0x033c), 0x10_0804)] {
+    // `gm200_gr_init_num_active_ltcs` (Turing: `gf100`), `gp100_gr_init_rop_active_fbps`.
+    for (to, from) in [(gpc_bcast(0x08ac), 0x10_0800), (gpc_bcast(0x033c), 0x10_0804)].into_iter().take(if new { 1 } else { 2 }) {
         let v = b.rd(from);
         b.wr(to, v);
     }
-    let fbps = b.rd(0x12_006c) & 0xf;
-    b.mask(0x40_8850, 0xf, fbps);
-    b.mask(0x40_8958, 0xf, fbps);
-    let old = t.chip.maxwell;
+    if !last {
+        let fbps = b.rd(0x12_006c) & 0xf;
+        b.mask(0x40_8850, 0xf, fbps);
+        b.mask(0x40_8958, 0xf, fbps);
+    }
     if !old {
         // `gp102_gr_init_swdx_pes_mask`.
         let mut pes = 0;
@@ -82,9 +85,19 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
         }
         b.wr(0x41_81d0, pes);
     }
-    let fecs = if old { 0x000e_0000 } else { 0x000e_0002 };
-    for (a, v) in [(0x40_0500, 0x0001_0001), (0x40_0100, !0), (0x40_013c, !0), (0x40_0124, 2), (0x40_9c24, fecs), (0x40_5848, ESR)] {
-        b.wr(a, v);
+    if new {
+        floorsweep(b, t);
+    }
+    let fecs = match t.chip.gen {
+        Gen::Maxwell => 0x000e_0000,
+        Gen::Pascal => 0x000e_0002,
+        _ => 0x006e_0003,
+    };
+    for (a, v) in [(0x40_0500, 0x0001_0001), (0x40_0100, !0), (0x40_013c, !0), (0x40_0124, 2), (0x40_9c24, fecs), (0x40_a790, ESR), (0x40_5848, ESR)] {
+        // Il penultimo è `ga102_gr_init_40a790`.
+        if last || a != 0x40_a790 {
+            b.wr(a, v);
+        }
     }
     b.mask(0x40_584c, 1, 1);
     for a in [0x40_4000, 0x40_4600, 0x40_8030, 0x40_6018, 0x40_4490] {
@@ -93,11 +106,13 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
     b.wr(0x40_7020, 0x4000_0000); // `gk104_gr_init_sked_hww_esr`
     b.wr(0x40_5840, ESR);
     b.wr(0x40_5844, 0x00ff_ffff);
-    // `gf100_gr_init_419cc0`.
-    b.mask(0x41_9cc0, 8, 8);
-    for g in 0..t.gpc_nr {
-        for tpc in 0..t.tpc_nr[g] as usize {
-            b.wr(tpc_unit(g, tpc, 0x48c), ESR);
+    if !new {
+        // `gf100_gr_init_419cc0`.
+        b.mask(0x41_9cc0, 8, 8);
+        for g in 0..t.gpc_nr {
+            for tpc in 0..t.tpc_nr[g] as usize {
+                b.wr(tpc_unit(g, tpc, 0x48c), ESR);
+            }
         }
     }
     // `gk104_gr_init_ppc_exceptions`.
@@ -108,37 +123,67 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
             }
         }
     }
+    // Dalle Turing un TPC ha due SM, con le eccezioni ognuno per sé (`gv100_gr_init_shader_exceptions`).
+    let tpcs: &[(u32, u32)] = match t.chip.gen {
+        Gen::Maxwell => &[(0x224, ESR), (0x084, ESR), (0x430, ESR), (0x644, 0x00df_fffe), (0x64c, 5)],
+        Gen::Pascal => &[(0x224, ESR), (0x084, ESR), (0x430, ESR), (0x644, 0x00df_fffe), (0x64c, 0x105)],
+        _ => &[(0x084, ESR), (0x430, 0x403f_0000), (0x610, 1), (0x72c, 4), (0x610, 1), (0x7ac, 4)],
+    };
     for g in 0..t.gpc_nr {
         for r in [0x0420, 0x0900, 0x1028, 0x0824] {
             b.wr(gpc_unit(g, r), ESR);
         }
         for tpc in 0..t.tpc_nr[g] as usize {
-            for (r, v) in [(0x508, !0), (0x50c, !0), (0x224, ESR), (0x084, ESR), (0x430, ESR), (0x644, 0x00df_fffe), (0x64c, if old { 5 } else { 0x105 })] {
+            for &(r, v) in [(0x508, !0), (0x50c, !0)].iter().chain(tpcs) {
                 b.wr(tpc_unit(g, tpc, r), v);
             }
         }
         b.wr(gpc_unit(g, 0x2c90), !0);
         b.wr(gpc_unit(g, 0x2c94), !0);
     }
-    for u in 0..t.rop_nr as usize {
+    if last {
+        // `ga102_gr_init_rop_exceptions`: i ROP stanno nei GPC.
+        b.wr(0x41_bcbc, 0x4000_0000);
+        b.wr(0x41_bc38, 0x4000_0000);
+        let v = b.rd(0x50_2c94);
+        b.wr(0x41_ac94, v);
+    }
+    for u in 0..if last { 0 } else { t.rop_nr as usize } {
         for (r, v) in [(0x144, 0x4000_0000), (0x070, 0x4000_0000), (0x204, !0), (0x208, !0)] {
             b.wr(rop_unit(u, r), v);
         }
     }
-    for a in [0x40_0108, 0x40_0138, 0x40_0118, 0x40_0130, 0x40_011c, 0x40_0134] {
+    for a in [0x40_0108, 0x40_0138, 0x40_0118, 0x40_0130, 0x40_011c, 0x40_0134].into_iter().take(if last { 4 } else { 6 }) {
         b.wr(a, !0);
     }
     if old {
         b.wr(0x40_0054, 0x2c35_0f63); // `gm107_gr_init_400054`
     }
+    if new {
+        b.mask(0x41_88a4, 0x0300_0000, 0x0300_0000); // `gv100_gr_init_4188a4`
+    }
     Ok(())
+}
+
+/// `tu102_gr_init_fs`: quello che prima stava nel contesto ora vale per tutti i canali.
+fn floorsweep<B: Bar>(b: &mut B, t: &Topo) {
+    ctx::smid(b, t);
+    b.wr(0x40_5b00, (t.tpc_total as u32) << 8 | t.gpc_nr as u32);
+    for (sm, &(g, tpc)) in t.sm[..t.sm_nr].iter().enumerate() {
+        b.wr(gpc_unit(g as usize, 0x0c10 + t.place(g as usize, tpc as usize) as u32 * 4), sm as u32);
+    }
+    ctx::dist_skip(b, t);
+    for (i, v) in ctx::per_gpc(t).into_iter().enumerate() {
+        b.wr(0x40_6028 + i as u32 * 4, v);
+        b.wr(0x40_5870 + i as u32 * 4, v);
+    }
 }
 
 /// `gf117_gr_init_zcull`: banchi dei tile, righe e la costante 0x800000 / TPC.
 fn zcull<B: Bar>(b: &mut B, t: &Topo) {
     let magic = 0x80_0000u32.div_ceil(t.tpc_total as u32);
     let mut bank = [0u32; crate::topo::GPC];
-    let tiles = if t.chip.maxwell { t.tpc_total.next_multiple_of(32) } else { t.chip.gpc * t.chip.tpc };
+    let tiles = if t.chip.gen == Gen::Maxwell { t.tpc_total.next_multiple_of(32) } else { t.chip.gpc * t.chip.tpc };
     for i in (0..tiles).step_by(8) {
         let mut data = 0;
         for j in (0..8).take_while(|j| i + j < t.tpc_total) {

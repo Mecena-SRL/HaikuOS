@@ -1,4 +1,4 @@
-//! L'elenco dei pacchetti di Ubuntu 24.04 e di chi ha bisogno di chi. Vale solo se firmato: la firma di
+//! L'elenco dei pacchetti di Ubuntu 24.04 (di uno a 32 bit: 24.04, o 18.04 se lì le sue librerie non ci sono più, e 5.10 per quelle degli anni '90) e di chi ha bisogno di chi. Vale solo se firmato: la firma di
 //! Ubuntu copre `InRelease`, che ha il SHA-256 degli elenchi, che hanno quello di ogni pacchetto.
 use crate::{no, passo, rete::Rete, Res};
 use sha2::{Digest, Sha256, Sha512};
@@ -7,8 +7,21 @@ use std::io::{BufRead, BufReader};
 
 /// Prima la versione di partenza, poi gli aggiornamenti, che la sostituiscono.
 const RACCOLTE: [&str; 2] = ["noble", "noble-updates"];
-/// Modulo RSA della chiave con cui Ubuntu firma l'archivio dal 2018 (impronta F6ECB3762474EDA9D21B7022871920D1991BC93C).
-const CHIAVE: &[u8; 512] = include_bytes!("ubuntu.key");
+/// L'ultima Ubuntu con tutti i programmi anche a 32 bit.
+const ANTICHE: [&str; 2] = ["bionic", "bionic-updates"];
+/// Ubuntu 5.10, del 2005: ha ancora le librerie degli anni '90 (GTK 1.2, il C++ di allora, libc5). Non cambia più: il SHA-256 dei suoi
+/// elenchi sta qui, preso dopo averne controllato la firma di allora, che oggi è troppo debole.
+const EPOCA: [(&str, u64, &str); 3] = [
+    ("main", 766975, "60b91554ffa1b069164903dd7e54338f6deda330e8a88565909b61dd97d5906f"),
+    ("universe", 3027689, "7c7eb28add06a5565b79bd06dd94c29b098df0b257a22a2c05ffafda1099741b"),
+    ("multiverse", 115798, "5126ddb3160b4837425869792ff95fcf5a6af5f1d072ff42a53307a866bb2c50"),
+];
+const VECCHIO: &str = "http://old-releases.ubuntu.com/ubuntu/";
+/// In fondo al nome di un pacchetto a 32 bit.
+pub const I386: &str = ":i386";
+/// Moduli RSA delle chiavi con cui Ubuntu firma l'archivio: dal 2018 (impronta F6ECB3762474EDA9D21B7022871920D1991BC93C) e, per
+/// quelle di prima, dal 2012 (790BC7277767219C42C86F933B4FE6ACC0B21F32).
+const CHIAVI: [&[u8; 512]; 2] = [include_bytes!("ubuntu.key"), include_bytes!("ubuntu-2012.key")];
 
 /// Servono a gestire un sistema Debian, non a far girare un programma: qui non fanno niente.
 const SALTA: &[&str] = &[
@@ -34,6 +47,9 @@ pub struct Pacchetto {
 pub struct Catalogo {
     pub rete: Rete,
     pub p: HashMap<String, Pacchetto>,
+    /// Da dove vengono quelli a 32 bit, se servono (0: di oggi, 1: del 2018, 2: anche del 2005): si chiamano `nome:i386` e hanno
+    /// bisogno solo gli uni degli altri.
+    pub piccoli: Option<u8>,
     fatti: Vec<String>,
     indici: Vec<(String, u64, String)>,
 }
@@ -41,12 +57,18 @@ pub struct Catalogo {
 impl Catalogo {
     /// Legge una parte dell'archivio: `main`, poi `universe` solo se serve (è dieci volte più grande).
     pub fn leggi(&mut self, parte: &str) -> Res<()> {
-        if self.fatti.iter().any(|x| x == parte) {
+        self.leggi_da(RACCOLTE, parte, "amd64")?;
+        self.piccoli.map_or(Ok(()), |a| self.leggi_da(if a > 0 { ANTICHE } else { RACCOLTE }, parte, "i386"))
+    }
+
+    fn leggi_da(&mut self, raccolte: [&str; 2], parte: &str, cpu: &str) -> Res<()> {
+        let fatto = format!("{}/{parte}/{cpu}", raccolte[0]);
+        if self.fatti.contains(&fatto) {
             return Ok(());
         }
-        if self.indici.is_empty() {
+        if !self.indici.iter().any(|i| i.2.starts_with(raccolte[0])) {
             passo(1, "Leggo l'elenco dei programmi");
-            for r in RACCOLTE {
+            for r in raccolte {
                 let b = self.ubuntu(&format!("dists/{r}/InRelease"), None, |_| {})?;
                 let t = firmato(&b).ok_or("L'elenco dei programmi non ha la firma di Ubuntu: qualcuno lo ha cambiato per strada.")?;
                 self.indici.extend(t.split_once("\nSHA256:\n").map_or("", |x| x.1).lines().take_while(|l| l.starts_with(' ')).filter_map(|l| {
@@ -55,27 +77,61 @@ impl Catalogo {
                 }));
             }
         }
-        for r in RACCOLTE {
-            let nome = format!("{r}/{parte}/binary-amd64/Packages.xz");
+        for r in raccolte {
+            let nome = format!("{r}/{parte}/binary-{cpu}/Packages.xz");
             let (sha, len, _) = self.indici.iter().find(|i| i.2 == nome).cloned().ok_or("Manca un elenco nell'archivio di Ubuntu.")?;
             let mut n = 0;
-            let b = self.ubuntu(&format!("dists/{r}/{parte}/binary-amd64/by-hash/SHA256/{sha}"), Some(len), |k| {
+            let b = self.ubuntu(&format!("dists/{r}/{parte}/binary-{cpu}/by-hash/SHA256/{sha}"), Some(len), |k| {
                 n = u64::wrapping_add(n, k);
                 passo(2 + n * 6 / len.max(1), "Leggo l'elenco dei programmi");
             })?;
             controlla(&b, &sha)?;
-            self.elenco(BufReader::new(lzma_rust2::XzReader::new(&b[..], true)))?;
+            self.elenco(BufReader::new(lzma_rust2::XzReader::new(&b[..], true)), cpu == "i386")?;
         }
-        self.fatti.push(parte.into());
+        self.fatti.push(fatto);
         Ok(())
     }
 
     /// Un file dell'archivio.
     pub fn ubuntu(&mut self, path: &str, len: Option<u64>, f: impl FnMut(u64)) -> Res<Vec<u8>> {
-        self.rete.prendi(&format!("http://archive.ubuntu.com/ubuntu/{path}"), len, f).map_err(|e| e.map_or_else(|t| t, |n| format!("L'archivio di Ubuntu ha risposto {n}.")))
+        let url = if path.starts_with(VECCHIO) { path.into() } else { format!("http://archive.ubuntu.com/ubuntu/{path}") };
+        self.rete.prendi(&url, len, f).map_err(|e| e.map_or_else(|t| t, |n| format!("L'archivio di Ubuntu ha risposto {n}.")))
     }
 
-    fn elenco(&mut self, r: impl BufRead) -> Res<()> {
+    /// Quelli a 32 bit di `quando`, al posto di quelli presi finora.
+    pub fn piccoli(&mut self, quando: u8) -> Res<()> {
+        self.p.retain(|n, _| !n.ends_with(I386));
+        self.fatti.retain(|f| !f.ends_with("i386"));
+        self.piccoli = Some(quando);
+        self.leggi("main")?;
+        self.leggi("universe")?;
+        for (parte, len, sha) in EPOCA.into_iter().filter(|_| quando == 2) {
+            passo(8, "Cerco fra i programmi di una volta");
+            let b = self.ubuntu(&format!("{VECCHIO}dists/breezy/{parte}/binary-i386/Packages.gz"), Some(len), |_| {})?;
+            controlla(&b, sha)?;
+            let t = crate::app::sgonfia(&b, "gz").ok_or("L'elenco dei programmi è rovinato.")?;
+            // Quello che c'è anche nel 2018 si prende da lì.
+            for (n, mut p) in String::from_utf8_lossy(&t).split("\n\n").filter_map(|s| scheda(&s.lines().map(String::from).collect::<Vec<_>>(), true)) {
+                p.file = format!("{VECCHIO}{}", p.file);
+                self.p.entry(n).or_insert(p);
+            }
+        }
+        Ok(())
+    }
+
+    /// Prova `f` con le librerie a 32 bit di oggi, poi con quelle del 2018, poi anche con quelle del 2005: mescolate vanno meno d'accordo.
+    pub fn a_ritroso<T>(&mut self, da: u8, mut f: impl FnMut(&mut Self) -> Res<T>) -> Res<T> {
+        for quando in da..2 {
+            self.piccoli(quando)?;
+            if let Ok(x) = f(self) {
+                return Ok(x);
+            }
+        }
+        self.piccoli(2)?;
+        f(self)
+    }
+
+    fn elenco(&mut self, r: impl BufRead, piccolo: bool) -> Res<()> {
         let mut c = Vec::new();
         for l in r.lines() {
             let l = l.map_err(no("L'elenco dei programmi è rovinato."))?;
@@ -83,7 +139,7 @@ impl Catalogo {
                 c.push(l);
                 continue;
             }
-            if let Some((n, p)) = scheda(&c) {
+            if let Some((n, p)) = scheda(&c, piccolo) {
                 self.p.insert(n, p);
             }
             c.clear();
@@ -109,7 +165,7 @@ impl Catalogo {
         while k < coda.len() {
             for gruppo in coda[k].clone().split(',').filter(|g| !g.trim().is_empty()) {
                 let nomi: Vec<&str> = gruppo.split('|').map(nome).collect();
-                if nomi.iter().any(|n| SALTA.contains(n) || v.iter().chain(gia).any(|x| x == n)) {
+                if nomi.iter().any(|n| SALTA.contains(&n.trim_end_matches(I386)) || v.iter().chain(gia).any(|x| x == n)) {
                     continue;
                 }
                 let mut t = nomi.iter().find_map(|n| self.chi(n, &v));
@@ -117,8 +173,8 @@ impl Catalogo {
                     self.leggi("universe")?;
                     t = nomi.iter().find_map(|n| self.chi(n, &v));
                 }
-                let t = t.ok_or_else(|| format!("Le serve «{}», che in Ubuntu 24.04 non c'è.", nomi[0]))?;
-                if !v.contains(&t) && !SALTA.contains(&&t[..]) {
+                let t = t.ok_or_else(|| format!("Le serve «{}», che in Ubuntu non c'è.", nomi[0].trim_end_matches(I386)))?;
+                if !v.contains(&t) && !SALTA.contains(&t.trim_end_matches(I386)) {
                     coda.push(self.p[&t].serve.clone());
                     v.push(t);
                 }
@@ -129,26 +185,37 @@ impl Catalogo {
     }
 }
 
-/// Il nome di una dipendenza, senza versione né architettura: `libc6 (>= 2.38)`, `python3:any`.
+/// Il nome di una dipendenza, senza versione né architettura: `libc6 (>= 2.38)`, `python3:any`. Resta solo `:i386`.
 pub fn nome(d: &str) -> &str {
-    d.trim().split([' ', '(', ':']).next().unwrap_or("")
+    let n = d.trim().split([' ', '(']).next().unwrap_or("");
+    if n.ends_with(I386) { n } else { n.split(':').next().unwrap_or("") }
 }
 
-/// Una scheda `Chiave: valore` di `Packages` o di `control`.
-pub fn scheda(l: &[String]) -> Option<(String, Pacchetto)> {
+/// Un elenco `a (>= 1) | b, c:any` coi nomi dei pacchetti a 32 bit.
+pub fn a_32(serve: &str) -> String {
+    let uno = |d: &str| nome(d).trim_end_matches(I386).to_string() + I386;
+    serve.split(',').filter(|g| !g.trim().is_empty()).map(|g| g.split('|').map(uno).collect::<Vec<_>>().join("|")).collect::<Vec<_>>().join(",")
+}
+
+/// Una scheda `Chiave: valore` di `Packages` o di `control`; `piccolo`: di un pacchetto a 32 bit.
+pub fn scheda(l: &[String], piccolo: bool) -> Option<(String, Pacchetto)> {
     let c = |k: &str| l.iter().find_map(|l| l.strip_prefix(k)?.strip_prefix(": ")).unwrap_or("").trim();
     let serve = format!("{},{}", c("Pre-Depends"), c("Depends"));
     let n = c("Package");
     let suo = |d: &&str| nome(d).strip_prefix(n).is_some_and(|r| r.starts_with('-') && !r.starts_with("-doc") && !r.starts_with("-help"));
     // I pezzi di GStreamer che il programma nomina, anche solo come consiglio: senza, un lettore non suona.
     let media = ["Depends", "Recommends", "Suggests"].iter().any(|k| ["gstreamer1.0-", "gir1.2-gst"].iter().any(|g| c(k).contains(g)));
-    let suoi = c("Recommends").split(',').filter(suo).map(|d| nome(d).into()).collect();
-    (!n.is_empty()).then(|| (n.into(), Pacchetto { versione: c("Version").into(), serve, suoi, media, offre: c("Provides").into(), file: c("Filename").into(), byte: c("Size").parse().unwrap_or(0), sha: c("SHA256").into(), cosa: c("Description").into() }))
+    let suoi: Vec<&str> = c("Recommends").split(',').filter(suo).collect();
+    let su = |t: &str| if piccolo { a_32(t) } else { t.to_string() };
+    let suoi = suoi.into_iter().map(|d| nome(&su(d)).into()).collect();
+    (!n.is_empty()).then(|| (su(n), Pacchetto { versione: c("Version").into(), serve: su(&serve), suoi, media, offre: su(c("Provides")), file: c("Filename").into(), byte: c("Size").parse().unwrap_or(0), sha: if c("SHA256").is_empty() { c("MD5sum") } else { c("SHA256") }.into(), cosa: c("Description").into() }))
 }
 
+/// `sha`: il SHA-256; o l'MD5, che nel 2005 bastava e per un elenco già controllato basta ancora: nessuno sa fare un file con quello di un altro.
 pub fn controlla(b: &[u8], sha: &str) -> Res<()> {
-    let h: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
-    if h == sha { Ok(()) } else { Err("Un file scaricato non è quello che Ubuntu ha firmato: riprova più tardi.".into()) }
+    let hex = |h: &[u8]| h.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let h = if sha.len() == 32 { hex(&md5::Md5::digest(b)) } else { hex(&Sha256::digest(b)) };
+    if h == sha { Ok(()) } else { Err("Un file scaricato non è quello giusto: riprova più tardi.".into()) }
 }
 
 /// Il testo di un messaggio firmato (OpenPGP, firma in chiaro, RFC 9580), se la firma è di Ubuntu.
@@ -159,7 +226,7 @@ fn firmato(b: &[u8]) -> Option<String> {
     let canone = righe.join("\r\n");
     let corpo = firma.split_once("\n\n").map_or(firma, |x| x.1);
     let f = base64(corpo.lines().take_while(|l| !l.starts_with(['=', '-'])).flat_map(|l| l.bytes()));
-    verifica(&f, canone.as_bytes(), CHIAVE).then(|| righe.join("\n"))
+    CHIAVI.iter().any(|k| verifica(&f, canone.as_bytes(), *k)).then(|| righe.join("\n"))
 }
 
 /// `firme` (OpenPGP, una dopo l'altra: ne basta una buona) copre `dati`, fatta con la chiave RSA di modulo `chiave`?
@@ -225,8 +292,8 @@ mod tests {
     use super::*;
 
     fn cat(t: &str) -> Catalogo {
-        let mut c = Catalogo { fatti: vec!["main".into(), "universe".into()], ..Default::default() };
-        c.elenco(t.as_bytes()).unwrap();
+        let mut c = Catalogo { fatti: vec!["noble/main/amd64".into(), "noble/universe/amd64".into(), "noble/universe/i386".into()], ..Default::default() };
+        c.elenco(t.as_bytes(), false).unwrap();
         c
     }
 
@@ -236,6 +303,11 @@ mod tests {
         assert_eq!(c.dipendenze(&["a".into()], "", &[]).unwrap(), ["a", "libc6", "b", "exim", "python3"]);
         assert_eq!(c.dipendenze(&["a".into()], "", &["posta".into(), "b".into()]).unwrap(), ["a", "libc6", "python3"]);
         assert!(c.dipendenze(&["solo".into()], "", &[]).unwrap_err().contains("«nonce»"));
+        // Uno a 32 bit prende solo da quelli a 32 bit.
+        c.elenco("Package: g\nDepends: manca | b (>= 1), posta, dpkg, sh:any\n\nPackage: b\nProvides: posta (= 2)\n\nPackage: sh\n\n".as_bytes(), true).unwrap();
+        c.piccoli = Some(0);
+        assert_eq!(c.dipendenze(&["g:i386".into()], "exim", &[]).unwrap(), ["g:i386", "exim", "b:i386", "sh:i386"]);
+        assert!(c.dipendenze(&[], "python3:i386", &[]).is_err());
     }
 
     /// Un `InRelease` vero (accorciato non si può: la firma copre tutto), se c'è: `INRELEASE=file cargo test`.

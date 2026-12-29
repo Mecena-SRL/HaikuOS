@@ -19,7 +19,7 @@ use alloc::{vec, vec::Vec};
 use dw::Dw;
 use haiku_hid::Field;
 use haiku_nicdrv::Hw;
-use haiku_touch::pad::Pad;
+use haiku_touch::pad::{Pad, Scelte};
 use haiku_touch::{Assembler, Frame, Kind, Layout, Tracker, MAX_EVENTS};
 use haiku_usb::hid::{self, KbdLayout, MouseLayout};
 
@@ -470,6 +470,17 @@ impl<H: Hw> Bus<H> {
                 p.typing(now);
             }
         });
+    }
+
+    /// I touchpad seguono le scelte delle Impostazioni. Vero se ce n'è uno.
+    pub fn scelte(&mut self, c: Scelte) -> bool {
+        let mut any = false;
+        for t in self.devs.iter_mut().filter_map(|d| d.touch.as_mut()) {
+            if let Use::Pad(p) = &mut t.how {
+                (p.scelte, any) = (c, true);
+            }
+        }
+        any
     }
 
     /// Manda avanti tutto e torna subito. `ready(i)`: cosa dice il piedino del dispositivo `i`, se

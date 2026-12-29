@@ -691,6 +691,13 @@ pub fn poll() {
     }
 }
 
+/// Le scelte delle Impostazioni › Trackpad. Vero se il trackpad manda i dati delle dita.
+pub fn scelte(c: haiku_touch::pad::Scelte) -> bool {
+    // SAFETY: come in `poll`.
+    let Some(t) = (unsafe { (*core::ptr::addr_of_mut!(T2_STATE)).as_mut() }) else { return false };
+    t.devs.iter_mut().flat_map(|d| d.eps.iter_mut()).filter_map(|e| e.pad.as_mut()).map(|p| p.scelte(c)).count() > 0
+}
+
 /// La posta del suono e i registri della sua funzione. La tocca solo il motore audio, anche dal suo interrupt.
 struct Sound(Mail, Mmio);
 

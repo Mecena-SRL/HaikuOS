@@ -92,6 +92,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
 | Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
+| Ctrl+Maiusc+Esc | Monitor attività |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
 Inoltre:
@@ -284,7 +285,7 @@ Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si sa
 | File | Promemoria in un formato nostro | `calendario.ics` (iCalendar, come KOrganizer) nella cartella dell'app; un `.ics` aperto da File o dall'Indice si importa (lo stesso UID prende il posto dell'evento) |
 | Intestazione | Titolo; ☰ Vai | Verbi Nuovo, Oggi, Cerca (nell'evento Fatto ed Elimina); ☰ Evento, Vista, Calendari; riga in fondo «Adesso:» o «Prossimo:» |
 
-Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Delle ripetizioni si legge solo la frequenza (FREQ; niente INTERVAL, BYDAY, COUNT, UNTIL né fusi orari). Le cose da fare (VTODO) non ci sono ancora. Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
+Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Ripetizioni, attività, fusi, avvisi e inviti: [calendario.md](calendario.md). Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
 
 ### Impostazioni come le Impostazioni di sistema di KDE
 
@@ -387,6 +388,8 @@ Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la 
 
 ### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
 
+Stato di oggi: [calcolatrice.md](calcolatrice.md) (28/12: numeri esatti, Programmatore, copia e incolla). Quello che segue è il giro del 21/12.
+
 Ivan (21/12/2026): «prosegui». Il primo giro (#919, come KCalc) aveva solo il tastierino; ora c'è un cuore vero, `apps/calcolatricecore` (`haiku-calcolatrice`, 15 prove), per l'app isolata (`apps/calc`), per la scrivania (`desk/src/apps/calc.rs`, solo un involucro) e per Cerca. Un'app di lavoro: si scrive il conto intero, si vede il risultato mentre si scrive, niente da imparare.
 
 | | Prima | Ora (GNOME Calcolatrice, con la parte scientifica di KCalc) |
@@ -405,7 +408,7 @@ Tastiera: cifre, + − * / : ^ ( ) ! %, virgola o punto, Invio o =, Esc cancella
 
 ### Dizionario come GNOME (Dizionario)
 
-Dizionario (da guardare e consultare) segue GNOME: un pulsante largo in alto con la direzione («Italiano → Inglese») che si preme per invertirla (Tab fa lo stesso), il campo sotto e le voci in grande con la traduzione sotto. Nuovo: **il clic su una voce cerca la sua traduzione** nell'altra direzione (acqua → water → di nuovo acqua), «Scrivi una parola» al posto del testo di aiuto con i tasti, finestra con più respiro. Stessi dati (`desk/src/apps/dict.txt`, 362 voci), ricerca per inizio parola in italiano e per parte in inglese, al massimo 5 voci. Provato nel kernel x86 in QEMU (ricerca, clic su una voce, clic sul pulsante). Non fatto: cronologia, preferiti, pronuncia. Schermata: `design/screens/identity/dizionario-gnome.png`.
+Dizionario segue il Dizionario del Mac: la casella è la Cerca del titolo, a sinistra le parole che cominciano così (italiano e inglese insieme), a destra la voce intera; sinonimi e traduzioni si premono. Dati, confronto e limiti in [dizionario.md](dizionario.md).
 
 ### Informazioni come GNOME Informazioni e KDE Info Center
 

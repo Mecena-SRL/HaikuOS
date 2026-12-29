@@ -66,14 +66,28 @@ dizionario contro i 64 MB di 7z. Non provato su processori vecchi veri.
 
 Isolata (ring 3, solo x86-64), senza alcun permesso: vede solo i file che l'utente le dà. Doppio clic su un archivio: si sfoglia come una cartella; un file si apre in una copia di passaggio (`Download/Aperti da archivi`), «Estrai» ed «Estrai tutto» scrivono accanto all'archivio. «Comprimi…» sui file scelti fa un Origami, ZIP o 7z, con password se si vuole.
 
-- File op 17-21 (`desk/src/apps/iso.rs::archivio`): file intero, scrittura, nome libero, apri, elenco. I byte passano dritti fra kernel e app (`x86/kernel/src/user.rs::iso_file`, 48 MB al massimo).
-- L'archivio si legge a pezzi (`haiku_arc::Sorgente`, File op 22), grande quanto si vuole: su una chiavetta si sfoglia dov'è,
-  senza copiarlo (`Fs::a_pezzi`/`pezzo`, `usbvol::fetch_at`), e si estrae in Download. Lettura provvisoria: la sostituisce il
-  servizio dei file (`docs/servizio-file.md`).
-- Memoria fissa di 48 MB (`heap-enorme`, `MAX_SPACE` 64 MB): un file che esce fino a 24 MB, 12 MB da comprimere in una volta.
-  Il compressore vuole circa venti volte il blocco, per questo i blocchi sono da 1 MB. Un 7z solido e un `.tar.*` si sciolgono
-  in memoria: lì il limite è il blocco, non l'archivio.
-- Non ancora: estrarre o creare file più grandi (serve il servizio dei file), trascinare fuori, aggiungere a un archivio, ARM64.
+- File op 17-22 e 26 (`desk/src/apps/iso.rs::archivio`). L'archivio si legge a pezzi (`haiku_arc::Sorgente`, op 22), su una
+  chiavetta dov'è; ciò che esce va a pezzi da 1 MB (op 26, chiude la 18 o la 20). Lettura e scrittura sono provvisorie:
+  le sostituisce il servizio dei file (`docs/servizio-file.md`), che alle app isolate non arriva ancora.
+- A pezzi, senza tetto nell'app: estrarre da ogni formato (ZIP anche AES, Origami, tar e tar compressi, 7z, RAR anche
+  solidi) e creare Origami, ZIP e 7z. Il tetto è la memoria della scrivania, che il file finito lo tiene intero.
+  Restano in memoria: il dizionario di 7z e RAR (heap dell'app 48 MB; per RAR si rifiuta oltre 32 MB) e le cartelle
+  7z con filtro BCJ2 (fino a 24 MB).
+
+## C'è, manca, scelto di non fare
+
+**C'è:** sfogliare senza estrarre; aprire ed estrarre un file solo o tutto; creare Origami, ZIP, 7z; password e cifratura
+(provate nel sistema avviato in QEMU: ZIP AES da 42 MB estratto da chiavetta, password sbagliata rifiutata, Origami cifrato
+creato dallo stesso file); compressione Zstd automatica dei file in Kintsugi.
+
+**Manca:**
+- I file estratti fuori da Documenti, Immagini e Musica restano in memoria: al riavvio non ci sono più. È la scrivania che
+  non ha ancora la casa sul disco (vale per tutti i file in Download, non solo per questi).
+- Trascinare fuori, aggiungere o togliere da un archivio esistente, barra di avanzamento e «Annulla», ARM64, archivi a
+  più volumi.
+
+**Scelto di non fare:** creare RAR (la licenza lo vieta); ZipCrypto in scrittura (è rotto: ZIP usa AES); un interruttore
+della compressione per cartella (decide il file system da sé).
 
 ## Compressione trasparente in Kintsugi
 

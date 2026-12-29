@@ -7,14 +7,16 @@
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
-K_TOP equ 0x04c00000                               ; 76 MB: qui sta il loader (-Ttext), il kernel finisce prima
+K_TOP equ 0x04400000                               ; 68 MB: qui sta il loader (-Ttext), il kernel finisce prima
 LZ4_MAGIC equ 0x184C2102                           ; `lz4 -l`: poi blocchi (u32 byte, dati)
-FW_DST equ 0x05000000                              ; firmware a 80 MB (mem.rs non lo dà all'allocatore)
-FW_MAX equ 0x00f00000                              ; fino a 95 MB: nell'ultimo sta l'aggiornamento di microcodice scelto
-UC_DST equ 0x06000000                              ; microcodice a 96 MB: serve solo prima che il buffer video (fb.rs) si usi
-UC_MAX equ 0x00800000
+FW_DST equ 0x04800000                              ; firmware a 72 MB (mem.rs non lo dà all'allocatore)
+FW_MAX equ 0x01000000
+UC_DST equ 0x05800000                              ; microcodice a 88 MB (mem.rs lo tiene fuori dall'allocatore)
+UC_MAX equ 0x00800000                              ; fino al buffer video a 96 (fb.rs)
 IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
+K32_DST equ 0x06000000                             ; chiavetta live a 32 bit: kernel32 compresso a 96 MB
+K32_MAX equ 0x02000000
 TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli
 STACK equ 0x8f000                                  ; verso il basso: la pagina sopra è del firmware per il risveglio da S3 (Mac)
 
@@ -83,6 +85,7 @@ _start:
     mov dword [0x680], 0                           ; niente archivio d'installazione
     mov dword [0x0A00], 0                          ; niente mappa della memoria finché non trovata
     mov dword [0x690], 0                           ; driver delle schede grafiche accesi
+    mov dword [0x694], 0                           ; protezione DMA (IOMMU) spenta
     mov dword [0x6A0], 0                           ; niente microcodice
 .tag:
     cmp esi, edi
@@ -147,6 +150,11 @@ _start:
 .not_mod:
     cmp eax, 1                                     ; riga di comando "base": grafica di base (drivers.rs)
     jne .not_cmd
+    cmp dword [esi + 8], 'iomm'                    ; "iommu": protezione DMA (iommu.rs)
+    jne .cmd_base
+    mov dword [0x694], 'IOMU'
+    jmp .next
+.cmd_base:
     cmp dword [esi + 8], 'base'
     jne .next
     mov dword [0x690], 'BASE'
@@ -220,16 +228,42 @@ _start:
     add esi, eax
     jmp .tag
 .tags_done:
+    mov dword [0x6C0], 0                           ; kernel i686: pacco dei file (indirizzo, byte)
+    mov dword [0x6C4], 0
     cmp byte [mode32], 1
+    jne .only64
+    ; Senza archivio d'installazione (disco installato) si avvia subito; la chiavetta live mette
+    ; a posto i moduli come sul 64 bit, per l'installer.
+    cmp dword [in_start], 0
     je boot32
     cmp ebp, 1
+    jne boot32
+    jmp .kernel
+.only64:
+    mov dword [k32_start], 0                       ; sul 64 bit kernel32 non si sposta
+    mov dword [k32_end], 0
+    cmp ebp, 1
     jne halt
+.kernel:
 
     ; Kernel compresso: non va a 0x100000 ma subito sotto il loader, e da lì si scioglie in basso.
     ; L'immagine sciolta (fino a ~50 MB) non raggiunge i byte compressi.
     mov esi, [mod_start]
     cmp dword [esi], LZ4_MAGIC
     jne mods
+    ; In coda può esserci il pacco dei file (sistema/), non compresso: pacco, lunghezza, 'PAKT'.
+    mov eax, [mod_end]
+    cmp dword [eax - 4], 'PAKT'
+    jne .no_pak
+    mov ecx, [eax - 8]
+    sub eax, 8
+    sub eax, ecx
+    cmp eax, esi
+    jbe .no_pak
+    cmp dword [eax], 'HPAK'
+    jne .no_pak
+    mov [pak_len], ecx
+.no_pak:
     mov eax, K_TOP
     sub eax, [mod_end]
     add eax, esi                                   ; K_TOP - byte compressi
@@ -368,14 +402,46 @@ mods:
     mov dword [edx + 4], 0
     jmp mods
 .done:
+    cmp byte [mode32], 1
+    jne .done64
+    ; Il kernel a 64 bit resta compresso dov'è: all'installer serve il pacco che ha in coda.
+    mov eax, [pak_len]
+    test eax, eax
+    jz .k32
+    mov [0x6C4], eax
+    mov eax, [k_dst]
+    add eax, [k_len]
+    sub eax, 8
+    sub eax, [pak_len]
+    mov [0x6C0], eax
+.k32:
+    mov esi, [k32_info + 4]
+    mov ebp, esi
+    add ebp, [k32_info + 8]                        ; ebp = fine dei dati compressi
+    test esi, esi
+    jz halt
+    cmp dword [esi], LZ4_MAGIC
+    jne halt
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+    jmp boot32.go
+.done64:
     mov esi, [k_dst]
     cmp esi, 0x100000
     je .paged
     mov ebp, esi
     add ebp, [k_len]                               ; ebp = fine dei dati compressi
+    cmp dword [pak_len], 0
+    je .lz4
+    sub ebp, [pak_len]
+    sub ebp, 8
+.lz4:
     add esi, 4
     mov edi, 0x100000
     call unlz4
+    mov ecx, [pak_len]                             ; esi = pacco, edi = fine del kernel sciolto
+    call memmove
 .paged:
 
     ; tabelle di pagina: PML4 0x1000, PDPT 0x2000, PD 0x3000..0x6FFF.
@@ -426,7 +492,24 @@ boot32:
     sub ecx, esi
     jbe halt
     mov edi, 0x100000
+    cmp dword [esi], LZ4_MAGIC
+    jne .raw
+    ; Compresso, come quello a 64 bit: subito sotto il loader, poi si scioglie in basso.
+    mov edi, K_TOP
+    sub edi, ecx
+    and edi, ~0xfff
+    mov ebp, edi
+    add ebp, ecx
+    push edi
     call memmove
+    pop esi
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+    jmp .go
+.raw:
+    call memmove
+.go:
     lgdt [gdt_desc]
     jmp 0x08:.cs32
 .cs32:
@@ -558,6 +641,8 @@ in_start:  dd 0
 in_end:    dd 0, IN_DST, IN_MAX, 0x680, 'INST'
 fw_start:  dd 0
 fw_end:    dd 0, FW_DST, FW_MAX, 0x630, 'NVFW'
+k32_start: dd 0
+k32_end:   dd 0, K32_DST, K32_MAX, k32_info, 'K32 '
 mod_start: dd 0
 mod_end:   dd 0
 k_dst:     dd 0x100000, 0x7fffffff, 0, 0
@@ -565,6 +650,6 @@ mod_end_tab:
 
 section .bss
 align 4
-k32_start: resd 1
-k32_end:   resd 1
+k32_info:  resd 3
+pak_len:   resd 1
 k_len:     resd 1

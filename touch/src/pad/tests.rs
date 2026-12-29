@@ -184,3 +184,123 @@ fn pizzico() {
     (1..=20).for_each(|k| t.f(10, &[(1, 400, 100 + k * 10), (2, 600 + k * 3, 100 + k * 10)], 0));
     assert_eq!(turns(t.take()).0, 0);
 }
+
+/// Rotella e segni del primo byte in ciò che è uscito.
+fn wheel(v: Vec<[u8; 4]>) -> (i32, u8) {
+    v.iter().fold((0, 0), |a, r| (a.0 + (r[3] as i8) as i32, a.1 | r[0]))
+}
+
+#[test]
+fn di_lato_e_inerzia() {
+    let mut t = T::new();
+    for k in 0..12 {
+        t.f(10, &[(1, 500 - 20 * k, 300), (2, 700 - 20 * k, 300)], 0);
+    }
+    let (w, b) = wheel(t.take());
+    assert!(w < -2 && b == SIDE, "{w} {b}");
+    // Alzate di slancio: continua da sé dalla stessa parte, sempre più piano, poi si ferma.
+    t.f(10, &[], 0);
+    assert_eq!(wheel(t.take()).0, 0);
+    let mut parts = [0; 4];
+    for p in &mut parts {
+        for _ in 0..50 {
+            t.wait(16);
+        }
+        *p = wheel(t.take()).0;
+    }
+    assert!(parts[0] < parts[1] && parts[1] <= parts[2] && parts[0] < -8, "{parts:?}");
+    for _ in 0..500 {
+        t.wait(16);
+    }
+    t.take();
+    t.wait(1000);
+    assert!(t.take().is_empty() && t.p.coast.is_none());
+    // Un tocco la ferma, e non è un clic.
+    for k in 0..12 {
+        t.f(10, &[(1, 500, 100 + 20 * k), (2, 700, 100 + 20 * k)], 0);
+    }
+    t.f(10, &[], 0);
+    t.wait(100);
+    let (w, b) = wheel(t.take());
+    assert!(w > 2 && b == 0, "{w} {b}");
+    t.f(10, &[(3, 500, 300)], 0);
+    // Al più il passo che era già ora di fare.
+    assert!(t.take().iter().all(|m| m[0] == 0));
+    t.f(50, &[], 0);
+    t.wait(1000);
+    assert_eq!(t.take(), Vec::<[u8; 4]>::new());
+    // Fermate prima di alzarle: niente slancio.
+    for k in 0..12 {
+        t.f(10, &[(1, 500, 100 + 20 * k), (2, 700, 100 + 20 * k)], 0);
+    }
+    t.f(200, &[(1, 500, 320), (2, 700, 320)], 0);
+    t.f(10, &[], 0);
+    t.take();
+    t.wait(500);
+    assert!(t.take().is_empty());
+}
+
+#[test]
+fn tre_dita() {
+    let go = |dx: i32, dy: i32, on: bool| {
+        let mut t = T::new();
+        t.p.scelte.tre = on;
+        for k in 0..20 {
+            t.f(10, &[(1, 300 + dx * k, 300 + dy * k), (2, 500 + dx * k, 300 + dy * k), (3, 700 + dx * k, 300 + dy * k)], 0);
+        }
+        t.f(10, &[], 0);
+        t.wait(1000);
+        t.take()
+    };
+    // Una volta sola per gesto; in giù niente.
+    assert_eq!(go(-10, 1, true), [[TO_RIGHT, 0, 0, 0]]);
+    assert_eq!(go(10, 1, true), [[TO_LEFT, 0, 0, 0]]);
+    assert_eq!(go(1, -10, true), [[UP, 0, 0, 0]]);
+    assert!(go(1, 10, true).is_empty() && go(-10, 1, false).is_empty());
+}
+
+#[test]
+fn scelte() {
+    let run = |c: Scelte| {
+        let mut t = T::new();
+        t.p.scelte = c;
+        let mut r = Vec::new();
+        for k in 0..12 {
+            t.f(10, &[(1, 300 + 10 * k, 300)], 0);
+        }
+        r.push(t.moved().0);
+        t.f(10, &[], 0);
+        t.wait(1000);
+        t.take();
+        for n in [1, 2] {
+            t.f(10, &[(1, 300, 300), (2, 500, 300)][..n], 0);
+            t.f(50, &[], 0);
+            t.wait(1000);
+            r.push(t.take().first().map_or(0, |m| m[0]) as i32);
+        }
+        for k in 0..12 {
+            t.f(10, &[(1, 500, 100 + 20 * k), (2, 700, 100 + 20 * k)], 0);
+        }
+        r.push(wheel(t.take()).0.signum());
+        t.f(10, &[], 0);
+        t.wait(500);
+        t.wait(500);
+        r.push(!t.take().is_empty() as i32);
+        t.wait(20_000);
+        for _ in 0..500 {
+            t.wait(16);
+        }
+        t.take();
+        for k in 0..12 {
+            t.f(10, &[(1, 500 - 15 * k, 300), (2, 600 + 15 * k, 300)], 0);
+        }
+        r.push((wheel(t.take()).1 & PINCH) as i32);
+        r
+    };
+    let on = run(Scelte::default());
+    assert_eq!(on[1..], [LEFT as i32, RIGHT as i32, 1, 1, PINCH as i32]);
+    let off = run(Scelte { velocita: 200, tocco: true, destro: false, naturale: false, inerzia: false, zoom: false, tre: true });
+    assert_eq!(off[1..], [LEFT as i32, LEFT as i32, -1, 0, 0]);
+    assert!((off[0] - 2 * on[0]).abs() <= 1, "{on:?} {off:?}");
+    assert_eq!(run(Scelte { tocco: false, ..Scelte::default() })[1..3], [0, 0]);
+}

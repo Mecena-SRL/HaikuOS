@@ -4,42 +4,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use crate::fb::Fb;
-use crate::io::{inb, outb};
+use crate::io::outb;
 use crate::{console, gpus, rtc, timer};
 use haiku_desk::celle::{tasti, Celle};
 use haiku_desk::input::{Event, Ps2};
 use haiku_desk::{Desk, Time};
 use haiku_gpu::hal::{Error, Gpu, Part, Point};
-
-const DATA: u16 = 0x60;
-const STATUS: u16 = 0x64;
-
-fn wait_write() {
-    for _ in 0..100_000 {
-        if unsafe { inb(STATUS) } & 2 == 0 {
-            return;
-        }
-    }
-}
-
-fn read_byte() -> Option<u8> {
-    for _ in 0..200_000 {
-        let st = unsafe { inb(STATUS) };
-        if st & 1 != 0 {
-            return Some(unsafe { inb(DATA) });
-        }
-    }
-    None
-}
-
-/// Comando al mouse (porta ausiliaria); ritorna la risposta (0xFA = ACK).
-fn mouse_cmd(b: u8) -> Option<u8> {
-    wait_write();
-    unsafe { outb(STATUS, 0xD4) };
-    wait_write();
-    unsafe { outb(DATA, b) };
-    read_byte()
-}
+use crate::mouse::{init_ps2, read_byte, wait_write, DATA};
 
 /// Ripetizione dei tasti: sulla tastiera PS/2 la fa lei (comando 0xF3), su USB la facciamo noi.
 fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
@@ -53,34 +24,8 @@ fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
     }
 }
 
-/// Attiva mouse e, se c'è, la rotella IntelliMouse (sequenza 200, 100, 80, poi ID = 3).
-fn init_ps2() -> bool {
-    unsafe {
-        for _ in 0..32 {
-            if inb(STATUS) & 1 == 0 {
-                break;
-            }
-            inb(DATA);
-        }
-        wait_write();
-        outb(STATUS, 0xA8);
-    }
-    let mut wheel = false;
-    if mouse_cmd(0xF6) == Some(0xFA) {
-        for r in [200u8, 100, 80] {
-            mouse_cmd(0xF3);
-            mouse_cmd(r);
-        }
-        if mouse_cmd(0xF2) == Some(0xFA) {
-            wheel = read_byte() == Some(3);
-        }
-    }
-    mouse_cmd(0xF4);
-    wheel
-}
-
 fn now_time() -> Time {
-    let (year, month, day, hour, min, sec) = rtc::datetime();
+    let (year, month, day, hour, min, sec) = rtc::datetime_a(timer::now_us() / 1000);
     Time { year, month, day, hour, min, sec }
 }
 
@@ -177,9 +122,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
+    haiku_desk::adb::set_ganci(crate::usbadb::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
+    haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
+    haiku_desk::dizionario::set(crate::dizionario::leggi);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
+    haiku_desk::misure::set(&crate::misure::GANCI);
     haiku_desk::sysinfo::set_disco(crate::kfs::disco);
     if let Some(f) = fo {
         crate::update::set_fb(f);
@@ -207,6 +156,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf, seq: crate::user::iso_seq, surf: crate::user::iso_surface, big: crate::mem::big_heap });
+    haiku_desk::apps::macchina::set_ganci(&crate::hv::GANCI);
+    // Prova in QEMU (`scripts/test-vm.sh finestra`): l'immagine arriva in Scaricati.
+    #[cfg(feature = "vm-prova")]
+    if let Some((_, b)) = crate::fwcfg::file("scarica-").into_iter().next() {
+        let (dl, n) = (d.fs.downloads, b.len() as u64);
+        d.fs.add(dl, "Prova.iso", haiku_desk::fs::Kind::Office(b), n, 0);
+    }
     haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
@@ -221,7 +177,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         net: crate::linuxnet::new,
         pads: crate::usbpad::pads,
         rumble: crate::usbpad::rumble,
-        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
+        officina: haiku_sistema::grande!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
@@ -229,11 +185,14 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
+    // SAFETY: un solo thread, prima che la scrivania disegni.
+    unsafe { haiku_desk::ritocca::ARCHIVIO = Some(crate::kfs::photo_write) };
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
     d.can_sleep = crate::acpi::can_suspend().is_some();
+    d.mac = crate::mac::is();
     let mut coperchio = None;
     d.set_wall_gen(Some(crate::gpus::wallpaper));
     if let Some(f) = fo {
@@ -245,7 +204,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
     let mut last_tables = 0u64;
-    let mut brani = 0;
     accounts_load(&mut d);
     crate::nasd::load();
     apps_load(&mut d);
@@ -276,7 +234,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
     let base = d.fs.len();
-    let samples: Vec<(usize, haiku_desk::fs::Node)> = d.fs.children(d.fs.docs).into_iter().map(|id| (id, d.fs.node(id).clone())).collect();
+    let samples: Vec<(usize, haiku_desk::fs::Node)> = (0..base).filter(|&id| d.fs.exists(id) && d.fs.is_within(id, d.fs.home)).map(|id| (id, d.fs.node(id).clone())).collect();
     // Terminale: pixel solo per gli sfondi delle celle, tasti in attesa, ultima griglia mandata.
     let (mut px, mut keys, mut key_t, mut sent_grid) = (Vec::new(), Vec::new(), 0u64, None::<Celle>);
     if fo.is_none() {
@@ -299,13 +257,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut last_in = 0u64;
     // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
     let mut foto: Option<crate::usbptp::Import> = None;
+    let mut prima = timer::now_us();
     loop {
         let now_in = timer::now_us();
+        // Prova dei siti: i giri oltre il decimo di secondo finiscono sulla seriale (nessuno deve aspettare la rete).
+        let giro = now_in - core::mem::replace(&mut prima, now_in);
+        if cfg!(feature = "web-test") && giro > 100_000 {
+            console::puts(&alloc::format!("[giro] {} ms\n", giro / 1000));
+        }
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         for (t, b) in crate::kfs::alerts() {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::pcie::poll();
+        crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
             crate::usbnet::test();
@@ -314,10 +280,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::wifi::test();
             crate::btusb::test();
         }
+        #[cfg(feature = "audio-test")]
+        crate::uvc::test();
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
-        crate::snd::volume(d.media.volume);
+        crate::snd::volume(d.volume_uscita());
         let ora = (haiku_desk::net::giro(), crate::nic::all().len());
         if ora != indirizzi {
             indirizzi = ora;
@@ -329,6 +297,19 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if sposta != 0 {
             rtc::shift(sposta);
         }
+        d.trackpad = {
+            let c = &d.cfg;
+            crate::usbhid::scelte(haiku_touch::pad::Scelte {
+                velocita: c.tp_pct,
+                tocco: c.tp_tocco,
+                destro: c.tp_destro,
+                // La scrivania gira già la rotella se il mouse è «naturale»: qui si compensa.
+                naturale: c.tp_naturale != c.naturale,
+                inerzia: c.tp_inerzia,
+                zoom: c.tp_zoom,
+                tre: c.tp_tre,
+            })
+        };
         if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
             ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
             ripetizione(ripeti.0, ripeti.1);
@@ -344,9 +325,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
             upd_t = crate::timer::now_us() + 86_400_000_000;
-            if let Some(b) = d.cfg.upd_auto.then(|| crate::update::auto(d.cfg.upd_anteprima)).flatten() {
-                d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento disponibile", &alloc::format!("Build {b}: Impostazioni › Sistema"));
-            }
+            crate::update::auto(d.cfg.upd_auto.then_some(d.cfg.upd_anteprima));
+        }
+        if let Some(b) = crate::update::auto(None) {
+            d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento disponibile", &alloc::format!("Build {b}: Impostazioni › Sistema"));
         }
         if d.voce_attiva() {
             voce = voce.or_else(crate::snd::Out::new);
@@ -393,6 +375,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        while let Some(u) = crate::usbhid::media() {
+            last_in = timer::now_us();
+            d.tasto_media(u);
+            moved = true;
+        }
+        crate::btusb::leds((dec.maiusc_fisse() as u8) << 1);
         // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
         while let Some(e) = crate::usbhid::dito() {
             last_in = timer::now_us();
@@ -472,18 +460,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts("\n");
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
-                    for id in (base..d.fs.len()).rev() {
-                        // Le app installate sono di tutti, non della persona.
-                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
-                            d.fs.remove(id);
-                        }
-                    }
-                    for (id, n) in &samples {
-                        if d.fs.exists(*id) {
-                            *d.fs.node_mut(*id) = n.clone();
-                        }
-                    }
-                    d.fs.seals.clear();
+                    d.fs.cambia_persona(base, &samples, |fs, id| haiku_desk::pacchetti::di(fs, id).is_some());
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
@@ -491,7 +468,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         let dir = d.fs.mkdirs(d.fs.music, &cartella, 0);
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
+                    haiku_desk::custodia::carica(&mut d.fs, alloc::boxed::Box::new(crate::kfs::CasaDisco));
                     crate::usbvol::reset(&mut d.fs);
+                    crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
                     d.siti = crate::kfs::siti();
@@ -521,7 +500,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             let gen = d.fs.gen;
             let now_min = d.now_min();
             if let Some((name, n)) = i.step(&mut d.fs, now_min) {
-                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini, solo per questa sessione"));
+                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini"));
             }
             if d.fs.gen != gen {
                 d.invalidate();
@@ -544,14 +523,24 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Persone di Foto: accese o spente si salva subito; poi una foto per giro, finite le miniature.
+        if core::mem::take(&mut d.fs.persone.cambiato) {
+            crate::kfs::library_write("Faces", if d.fs.persone.acceso { &[1] } else { &[] });
+        }
+        if !locked && now > last_in + 2_000_000 && d.fs.da_ridurre.is_empty() {
+            if let Some((h, dati)) = d.volti_passo() {
+                if let Some(size) = (h & crate::kfs::DI_FOTO != 0).then(|| crate::kfs::foto_lunga(h)).flatten() {
+                    let mut v = Vec::new();
+                    haiku_desk::foto_casa::voce(&mut v, &crate::kfs::foto_voce(h, size), &dati);
+                    crate::kfs::library_append("Faces", &v, d.fs.persone.da_fare.len() % 16 == 0);
+                }
+                moved = true;
+            }
+        }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega
         // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
         if !locked && now > last_tables + 5_000_000 {
             last_tables = now;
-            if d.fs.gen != brani {
-                brani = d.fs.gen;
-                crate::kfs::musica_segui(&d.fs);
-            }
             if let Some(t) = d.take_tables_change() {
                 console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
             }
@@ -611,6 +600,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         // Dopo il disegno del blocco e i salvataggi del giro: ciò che cambia la persona è su disco.
         if d.take_sleep() {
+            d.custodisci();
             accounts_save(&mut d);
             server_save(&mut d);
             setup_save();
@@ -632,6 +622,27 @@ fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
         d.fs.documento(name, data);
     }
+}
+
+/// Il modello dei volti (SFace, `ia/scarica.sh`): senza, le persone non si accendono.
+const MODELLO_VOLTI: &str = "volti-sface.onnx";
+
+/// Persone di Foto accese da chi è entrato: `~/Library/Faces` è vuoto se spente, altrimenti un byte e le impronte.
+fn persone_salvate(d: &mut Desk) {
+    let dati = crate::kfs::library_read("Faces").unwrap_or_default();
+    if dati.is_empty() || !haiku_desk::volti::accendi(&mut d.fs, true) {
+        return;
+    }
+    d.fs.persone.cambiato = false;
+    let voci = haiku_desk::foto_casa::voci(&dati[1..]);
+    for id in d.fs.all_of(d.fs.pictures, |k| matches!(k, haiku_desk::fs::Kind::Image { .. })) {
+        let Some(h) = d.fs.numero(id).filter(|h| h & crate::kfs::DI_FOTO != 0) else { continue };
+        let Some(size) = crate::kfs::foto_lunga(h) else { continue };
+        if let Some(v) = voci.get(crate::kfs::foto_voce(h, size).as_bytes()) {
+            haiku_desk::volti::salvate(&mut d.fs, id, v);
+        }
+    }
+    haiku_desk::volti::gia_viste(&mut d.fs);
 }
 
 /// Foto dell'utente (`Pictures` della sua casa) in Immagini; quelle già presenti per nome restano. Restano sul
@@ -659,6 +670,9 @@ fn load_photos(d: &mut Desk) {
         }
         crate::kfs::library_write("Thumbnails.index", &nuovo);
     }
+    // Le persone sono di chi entra: si riparte da capo, col suo file (vuoto = spente; dentro, le impronte salvate).
+    d.fs.persone = Default::default();
+    d.fs.persone.modello = Some(|| crate::grandi::tutto(MODELLO_VOLTI));
     let (dir, mut n) = (d.fs.pictures, 0);
     for (chiave, name, h, size) in foto {
         match voci.get(chiave.as_bytes()) {
@@ -666,6 +680,7 @@ fn load_photos(d: &mut Desk) {
             _ => n += !foto_casa::nuova(&mut d.fs, dir, &name, &crate::kfs::foto_leggi(h, 192 << 10).unwrap_or_default(), h, size) as u32,
         }
     }
+    persone_salvate(d);
     console::puts(&alloc::format!("[foto] indice di {} KB, {} salvate, {} da fare, {n} non lette, {} ms\n", indice.len() >> 10, d.fs.mini.len(), d.fs.da_ridurre.len(), (timer::now_us() - t0) / 1000));
 }
 
@@ -717,11 +732,15 @@ fn apps_load(d: &mut Desk) {
         // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
         let b = include_bytes!("../../../prisma/tests/data/nota.m4a");
         d.fs.add(d.fs.downloads, "Collaudo.m4a", haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+        // Una nota sola tagliata in due file, lontano da uno zero: suonati di fila, il taglio non si deve sentire.
         let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
-        let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
-        if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
-            let (dl, n) = (d.fs.downloads, b.len() as u64);
-            d.fs.add(dl, "Riprova.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+        let taglio = 44_100 * 6 + 10;
+        for (nome, da, a) in [("Riprova 1.flac", 0, taglio), ("Riprova 2.flac", taglio, 44_100 * 12)] {
+            let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: (da..a).map(|i| one[i % 441]).collect() };
+            if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
+                let (dir, n) = (d.fs.music, b.len() as u64);
+                d.fs.add(dir, nome, haiku_desk::fs::Kind::Office(b), n, 0);
+            }
         }
     }
 }
@@ -898,8 +917,10 @@ struct Suo {
     file: fn() -> String,
 }
 
-/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati.
-static mut SUOI: [Suo; 2] = [
+/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati; la rubrica, chi si conosce.
+static mut SUOI: [Suo; 4] = [
+    Suo { nome: "Contacts.photos", cosa: "contatti: foto", di: String::new(), load: haiku_desk::rubrica_dati::foto_load, take: haiku_desk::rubrica_dati::foto_change, file: haiku_desk::rubrica_dati::foto_file },
+    Suo { nome: "Contacts.vcf", cosa: "contatti: rubrica", di: String::new(), load: haiku_desk::rubrica_dati::load, take: haiku_desk::rubrica_dati::take_change, file: haiku_desk::rubrica_dati::file },
     Suo { nome: "Vpn", cosa: "vpn: configurazione", di: String::new(), load: haiku_desk::vpn::load, take: haiku_desk::vpn::take_change, file: haiku_desk::vpn::file },
     Suo { nome: "Wifi", cosa: "wifi: rete", di: String::new(), load: haiku_desk::wifi::load, take: haiku_desk::wifi::take_change, file: haiku_desk::wifi::file },
 ];
@@ -1135,6 +1156,7 @@ fn install(f: &Fb, dec: &mut Ps2) {
     console::puts("[ok] installazione aperta\n");
     let mut left = false;
     loop {
+        crate::pcie::poll();
         pump(dec, &mut left, &mut |i| app.input(i));
         if app.frame(f) {
             console::puts("[ok] installazione chiusa\n");

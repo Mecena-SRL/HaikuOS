@@ -40,14 +40,14 @@ impl Messaggi {
         self.big.iter().position(|b| b.id == id)
     }
 
-    fn wire_to(&mut self, to: &str, text: &str) {
+    pub(crate) fn wire_to(&mut self, to: &str, text: &str) {
         if let Some(w) = self.vault.as_mut().and_then(|v| v.seal(to, text)) {
             self.out.push((Chan::Trama, to.into(), w));
         }
     }
 
     /// Fa la mia catena e la annuncia nella cassetta di gruppo (cifrata col segreto del gruppo).
-    fn share_chain(&mut self, id: &str) {
+    pub(crate) fn share_chain(&mut self, id: &str) {
         let Some(i) = self.big_at(id) else { return };
         let Some(v) = self.vault.as_mut() else { return };
         let c = SendChain::new(v.fresh_key());
@@ -177,6 +177,11 @@ impl Messaggi {
         let mut ch = rest.chars();
         let kind = ch.next();
         let body = ch.as_str();
+        // Prechiavi (firmate da chi le possiede): si ricordano e basta, non aprono conversazioni.
+        if kind == Some('B') {
+            let Some(v) = self.vault.as_mut() else { return false };
+            return body.split(' ').filter_map(|code| v.accept_invite(code)).count() > 0;
+        }
         // Meglio non fidarsi di chi non è nell'elenco.
         if !self.chats.iter().any(|c| c.peer == from) {
             return false;

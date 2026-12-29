@@ -3,10 +3,7 @@
 //! uno: gli stessi bit.
 use crate::geom::{over, parti, su255, verso, Color};
 use alloc::vec::Vec;
-use hvideo::V;
-
-/// Il processore ha i vettori. Se no `V` sono otto numeri qualunque, e conviene un pixel per volta.
-const VETTORI: bool = cfg!(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")));
+use hvideo::{V, VETTORI};
 
 /// La riga a gruppi di quattro, e quel che avanza.
 fn gruppi(riga: &mut [u32]) -> (&mut [[u32; 4]], &mut [u32]) {

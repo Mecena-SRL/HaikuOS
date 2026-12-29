@@ -80,6 +80,27 @@ pub unsafe extern "system" fn release<T>(p: *mut Com<T>) -> u32 {
     n
 }
 
+/// I posti delle tabelle dove non c'è niente da fare: una funzione che risponde solo `R`. A 32 bit è lei a togliere dallo stack i
+/// suoi argomenti: sono `n` parole, con l'oggetto.
+macro_rules! mute {
+    ($($n:literal $f:ident $($a:ident)*;)*) => {
+        $(unsafe extern "system" fn $f<const R: u32>($($a: usize),*) -> u32 { R })*
+        pub const fn mute<const R: u32>(n: usize) -> *const () { match n { $($n => $f::<R> as *const (),)* _ => panic!() } }
+    };
+}
+mute! {
+    1 m1 _a;
+    2 m2 _a _b;
+    3 m3 _a _b _c;
+    4 m4 _a _b _c _d;
+    5 m5 _a _b _c _d _e;
+    6 m6 _a _b _c _d _e _f;
+    7 m7 _a _b _c _d _e _f _g;
+    8 m8 _a _b _c _d _e _f _g _h;
+    9 m9 _a _b _c _d _e _f _g _h _i;
+    10 m10 _a _b _c _d _e _f _g _h _i _j;
+}
+
 /// Uno del programma: si chiama per posto nella tabella (`call!`).
 #[derive(PartialEq)]
 pub struct Alien(pub *mut *const usize);

@@ -10,6 +10,7 @@ description = "Cuscinetto Linux: processi, memoria e syscall x86-64 di Linux sop
 trace = []
 
 [dependencies]
+haiku-sistema = { path = "../sistema" }
 haiku-caps = { path = "../caps" }
 # I pixel delle finestre: la scrivania li disegna senza copiarli.
 hdraw = { path = "../hdraw" }
@@ -17,9 +18,14 @@ hdraw = { path = "../hdraw" }
 haiku-gamepad = { path = "../gamepad" }
 # DEFLATE, senza altro dietro.
 haiku-office = { path = "../office" }
+# Le immagini di Android sono volumi ext4: si montano in sola lettura.
+haiku-ext = { path = "../fs/ext" }
+haiku-vol = { path = "../fs/vol" }
 
 [dev-dependencies]
 libc = "0.2"
+# La macchina in software: la stessa prova senza il processore che esegue il codice.
+x86lin = { path = "../apps/x86lin" }
 # Il server di prova per le connessioni sicure dei programmi del Mac.
 haiku-servertls = { path = "../servertls" }
 rustls = { version = "0.23", default-features = false, features = ["std"] }

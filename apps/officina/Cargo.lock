@@ -356,7 +356,11 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
+ "haiku-gamepad",
  "haiku-office",
+ "haiku-sistema",
+ "haiku-vol",
  "hdraw",
 ]
 
@@ -365,7 +369,25 @@ name = "haiku-debpkg"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
+
+[[package]]
 name = "haiku-gpu"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-hid"
 version = "0.1.0"
 
 [[package]]
@@ -390,6 +412,17 @@ dependencies = [
  "sha2",
  "web",
 ]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
+name = "haiku-vol"
+version = "0.1.0"
 
 [[package]]
 name = "hdraw"
@@ -461,6 +494,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -522,11 +565,13 @@ dependencies = [
  "haiku-pkg",
  "haiku-scarta",
  "lzma-rust2",
+ "md-5",
  "miniz_oxide",
  "rsa",
  "rustls",
  "rustls-rustcrypto",
  "ruzstd",
+ "sha1",
  "sha2",
  "webpki-roots",
 ]
@@ -893,6 +938,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 //! ALE (Avid Log Exchange): l'elenco delle riprese coi loro dati, a tabulazioni. Il montaggio non c'è.
-use crate::cantiere::{Cantiere, MASSIMO};
+use crate::cantiere::{leggi_tc, Cantiere, MASSIMO};
 use crate::{Errore, Resoconto};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
@@ -41,8 +41,8 @@ pub fn leggi(nome: &str, testo: &str, fps: Option<Cadenza>) -> Result<(Film, Res
     for (n, riga) in dati.take(MASSIMO).enumerate() {
         let campi: Vec<&str> = riga.split('\t').collect();
         let v = |q: &str| colonne.iter().position(|c| *c == q).and_then(|i| campi.get(i)).map_or("", |x| x.trim());
-        let (inizio, fine) = (c.leggi(v("Start")).unwrap_or(0), c.leggi(v("End")).unwrap_or(0));
-        let lunga = if fine > inizio { fine - inizio } else { c.leggi(v("Duration")).unwrap_or(0) };
+        let (inizio, fine) = (leggi_tc(c, v("Start")).unwrap_or(0), leggi_tc(c, v("End")).unwrap_or(0));
+        let lunga = if fine > inizio { fine - inizio } else { leggi_tc(c, v("Duration")).unwrap_or(0) };
         let mut x = Ripresa {
             nome: v("Name").into(),
             file: v("Source File").into(),

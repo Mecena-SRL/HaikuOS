@@ -1,0 +1,32 @@
+[package]
+name = "dos-finestra"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Il DOS in una finestra (app isolata a pixel, `apps/gioco.rs`): si apre un `.com`, un `.exe` del DOS o uno
+# `.zip` con dentro il gioco. Solo x86-64, si compila con `apps/build.sh`.
+[dependencies]
+dos = { path = "../dos" }
+haiku-memcore = { path = "../../memcore" }
+web = { path = "../../web" } # DEFLATE, per gli zip
+
+[features]
+# 96 MB di heap: la memoria del PC, 32 MB di estesa, quella video e i file del gioco (le pagine si danno se toccate).
+default = ["heap-dos", "punti-vga"]
+heap-dos = []
+punti-vga = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[[bin]]
+name = "dos"
+path = "src/main.rs"

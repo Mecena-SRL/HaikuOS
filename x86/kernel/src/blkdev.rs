@@ -18,10 +18,7 @@ use haiku_blk::{area, tune, Block, Error, Info, Kind, Tuning};
 use haiku_profile::tune::{KnobId, Tuner};
 
 use crate::console::puts;
-use crate::{ata, mem, timer};
-
-/// Attesa massima di una richiesta senza novità dal controller.
-pub const IO_TIMEOUT_US: u64 = 5_000_000;
+use crate::{ata, misure, timer};
 
 fn log(s: &str) {
     puts(s);
@@ -30,25 +27,10 @@ fn log(s: &str) {
 
 // ---------------------------------------------------------------- MMIO e DMA
 
-/// Finestra di registri in memoria (BAR). Il kernel ha la mappa identità su 0..1 GB e 3..4 GB.
-#[derive(Clone, Copy)]
-pub struct Mmio(pub usize);
-
-impl Mmio {
-    pub fn r32(&self, off: usize) -> u32 {
-        unsafe { core::ptr::read_volatile((self.0 + off) as *const u32) }
-    }
-    pub fn w32(&self, off: usize, v: u32) {
-        unsafe { core::ptr::write_volatile((self.0 + off) as *mut u32, v) }
-    }
-    pub fn r64(&self, off: usize) -> u64 {
-        self.r32(off) as u64 | (self.r32(off + 4) as u64) << 32
-    }
-    pub fn w64(&self, off: usize, v: u64) {
-        self.w32(off, v as u32);
-        self.w32(off + 4, (v >> 32) as u32);
-    }
-}
+/// Registri, memoria DMA e attese: comuni col kernel a 32 bit.
+#[path = "blkbase.rs"]
+mod base;
+pub use base::*;
 
 /// Un indirizzo fisico è usabile se cade nella mappa identità del kernel: 0..1 e 3..4 GB dello
 /// stage 2, tutti i primi 4 GB dopo `paging::harden`.
@@ -61,101 +43,6 @@ pub fn mapped(phys: u64, len: u64) -> bool {
 /// decoding") in `paging::map_mmio`. Zero = BAR assente. Solo all'avvio, prima di `smp::start`.
 pub fn window(phys: u64, len: u64) -> Option<usize> {
     if mapped(phys, len) { (phys != 0).then_some(phys as usize) } else { crate::paging::map_mmio(phys, len) }
-}
-
-/// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.
-pub struct Dma {
-    pub phys: u64,
-    order: usize,
-}
-
-impl Dma {
-    pub fn new(order: usize) -> Option<Dma> {
-        let phys = mem::alloc_pages(order)?;
-        let d = Dma { phys, order };
-        unsafe { core::ptr::write_bytes(phys as *mut u8, 0, d.len()) };
-        Some(d)
-    }
-    pub fn len(&self) -> usize {
-        4096 << self.order
-    }
-    pub fn bytes(&mut self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.phys as *mut u8, self.len()) }
-    }
-}
-
-impl Drop for Dma {
-    fn drop(&mut self) {
-        mem::free_pages(self.phys, self.order);
-    }
-}
-
-/// Indirizzo fisico di un buffer del kernel (mappa identità), controllato.
-pub fn phys_of(p: *const u8, len: usize, align: u64) -> Result<u64, Error> {
-    let a = p as u64;
-    if a % align != 0 || !mapped(a, len as u64) {
-        return Err(Error::Misaligned);
-    }
-    Ok(a)
-}
-
-/// Lettura e scrittura volatile di una dword in memoria condivisa con un controller.
-pub fn mem_w32(addr: u64, v: u32) {
-    unsafe { core::ptr::write_volatile(addr as *mut u32, v) }
-}
-pub fn mem_r32(addr: u64) -> u32 {
-    unsafe { core::ptr::read_volatile(addr as *const u32) }
-}
-
-/// Toglie il bus master: da qui il dispositivo non può più toccare la memoria. Ultima difesa quando
-/// un controller non si ferma da sé.
-pub fn no_dma(d: &crate::pci::Dev) {
-    let cmd = crate::pci::read(d.bus, d.dev, d.func, 0x04);
-    crate::pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF & !0b100);
-}
-
-/// Aspetta che `ok()` diventi vero entro `us` microsecondi.
-pub fn wait_until(us: u64, mut ok: impl FnMut() -> bool) -> bool {
-    let end = timer::now_us() + us;
-    loop {
-        if ok() {
-            return true;
-        }
-        if timer::now_us() > end {
-            return false;
-        }
-        core::hint::spin_loop();
-    }
-}
-
-/// Segna l'ultimo progresso di un motore: `poll` vuoto dopo IO_TIMEOUT_US = scaduto.
-pub struct Watch {
-    last: u64,
-    look: u64,
-}
-
-/// Ogni quanto, senza novità, si guarda se il controller è ancora vivo (lettura MMIO, lenta).
-const LOOK_US: u64 = 10_000;
-
-impl Watch {
-    pub fn new() -> Watch {
-        let t = timer::now_us();
-        Watch { last: t, look: t + LOOK_US }
-    }
-    pub fn progress(&mut self) {
-        *self = Watch::new();
-    }
-    /// Nessuna novità: errore se il tempo è scaduto o se `alive` dice che il controller è guasto.
-    pub fn idle(&mut self, alive: impl FnOnce() -> bool) -> Result<(), Error> {
-        let t = timer::now_us();
-        if t >= self.look {
-            self.look = t + LOOK_US;
-            if !alive() {
-                return Err(Error::Controller);
-            }
-        }
-        if t > self.last + IO_TIMEOUT_US { Err(Error::Timeout) } else { Ok(()) }
-    }
 }
 
 // ---------------------------------------------------------------- sospensione e spegnimento
@@ -356,6 +243,8 @@ impl haiku_mk::chan::Device for BlkDev {
 /// Disco dietro il canale mk: file system e prove parlano solo con messaggi e concessioni.
 struct MkBlock {
     info: Info,
+    /// Byte letti e scritti (`misure::disco`).
+    conta: &'static [core::sync::atomic::AtomicU64; 3],
     /// Copia della regolazione: `tuning(&self)` non può chiamare il canale.
     tuned: Tuning,
     ch: Box<haiku_mk::chan::Chan<BlkDev, 8, 2>>,
@@ -374,12 +263,17 @@ impl Block for MkBlock {
         }
     }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[1].fetch_add(buf.len() as u64, core::sync::atomic::Ordering::Relaxed);
         self.ch.call_rw(RD, lba, buf).map(|_| ()).map_err(u2e)
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[2].fetch_add(buf.len() as u64, core::sync::atomic::Ordering::Relaxed);
         self.ch.call_ro(WR, lba, buf).map(|_| ()).map_err(u2e)
     }
     fn flush(&mut self) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
         self.ch.call(FL, 0, &[], &mut []).map(|_| ()).map_err(u2e)
     }
     fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
@@ -392,13 +286,18 @@ impl Block for MkBlock {
     }
 }
 
+/// Mette il driver dietro il canale mk.
+pub fn channel(dev: Box<dyn Block>, name: &str) -> Box<dyn Block> {
+    Box::new(MkBlock { info: *dev.info(), conta: misure::disco(name), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) })
+}
+
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
-    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
     let s = format!("{}{}", kind.name(), n);
+    let dev = channel(dev, &s);
     let mut name = [0u8; 8];
     let len = s.len().min(8);
     name[..len].copy_from_slice(&s.as_bytes()[..len]);
@@ -440,6 +339,18 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     }
     r.disks = keep;
     out
+}
+
+/// Un NVMe o AHCI con dentro un volume ext intero (senza partizioni), per la prova di Android. Esce dal registro.
+#[cfg(feature = "android-test")]
+pub fn take_ext() -> Option<Box<dyn Block>> {
+    let r = reg();
+    let i = r.disks.iter_mut().position(|d| {
+        let ss = d.dev.info().sector_size as usize;
+        let Some(mut b) = Dma::new(0) else { return false };
+        d.dev.info().kind != Kind::Ide && matches!(ss, 512 | 4096) && d.dev.read(0, &mut b.bytes()[..4096]).is_ok() && b.bytes()[1080..1082] == [0x53, 0xEF]
+    })?;
+    Some(r.disks.remove(i).dev)
 }
 
 /// Disco di scambio della memoria unificata: un NVMe o AHCI con il marcatore `area::SWAP_MAGIC`

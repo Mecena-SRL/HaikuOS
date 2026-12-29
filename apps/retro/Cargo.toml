@@ -1,0 +1,15 @@
+[package]
+name = "retro"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Le console d'epoca rifatte da noi (Game Boy, Game Boy Color, Game Boy Advance, NES): la macchina, senza finestra. La usa apps/console."
+
+[dependencies]
+a32 = { path = "../a32" }
+libm = "0.2"
+
+[profile.release]
+opt-level = 3
+
+[workspace]

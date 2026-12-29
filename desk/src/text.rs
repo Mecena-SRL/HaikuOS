@@ -4,7 +4,7 @@
 use crate::raster::{Mask, Raster};
 use crate::{bidi, riserva::{self, Riserva}};
 use alloc::{rc::Rc, sync::Arc, vec, vec::Vec};
-use haiku_browser::faces::{COMIC, MONO, SCRIPT, SERIF, TYPEWRITER};
+use haiku_browser::faces::{comic, mono, script, serif, typewriter};
 use haiku_gui::ttf::Font;
 
 static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
@@ -14,12 +14,12 @@ static CIFRE: &[u8] = include_bytes!("../../fonts/Inter/Inter-ExtraLight-Cifre.t
 
 /// I caratteri che i programmi Windows trovano nella loro cartella, coi nomi che cerca `apps/huser`.
 pub fn per_windows() -> [(&'static str, &'static [u8]); 5] {
-    [("inter", INTER), ("interb", INTER_SEMI), ("mono", MONO), ("serif", SERIF), ("hand", COMIC)]
+    [("inter", INTER), ("interb", INTER_SEMI), ("mono", mono()), ("serif", serif()), ("hand", comic())]
 }
 
 /// I file dietro `Face::Ui` e `Face::Title`: finiscono dentro i PDF di Carta.
 pub fn per_pdf() -> [&'static [u8]; 3] {
-    [INTER, SERIF, MONO]
+    [INTER, serif(), mono()]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,11 +124,11 @@ impl Fonts {
         Fonts {
             ui: Font::parse(INTER).or_else(haiku_gui::fonts_test::ui_font),
             semi: Font::parse(INTER_SEMI),
-            title: Font::parse(SERIF),
-            mono: Font::parse(MONO),
-            typewriter: Font::parse(TYPEWRITER),
-            comic: Font::parse(COMIC),
-            script: Font::parse(SCRIPT),
+            title: Font::parse(serif()),
+            mono: Font::parse(mono()),
+            typewriter: Font::parse(typewriter()),
+            comic: Font::parse(comic()),
+            script: Font::parse(script()),
             hyper: haiku_gui::fonts_test::ui_font(),
             cifre: Font::parse(CIFRE),
             ..Self::empty()
@@ -138,6 +138,11 @@ impl Fonts {
     /// Solo il carattere dell'interfaccia: gli effetti dentro gli altri programmi, dove ogni file pesa.
     pub fn interfaccia() -> Fonts {
         Fonts { ui: Font::parse(INTER), semi: Font::parse(INTER_SEMI), ..Self::empty() }
+    }
+
+    /// Anche quello a passo fisso, per i timecode: i programmi grandi isolati.
+    pub fn banco() -> Fonts {
+        Fonts { mono: Font::parse(mono()), ..Self::interfaccia() }
     }
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.

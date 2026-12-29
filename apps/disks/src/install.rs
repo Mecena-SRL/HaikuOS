@@ -50,6 +50,14 @@ pub struct Setup {
 
 /// Scrive nel pool appena creato `/Library/Accounts` (Argon2id) e `/Library/Language`; la casa
 /// cifrata e la chiave di recupero nascono al primo accesso, come sempre.
+/// Il pool dei dati del disco appena installato.
+pub fn dati(d: &Dev) -> Result<kintsugi::Pool, String> {
+    let (v, _) = View::load(d, Default::default());
+    let p = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
+    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
+    kintsugi::Pool::mount(vec![Some(Box::new(pd) as Box<dyn kintsugi::BlockDevice>)], b"dischi").map_err(|e| format!("pool: {e:?}"))
+}
+
 fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<(), String> {
     use kintsugi::{BlockDevice, Pool};
     let e = |e: kintsugi::Error| format!("pool: {e:?}");
@@ -173,6 +181,22 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
     let mut c = core.to_vec();
     c.resize(c.len().div_ceil(512) * 512, 0);
     sector::write(d, p.first, &c).map_err(io)
+}
+
+/// `install` coi file della chiavetta live: l'archivio "inst" (già aperto) più ciò che non sta due volte sulla
+/// chiavetta, perché il loader l'ha già in memoria. `coda` è il pacco dei file in coda a `kernel.bin`, `fw` e `uc`
+/// firmware e microcodice.
+#[allow(clippy::too_many_arguments)]
+pub fn install_live(d: &Dev, tar: &[u8], coda: &[u8], fw: Option<&[u8]>, uc: Option<&[u8]>, seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+    let mut files = untar(tar);
+    let kernel;
+    if let Some(f) = files.iter_mut().find(|f| f.0 == "boot/kernel.bin") {
+        kernel = [f.1, coda].concat();
+        f.1 = &kernel;
+    }
+    files.extend(fw.map(|m| ("boot/nvfw.tar", m)));
+    files.extend(uc.map(|m| ("boot/ucode.tar", m)));
+    install(d, &files, seed, mode, user, take, step)
 }
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori

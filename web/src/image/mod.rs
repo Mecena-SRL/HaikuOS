@@ -1,6 +1,7 @@
 //! Immagini delle pagine. Le foto restano compresse come sono arrivate: i pixel li ricava `prisma` quando si disegna, alla
 //! misura che serve. Le animazioni che si vedono vanno avanti un fotogramma per volta, su una tela sola.
 
+use crate::canvas::Canvas;
 use crate::layout::TextMeasure;
 use crate::mem::{Free, Limit};
 use crate::raster::{resize, scale};
@@ -151,12 +152,13 @@ impl Photo {
     }
 }
 
-/// Immagine di una pagina: una foto, un disegno che vale a ogni misura, o il fotogramma di un video.
+/// Immagine di una pagina: una foto, un disegno che vale a ogni misura, il fotogramma di un video, o il foglio degli script.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pic {
     Photo(Rc<Photo>),
     Vector(Rc<Svg>),
     Film(Arc<Shot>),
+    Canvas(Rc<Canvas>),
 }
 
 impl Pic {
@@ -179,6 +181,7 @@ impl Pic {
         match self {
             Pic::Photo(p) => px(p.width, p.height),
             Pic::Film(f) => px(f.size().0, f.size().1),
+            Pic::Canvas(c) => px(c.size().0 as u32, c.size().1 as u32),
             Pic::Vector(v) => (v.size.0, v.size.1, Some(match v.size {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => v.view.b[2] / v.view.b[3],

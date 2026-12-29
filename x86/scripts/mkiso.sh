@@ -14,9 +14,11 @@ cd "$ROOT"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 # Il kernel viaggia compresso (lo scioglie il loader), sempre col nome kernel.bin che GRUB e aggiornamenti conoscono.
-lz4 -l -9 -q -f build/kernel.bin build/kernel.lz4
+# Il pacco dei file resta com'è in coda (il loader lo riconosce); l'installer riceve il solo kernel.
+lz4 -l -9 -q -f build/kernel.nudo build/kernel.nudo.lz4
+cat build/kernel.nudo.lz4 build/kernel.coda > build/kernel.lz4
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x4c00000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x4400000 -e _start -o build/loader.elf build/loader.o
 rustup -q target add x86_64-unknown-uefi
 rustc --edition 2021 -O -C panic=abort --target x86_64-unknown-uefi boot/setos.rs -o build/setos.efi
 rm -rf build/iso build/haikuos.iso
@@ -70,8 +72,9 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
 # AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
+# processore audio dei portatili Intel (firmware/sof/SOURCE.md),
 # Wi-Fi Intel, MediaTek e Realtek (SOURCE.md in firmware/iwlwifi, mt7921 e rtw89). Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi mt7921 nvidia rtw89)
+FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi mt7921 nvidia rtw89 sof)
 (cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} \;)
 # I driver Realtek e MediaTek sono scritti a partire da codice BSD: l'avviso viaggia col sistema.
 cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
@@ -101,10 +104,13 @@ limite() {
     [ "$n" -le $(($2 * 9 / 10)) ] || echo "::warning::$(basename "$1") oltre il 90% del limite: $3"
 }
 # Il loader salterebbe un modulo più grande del suo posto (`FW_MAX`, `UC_MAX` in loader.asm).
-limite build/esp/boot/nvfw.tar $((0xf00000)) "FW_MAX in loader.asm"
+limite build/esp/boot/nvfw.tar $((0x1000000)) "FW_MAX in loader.asm"
 limite build/esp/boot/ucode.tar $((0x800000)) "UC_MAX in loader.asm"
 # Disco di prova e avvio BIOS: il kernel non compresso (`FS_LBA` in mkimage.py).
-limite build/kernel.bin $((44 << 20)) "FS_LBA in mkimage.py"
+limite build/kernel.bin $((108 << 20)) "FS_LBA in mkimage.py"
+# Il loader scioglie il kernel a 1 MB, e quello compresso (col pacco in coda) lo tiene subito sotto di sé, a 68 MB:
+# non si devono toccare. Quanto occupano dopo lo controlla build.sh.
+limite build/kernel.nudo $((0x4400000 - 0x101000 - $(stat -c %s build/kernel.lz4))) "spazio fra kernel e loader"
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
@@ -114,12 +120,26 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 # Firmware e microcodice sono già in memoria coi loro moduli: l'installer li prende da lì.
+# Lo stesso il pacco dei file: kernel.bin.sig firma il file intero, l'installer lo ricompone.
+rm -rf build/inst && cp -r build/esp build/inst && cp build/kernel.nudo.lz4 build/inst/boot/kernel.bin
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - -C build/esp --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - -C build/inst --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
 limite build/iso/boot/inst.tgz $((0x1c00000)) "IN_MAX in loader.asm"
 cp build/esp/boot/ucode.tar build/iso/boot/
 signall build/iso
+# File troppo grandi per il pacco (modelli dell'IA, docs/file-di-sistema.md): quelli di sistema/grandi.txt che
+# stanno in HAIKU_GRANDI (cartella) vanno in /sistema della ISO. Dopo le firme: li verifica il kernel.
+python3 scripts/grandi.py iso "${HAIKU_GRANDI_LISTA:-../sistema/grandi.txt}" "${HAIKU_GRANDI:-build/grandi}" build/iso/sistema
+# Se con il modello medio si supera il tetto di GitHub per un file, la ISO esce senza: resta nella release
+# «modelli-N», da copiare nella cartella HaikuOS di una chiavetta (docs/ia-locale.md).
+if [ "$(du -sb build/iso | cut -f1)" -gt $((2 * 1024 * 1024 * 1024 - (48 << 20))) ]; then
+    echo "::warning::ISO oltre il tetto: il modello medio resta fuori"
+    rm -f build/iso/sistema/qwen3.5-2b-q4.gguf*
+fi
+# Segno di questa ISO: il GRUB di UEFI la riconosce tra i dischi (sotto).
+segno=/boot/haikuos-$(date +%s%N).id
+: > "build/iso$segno"
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
     --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain smbios reboot halt gcry_rsa gcry_sha256 gcry_sha512" \
@@ -127,11 +147,20 @@ grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts
 rm -rf build/iso
 efi="build/haikuos.iso@@$(( $(xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null \
     | awk '/boot img :.*UEFI/{print $NF}') * 2048 ))"
+# Il GRUB di grub-mkrescue cerca la ISO con le firme già obbligatorie: `search` allora non trova
+# niente e da chiavetta (UEFI, anche i Mac) si ferma a «grub>». Il nostro cerca a firme spente, che
+# guarda solo se il file c'è, e le riaccende prima di leggere qualunque cosa (test-iso-usb.sh).
+printf '%s\n' 'set check_signatures=no' "search --no-floppy --file --set=root $segno" 'set check_signatures=enforce' \
+    'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/sb/iso.cfg
 for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
-    mcopy -n -i "$efi" "$f" build/sb/boot.efi
+    case "${f,,}" in *ia32*) piattaforma=i386-efi ;; *) piattaforma=x86_64-efi ;; esac
+    grub-mkimage -O $piattaforma -c build/sb/iso.cfg -k build/boot.pub --disable-shim-lock -p /boot/grub -o build/sb/boot.efi \
+        part_msdos part_gpt part_apple iso9660 fat normal configfile search test loadenv regexp echo multiboot2 all_video \
+        gfxterm gfxmenu png font chain smbios reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
     sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/sb/boot.efi build/sb/boot.efi >/dev/null
     mcopy -o -i "$efi" build/sb/boot.efi "$f"
 done
 xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
     || { echo "ISO senza avvio UEFI"; exit 1; }
+limite build/haikuos.iso $((2 * 1024 * 1024 * 1024 - 1)) "l'immagine (tetto di GitHub per un file)"
 echo "x86/build/haikuos.iso pronto"

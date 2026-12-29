@@ -14,6 +14,7 @@ use haudio::fmt::Fmt;
 use haudio::hal::{Card, Config};
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
+use haiku_desk::misure::{chi, conto, luogo, qui};
 use haiku_desk::suono::{Cosa, Fonte, Voce};
 
 use crate::smp::{self, POOL};
@@ -120,22 +121,27 @@ pub fn names() -> Vec<String> {
     with(|e| e.cards().map(String::from).collect()).unwrap_or_default()
 }
 
-/// Il motore, dal ciclo principale. `None` se non ci sono schede.
-pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+/// `f` coi giri del motore fermi, dal ciclo principale.
+pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let was = BUSY.swap(true, SeqCst);
     while TURNING.load(SeqCst) {
         core::hint::spin_loop();
     }
-    // SAFETY: core 0, e con `BUSY` acceso i giri non lo toccano.
-    let r = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() }.map(|e| {
+    let r = f();
+    BUSY.store(was, SeqCst);
+    r
+}
+
+/// Il motore, dal ciclo principale. `None` se non ci sono schede.
+pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+    // SAFETY: core 0, e coi giri fermi non lo tocca nessun altro.
+    hold(|| unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() }.map(|e| {
         let r = f(e);
         if MISSED.swap(false, Relaxed) {
             turn(e);
         }
         r
-    });
-    BUSY.store(was, SeqCst);
-    r
+    }))
 }
 
 fn turn(e: &mut Engine) {
@@ -145,7 +151,9 @@ fn turn(e: &mut Engine) {
     let t0 = timer::now_ns();
     let last = LAST.swap(t0, Relaxed);
     let dt = if last == 0 { 1000 } else { t0.saturating_sub(last) / 1000 };
+    let conto = conto(e.whose(), luogo::MK_AUDIO);
     e.tick(dt);
+    drop(conto);
     let ns = timer::now_ns() - t0;
     TURNS.fetch_add(1, Relaxed);
     SPENT.fetch_add(ns, Relaxed);
@@ -178,6 +186,7 @@ const QUICK: u32 = 4;
 
 /// Il lavoro di un core finché qualcuno suona dal vivo: solo giri, più fitti, senza chi disegna in mezzo.
 fn hand(_: usize) -> usize {
+    let _t = conto(0, luogo::MK_AUDIO);
     smp::slice_timer(QUICK);
     while LIVE.load(Acquire) > 0 {
         TURNING.store(true, SeqCst);
@@ -234,6 +243,7 @@ pub fn ready() -> bool {
 
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
+    let _t = conto(0, luogo::SUONO);
     sndhw::poll();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = timer::now_us();
@@ -272,6 +282,13 @@ pub fn wake() {
     BUSY.store(false, Relaxed); // da `sleep`
 }
 
+/// Un suono del sistema, per conto di chi lo chiede (`Engine::whose`).
+pub fn attach(e: &mut Engine, to: To, cfg: Config, src: Source) -> Option<u32> {
+    let id = e.attach(SYSTEM, to, cfg, src).ok()?;
+    e.own(id, chi());
+    Some(id)
+}
+
 /// Un'uscita per chi disegna e suona nello stesso ciclo (voce del lettore, Studio): stereo a 16 bit.
 /// Tiene nel tubo quanto basta per la pausa più lunga di recente fra due `pump`.
 pub struct Out {
@@ -287,7 +304,7 @@ impl Out {
     pub fn new() -> Option<Out> {
         let pipe = Pipe::new(RATE as usize * 4);
         let src = Source::Pipe(pipe.clone());
-        let id = with(|e| e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S16), src).ok())??;
+        let id = with(|e| attach(e, To::Out, Config::new(RATE, 2, Fmt::S16), src))??;
         Some(Out { id, pipe, pcm: Vec::new(), last: timer::now_us(), pause: 40_000 })
     }
 
@@ -374,6 +391,7 @@ fn cook(oven: usize) -> usize {
     // SAFETY: il ciclo principale non tocca l'`Oven` finché `halt` non ha ritirato questo lavoro.
     let oven = unsafe { &mut *(oven as *mut Oven) };
     let me = &COOKS[sndhw::cpu()];
+    let _t = qui(luogo::SUONO);
     while !me.load(Acquire).is_null() {
         if !oven.piece() {
             sndhw::nap();
@@ -403,6 +421,7 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
             let cfg = Config::new(hz, 2, Fmt::S32);
             let id = with(|e| {
                 let id = if ear { e.monitor(SYSTEM, To::In, To::Out, cfg, by) } else { e.attach(SYSTEM, To::Out, cfg, Source::Live(by)) }.ok()?;
+                e.own(id, chi());
                 if !ear {
                     e.listen(SYSTEM, None, Ear::Live(id)).ok();
                 }
@@ -415,7 +434,7 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
         Cosa::Ascolta(hz) => {
             let cfg = Config::new(hz, 2, Fmt::S32);
             let pipe = Pipe::new((hz as usize * cfg.frame() * 3 / 2).min(1 << 20));
-            let id = with(|e| e.attach(SYSTEM, To::In, cfg, Source::Pipe(pipe.clone())).ok())??;
+            let id = with(|e| attach(e, To::In, cfg, Source::Pipe(pipe.clone())))??;
             Some(Box::new(Taken { id, pipe, lost: 0 }))
         }
     }
@@ -509,7 +528,7 @@ fn tape(hz: u32, ch: u8, src: Option<Box<dyn Fonte>>) -> Option<Tape> {
     let ahead = if src.is_none() { hz } else if smp::online(1) { hz / 24 } else { hz / 6 };
     let pipe = Pipe::new((ahead as usize * cfg.frame()).min(1 << 19));
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, cfg, Source::Pipe(pipe.clone())).ok()?;
+        let id = attach(e, To::Out, cfg, Source::Pipe(pipe.clone()))?;
         e.calm(id);
         Some(id)
     })??;
@@ -666,6 +685,7 @@ pub fn selftest() {
     let t0 = timer::now_us();
     while timer::now_us() < t0 + 2_000_000 {
         on.iter().flatten().for_each(|x| x.4.clear());
+        poll();
         sndhw::idle();
     }
     let n = TURNS.load(Relaxed).max(1);

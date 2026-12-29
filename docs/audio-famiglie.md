@@ -40,7 +40,7 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 | Dentro il PC | HDMI e DisplayPort | no | nouveau, i915 e amdgpu di Linux (MIT) | tutto | NVIDIA 2012-2022, Intel 2012-2023 e AMD 2012-2024 fatti; RTX 40 e RX 9000 2 |
 | Dentro il PC | Cirrus CS4206 e CS4208 dei Mac, 2009-2017 | no | FreeBSD, OpenBSD, manuale pubblico; Linux, fatti | tutto | fatto |
 | Dentro il PC | Cirrus CS8409 dei Mac 2016-2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
-| Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | 2 |
+| Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | microfoni Intel dal 2018, SoundWire coi chip Realtek e microfoni AMD fatti; Cirrus su SoundWire e SoundWire su AMD 2 |
 | Macchine virtuali | virtio-sound; AudioPCI di VMware | no | specifica pubblica; FreeBSD | tutto | virtio-sound fatto, sui PC e su ARM64; AudioPCI 2 |
 | Fuori, USB | USB Audio 1 e 2 (il 3 dopo) | no | specifiche pubbliche, FreeBSD, OpenBSD | tutto, multicanale | fatto |
 | Fuori, USB | USB MIDI 1 (il 2 dopo) | no | specifiche pubbliche, OpenBSD | tutto | fatto |

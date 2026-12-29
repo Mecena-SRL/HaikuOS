@@ -14,7 +14,7 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use haiku_cushion::Fpu;
 use haiku_mk::ledger::Res;
@@ -24,6 +24,7 @@ use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAG
 use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt;
 use crate::paging::{self, USER_BASE};
+use crate::processo::Processo;
 
 /// Pagine di ogni app: (indirizzo, quante, blocco del heap). Vengono dalla memoria unificata
 /// (`unimem.rs`, blocco = 0): si occupa solo ciò che l'app tocca. Se è spenta, dal heap del kernel.
@@ -358,11 +359,18 @@ pub const PREEMPTED: u64 = u64::MAX - 1;
 pub const WAITING: u64 = u64::MAX - 3;
 /// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
 static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
-/// Il thread ha detto `Idle` e da allora non ha avuto da fare: lascia il core al prossimo tick.
-static IDLE: [[AtomicBool; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicBool::new(false) }; MAX_THREADS] }; MAX_APPS];
+/// `REST`: il thread ha detto `Idle` e lascia il core appena torna in ring 3 (`smp::subito`). `BACK`: è
+/// ripartito da lì, magari fra lo sguardo a un tubo ancora pieno e l'`Idle` che ne segue. Quell'`Idle` non vale, se no
+/// dormirebbe sulla sveglia che ha appena avuto.
+static IDLE: [[AtomicU8; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicU8::new(BUSY) }; MAX_THREADS] }; MAX_APPS];
+const BUSY: u8 = 0;
+const REST: u8 = 1;
+const BACK: u8 = 2;
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
 static mut SLICE_LEFT: u32 = 0;
+/// Sul core 0 il prossimo `user_timer` viene da `smp::subito`, non dal timer del sistema.
+static SUBITO: AtomicBool = AtomicBool::new(false);
 /// Prelazioni fatte (per la prova).
 static PREEMPTIONS: AtomicU32 = AtomicU32::new(0);
 static LIFE: Life = Life::new();
@@ -399,11 +407,11 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
     // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0; cima dello stack del thread.
     unsafe {
         let (a, t) = (*((top - 16) as *const u64) as usize, *((top - 24) as *const u64) as usize);
-        if c == 0 {
+        if c == 0 && !SUBITO.swap(false, Ordering::Relaxed) {
             apic_tick_rust();
         }
         if in_driver() {
-            if DRIVER_TICKS.fetch_sub(1, Ordering::Relaxed) <= 1 {
+            if DRIVER_TICKS[c].fetch_sub(1, Ordering::Relaxed) <= 1 || BASTA.load(Ordering::Relaxed) {
                 user_leave(KILLED);
             }
             return;
@@ -422,7 +430,7 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
             }
         } else {
             let asked = crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst);
-            if !asked && !(TURN[c].load(Ordering::Relaxed) && IDLE[a][t].load(Ordering::Relaxed)) {
+            if !asked && !(TURN[c].load(Ordering::Relaxed) && IDLE[a][t].load(Ordering::Relaxed) == REST) {
                 return;
             }
         }
@@ -452,11 +460,16 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         if nr == crate::driver::abi::RITORNA {
             // SAFETY: `run_driver` ha salvato lo stato del kernel in cima a questo stack.
             unsafe {
-                *addr_of_mut!(DRIVER_ESITO) = msg;
+                DRIVER_ESITO[idt::cpu()].store(msg, Ordering::Relaxed);
                 user_leave(EXITED)
             }
         }
-        return crate::driver::call(nr, msg, reply);
+        // Ognuno ha solo le sue: il servizio IA, che legge file di chiunque, non ne ha.
+        return match IN_DRIVER[idt::cpu()].load(Ordering::Relaxed) {
+            crate::driver::QUALE => crate::driver::call(nr, msg, reply),
+            crate::hv::QUALE => crate::hv::call(nr, msg, reply),
+            _ => u64::MAX,
+        };
     }
     #[cfg(feature = "scrivania-fuori")]
     if current_app() == 0 {
@@ -482,6 +495,7 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: come sopra.
         unsafe { user_leave(KILLED) };
     }
+    let _t = crate::misure::qui(crate::misure::KERNEL);
     let ((r, exited), op, busy) = with_mono(|m| {
         let byte = |va| space(app).bytes(va, 1, false).map_or(0, |b| b[0]);
         let (op, sub) = (byte(msg), byte(msg + 1)); // prima della chiamata: la risposta può stare nello stesso posto
@@ -498,11 +512,20 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
     if op == 2 || busy {
         // SAFETY: numero del thread scritto da `run_slice` in cima a questo stack.
         let t = unsafe { *((ktop_here() - 24) as *const u64) } as usize;
-        IDLE[app as usize][t].store(op == 2, Ordering::Relaxed);
-        // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
-        if c == 0 && op == 2 {
-            // SAFETY: SLICE_LEFT è solo del core 0.
-            unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+        let idle = &IDLE[app as usize][t];
+        let back = idle.load(Ordering::Relaxed) == BACK;
+        if op == 2 || !back {
+            idle.store(if op == 2 && !back { REST } else { BUSY }, Ordering::Relaxed);
+        }
+        // `Idle`: il turno finisce adesso. Aspettare il tick (1 ms) girando a vuoto costava a ogni app ferma l'8% di un core.
+        if op == 2 && !back {
+            if c == 0 {
+                // SAFETY: SLICE_LEFT è solo del core 0.
+                unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+            }
+            if TURN[c].load(Ordering::Relaxed) && crate::smp::subito() && c == 0 {
+                SUBITO.store(true, Ordering::Relaxed);
+            }
         }
     }
     if exited {
@@ -536,7 +559,7 @@ pub fn doom(app: u8) {
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     if in_driver() {
-        crate::console::puts("[sandbox] driver guasto: vettore ");
+        crate::console::puts("[sandbox] processo isolato guasto: vettore ");
         crate::console::put_dec(vector as u32);
         crate::console::puts("\n");
         // SAFETY: come in `user_call`.
@@ -580,6 +603,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     if !LIFE.enter(app) {
         return KILLED;
     }
+    let _t = crate::misure::per(app, crate::misure::SUO);
     let ap = idt::cpu() != 0;
     if ap {
         // La richiesta del monolite (`smp::preempt`) non si azzera qui: può arrivare prima che il
@@ -625,64 +649,102 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
 
 /// La scrivania fuori dal kernel: un thread in ring 3 nello slot 0, da `rip` con lo stack a `rsp`.
 /// Torna solo se si guasta.
+#[cfg(feature = "scrivania-fuori")]
 pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
     // SAFETY: lo slot 0 non è di nessuna app: stack del kernel e tabelle sono solo suoi.
     unsafe {
-        let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
-        *((top - 16) as *mut u64) = 0;
-        *((top - 24) as *mut u64) = 0;
-        *((top - 32) as *mut u64) = if crate::kpti::on() {
-            crate::kpti::arm(top - 32, cr3)
-        } else {
-            idt::set_rsp0(top - 32);
-            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
-            0
-        };
+        DESK_CR3 = cr3;
+        let top = arma_scrivania();
         let r = user_enter(rip, rsp, arg, top, 0x202);
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
     }
 }
 
-/// Il driver isolato in corso: le trappole dal ring 3 sono sue.
-static IN_DRIVER: AtomicBool = AtomicBool::new(false);
-/// Tick (1 ms) che gli restano per tornare.
-static DRIVER_TICKS: AtomicU32 = AtomicU32::new(0);
-static mut DRIVER_STACK: KStack = KStack([0; KSTACK]);
-static mut DRIVER_ESITO: u64 = 0;
+#[cfg(feature = "scrivania-fuori")]
+static mut DESK_CR3: u64 = 0;
 
-/// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro 1 s.
-pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64) -> Option<u64> {
-    // SAFETY: lo stack è solo suo, e un driver non ne chiama un altro.
+/// Stack del kernel e tabelle della scrivania: alla partenza, e dopo ogni chiamata che può aver
+/// eseguito un turno di un'app su questo core (`run_slice` cambia entrambi).
+#[cfg(feature = "scrivania-fuori")]
+pub fn arma_scrivania() -> u64 {
+    // SAFETY: core di avvio; lo slot 0 è solo della scrivania.
     unsafe {
-        let top = addr_of!(DRIVER_STACK) as u64 + KSTACK as u64;
+        let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
         *((top - 32) as *mut u64) = if crate::kpti::on() {
-            crate::kpti::arm(top - 32, cr3)
+            crate::kpti::arm(top - 32, DESK_CR3)
         } else {
             idt::set_rsp0(top - 32);
-            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            asm!("mov cr3, {}", in(reg) DESK_CR3, options(nostack));
             0
         };
-        DRIVER_TICKS.store(1000, Ordering::Relaxed);
-        IN_DRIVER.store(true, Ordering::Relaxed);
-        let r = user_enter(rip, rsp, arg, top, 0x202);
-        IN_DRIVER.store(false, Ordering::Relaxed);
+        top
+    }
+}
+
+/// Il processo isolato in corso su ogni core (`Processo::quale`, mai zero): le trappole dal ring 3 sono sue.
+static IN_DRIVER: [AtomicUsize; idt::CPUS] = [const { AtomicUsize::new(0) }; idt::CPUS];
+/// Un core del servizio IA si è guastato: gli altri, che lo aspetterebbero, escono al prossimo tick.
+pub static BASTA: AtomicBool = AtomicBool::new(false);
+/// Tick (1 ms) che gli restano per tornare.
+static DRIVER_TICKS: [AtomicU32; idt::CPUS] = [const { AtomicU32::new(0) }; idt::CPUS];
+/// Uno per il core di avvio, gli altri per gli aiutanti dell'IA.
+const DRIVER_POSTI: usize = 8;
+static mut DRIVER_STACK: [KStack; DRIVER_POSTI] = [const { KStack([0; KSTACK]) }; DRIVER_POSTI];
+static DRIVER_ESITO: [AtomicU64; idt::CPUS] = [const { AtomicU64::new(0) }; idt::CPUS];
+
+/// Esegue il processo isolato `p` finché torna (`RITORNA`). `None` se si guasta o non torna entro `ms`.
+/// Lo usa anche il servizio IA.
+pub fn run_driver(p: &Processo, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
+    run_isolato(0, p, rsp, arg, ms)
+}
+
+/// Lo stesso su un core secondario, con lo stack `posto` (da 1): un aiutante del servizio IA. Se non torna bene
+/// ferma anche gli altri ([`BASTA`]).
+pub fn run_aiutante(posto: usize, p: &Processo, rsp: u64, arg: u64, ms: u32) {
+    // Il tetto di tempo conta col timer di quel core.
+    crate::smp::slice_timer(1);
+    if run_isolato(posto, p, rsp, arg, ms) != Some(0) {
+        BASTA.store(true, Ordering::Relaxed);
+    }
+    crate::smp::slice_timer(0);
+}
+
+fn run_isolato(posto: usize, p: &Processo, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
+    let c = idt::cpu();
+    // SAFETY: lo stack `posto` è di questo core soltanto, e un isolato non ne chiama un altro.
+    unsafe {
+        let top = addr_of!(DRIVER_STACK) as u64 + (posto.min(DRIVER_POSTI - 1) as u64 + 1) * KSTACK as u64;
+        crate::spectre::enter(p.id);
+        *((top - 16) as *mut u64) = 0;
+        *((top - 24) as *mut u64) = 0;
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, p.cr3)
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) p.cr3, options(nostack));
+            0
+        };
+        DRIVER_TICKS[c].store(ms, Ordering::Relaxed);
+        IN_DRIVER[c].store(p.quale, Ordering::Relaxed);
+        let r = user_enter(p.entry, rsp, arg, top, 0x202);
+        IN_DRIVER[c].store(0, Ordering::Relaxed);
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
-        (r == EXITED).then_some(DRIVER_ESITO)
+        (r == EXITED).then(|| DRIVER_ESITO[c].load(Ordering::Relaxed))
     }
 }
 
 fn in_driver() -> bool {
-    idt::cpu() == 0 && IN_DRIVER.load(Ordering::Relaxed)
+    IN_DRIVER[idt::cpu()].load(Ordering::Relaxed) != 0
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
 /// nulla da fare.
 pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
     let (c, idle) = (idt::cpu(), &IDLE[app as usize][t.min(MAX_THREADS - 1)]);
-    idle.store(false, Ordering::Relaxed);
+    idle.store(if idle.load(Ordering::Relaxed) == BUSY { BUSY } else { BACK }, Ordering::Relaxed);
     TURN[c].store(true, Ordering::Relaxed);
     let r = run_slice(app, t, rip);
     TURN[c].store(false, Ordering::Relaxed);
@@ -691,7 +753,7 @@ pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
         with_mono(|m| m.thread_end(app, t));
         crate::cpumk::wake(app);
     }
-    if r == PREEMPTED && idle.load(Ordering::Relaxed) { WAITING } else { r }
+    if r == PREEMPTED && idle.load(Ordering::Relaxed) == REST { WAITING } else { r }
 }
 
 /// Chiude l'app: thread interrotti dimenticati, quote restituite (subito se nessun thread gira).
@@ -823,6 +885,7 @@ fn load_at(app: u8, name: &str, m: &AppManifest, code: (&u8, &u8), base: u64, la
         return false; // un thread della vecchia app gira ancora, o manca memoria
     }
     BASES[app as usize].store(base, Ordering::Relaxed);
+    crate::misure::azzera(app);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
@@ -1118,41 +1181,48 @@ pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) ->
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
 const ISO_N: usize = haiku_desk::apps::iso::PROGS.len();
-static ISO_PROGS: [&[u8]; ISO_N - 1] = [
-    include_bytes!("../../../apps/bin/punto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calc-x86_64.elf"),
-    include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/dizionario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calendario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/contatti-x86_64.elf"),
-    include_bytes!("../../../apps/bin/posta-x86_64.elf"),
-    include_bytes!("../../../apps/bin/telefono-x86_64.elf"),
-    include_bytes!("../../../apps/bin/strumenti-iso-x86_64.elf"),
-    include_bytes!("../../../apps/bin/testo-x86_64.elf"),
-    include_bytes!("../../../apps/bin/foto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/musica-x86_64.elf"),
-    include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
-    include_bytes!("../../../apps/bin/studio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/carte-x86_64.elf"),
-    include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
-    include_bytes!("../../../apps/bin/pagine-x86_64.elf"),
-    include_bytes!("../../../apps/bin/ottone-x86_64.elf"),
-    include_bytes!("../../../apps/bin/kart-x86_64.elf"),
-    include_bytes!("../../../apps/bin/avventura-x86_64.elf"),
-    include_bytes!("../../../apps/bin/flipper-x86_64.elf"),
-    include_bytes!("../../../apps/bin/taverna-x86_64.elf"),
-    include_bytes!("../../../apps/bin/citta-x86_64.elf"),
+static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 2] = [
+    || haiku_sistema::grande!("../../../apps/bin/punto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calc-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/orologio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/dizionario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calendario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/contatti-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/posta-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/telefono-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/strumenti-iso-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/testo-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/foto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/musica-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/anteprima-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/studio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/archivi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/scacchi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/carte-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/wilkanoid-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/pagine-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/ottone-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/kart-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/avventura-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/flipper-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/dos-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/proiettore-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/console-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/monitor-x86_64.elf"),
 ];
-/// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
+/// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto; l'anteprima
+/// rapida è il programma dei PDF.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
-    use haiku_desk::apps::iso::{TESTO, TESTO_BIS};
+    use haiku_desk::apps::iso::{PAGINE, RAPIDA, TESTO, TESTO_BIS};
     ISO_PROGS.get(match prog {
+        RAPIDA => PAGINE - 1,
         TESTO_BIS => TESTO,
+        p if p > RAPIDA => p - 2,
         p if p > TESTO_BIS => p - 1,
         p => p,
-    } as usize).copied()
+    } as usize).map(|f| f())
 }
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;
@@ -1196,7 +1266,13 @@ fn iso_prog(prog: u8) -> Option<(&'static [u8], AppManifest)> {
 /// Prepara l'app di un pacchetto già verificato: parte al primo `iso_frame`, nella stessa sandbox
 /// delle app isolate del sistema e con al massimo le loro risorse.
 pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
-    if userland::layout(p.elf, haiku_elfload::EM_X86_64).is_none() {
+    // Un gioco di Studio porta solo i dati: il programma è Studio stesso.
+    const STUDIO: u8 = 13;
+    let elf = match p.gioco {
+        Some(_) => iso_elf(STUDIO).ok_or("Manca Haiku Studio.")?,
+        None => p.elf,
+    };
+    if userland::layout(elf, haiku_elfload::EM_X86_64).is_none() {
         return Err("Il programma non è fatto per questo sistema.");
     }
     let i = (0..OSPITI_N).find(|&i| ospite((ISO_N + i) as u8).is_some_and(|o| o.is_none())).ok_or("Troppe app aperte: chiudine una e riprova.")?;
@@ -1204,7 +1280,19 @@ pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
     // Il manifest può chiedere meno del massimo, mai di più.
     let max = Res { cpu_threads: if q.threads == 0 { t.cpu_threads } else { q.threads.min(t.cpu_threads as u32) as _ }, ram_kb: if q.ram_kb == 0 { t.ram_kb } else { q.ram_kb.min(t.ram_kb) }, ..t };
     let m = AppManifest { name: "pacchetto", caps: haiku_caps::Caps::from_bits(p.caps), max, ..TEST_APP };
-    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: p.elf.into(), id: p.id.into(), m, ram: p.prova.then(Default::default) });
+    let mut ram: Option<alloc::collections::BTreeMap<alloc::string::String, alloc::vec::Vec<u8>>> = p.prova.then(Default::default);
+    if let Some(g) = p.gioco {
+        let dir = alloc::format!("/Library/Application Support/{}", p.id);
+        match &mut ram {
+            Some(r) => _ = r.insert("gioco.hgame".into(), g.into()),
+            None => {
+                if !crate::kfs::write_in(&dir, &alloc::format!("{dir}/gioco.hgame"), g) {
+                    return Err("Il disco non risponde.");
+                }
+            }
+        }
+    }
+    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: elf.into(), id: p.id.into(), m, ram });
     crate::console::puts(&alloc::format!("[hpk] {} pronta{}\n", p.id, if p.prova { ", senza installarla" } else { "" }));
     Ok(n)
 }
@@ -1213,6 +1301,15 @@ pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
 fn iso_slot(prog: u8) -> Option<u8> {
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_SLOT`.
     unsafe { (*addr_of!(ISO_SLOT)).get(prog as usize).copied().filter(|&a| a != 0) }
+}
+
+/// Per il Monitor attività: il posto di un'app isolata, che cosa ha chiesto finora e le quote che ha.
+pub fn iso_posto(prog: u8) -> Option<u8> {
+    iso_slot(prog)
+}
+
+pub fn iso_conta(app: u8) -> ([u32; 7], Option<Res>) {
+    with_mono(|m| (m.asks[app as usize], m.grant(app)))
 }
 
 /// Nome del programma: titolo dell'app di sistema o id del pacchetto.
@@ -1273,8 +1370,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     }
     let app = slots[prog as usize];
     ISO_SEEN[app as usize].store(crate::timer::now_us().max(1), Ordering::Relaxed);
-    let (y, mo, d, h, mi, sec) = crate::rtc::datetime();
-    let clock = ((crate::timer::now_us() / 1000) as u32, h * 3600 + mi * 60 + sec, [(y - 2000) as u8, mo as u8, d as u8]);
+    let ms = crate::timer::now_us() / 1000;
+    let (y, mo, d, h, mi, sec) = crate::rtc::datetime_a(ms);
+    let clock = (ms as u32, h * 3600 + mi * 60 + sec, [(y - 2000) as u8, mo as u8, d as u8]);
     let run = with_mono(|m| {
         m.clock = clock;
         let drop = m.sb.caps(app).map_or(haiku_caps::Caps::none(), |c| c.without(allow));
@@ -1289,6 +1387,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if crate::cpumk::ended(app) {
         *entry = 0;
         slots[prog as usize] = 0;
+        crate::flussi::chiudi_tutti(prog);
         iso_end(app);
         return false;
     }
@@ -1297,6 +1396,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if let Some((p, c)) = crate::cpumk::place(app).filter(|_| !*detto) {
         *detto = true;
         crate::console::puts(&alloc::format!("[iso] {}: core {c}, processore {p}\n", iso_name(prog)));
+    }
+    if let Some(ok) = crate::flussi::giro(prog, &mut space(app)) {
+        with_mono(|m| m.file_answer(app, ok.then_some(&[][..])));
     }
     iso_file(prog, app);
     with_mono(|m| {
@@ -1350,33 +1452,36 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 
 /// Rete dell'app (permesso `NET`, `flussi`): `k` flusso 0 o 1. 30 apre (nome = server, `off` = porta, bit 16 =
 /// TLS subito); 31 scrive e 32 legge nella memoria dell'app (dati = `va` u64, misura u32), senza pezzi da 4 KB;
-/// 33 passa a TLS (STARTTLS); 34 chiude. La lettura risponde coi byte arrivati (u32), anche 0.
-fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+/// 33 passa a TLS (STARTTLS); 34 chiude; bit 17 di `off` in 30 = UDP (telefonate), e 35 dice il nostro indirizzo. La lettura risponde coi byte arrivati (u32), anche 0. `Some(None)`: si risponde
+/// quando è fatto (`flussi::giro`), e intanto aspetta solo l'app.
+fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<Option<alloc::vec::Vec<u8>>> {
     if !with_mono(|m| m.sb.caps(app)).is_some_and(|c| c.has(haiku_caps::Caps::NET)) {
         return None;
     }
     let n = *d.first()? as usize;
-    let fatto = || alloc::vec::Vec::new();
     match op {
+        30 if off & 1 << 17 != 0 => {
+            let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
+            crate::flussi::udp(prog, k, host, off as u16).map(|_| None)
+        }
+        35 => crate::flussi::locale(prog, k).map(|a| Some(a.to_vec())),
         30 => {
             let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
-            crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| fatto())
+            crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| None)
         }
         31 | 32 => {
             let a = d.get(1 + n..13 + n)?;
             let (va, len) = (u64::from_le_bytes(a[..8].try_into().ok()?), u32::from_le_bytes(a[8..].try_into().ok()?));
-            let mut s = space(app);
-            let m = s.bytes(va, (len as usize).min(MAX_BULK), op == 32)?;
+            let len = (len as usize).min(MAX_BULK);
             if op == 31 {
-                crate::flussi::scrivi(prog, k, m).map(|_| fatto())
-            } else {
-                crate::flussi::leggi(prog, k, m).map(|n| (n as u32).to_le_bytes().to_vec())
+                return crate::flussi::scrivi(prog, k, va, len).map(|_| None);
             }
+            crate::flussi::leggi(prog, k, space(app).bytes(va, len, true)?).map(|n| Some((n as u32).to_le_bytes().to_vec()))
         }
-        33 => crate::flussi::cifra(prog, k).map(|_| fatto()),
+        33 => crate::flussi::cifra(prog, k).map(|_| None),
         _ => {
             crate::flussi::chiude(prog, k);
-            Some(fatto())
+            Some(Some(alloc::vec::Vec::new()))
         }
     }
 }
@@ -1385,9 +1490,9 @@ fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<a
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
-    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
+    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file», 26 «un pezzo in più»: nella richiesta c'è solo dove sta nella
     // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
-    if matches!(op, 17 | 18 | 20 | 22) {
+    if matches!(op, 17 | 18 | 20 | 22 | 26) {
         let at = 1 + d.first().copied().unwrap_or(0) as usize;
         let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
         let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));
@@ -1415,9 +1520,12 @@ fn iso_file(prog: u8, app: u8) {
             d.extend_from_slice(data);
         }
     }
-    if (30..=34).contains(&op) {
+    if (30..=35).contains(&op) {
         let r = iso_rete(prog, app, op, h as usize, off as u32, &d);
-        return with_mono(|m| m.file_answer(app, r.as_ref().map(|r| &r[..])));
+        if r != Some(None) {
+            with_mono(|m| m.file_answer(app, r.flatten().as_deref()));
+        }
+        return;
     }
     if h != 0 || op >= 3 {
         // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).

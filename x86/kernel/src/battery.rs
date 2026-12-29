@@ -1,6 +1,7 @@
 //! Batteria e alimentatore dall'AML (`haiku-aml`): DSDT e SSDT, EC sulle porte del suo `_CRS`.
 //! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A), un dispositivo HID su I2C
 //! (PNP0C50, `i2chid.rs`) o un controller dei Mac (APP0001, APP000B, `mac.rs`): desktop e VM non lo usano.
+//! Da qui passa anche ciò che il firmware dice degli altoparlanti di un portatile.
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use haiku_aml::{Aml, Battery, Host, CMOS, EC, IO, MEM, PCI};
 
@@ -132,4 +133,15 @@ pub fn lid_open() -> Option<bool> {
 /// Alimentatore collegato, se le tabelle lo dicono.
 pub fn ac() -> Option<bool> {
     aml()?.ac_online()
+}
+
+/// I collegamenti SoundWire del controller audio, coi valori che li descrivono.
+pub fn soundwire() -> alloc::vec::Vec<(u8, alloc::collections::BTreeMap<alloc::string::String, u64>)> {
+    aml().map(|a| a.soundwire()).unwrap_or_default()
+}
+
+/// Che cosa dice il firmware dei microfoni attaccati a un processore AMD. `None`: non è un portatile.
+pub fn amd_mics() -> Option<haudio::acp::Said> {
+    let (mics, wov) = aml()?.amd_mics();
+    Some(haudio::acp::Said { mics, wov })
 }

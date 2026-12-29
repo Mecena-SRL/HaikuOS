@@ -179,7 +179,7 @@ impl Shell {
     /// Righe dopo `lines`: quelle del programma in corso, o il prompt.
     fn tail(&self) -> usize {
         match (self.vt(), &self.sh.wait) {
-            _ if self.sh.officina.is_some() || self.sh.radio.is_some() => 1,
+            _ if self.sh.officina.is_some() || self.sh.radio.is_some() || self.sh.ia.is_some() => 1,
             (Some(v), _) => if v.alone() { v.rows } else { v.used },
             // Scrive in un file: la vista aspetta e basta.
             (None, Some(_)) => 0,
@@ -247,6 +247,9 @@ impl Shell {
         if self.sh.officina.is_some() {
             return self.prepara(cx);
         }
+        if self.sh.ia.is_some() {
+            return self.rispondi();
+        }
         if self.sh.radio.is_some() {
             // Anche il numero da scrivere per abbinare una tastiera è una novità.
             let testo = |s: &Sh| s.radio.as_ref().map(|r| r.testo.clone());
@@ -278,6 +281,59 @@ impl Shell {
         new
     }
 
+    /// Un passo della risposta dell'IA, che si allunga riga per riga.
+    fn rispondi(&mut self) -> bool {
+        use crate::ia::Passo;
+        if let (Some(d), Some((stato, _))) = (&mut self.sh.detta, &mut self.sh.ia) {
+            let esito = d.passo().and_then(|fine| {
+                if !fine {
+                    return Ok(false);
+                }
+                if !d.sentito() {
+                    return Err("Non ho sentito niente");
+                }
+                crate::ia::ascolta(&d.suono, crate::ia::HZ as u32).map(|()| true)
+            });
+            *stato = crate::lang::tr("Ti ascolto… finisco quando fai una pausa").into();
+            match esito {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.sh.detta = None;
+                    *stato = "…".into();
+                }
+                Err(e) => {
+                    (self.sh.detta, self.sh.ia) = (None, None);
+                    self.out(crate::lang::tr(e), ERR);
+                }
+            }
+            return true;
+        }
+        let mut s = String::new();
+        let esito = crate::ia::passo(&mut s);
+        let Some((stato, iniziata)) = &mut self.sh.ia else { return false };
+        if !s.is_empty() {
+            let mut nuova = !core::mem::replace(iniziata, true);
+            for pezzo in s.split('\n') {
+                if core::mem::replace(&mut nuova, true) {
+                    self.lines.push((String::new(), TEXT, Vec::new()));
+                }
+                if let Some(l) = self.lines.last_mut() {
+                    l.0.extend(pezzo.chars().flat_map(|c| [Some(c), vt::largo(c).then_some(vt::SEGUE)]).flatten());
+                }
+            }
+        }
+        match esito {
+            Passo::Carica(p) => *stato = format!("Apro il modello… {p}%"),
+            Passo::Scrive => *stato = "…".into(),
+            Passo::Finito => self.sh.ia = None,
+            Passo::Errore(e) => {
+                self.sh.ia = None;
+                self.out(crate::lang::tr(e), ERR);
+            }
+        }
+        true
+    }
+
     fn prompt(&self, fs: &Fs) -> String {
         let p = fs.path(self.sh.cwd);
         let home = fs.path(fs.home);
@@ -293,6 +349,7 @@ impl Shell {
                 Stato::Chiede => crate::lang::tr("La installo? s = sì, n = no").into(),
                 _ => format!("{} · {}%", o.b.testo, o.b.percento),
             }),
+            None if self.sh.ia.is_some() => self.sh.ia.as_ref().map_or(String::new(), |i| i.0.clone()),
             None if self.sh.radio.is_some() => self.sh.radio.as_ref().map_or(String::new(), |r| r.testo.clone()),
             None if self.sh.wait.is_some() => self.vt().map_or(String::new(), |v| v.row(i - self.lines.len()).0),
             None => format!("{} {}", self.prompt(fs), self.input.text),
@@ -519,7 +576,7 @@ impl Terminal {
                 w.run.resize(cols, rows);
             }
         }
-        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some() || v.sh.officina.is_some() || v.sh.radio.is_some());
+        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some() || v.sh.officina.is_some() || v.sh.radio.is_some() || v.sh.ia.is_some());
         let mut vr = Vec::new();
         for i in if v.vt().is_some_and(|v| v.alone()) { old } else { 0 }..old + v.tail() {
             let n = v.lines.get(i).map_or(if busy { 1 } else { pl + v.input.text.chars().count() + 1 }, |l| l.0.chars().count());
@@ -740,7 +797,7 @@ impl App for Terminal {
         if let Some((k, a, b)) = self.sel {
             let v = &mut self.views[k];
             let (n, pl) = (v.lines.len(), v.prompt(cx.fs).chars().count() + 1);
-            let libera = v.sh.wait.is_none() && v.sh.officina.is_none() && v.sh.radio.is_none();
+            let libera = v.sh.wait.is_none() && v.sh.officina.is_none() && v.sh.radio.is_none() && v.sh.ia.is_none();
             if libera && a.0 == n && b.0 == n && a.1.max(b.1) >= pl && y < v.area.y + v.vis.len() as i32 * self.cell.1 {
                 let di = |c: usize| c.saturating_sub(pl).min(v.input.text.chars().count());
                 (v.input.anc, v.input.cur) = (Some(di(a.1)), di(b.1));
@@ -985,6 +1042,12 @@ impl Terminal {
         let v = &mut self.views[self.at];
         if v.sh.officina.is_some() && !m.shift {
             return Self::risposta(v, cx, self.panel, k, m);
+        }
+        if v.sh.ia.is_some() && k == Key::Char('c') && m.ctrl && !m.shift {
+            crate::ia::ferma();
+            (v.sh.ia, v.sh.detta) = (None, None);
+            v.out("^C", DIM);
+            return true;
         }
         // La radio lavora: Ctrl+C lascia perdere la riga (un collegamento già chiesto va avanti).
         if v.sh.radio.is_some() && !m.shift {

@@ -14,7 +14,7 @@ use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
-use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World};
+use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World, CODE32, CS};
 
 use crate::fpu::{fpu_load, fpu_poison, fpu_save};
 use crate::unimem::{phys, virt};
@@ -222,14 +222,21 @@ unsafe fn turn(g: &mut Turn, team: bool) {
         if c != 0 {
             (data as *mut [u64; 3]).write_volatile([paging::kernel_cr3(), 0, idt::KERNEL_DS as u64]);
         }
-        asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
-        // GS è di Windows (`TEB`); il kernel non lo usa.
-        asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
+        // I segmenti: il kernel non ne usa nessuno. Chi non ha un selettore ha la sua base (FS: Linux, GS: il `TEB` di Windows).
+        cpu.tidy();
+        idt::tls(&cpu.tls);
+        asm!("mov ds, {0:x}", "mov es, {0:x}", "mov fs, {1:x}", "mov gs, {2:x}", in(reg) idt::USER_DS, in(reg) cpu.seg[0], in(reg) cpu.seg[1], options(nostack));
+        for (i, base) in [cpu.fs, cpu.gs].into_iter().enumerate().filter(|x| cpu.seg[x.0] == 0) {
+            asm!("wrmsr", in("ecx") 0xC000_0100u32 + i as u32, in("eax") base as u32, in("edx") (base >> 32) as u32, options(nostack));
+        }
         idt::set_rsp0(data + 4096);
         crate::spectre::enter(g.id);
         crate::unimem::away();
         idt::load_table(TABLE);
-        linux_enter(cpu.regs.as_ptr(), g.cr3, &mut cpu.fpu, data);
+        {
+            let _t = crate::misure::qui(crate::misure::SUO);
+            linux_enter(cpu.regs.as_ptr(), g.cr3, &mut cpu.fpu, data);
+        }
         let cr2: u64;
         asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
         idt::load_idt();
@@ -238,6 +245,7 @@ unsafe fn turn(g: &mut Turn, team: bool) {
         let f = (data as *const u64).add(512 - 22).cast::<[u64; 22]>().read_volatile();
         cpu.regs[..15].copy_from_slice(&f[..15]);
         cpu.regs[15..].copy_from_slice(&f[17..]);
+        asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) cpu.seg[0], out(reg) cpu.seg[1], options(nostack, nomem));
         g.out = (f[15], f[16], cr2);
         if team && !STOP.swap(true, SeqCst) {
             haiku_sched::cores::each(TEAM.load(SeqCst) & !(1 << c)).for_each(|c| smp::wake_one(c as u32));
@@ -364,7 +372,8 @@ impl Cpu3 {
         let sp = self.spaces.get(s as usize)?.as_ref()?;
         let r = &mut cpu.regs;
         // Selettori e bit che un programma non può scegliersi; `cpu.fs` e `rip` sono indirizzi utente (li controlla il cuscinetto).
-        (r[16], r[17], r[19]) = (idt::USER_CS as u64, r[17] & USER_FLAGS | 0x202, idt::USER_DS as u64);
+        let cs = if r[CS] == CODE32 { CODE32 } else { idt::USER_CS as u64 };
+        (r[CS], r[17], r[19]) = (cs, r[17] & USER_FLAGS | 0x202, idt::USER_DS as u64);
         Some(Turn { cr3: phys(entries(&sp.top) as u64), id: sp.id, cpu, out: (u64::MAX, 0, 0) })
     }
 
@@ -374,6 +383,8 @@ impl Cpu3 {
         let rip = cpu.regs[15];
         match v {
             6 if sp.byte(rip) == Some(0x0F) && sp.byte(rip + 1) == Some(0x05) => Trap::Syscall,
+            // `int 0x80`: per il ring 3 quell'ingresso non c'è, e la CPU si ferma sull'istruzione.
+            13 if cpu.regs[CS] == CODE32 && sp.byte(rip) == Some(0xCD) && sp.byte(rip + 1) == Some(0x80) => Trap::Syscall,
             14 => Trap::Page(cr2, if error & 16 != 0 { X } else if error & 2 != 0 { W } else { haiku_cushion::mem::R }),
             0 | 16 | 19 => Trap::Signal(8),
             1 | 3 => Trap::Signal(5),
@@ -386,7 +397,7 @@ impl Cpu3 {
 }
 
 /// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
-static PROVE: [(&[u8], &[u8], i32); 5] = [
+static PROVE: [(&[u8], &[u8], i32); 6] = [
     (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
     (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
@@ -394,20 +405,26 @@ static PROVE: [(&[u8], &[u8], i32); 5] = [
     (include_bytes!("../../../apps/bin/linux-vettori-x86_64.elf"), b"registri vettoriali intatti\n", 0),
     // Quattro thread di un processo che contano insieme, su più core.
     (include_bytes!("../../../apps/bin/linux-coro-x86_64.elf"), b"quattro contano insieme\n", 0),
+    // A 32 bit: segmenti del thread, segnali, un salto nei 64 bit e ritorno.
+    (include_bytes!("../../../apps/bin/linux-vecchio-i386.elf"), b"ciao a 32 bit\n", 0),
     // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
 
-/// Esegue `args[0]` fra i file dati, dalla cartella `/x`, al massimo per 30 secondi: uscita, errori, stato.
-fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
+/// Esegue `args[0]` fra i file dati, dalla cartella `/x`, al massimo per 30 secondi: uscita, errori, stato. Per Android:
+/// da amministratore, con più memoria e più tempo.
+fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize, android: bool) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
     let cwd = files.dirs("/x")?;
     let mono = || crate::timer::now_us() * 1000;
-    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: m.crew() as u32, ram_mb: 256, net: None, audio: None };
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: m.crew() as u32, ram_mb: if android { 2048 } else { 256 }, net: None, audio: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
     s.limit(max);
+    if android {
+        s.admin();
+    }
     // `step` falso: tutti aspettano, magari solo un orologio.
-    let end = mono() + 30_000_000_000;
+    let end = mono() + if android { 600 } else { 30 } * 1_000_000_000;
     while s.code.is_none() && mono() < end {
         s.step(m, &mut w, 100_000_000);
     }
@@ -426,7 +443,7 @@ pub fn speed() -> Option<(u32, u32)> {
         files.dirs("/tmp").ok()?;
         files.put("/prova", What::File, PROVE[3].0.to_vec(), true).ok()?;
         let da = crate::timer::now_us();
-        let r = giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), crate::mem::frames_free() / 4 * 3);
+        let r = giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), crate::mem::frames_free() / 4 * 3, false);
         r.is_ok_and(|r| r.2 == 0).then(|| crate::timer::now_us() - da)
     };
     let (one, all) = (time(1), time(crew));
@@ -438,15 +455,15 @@ pub fn speed() -> Option<(u32, u32)> {
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
     let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
-    let ok = PROVE.iter().all(|(elf, want, code)| {
+    let ok = PROVE.iter().enumerate().all(|(n, (elf, want, code))| {
         let mut files = Tree::default();
         if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
-        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3) {
+        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3, false) {
             Ok((out, _, c)) if out == *want && c == *code => true,
             r => {
-                crate::console::puts(&alloc::format!("[linux] {r:?}\n"));
+                crate::console::puts(&alloc::format!("[linux] programma {n}: {r:?}\n"));
                 false
             }
         }
@@ -474,10 +491,33 @@ pub fn prova_win() {
     for l in alloc::string::String::from_utf8_lossy(&righe).lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
-        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);
+        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3, false);
         let ms = (crate::timer::now_us() - t) / 1000;
         let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
         crate::console::puts(&alloc::format!("### {l}\n{o}{e}--- stato {c}, {ms} ms\n"));
     }
     crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
+}
+
+/// Prova in QEMU con l'immagine di Android vera su un disco a parte (`scripts/test-android.sh`): il suo motore Java.
+#[cfg(feature = "android-test")]
+pub fn prova_android() {
+    let (Some(m), Some(disk)) = (machine(), crate::kfs::take_ext()) else {
+        crate::console::puts("[ERRORE] Android: niente disco con l'immagine, o niente programmi Linux\n");
+        return;
+    };
+    let mut files = Tree::default();
+    let t = crate::timer::now_us();
+    let jar = include_bytes!("../../../cushion/tests/android/ciao.jar").to_vec();
+    if haiku_cushion::android::mount(&mut files, disk).is_none() || files.put("/data/ciao.jar", What::File, jar, false).is_err() {
+        crate::console::puts("[ERRORE] Android: immagine non montata\n");
+        return;
+    }
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
+    let java = alloc::format!("{}/apex/com.android.art/bin/dalvikvm64 -cp /data/ciao.jar Ciao", haiku_cushion::android::ENV);
+    let args = [&b"/system/bin/sh"[..], b"-c", java.as_bytes()].map(Vec::from).into();
+    let r = giro(m, &mut files, args, Vec::new(), free / 4 * 3, true);
+    let s = (crate::timer::now_us() - t) / 1_000_000;
+    let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
+    crate::console::puts(&alloc::format!("{o}{e}[android] fine in {s} s, stato {c}, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
 }

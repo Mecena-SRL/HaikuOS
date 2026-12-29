@@ -16,6 +16,7 @@ pub const JS_STREAM: usize = 4;
 pub const JS_WORKER: usize = 5;
 pub const JS_IDB: usize = 6;
 pub const JS_TABS: usize = 7;
+pub const JS_CANVAS: usize = 8;
 
 /// Dove la pagina ha chiesto di andare.
 pub enum Go {
@@ -398,7 +399,7 @@ pub static TOOLS: &[Def] = &[
             it.fits(k.bytes() + v.bytes())?;
             headers.push((k.as_str().into(), v.as_str().into()));
         }
-        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3)?, sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)) };
+        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3)?, sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)), keep: truthy(arg(a, 7)) };
         Ok(it.send_js(f, *to).into())
     }),
     Def("abort", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; it.cancel(n as u32); Ok(Value::Undef) }),

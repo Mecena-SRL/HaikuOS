@@ -1,20 +1,24 @@
-//! Bluetooth classico: cuffie e casse. Un collegamento porta canali L2CAP; su questi il nostro cartellino (SDP), il
-//! suono (A2DP: AVDTP su due canali, comandi e pacchetti) e i tasti col volume (AVRCP). A ciò che l'altro chiede si
+//! Bluetooth classico: cuffie e casse, tastiere, mouse e gamepad. Un collegamento porta canali L2CAP; su questi i
+//! cartellini (SDP), il suono (A2DP: AVDTP su due canali, comandi e pacchetti), i tasti col volume (AVRCP) e i
+//! rapporti degli ingressi (HID, comandi e rapporti). A ciò che l'altro chiede si
 //! risponde subito (`Link::hear`); ciò che vogliamo noi è la procedura `Link::play`, che si legge dall'alto in
 //! basso. I pacchetti del suono li fa e li manda chi ha `Sound`: di qui non passano. Il microfono è in `voice.rs`.
 //!
-//! Fuori: i codec oltre SBC, il computer come cassa di un telefono.
+//! La musica va in AAC a chi lo sa leggere, se no in SBC. Fuori: gli altri codec, il computer come cassa di un telefono.
 use alloc::{string::String, vec, vec::Vec};
 use core::convert::Infallible;
 use core::future::{poll_fn, Future};
 use core::pin::pin;
 
-use crate::host::{Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
-use crate::op;
+use crate::host::{kind_of, Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
+use crate::input::Map;
 use crate::voice::{record, Phone, RFCOMM};
+use crate::{op, sdp};
 
 const SIGNAL: u16 = 1;
 pub(crate) const SDP: u16 = 1;
+const CONTROL: u16 = 0x11;
+const REPORTS: u16 = 0x13;
 const AVCTP: u16 = 0x17;
 const AVDTP: u16 = 0x19;
 /// Il messaggio più lungo che prendiamo su un canale.
@@ -25,6 +29,7 @@ pub(crate) const POLITE_MS: u64 = 2_000;
 const HUSH_MS: u64 = 20;
 const REFUSED: Why = "ha rifiutato il suono";
 const NOT_SOUND: Why = "non ha un'uscita per la musica";
+const UNKNOWN: Why = "non sappiamo ancora usarlo";
 
 /// Dove mandare il suono, e com'è fatto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +38,20 @@ pub struct Sound {
     /// Il canale, e il messaggio più lungo che accetta.
     pub cid: u16,
     pub mtu: usize,
-    /// I quattro byte di A2DP: frequenza e canali, blocchi e bande, bit (uguali).
-    pub sbc: [u8; 4],
+    pub codec: Codec,
 }
+
+/// Come si comprime, coi byte di A2DP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    /// Frequenza e canali, blocchi e bande, bit (uguali).
+    Sbc([u8; 4]),
+    /// Tipo, frequenze (dodici bit) e canali, bit al secondo al massimo (ventitré, il primo dice se possono variare).
+    Aac([u8; 6]),
+}
+
+/// Ciò che sappiamo fare: ogni codec ha la sua sorgente, numerata da 1. L'AAC fino a 320 kbit/s.
+const OURS: [Codec; 2] = [Codec::Sbc([0x3F, 0xF5, 2, 53]), Codec::Aac([0xC0, 0x01, 0x8C, 0x84, 0xE2, 0x00])];
 
 /// Un tasto delle cuffie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +89,7 @@ impl Chan {
 struct Stream {
     /// La sua uscita.
     seid: u8,
-    sbc: [u8; 4],
+    codec: Codec,
     open: bool,
     playing: bool,
     /// Sta per fermarsi, o si è fermato: non deve partire più niente.
@@ -86,6 +102,9 @@ pub(crate) struct Classic {
     cid: u16,
     id: u8,
     label: u8,
+    /// Che cosa sembra; e quanti codici di fabbrica si sono provati.
+    pub what: What,
+    pins: u8,
     /// Chiave, schermo dell'altro (3: niente), esito della prova delle chiavi, byte della chiave di cifratura.
     pub key: Option<[u8; 16]>,
     pub io: u8,
@@ -133,7 +152,7 @@ impl Classic {
     }
     pub fn sound(&self, handle: u16) -> Option<Sound> {
         let s = self.stream.filter(|s| s.open)?;
-        self.open(AVDTP, 1).map(|c| Sound { handle, cid: c.his, mtu: c.mtu, sbc: s.sbc })
+        self.open(AVDTP, 1).map(|c| Sound { handle, cid: c.his, mtu: c.mtu, codec: s.codec })
     }
     pub fn playing(&self) -> bool {
         self.stream.is_some_and(|s| s.playing)
@@ -184,6 +203,8 @@ impl Shared {
                         SDP => n < 4,
                         AVCTP | RFCOMM => n == 0,
                         AVDTP => n == 0 || n == 1 && c.stream.is_some_and(|s| s.open),
+                        // Un ingresso, o chi ancora non si sa.
+                        CONTROL | REPORTS => n == 0 && c.what != What::Sound,
                         _ => false,
                     };
                     if !ok {
@@ -307,6 +328,16 @@ impl Shared {
                 None
             }
             SDP => card(m, mtu),
+            // Prima che la cifratura sia accesa non si ascolta nessuno.
+            REPORTS if self.crypt == Some(0) && m.first() == Some(&0xA1) => {
+                let (id, r) = match self.inputs.maps.first().map(Map::numbered) {
+                    None => return,
+                    Some(true) => (m.get(1).copied().unwrap_or(0), m.get(2..).unwrap_or(&[])),
+                    Some(false) => (0, &m[1..]),
+                };
+                self.inputs.read(0, id, r, &mut self.input);
+                None
+            }
             RFCOMM => {
                 self.serial(mine, m);
                 None
@@ -330,29 +361,34 @@ impl Shared {
         }
     }
 
-    /// Un comando AVDTP a noi, che siamo una sorgente sola (numero 1): la risposta.
+    /// Un comando AVDTP a noi, che siamo una sorgente per codec (`OURS`): la risposta.
     fn avdtp(&mut self, h: u8, sig: u8, p: &[u8]) -> Vec<u8> {
         let (now, open) = (self.now, self.classic.open(AVDTP, 1).is_some());
         let c = &mut self.classic;
         let yes = |more: &[u8]| [&[h | 2, sig], more].concat();
         let no = |more: &[u8]| [&[h | 3, sig], more].concat();
-        // Il flusso c'è, e parlano di quello.
-        let ours = p.first().is_some_and(|s| s >> 2 == 1);
+        // La sorgente di cui parla; e se è quella del flusso che c'è.
+        let which = p.first().and_then(|s| OURS.iter().find(|c| c.id() == s >> 2));
+        let ours = which.is_some_and(|w| c.stream.is_none_or(|s| s.codec.id() == w.id()));
         match (sig, &mut c.stream) {
-            (1, s) => yes(&[1 << 2 | (s.is_some() as u8) << 1, 0]),
-            (2 | 12, _) if ours => {
+            (1, s) => yes(&OURS.iter().rev().flat_map(|c| [c.id() << 2 | (s.is_some() as u8) << 1, 0]).collect::<Vec<u8>>()),
+            (2 | 12, _) if which.is_some() => {
                 let all: &[u8] = if sig == 12 { &[8, 0] } else { &[] };
-                yes(&[&[1, 0, 7, 6, 0, 0, 0x3F, 0xF5, 2, 53], all].concat())
+                yes(&[&[1, 0], &which.unwrap().bytes()[..], all].concat())
             }
-            (3, None) if ours && p.len() >= 2 => match codec(&p[2..]).filter(|c| sound(*c)) {
-                Some(sbc) => {
-                    c.stream = Some(Stream { seid: p[1] >> 2, sbc: [sbc[0], sbc[1], sbc[3].min(53), sbc[3].min(53)], open: false, playing: false, hush: false });
+            (3, None) if ours && p.len() >= 2 => match codec(&p[2..]).filter(|c| c.id() == p[0] >> 2 && c.sound()) {
+                Some(codec) => {
+                    let codec = match codec {
+                        Codec::Sbc(s) => Codec::Sbc([s[0], s[1], s[3].min(53), s[3].min(53)]),
+                        aac => aac,
+                    };
+                    c.stream = Some(Stream { seid: p[1] >> 2, codec, open: false, playing: false, hush: false });
                     yes(&[])
                 }
                 None => no(&[7, 0x29]),
             },
             (3, _) => no(&[0, 0x13]),
-            (4, Some(s)) if ours => yes(&[&[1, 0, 7, 6, 0, 0], &s.sbc[..]].concat()),
+            (4, Some(s)) if ours => yes(&[&[1, 0], &s.codec.bytes()[..]].concat()),
             (6, Some(s)) if ours && !s.open => {
                 s.open = true;
                 yes(&[])
@@ -468,35 +504,72 @@ impl Shared {
     }
 }
 
-/// I byte di SBC in un elenco di capacità AVDTP; `None` se non è audio SBC.
-fn codec(mut p: &[u8]) -> Option<[u8; 4]> {
+/// Il codec in un elenco di capacità AVDTP; `None` se non è audio che sappiamo fare.
+fn codec(mut p: &[u8]) -> Option<Codec> {
     while let [t, n, rest @ ..] = p {
-        let v = rest.get(..*n as usize)?;
-        if let (7, [0, 0, sbc @ ..]) = (*t, v) {
-            return sbc.get(..4)?.try_into().ok();
+        match (*t, rest.get(..*n as usize)?) {
+            (7, [0, 0, sbc @ ..]) => return Some(Codec::Sbc(sbc.get(..4)?.try_into().ok()?)),
+            (7, [0, 2, aac @ ..]) => return Some(Codec::Aac(aac.get(..6)?.try_into().ok()?)),
+            _ => p = &rest[*n as usize..],
         }
-        p = &rest[*n as usize..];
     }
     None
 }
 
-/// Una scelta che sappiamo suonare: una cosa per tipo, otto bande, divisione «loudness».
-fn sound(c: [u8; 4]) -> bool {
-    [c[0] >> 4, c[0] & 15, c[1] >> 4].iter().all(|b| b.count_ones() == 1) && c[1] & 15 == 5 && (2..=c[3]).contains(&c[2])
+/// Il primo di questi bit che c'è.
+fn first<const N: usize>(v: u8, of: [u8; N]) -> Option<u8> {
+    of.into_iter().find(|b| v & b != 0)
 }
 
-/// Il meglio fra ciò che sa leggere: 44,1 kHz (o 48), stereo congiunto, blocchi lunghi, qualità alta.
-fn best(c: [u8; 4]) -> Option<[u8; 4]> {
-    let first = |v: u8, of: [u8; 4]| of.into_iter().find(|b| v & b != 0);
-    let (rate, mode, blocks) = (first(c[0], [0x20, 0x10, 0x40, 0x80])?, first(c[0], [1, 2, 4, 8])?, first(c[1], [0x10, 0x20, 0x40, 0x80])?);
-    let top = match (mode < 4, rate == 0x10) {
-        (true, false) => 53,
-        (true, true) => 51,
-        (false, false) => 31,
-        (false, true) => 29,
-    };
-    let s = [rate | mode, blocks | 5, c[2].max(2), c[3].min(top)];
-    (c[1] & 5 == 5 && sound(s)).then_some([s[0], s[1], s[3], s[3]])
+impl Codec {
+    /// Il numero della nostra sorgente che lo fa.
+    fn id(&self) -> u8 {
+        1 + matches!(self, Codec::Aac(_)) as u8
+    }
+
+    /// Come sta in un elenco di capacità.
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Codec::Sbc(b) => [&[7, 6, 0, 0], &b[..]].concat(),
+            Codec::Aac(b) => [&[7, 8, 0, 2], &b[..]].concat(),
+        }
+    }
+
+    /// Una scelta che sappiamo suonare: una cosa per tipo; in SBC otto bande e divisione «loudness».
+    fn sound(&self) -> bool {
+        match *self {
+            Codec::Sbc(c) => [c[0] >> 4, c[0] & 15, c[1] >> 4].iter().all(|b| b.count_ones() == 1) && c[1] & 15 == 5 && (2..=c[3]).contains(&c[2]),
+            Codec::Aac(c) => c[0] & 0xC0 != 0 && c[1].count_ones() + (c[2] >> 4).count_ones() == 1 && (c[1] & 1 != 0 || c[2] & 0x80 != 0) && matches!(c[2] & 15, 4 | 8),
+        }
+    }
+
+    /// Il meglio fra ciò che sa leggere: 44,1 kHz (o 48) e stereo. In SBC congiunto, a blocchi lunghi e qualità alta.
+    fn best(self) -> Option<Codec> {
+        let c = match self {
+            Codec::Sbc(c) => {
+                let (rate, mode, blocks) = (first(c[0], [0x20, 0x10, 0x40, 0x80])?, first(c[0], [1, 2, 4, 8])?, first(c[1], [0x10, 0x20, 0x40, 0x80])?);
+                let top = match (mode < 4, rate == 0x10) {
+                    (true, false) => 53,
+                    (true, true) => 51,
+                    (false, false) => 31,
+                    (false, true) => 29,
+                };
+                let most = c[3].min(top);
+                if c[1] & 5 != 5 || c[2] > most {
+                    return None;
+                }
+                Codec::Sbc([rate | mode, blocks | 5, most, most])
+            }
+            Codec::Aac(c) => {
+                let rate = if c[1] & 1 != 0 { [1, 0] } else { [0, c[2] & 0x80] };
+                // Chi non dice quanti bit prende, o ne dice troppo pochi, prende i nostri.
+                let most = u32::from_be_bytes([0, c[3] & 0x7F, c[4], c[5]]);
+                let [_, b @ ..] = if most < 64_000 { 320_000 } else { most.min(320_000) }.to_be_bytes();
+                Codec::Aac([first(c[0], [0x80, 0x40])?, rate[0], rate[1] | first(c[2], [4, 8])?, c[3] & 0x80 | b[0], b[1], b[2]])
+            }
+        };
+        c.sound().then_some(c)
+    }
 }
 
 /// Il nostro cartellino: di ogni servizio gli attributi (numero, valore) e i nomi con cui lo si cerca.
@@ -534,7 +607,7 @@ fn list(m: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// Risponde a una domanda sul cartellino.
-fn card(m: &[u8], mtu: usize) -> Option<Vec<u8>> {
+pub(crate) fn card(m: &[u8], mtu: usize) -> Option<Vec<u8>> {
     let (&[pdu, t0, t1, ..], p) = (m, m.get(5..)?) else { return None };
     let reply = |pdu: u8, d: Vec<u8>| Some([&[pdu, t0, t1][..], &(d.len() as u16).to_be_bytes(), &d].concat());
     let answer = (|| {
@@ -609,6 +682,16 @@ impl Link {
         }
         self.secure(handle, new, ours).await?;
         self.b.borrow_mut().admit();
+        let what = self.b.borrow().classic.what;
+        // Le cuffie si riconoscono da lontano; degli altri si chiede. Chi si conosce si sa già.
+        let map = match &known {
+            Some(b) => b.map.clone(),
+            None if what == What::Sound => Vec::new(),
+            None => self.services().await?,
+        };
+        if let Some(m) = Map::new(&map) {
+            return self.hid(m, map, name, new, ours).await;
+        }
         let (mut music, mut voice) = (pin!(self.music(known, name, ours)), pin!(self.voice(handle)));
         poll_fn(|cx| {
             _ = voice.as_mut().poll(cx);
@@ -628,13 +711,77 @@ impl Link {
                 // I tasti: di solito li apre lui.
                 b.classic.dial = Some(b.now + POLITE_MS);
                 if let Some(k) = b.classic.key.filter(|_| new && ours) {
-                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), k)), Some(Step::Done));
+                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), What::Sound, k, Vec::new())), Some(Step::Done));
                 }
             }
             self.serve().await?;
             self.b.borrow_mut().ready = None;
             ours = false;
         }
+    }
+
+    /// Un ingresso: i suoi due canali, poi i rapporti arrivano da soli (`Shared::channel`); qui restano le luci.
+    async fn hid(&self, m: Map, map: Vec<u8>, name: String, new: bool, ours: bool) -> Result<Infallible, Why> {
+        let what = kind_of(core::slice::from_ref(&m)).ok_or(UNKNOWN)?;
+        self.b.borrow_mut().inputs.maps = vec![m];
+        for psm in [CONTROL, REPORTS] {
+            // Chi ha chiamato apre lui, di solito; se ha già cominciato lo si lascia finire.
+            let has = |b: &mut Shared| b.classic.chans.iter().any(|c| c.psm == psm).then_some(());
+            if self.wait(if ours { 0 } else { POLITE_MS }, has).await.is_some() {
+                self.wait(REPLY_MS, |b| b.classic.open(psm, 0).map(|_| ())).await.ok_or(SILENT)?;
+            } else {
+                self.channel(psm).await?;
+            }
+        }
+        {
+            let b = &mut *self.b.borrow_mut();
+            b.ready = Some(what);
+            if new {
+                let k = b.classic.key.ok_or("non sa ricordare l'abbinamento")?;
+                (b.bond, b.step) = (Some(Bond::classic(self.addr, name, what, k, map)), Some(Step::Done));
+            }
+        }
+        let mut lit = 0;
+        loop {
+            let on = self.wait(u64::MAX / 2, |b| if b.classic.open(REPORTS, 0).is_none() { Some(None) } else { (b.leds != lit).then_some(Some(b.leds)) }).await;
+            lit = on.flatten().ok_or(LOST)?;
+            let b = &mut *self.b.borrow_mut();
+            if let (Some((id, r)), Some(his)) = (b.inputs.maps[0].leds(lit), b.classic.open(REPORTS, 0).map(|c| c.his)) {
+                b.out.push_back((his, [&[0xA2, id][..1 + (id != 0) as usize], &r].concat()));
+            }
+        }
+    }
+
+    /// Che cosa offre: il descrittore HID, vuoto se suona e basta.
+    async fn services(&self) -> Result<Vec<u8>, Why> {
+        let mine = self.channel(SDP).await?;
+        let hid = self.query(1, mine, sdp::HID, &[sdp::DESCRIPTORS]).await?;
+        let map = sdp::descriptor(&hid).filter(|d| Map::new(d).is_some()).unwrap_or(&[]).to_vec();
+        let sink = map.is_empty() && sdp::attribute(&self.query(100, mine, sdp::SINK, &[1]).await?, 1).is_some();
+        self.b.borrow_mut().hang(mine);
+        if map.is_empty() && !sink { Err(UNKNOWN) } else { Ok(map) }
+    }
+
+    /// Gli attributi `ids` del servizio `uuid`, a pezzi quanti ne servono.
+    async fn query(&self, first: u16, mine: u16, uuid: u16, ids: &[u16]) -> Result<Vec<u8>, Why> {
+        let (mut all, mut more) = (Vec::new(), Vec::new());
+        for tid in first..first + 64 {
+            {
+                let b = &mut *self.b.borrow_mut();
+                let his = b.classic.chan(mine).map(|c| c.his).ok_or(LOST)?;
+                b.classic.phone.card = None;
+                b.out.push_back((his, sdp::ask(tid, uuid, ids, &more)));
+            }
+            let m = self.wait(REPLY_MS, |b| b.classic.chan(mine).map_or(Some(Err(LOST)), |_| None).or_else(|| b.classic.phone.card.take().map(Ok))).await.ok_or(SILENT)??;
+            // Un errore vale come «non ce l'ho».
+            let Some((p, c)) = sdp::part(tid, &m) else { return Ok(Vec::new()) };
+            all.extend_from_slice(p);
+            if c.is_empty() || all.len() > 16_384 {
+                break;
+            }
+            more = c.to_vec();
+        }
+        Ok(all)
     }
 
     /// Suona e si ferma quando serve, finché il flusso c'è.
@@ -686,21 +833,27 @@ impl Link {
     async fn secure(&self, handle: u16, new: bool, ours: bool) -> Result<(), Why> {
         let [h0, h1] = handle.to_le_bytes();
         let ask = |op, p: Vec<u8>| self.b.borrow_mut().classic.asks.push((op, p));
-        // Chi ci chiama di solito fa da sé.
-        let done = !ours && self.wait(POLITE_MS, |b| b.crypt.filter(|c| *c == 0)).await.is_some();
+        // Cuffie e casse che chiamano di solito fanno da sé; una tastiera aspetta noi.
+        let done = !ours && self.b.borrow().classic.what == What::Sound && self.wait(POLITE_MS, |b| b.crypt.filter(|c| *c == 0)).await.is_some();
         if !done {
-            self.b.borrow_mut().classic.auth = Some(WAIT);
-            ask(op::AUTHENTICATE, vec![h0, h1]);
             let status = loop {
-                let r = self.wait(PERSON_MS, |b| b.classic.auth.filter(|a| *a != WAIT).map(Ok).or_else(|| b.answer.take().map(Err))).await;
-                match r.ok_or(SILENT)? {
-                    Ok(s) => break s,
-                    Err(yes) => {
-                        if yes {
-                            self.step(Step::Working);
+                self.b.borrow_mut().classic.auth = Some(WAIT);
+                ask(op::AUTHENTICATE, vec![h0, h1]);
+                let status = loop {
+                    let r = self.wait(PERSON_MS, |b| b.classic.auth.filter(|a| *a != WAIT).map(Ok).or_else(|| b.answer.take().map(Err))).await;
+                    match r.ok_or(SILENT)? {
+                        Ok(s) => break s,
+                        Err(yes) => {
+                            if yes {
+                                self.step(Step::Working);
+                            }
+                            ask(if yes { op::CONFIRM } else { op::CONFIRM_NONE }, self.addr.to_vec());
                         }
-                        ask(if yes { op::CONFIRM } else { op::CONFIRM_NONE }, self.addr.to_vec());
                     }
+                };
+                // Il primo codice di fabbrica non era il suo: si prova l'altro.
+                if status != 5 || self.b.borrow().classic.pins != 1 {
+                    break status;
                 }
             };
             match status {
@@ -781,6 +934,7 @@ impl Link {
             self.channel(AVDTP).await?;
         }
         let list = self.ask(1, &[]).await?.map_err(|_| REFUSED)?;
+        let mut can = Vec::new();
         for s in list.chunks_exact(2) {
             // Un'uscita (cuffie) audio, libera.
             if s[0] & 2 != 0 || s[1] & 0xF8 != 8 {
@@ -792,18 +946,26 @@ impl Link {
                 // Prima del 2007 quella domanda non c'era.
                 Err(_) => self.ask(2, &[seid]).await?.unwrap_or_default(),
             };
-            let Some(sbc) = codec(&caps).and_then(best) else { continue };
-            // Se sa dire quanto ritarda, lo dica.
-            let late = (caps_has(&caps, 8)).then_some([8, 0]);
-            let mut set = vec![seid, 1 << 2, 1, 0, 7, 6, 0, 0];
-            set.extend_from_slice(&sbc);
-            set.extend(late.iter().flatten());
-            if self.ask(3, &set).await?.is_err() || self.ask(6, &[seid]).await?.is_err() {
+            if let Some(c) = codec(&caps).and_then(Codec::best) {
+                // Se sa dire quanto ritarda, lo dica.
+                can.push((c, seid, caps_has(&caps, 8)));
+            }
+        }
+        // L'AAC prima; se lo rifiuta, SBC.
+        can.sort_by_key(|c| core::cmp::Reverse(c.0.id()));
+        for (i, &(codec, seid, late)) in can.iter().enumerate() {
+            let late: &[u8] = if late { &[8, 0] } else { &[] };
+            let set = [&[seid, codec.id() << 2, 1, 0], &codec.bytes()[..], late].concat();
+            let set = self.ask(3, &set).await?.is_ok();
+            if !set && i + 1 < can.len() && self.b.borrow().classic.stream.is_none() {
+                continue;
+            }
+            if !set || self.ask(6, &[seid]).await?.is_err() {
                 // Forse intanto l'ha fatto lui.
                 let his = self.b.borrow().classic.stream.is_some();
                 return if his { self.wait(REPLY_MS, up).await.ok_or(SILENT) } else { Err(REFUSED) };
             }
-            self.b.borrow_mut().classic.stream = Some(Stream { seid: seid >> 2, sbc, open: true, playing: false, hush: false });
+            self.b.borrow_mut().classic.stream = Some(Stream { seid: seid >> 2, codec, open: true, playing: false, hush: false });
             self.channel(AVDTP).await?;
             return Ok(());
         }
@@ -823,7 +985,7 @@ fn caps_has(mut p: &[u8], what: u8) -> bool {
 
 /// Le domande delle chiavi, che arrivano dal controller: il comando con cui si risponde. `bond` è la chiave che si
 /// sa, `pairing` se è il momento di farne una.
-pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16]>, pairing: bool, b: Option<&mut Shared>) -> Option<(u16, Vec<u8>)> {
+pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16]>, pairing: bool, b: Option<&mut Shared>, rnd: fn() -> [u8; 32]) -> Option<(u16, Vec<u8>)> {
     let with = |op: u16, more: &[u8]| Some((op, [&addr[..], more].concat()));
     let num = || Some(u32::from_le_bytes(data.get(..4)?.try_into().ok()?));
     match code {
@@ -831,8 +993,17 @@ pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16
             Some(k) => with(op::LINK_KEY_REPLY, &k),
             None => with(op::LINK_KEY_NONE, &[]),
         },
-        // Cuffie di prima del 2007: il codice è sempre quello.
-        0x16 if pairing => with(op::PIN_REPLY, &[&[4][..], b"0000", &[0; 12]].concat()),
+        // Quelli di prima del 2007 vogliono un codice: una tastiera lo scrive, gli altri ne hanno uno di fabbrica.
+        0x16 if pairing => {
+            let b = b?;
+            if matches!(b.classic.what, What::Keyboard | What::Input) {
+                let n = (u64::from_le_bytes(core::array::from_fn(|i| rnd()[i])) % 1_000_000) as u32;
+                b.step = Some(Step::Type(n));
+                return with(op::PIN_REPLY, &[&[6][..], alloc::format!("{n:06}").as_bytes(), &[0; 10]].concat());
+            }
+            b.classic.pins += 1;
+            with(op::PIN_REPLY, &[&[4][..], if b.classic.pins % 2 == 1 { b"0000" } else { b"1234" }, &[0; 12]].concat())
+        }
         0x16 => with(op::PIN_NONE, &[]),
         // Schermo e sì o no; niente fuori banda; ricordare, controllando se si può.
         0x31 if pairing => with(op::IO_REPLY, &[1, 0, 5]),
@@ -848,9 +1019,9 @@ pub(crate) fn secure(code: u8, addr: &[u8; 6], data: &[u8], bond: Option<[u8; 16
                 0x33 if b.classic.io == 3 => return with(op::CONFIRM, &[]),
                 0x33 => {
                     b.answer = None;
-                    b.step = num().map(Step::Compare);
+                    b.step = num().map(|n| Step::Compare(n % 1_000_000));
                 }
-                0x3B => b.step = num().map(Step::Type),
+                0x3B => b.step = num().map(|n| Step::Type(n % 1_000_000)),
                 _ => {}
             }
             None

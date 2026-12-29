@@ -103,7 +103,7 @@ fn lines(s: &str, size: f32, h: f32) -> String {
 }
 
 impl Doc {
-    fn writable(&self) -> bool {
+    pub fn writable(&self) -> bool {
         self.file.crypt.is_none()
     }
 
@@ -270,13 +270,29 @@ impl Doc {
         }).collect()
     }
 
-    /// Toglie dalla pagina l'annotazione `id`. Il file cresce in coda: la versione di prima resta dentro.
+    /// Toglie dalla pagina l'annotazione `id` (col suo fumetto). Torna il file intero riscritto: quel che si
+    /// toglie, e le versioni di prima, non restano dentro.
     pub fn remove(&self, page: usize, id: u32) -> Option<Vec<u8>> {
         let p = self.pages.get(page).filter(|p| p.num != 0 && self.writable())?;
-        let annots = self.file.key(&p.dict, "Annots").arr().iter().filter(|o| !matches!(o, Obj::Ref(n) if *n == id)).cloned().collect();
+        let gone = |o: &Obj| matches!(o, Obj::Ref(n) if *n == id) || self.file.resolve(o).dict().is_some_and(|a| matches!(get(a, "Parent"), Obj::Ref(n) if *n == id));
+        let annots = self.file.key(&p.dict, "Annots").arr().iter().filter(|o| !gone(o)).cloned().collect();
         let mut dict = (*p.dict).clone();
         set(&mut dict, "Annots", Obj::Arr(Rc::new(annots)));
-        Some(write::update(&self.file, &[(p.num, body(dict))]))
+        let mut data = self.file.data.clone();
+        data.extend(write::update(&self.file, &[(p.num, body(dict))]));
+        crate::pages::clean(&Doc::open(data, "").ok()?, false, None)
+    }
+
+    /// Il file con le foto ricompresse, per mandarlo: `None` se non si può o non c'è niente da stringere.
+    pub fn shrink(&self) -> Option<Vec<u8>> {
+        let out = crate::pages::clean(self, true, None)?;
+        (out.len() < self.file.data.len() * 9 / 10).then_some(out)
+    }
+
+    /// Il file cifrato con AES-256: per aprirlo servirà `password`; `seed` sono 32 byte casuali. `None` se
+    /// è già protetto.
+    pub fn protect(&self, password: &str, seed: [u8; 32]) -> Option<Vec<u8>> {
+        crate::pages::clean(self, false, Some((password.as_bytes(), seed)))
     }
 
     /// I campi di testo e le caselle della pagina (vuoto se il file non si può scrivere).

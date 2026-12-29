@@ -12,7 +12,7 @@ Le 29 tavole in `design/manuale/tavole/` sono la versione da guardare; questo te
 |---|---|
 | `design/manuale/colori.py` | Genera i colori di ogni luce cercando il contrasto minimo, e la prova (`prova-contrasto.md`). |
 | `design/manuale/tokens.json`, `tokens.css` | Tutti i nomi: colori, caratteri, spazi, angoli, aloni, durate, misure. Generati: non si toccano a mano. |
-| `design/manuale/icone.js` | 172 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone. |
+| `design/manuale/icone.js` | 173 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone. |
 | `design/icone/*.svg` | Gli stessi disegni in fogli di simboli SVG (`node design/manuale/esporta.js`). |
 | `design/manuale/componenti.css` | I componenti, scritti solo con i nomi. |
 | `design/manuale/manuale.html`, `tavole.js`, `tavole.css` | Le tavole; `node design/manuale/foto.js [scala]` le fotografa. |
@@ -333,7 +333,7 @@ Una tessera piena 40×40 su 48 (angolo 26%) nel pigmento della famiglia, col seg
 - **sabbia**: File, Testo, Documenti, Griglia, Scena, Dizionario, Caratteri
 - **lago**: Telefono, Messaggi, Posta, Contatti, Browser
 - **salvia**: Calendario, Orologio, Calcolatrice, Strumenti
-- **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi
+- **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi, Diapason, Moviola
 - **ardesia**: Impostazioni, Terminale, Dischi, Server, Installa, Cestino, Informazioni, Aiuto
 
 Un **gioco** può riempire la tessera con la sua illustrazione; forma, bordo e margine restano. Un'**app di altri sistemi** (Linux, Android, Windows) mette la sua icona al 70% su una tessera chiara, col segno del cuscinetto nell'angolo.

@@ -43,10 +43,12 @@ pub enum Pane {
     Messages,
     Disks,
     Apps,
+    /// In fondo: si vede solo se c'è l'hardware (`Settings::panes`).
+    Trackpad,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 17] = [
+const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -60,14 +62,15 @@ const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
-    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere e mouse senza filo"),
+    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere, mouse, gamepad e cuffie senza filo"),
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
+    (Pane::Trackpad, Sym::Mouse, "Trackpad", "Clic, scorrimento e gesti"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 17] = [
+pub const PANE_WORDS: [&str; 18] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -85,6 +88,7 @@ pub const PANE_WORDS: [&str; 17] = [
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
+    "trackpad touchpad dita gesti tocco clic destro scorrimento naturale inerzia zoom pizzico velocità",
 ];
 
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
@@ -167,6 +171,8 @@ voci! {
     Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
+    Trackpad tp_pct "Velocità del trackpad"; Trackpad tp_tocco "Tocca per cliccare"; Trackpad tp_destro "Clic destro con due dita";
+    Trackpad tp_naturale "Scorrimento delle due dita"; Trackpad tp_inerzia "Scorrimento con inerzia"; Trackpad tp_zoom "Zoom con due dita"; Trackpad tp_tre "Tre dita";
 }
 
 /// Scorciatoie da tastiera: Super è del sistema, Ctrl e i tasti F sono dell'app (docs/carta-e-luce.md §4).
@@ -181,6 +187,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Sistema", "Super I", "Impostazioni"),
     ("Sistema", "Super L", "Blocca lo schermo"),
     ("Sistema", "Ctrl Alt Esc", "Forza l'uscita dalle app"),
+    ("Sistema", "Ctrl Maiusc Esc", "Monitor attività"),
     ("Cattura", "Stamp", "Schermo, finestra, zona o registrazione"),
     ("Cattura", "Maiusc Stamp", "Subito tutto lo schermo"),
     ("Finestre", "Super ← →", "Affianca a sinistra o a destra"),
@@ -215,11 +222,13 @@ const MARK: u16 = 1103;
 const FOUND: u16 = 4000;
 /// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
 const LUCI: u16 = 2200;
-/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini.
+/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini, da 72 collega o scollega un abbinato.
 const BT: u16 = 2100;
 /// Suono: uscita automatica e poi le uscite, da 50 lo stesso per il microfono.
 const SUONO: u16 = 1200;
 const SUONO_IN: u16 = SUONO + 50;
+/// Suono: i suoni della sveglia.
+const SVEGLIA: u16 = 1300;
 
 pub struct Settings {
     /// Ciò che si sta muovendo (id dell'interruttore, 0 = il pannello che entra) e da quando.
@@ -227,6 +236,8 @@ pub struct Settings {
     /// Il fuoco si è appena mosso: il disegno scorre per mostrarlo (se no la rotella resta libera).
     segui: bool,
     pub pane: Pane,
+    /// C'è il trackpad (dall'ultimo disegno).
+    tp: bool,
     /// Riga scelta nell'elenco del telefono a tasti.
     tsel: usize,
     /// Controlli dell'ultimo disegno: zona, id, scelto, riga.
@@ -364,6 +375,11 @@ fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
 }
 
 impl Settings {
+    /// Le categorie che questo computer ha.
+    fn panes(&self) -> &'static [(Pane, Sym, &'static str, &'static str)] {
+        &PANES[..PANES.len() - !self.tp as usize]
+    }
+
     /// Le app con una luce loro e, scegliendone un'altra, tutte.
     fn luci_righe(&self, luci: &[(AppKind, bool)]) -> Vec<(AppKind, Option<bool>)> {
         let altre = ALL_APPS.iter().filter(|&&a| self.luci && a != AppKind::Isolata && !luci.iter().any(|l| l.0 == a));
@@ -434,7 +450,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()), mano: None }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tp: false, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()), mano: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -500,13 +516,14 @@ impl Settings {
             return;
         }
         let has = |s: &str| crate::fs::lower(s).contains(&q) || crate::fs::lower(tr(s)).contains(&q);
-        for (i, p) in PANES.iter().enumerate() {
+        for (i, p) in self.panes().iter().enumerate() {
             if has(p.2) || PANE_WORDS[i].contains(q.as_str()) {
                 self.found.push((p.0, ""));
             }
         }
+        let visibile = self.panes().len();
         for &(p, l) in VOCI {
-            if has(l) && !self.found.contains(&(p, l)) {
+            if (p as usize) < visibile && has(l) && !self.found.contains(&(p, l)) {
                 self.found.push((p, l));
             }
         }
@@ -673,9 +690,9 @@ impl Settings {
                             if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
                         }
                     }
-                    n @ 80.. => {
-                        if let Some(d) = s.abbinati.get(n as usize - 80) {
-                            b::collega(&d.id);
+                    n @ 72.. => {
+                        if let Some(d) = s.abbinati.get(n as usize - 72) {
+                            b::collega(&d.id, !d.collegato);
                         }
                     }
                     n => {
@@ -685,6 +702,10 @@ impl Settings {
                     }
                 }
                 return;
+            }
+            SVEGLIA..=1302 => {
+                cx.cfg.sveglia_suono = (id - SVEGLIA) as u32;
+                cx.reqs.push(Req::ProvaSveglia);
             }
             SUONO..=1299 => {
                 use crate::porte as s;
@@ -797,7 +818,14 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            622 => c.volume_pari = !c.volume_pari,
             182 => c.naturale = !c.naturale,
+            230 => c.tp_tocco = !c.tp_tocco,
+            231 => c.tp_destro = !c.tp_destro,
+            232 => c.tp_naturale = !c.tp_naturale,
+            233 => c.tp_inerzia = !c.tp_inerzia,
+            234 => c.tp_zoom = !c.tp_zoom,
+            235 => c.tp_tre = !c.tp_tre,
             200..=207 => c.muti ^= 1 << (id - 200),
             210..=213 => c.tasto_ritardo = 250 * (id - 209) as u32,
             214..=216 => c.tasto_frequenza = 10 * (id - 213) as u32,
@@ -834,6 +862,8 @@ impl Settings {
             104 => return (cx.media.volume, cx.media.muto) = (v, 0),
             105 => return *cx.brightness = 150 + v * 850 / 1000,
             106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
+            108 => c.tp_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
+            107 => c.sveglia_vol = 10 + v * 90 / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -1107,7 +1137,7 @@ impl Settings {
             let cols = ((area.w + 14) / (tw_min + 14)).max(1);
             self.cols = cols as usize;
             let tw = (area.w - (cols - 1) * 14) / cols;
-            for (i, &(pn, s, name, sub)) in PANES.iter().enumerate() {
+            for (i, &(pn, s, name, sub)) in self.panes().iter().enumerate() {
                 let tr = Rect::new(area.x + (i as i32 % cols) * (tw + 14), y + (i as i32 / cols) * (h + 14), tw, h);
                 self.rows.push(tr);
                 let on = self.kbd && self.sel == i;
@@ -1134,7 +1164,7 @@ impl Settings {
                 }
                 self.hit(tr, 1000 + i as u16, false);
             }
-            y += ((PANES.len() as i32 + cols - 1) / cols) * (h + 14);
+            y += ((self.panes().len() as i32 + cols - 1) / cols) * (h + 14);
         }
         self.content_h = y + self.scroll - area.y;
     }
@@ -1301,6 +1331,28 @@ impl Settings {
                 p.text_fit(area.x + 4, y, th.fs_small, "Super+Tab i Tavoli, Super+Ctrl+← → il tavolo vicino", th.text2, area.w - 8, Weight::Regular);
                 y += th.fs + 12;
             }
+            Pane::Trackpad => {
+                y = gruppo::titolo(p, area.x, y, area.w, "Punta e clicca", &th);
+                let g = group!(3);
+                let c = line!(g, 0, "Velocità del trackpad", "");
+                self.slider(p, cx, c, (cfg.tp_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.tp_pct), 108);
+                let c = line!(g, 1, "Tocca per cliccare", "Un tocco leggero vale un clic", 40);
+                self.toggle_at(p, cx, c, cfg.tp_tocco, 230);
+                let c = line!(g, 2, "Clic destro con due dita", "Premendo o toccando", 40);
+                self.toggle_at(p, cx, c, cfg.tp_destro, 231);
+                y = gruppo::titolo(p, area.x, y, area.w, "Scorrimento e zoom", &th);
+                let g = group!(3);
+                let c = line!(g, 0, "Scorrimento delle due dita", "Il contenuto segue le dita, come sul Mac", 40);
+                self.toggle_at(p, cx, c, cfg.tp_naturale, 232);
+                let c = line!(g, 1, "Scorrimento con inerzia", "Continua dopo aver alzato le dita", 40);
+                self.toggle_at(p, cx, c, cfg.tp_inerzia, 233);
+                let c = line!(g, 2, "Zoom con due dita", "Allargando o stringendo", 40);
+                self.toggle_at(p, cx, c, cfg.tp_zoom, 234);
+                y = gruppo::titolo(p, area.x, y, area.w, "Altri gesti", &th);
+                let g = group!(1);
+                let c = line!(g, 0, "Tre dita", "In su tutte le finestre, di lato cambia tavolo", 40);
+                self.toggle_at(p, cx, c, cfg.tp_tre, 235);
+            }
             Pane::Keys => {
                 let g = group!(3);
                 let c = line!(g, 0, "Mano", "Con la sinistra i tasti del mouse si scambiano");
@@ -1461,6 +1513,18 @@ impl Settings {
                         self.hit(r, id + k as u16, righe[k].scelto());
                     }
                 }
+                y = gruppo::titolo(p, area.x, y, area.w, "Sveglie e timer", &th);
+                let g = group!(2);
+                let c = line!(g, 0, "Volume sveglia", "Si sente anche a computer muto");
+                self.slider(p, cx, c, (cfg.sveglia_vol - 10) * 1000 / 90, &format!("{}%", cfg.sveglia_vol), 107);
+                let c = line!(g, 1, "Suono sveglia", "");
+                let s = cfg.sveglia_suono;
+                let voci: [_; 3] = core::array::from_fn(|i| (crate::squillo::SUONI[i], SVEGLIA + i as u16, s == i as u32));
+                self.choice(p, cx, c, &voci);
+                y = gruppo::titolo(p, area.x, y, area.w, "Musica", &th);
+                let g = group!(1);
+                let c = line!(g, 0, "Volume pari", "Tutti i brani alla stessa forza; dentro un album restano le differenze", 40);
+                self.toggle_at(p, cx, c, cfg.volume_pari, 622);
             }
             Pane::Alerts => {
                 let g = group!(3);
@@ -1639,8 +1703,9 @@ impl Settings {
                 let segno = |c: Cosa| Segno::Sym(match c {
                     Cosa::Tastiera => Sym::Keyboard,
                     Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
-                    Cosa::Suono => Sym::Volume,
-                    Cosa::Altro => Sym::Bluetooth,
+                    Cosa::Gamepad => Sym::Pad,
+                    Cosa::Suono => Sym::Cuffie,
+                    Cosa::Ignoto | Cosa::Altro => Sym::Bluetooth,
                 });
                 let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
                 self.bt = (crate::bluetooth::acceso(), crate::bluetooth::stato());
@@ -1681,17 +1746,16 @@ impl Settings {
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
                             self.rows.push(row);
                             let via = self.bt_via == Some(d.id);
-                            // Tastiere e mouse tornano da soli; cuffie già accese aspettano di essere chiamate.
-                            let chiama = on && !via && d.cosa == Cosa::Suono && !d.collegato && !d.da_rifare;
+                            let due = on && !via && !d.da_rifare;
                             let testo = if via { tr("Sicuro? Per usarlo andrà abbinato di nuovo").into() } else if on { d.testo() } else { String::new() };
                             let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
-                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(if chiama { 200 } else { 96 })), &th);
-                            if chiama {
-                                ui::button(p, bottone(c, 1), "Collega", false, &th);
-                                self.hit(bottone(c, 1), BT + 80 + k as u16, false);
-                            }
+                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(if due { 200 } else { 96 })), &th);
                             ui::button(p, bottone(c, 0), if via { "Sì, togli" } else { "Dimentica" }, via, &th);
                             self.hit(bottone(c, 0), BT + 10 + k as u16, false);
+                            if due {
+                                ui::button(p, bottone(c, 1), if d.collegato { "Scollega" } else { "Collega" }, false, &th);
+                                self.hit(bottone(c, 1), BT + 72 + k as u16, false);
+                            }
                         }
                     }
                     if on {
@@ -1716,7 +1780,7 @@ impl Settings {
                                 self.hit(bottone(c, 0), BT + 40 + k as u16, false);
                             }
                         }
-                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie si usa quando il computer non ne ha un altro, o se lo scegli in Suono.", &th);
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere, mouse, gamepad, cuffie e casse. Il gamepad fa da tastiera: croce per muoverti, A conferma, B esce. Il microfono delle cuffie si usa quando il computer non ne ha un altro, o se lo scegli in Suono.", &th);
                     }
                 } else {
                     let g = group!(1);
@@ -1840,7 +1904,7 @@ impl Settings {
         }
         if self.home {
             let typed = !self.q.text.is_empty();
-            let (n, cols) = if typed { (self.found.len(), 1) } else { (PANES.len(), self.cols.max(1)) };
+            let (n, cols) = if typed { (self.found.len(), 1) } else { (self.panes().len(), self.cols.max(1)) };
             let first = !self.kbd && !typed;
             self.kbd |= matches!(k, Key::Up | Key::Down | Key::Left | Key::Right);
             self.segui = true;
@@ -1951,6 +2015,7 @@ impl App for Settings {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
+        self.tp = cx.trackpad;
         self.sync(cx.cfg, cx.def);
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
@@ -1963,7 +2028,7 @@ impl App for Settings {
             // Elenco a sinistra come KDE: in cima si torna a tutte le categorie. Lo disegna il sistema (`lato`).
             let l = self.lato.isola(p, Rect::new(r.x, r.y, sb, r.h), &th);
             let mut els = vec![lato::El::Voce(lato::Voce::new(ALL, lato::Segno::Sym(Sym::Back), crate::lang::tr("Tutte le impostazioni"), false)), lato::El::Aria(10)];
-            for (k, pn) in PANES.iter().enumerate() {
+            for (k, pn) in self.panes().iter().enumerate() {
                 let busy = self.hl && self.busy.contains(&pn.0);
                 els.push(lato::El::Voce(lato::Voce::new(1000 + k as u16, lato::Segno::Sym(pn.1), crate::lang::tr(pn.2), self.pane == pn.0).punto(busy.then_some(th.seal))));
             }
@@ -2129,6 +2194,7 @@ impl App for Settings {
             "scrivanie" | "tavoli" => Pane::Spaces,
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
+            "trackpad" | "touchpad" => Pane::Trackpad,
             "bluetooth" => Pane::Bluetooth,
             "suono" => Pane::Sound,
             "sicurezza" | "password" => Pane::Security,
@@ -2139,7 +2205,7 @@ impl App for Settings {
         self.open(pn, "");
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        let panes = PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
+        let panes = self.panes().iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
         let tail = [MenuItem::sep(), MenuItem::new("Barra laterale", "F9", SIDE).on(!self.chiusa).enabled(!self.home && self.larga), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
         let su = [MenuItem::new("Cerca", "Ctrl F", SEARCH), MenuItem::new("Tutte le impostazioni", "Esc", ALL)];
         vec![("Vista", su.into_iter().chain(panes).chain(tail).collect())]

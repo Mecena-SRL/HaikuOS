@@ -8,6 +8,7 @@ use crate::icons::{Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
+use haiku_testo::draw::K_INCOLLA;
 
 /// Finestra massima di un'app isolata (come `haiku_mk::userland::WIN_W`/`WIN_H`).
 pub const W: usize = 160;
@@ -26,11 +27,11 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 26] = [
+pub const PROGS: [Prog; 31] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
-    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true, pix: false },
+    Prog { title: "Dizionario", w: 760, h: 540, kind: AppKind::Dictionary, vec: true, pix: false },
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true, pix: false },
     Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true, pix: false },
     Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true, pix: false },
@@ -58,10 +59,28 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Il DOS (`apps/dos-finestra`): si apre con il file da eseguire.
+    Prog { title: "DOS", w: 800, h: 600, kind: AppKind::Dos, vec: true, pix: true },
+    Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
+    // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    // Le console d'epoca (`apps/console`): si apre con il file del gioco.
+    Prog { title: "Console", w: 720, h: 520, kind: AppKind::Console, vec: true, pix: true },
+    Prog { title: "Monitor attività", w: 1180, h: 740, kind: AppKind::Monitor, vec: true, pix: false },
 ];
+const DIZIONARIO: u8 = 3;
+/// «Cerca nel Dizionario» nel menu del tasto destro.
+const CERCA_PAROLA: u16 = 3799;
+/// Il DOS in finestra.
+pub const DOS: u8 = 26;
+pub const CONSOLE: u8 = 29;
+pub const RAPIDA: u8 = 28;
+pub const MONITOR: u8 = 30;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
+/// Proiettore: guarda i filmati (`apps/proiettore`).
+pub const PROIETTORE: u8 = 27;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
 /// I PDF di Anteprima.
@@ -121,6 +140,8 @@ pub const APP_IDS: u16 = 4000;
 const GIU: u16 = APP_IDS - 1;
 /// Voci di «Manda a…»: 13 numeri da qui.
 const MANDA: u16 = 3800;
+/// Voci del menu «Allega» di Posta.
+const ALLEGA: u16 = 3820;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -204,6 +225,8 @@ pub struct Pacco<'a> {
     pub quota: haiku_pkg::manifest::Quota,
     /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
     pub prova: bool,
+    /// Un gioco di Haiku Studio (`elf` è vuoto): lo esegue Studio, che lo trova nella sua cartella.
+    pub gioco: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -291,14 +314,24 @@ pub struct Iso {
     sent: Misure,
     /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
     files: alloc::vec::Vec<Id>,
+    /// Al posto del primo, quel che ne ha fatto un altro programma (`with_dati`): solo da leggere.
+    dati: Option<alloc::vec::Vec<u8>>,
     /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
     doc: usize,
     mio: u64,
     resto: alloc::vec::Vec<u8>,
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
-    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
+    allegabili: alloc::vec::Vec<Id>,
+    /// Monitor attività: la lettura che sta prendendo a pezzi.
+    foto: Option<alloc::sync::Arc<str>>,
+    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`), e uno già avuto che le si riapre (0 = nessuno).
     told: usize,
+    riapri: usize,
+    /// Archivi: i pezzi di un file che sta scrivendo (op 26).
+    pezzi: alloc::vec::Vec<u8>,
+    /// Anteprima: il testo che l'OCR sta leggendo, e se poi va negli appunti.
+    ocr: (String, bool),
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
     /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
@@ -312,6 +345,9 @@ pub struct Iso {
     fascia: Option<alloc::vec::Vec<u8>>,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
+    /// Testo: la persona ha appena incollato, e l'app può leggere gli appunti (`File` op 24).
+    incolla: bool,
+    letto_appunti: bool,
     /// Il fuso già detto all'Orologio.
     citta: u32,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
@@ -342,6 +378,8 @@ struct Pix {
     /// Ultimo tema mandato (`SYS_TEMA`).
     tema: u32,
     ptr: Option<(i32, i32, bool)>,
+    /// Il film a cui la finestra ha già preso le misure.
+    di: Option<Id>,
 }
 
 impl Iso {
@@ -350,7 +388,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), ocr: Default::default(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, incolla: false, letto_appunti: false, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -370,7 +408,12 @@ impl Iso {
             let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
             let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
-            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
+            let gioco = a.entry.ends_with(".hgame").then_some(elf);
+            if gioco.is_some() {
+                (info.w, info.h, info.pix) = (960, 640, true);
+            }
+            let elf = if gioco.is_some() { &[][..] } else { elf };
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova, gioco })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
@@ -393,6 +436,12 @@ impl Iso {
             Some(f) if prog == ARCHIVI => _ = crate::app::App::give(&mut i, f),
             _ => i.files.extend(file),
         }
+        i
+    }
+    /// `RAPIDA` sul PDF che un programma installato ha fatto dal file `f`.
+    pub fn with_dati(f: Id, pdf: alloc::vec::Vec<u8>) -> Iso {
+        let mut i = Iso::with_file(RAPIDA, Some(f));
+        i.dati = Some(pdf);
         i
     }
     /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
@@ -422,6 +471,8 @@ impl Iso {
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
+            // Solo a Foto: le persone nella foto.
+            let pers = if which == 1 { crate::volti::di(cx.fs, id) } else { 0 };
             let n = cx.fs.node(id);
             let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
                 Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
@@ -462,6 +513,9 @@ impl Iso {
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
             let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
             r.push(if t == 3 { 0 } else { cats });
+            if which == 1 {
+                r.extend_from_slice(&pers.to_le_bytes());
+            }
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
                 let b = cut(s, 120);
@@ -496,7 +550,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let intero = if cx.fs.a_tratti(f) { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
@@ -514,7 +568,22 @@ impl Iso {
                     }
                 }
             }
+            // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            // `off` 2 riscrive l'inizio (la testa di un 7z, che si sa alla fine).
+            26 if off == 2 => {
+                self.pezzi.get_mut(..d.len() - n)?.copy_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
+            26 => {
+                if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
+                    self.pezzi = alloc::vec::Vec::new();
+                    return None;
+                }
+                self.pezzi.extend_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             18 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
                 if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
@@ -525,17 +594,18 @@ impl Iso {
                     return Some(alloc::vec![1]);
                 }
                 let nome = cx.fs.free_name(dove, ultimo);
-                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                crate::archivi::metti(cx.fs, dove, &nome, dati, None, if off == 0 { cx.now_min } else { off });
                 Some(nome.into_bytes())
             }
             19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
             20 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 if !pulito(name) {
                     return None;
                 }
                 let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
                 let nome = cx.fs.free_name(dove, name);
-                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, dati, None, cx.now_min);
                 cx.reqs.push(Req::Open(id));
                 Some(alloc::vec![1])
             }
@@ -646,6 +716,84 @@ impl Iso {
         Some(out)
     }
 
+    /// Solo per il Monitor attività (docs/monitor.md): 50 l'ultima lettura, a pezzi da `off` (vuota = non è ancora
+    /// pronta), 51 chiude, ferma o porta davanti (`h`) la finestra `off`, 52 il rapporto nei Documenti, a pezzi (`off` =
+    /// quant'è lungo).
+    fn misure(&mut self, cx: &mut Ctx, op: u8, h: u16, off: u32, nome: Option<&str>, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        use haiku_monitor::Fai;
+        if self.info().kind != AppKind::Monitor {
+            return None;
+        }
+        match op {
+            50 => {
+                crate::misure::ganci()?;
+                if off == 0 {
+                    self.foto = crate::misure::testo();
+                }
+                let t = self.foto.as_deref().unwrap_or("").as_bytes();
+                let t = &t[t.len().min(off as usize)..];
+                return Some(t[..t.len().min(4096)].to_vec());
+            }
+            51 => super::monitor::esegui(cx, [Fai::Chiudi, Fai::Ferma, Fai::Mostra].get(h as usize)?(off)),
+            _ => {
+                let nome = nome.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.') && off < 1 << 20)?;
+                self.allegato.extend_from_slice(d.get(1 + nome.len()..)?);
+                if self.allegato.len() >= off as usize {
+                    let t = String::from_utf8(core::mem::take(&mut self.allegato)).ok()?;
+                    super::monitor::esegui(cx, Fai::Salva(nome.into(), t));
+                }
+            }
+        }
+        Some(alloc::vec::Vec::new())
+    }
+
+    /// Testo dalle immagini per Anteprima (`ia::leggi`, docs/ia-locale.md). Parte con op 29 `off` 0 (l'immagine
+    /// `h`, poi negli appunti) o op 26 (i punti di una pagina: larghezza u16 nel nome, `off` 1 = negli appunti);
+    /// op 29 `off` 1 fa un passo, `off` 2 e seguenti danno il testo a pezzi. Risposta: stato (0 legge, 1 fatto,
+    /// 2 errore) e testo.
+    fn ocr(&mut self, cx: &mut Ctx, op: u8, h: u16, off: u32, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        let stato = |s: u8, t: &[u8]| {
+            let mut v = alloc::vec![s];
+            v.extend_from_slice(t);
+            v
+        };
+        let inizio = if op == 26 {
+            let larga = u16::from_le_bytes([*d.get(1)?, *d.get(2)?]) as usize;
+            let px: alloc::vec::Vec<u32> = d.get(3..)?.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            Some((crate::ia::leggi(&px, larga), off != 0))
+        } else if off == 0 {
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let (b, _) = crate::ritocca::piena(cx.fs, f)?;
+            let b = crate::importa::entro(b, 2048);
+            Some((crate::ia::leggi(&b.px, b.w as usize), true))
+        } else {
+            None
+        };
+        if let Some((esito, copia)) = inizio {
+            self.ocr = (String::new(), copia);
+            return Some(match esito {
+                Ok(()) => stato(0, b""),
+                Err(e) => stato(2, e.as_bytes()),
+            });
+        }
+        if off >= 2 {
+            let t = self.ocr.0.as_bytes();
+            let at = (off as usize - 2).saturating_mul(4000).min(t.len());
+            return Some(stato(1, &t[at..t.len().min(at + 4000)]));
+        }
+        Some(match crate::ia::passo(&mut self.ocr.0) {
+            crate::ia::Passo::Finito => {
+                if self.ocr.1 && !self.ocr.0.trim().is_empty() {
+                    cx.clip.clear();
+                    cx.clip.push_str(self.ocr.0.trim_end());
+                }
+                stato(1, &[self.ocr.0.trim().is_empty() as u8])
+            }
+            crate::ia::Passo::Errore(e) => stato(2, e.as_bytes()),
+            _ => stato(0, b""),
+        })
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -654,19 +802,64 @@ impl Iso {
             let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
             let docs = cx.fs.docs;
             let n = cx.fs.free_name(docs, name);
-            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            // Un pacchetto (il gioco esportato da Studio) è fatto di byte, non di testo.
+            let vuoto = if n.ends_with(".hpk") { Kind::Office(alloc::vec::Vec::new()) } else { Kind::Text(String::new()) };
+            let f = cx.fs.add(docs, &n, vuoto, 0, cx.now_min);
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE | DOS) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
         }
+        if matches!(op, 50..=52) {
+            return self.misure(cx, op, h, off, name, &d);
+        }
         if (23..=24).contains(&op) && self.prog == MUSICA {
             return self.m3u(cx, op, h, &d);
+        }
+        if op == 19 && self.prog == 12 {
+            // Anteprima: salva una copia ritoccata dell'immagine `h` (`ritocca.rs`); risposta = il nome.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            return crate::ritocca::copia(cx.fs, f, d.get(1..)?, cx.now_min).map(String::into_bytes);
+        }
+        if op == 27 && self.prog == PAGINE {
+            // PDF da proteggere: 32 byte casuali, ricavati a senso unico dal seme del kernel e dall'ora.
+            use sha2::Digest;
+            let seed = sha2::Sha256::new().chain_update(b"pdf").chain_update(crate::password_dati::random()).chain_update(cx.now_ms.to_le_bytes());
+            return Some(seed.finalize().to_vec());
+        }
+        if op == 28 && self.prog == PAGINE {
+            // PDF esportato in Word: il testo arriva a pezzi (`off` = quale), `off` = MAX lo chiude.
+            if off != u32::MAX {
+                if off == 0 {
+                    self.pezzi.clear();
+                }
+                let t = d.get(1..)?;
+                if self.pezzi.len() + t.len() > 512 << 10 {
+                    return None;
+                }
+                self.pezzi.extend_from_slice(t);
+                return Some(alloc::vec::Vec::new());
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let text = core::mem::take(&mut self.pezzi);
+            let data = crate::apps::documents::docx(&text)?;
+            let name = &cx.fs.node(f).name;
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |a| a.0);
+            let (docs, size) = (cx.fs.docs, data.len() as u64);
+            let n = cx.fs.free_name(docs, &alloc::format!("{stem}.docx"));
+            if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+                return None;
+            }
+            cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+            return Some(alloc::vec::Vec::new());
+        }
+        if (op == 29 && matches!(self.prog, 12 | PAGINE)) || (op == 26 && self.prog == PAGINE) {
+            return self.ocr(cx, op, h, off, &d);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -697,16 +890,66 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 62 {
+            // Foto di una persona (solo Contatti): `h` = il file da cui prenderla, o a pezzi (`off` = byte in
+            // tutto, 0 = via); `off` = MAX: il nome nuovo di chi si chiamava come il pezzo.
+            if self.info().kind != AppKind::Contacts {
+                return None;
+            }
+            let nome = name?;
+            let pezzo = d.get(1 + nome.len()..)?;
+            if off == u32::MAX {
+                crate::rubrica_dati::rinomina_foto(core::str::from_utf8(pezzo).ok()?, nome);
+                return Some(alloc::vec::Vec::new());
+            }
+            let dati = if h != 0 {
+                let f = *self.files.get(h as usize - 1).filter(|&&f| cx.fs.exists(f))?;
+                crate::importa::jpeg_of(cx.fs, f)?.1
+            } else {
+                if off > 4 << 20 {
+                    return None;
+                }
+                self.allegato.extend_from_slice(pezzo);
+                if self.allegato.len() < off as usize {
+                    return Some(alloc::vec::Vec::new());
+                }
+                core::mem::take(&mut self.allegato)
+            };
+            return crate::rubrica_dati::metti_foto(nome, &dati).then(alloc::vec::Vec::new);
+        }
+        if matches!(op, 60 | 61) {
+            // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
+            // 61 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
+            let mia = self.info().kind == AppKind::Contacts;
+            if op == 60 {
+                return (mia || self.permessi().0 & haiku_caps::Caps::CONTACTS.bits() != 0).then(|| crate::rubrica_dati::read(off as usize, 4096));
+            }
+            let pezzo = d.get(1 + *d.first()? as usize..)?;
+            return (mia && crate::rubrica_dati::write(off as usize, pezzo)).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 40 | 41) {
             // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
-            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts | AppKind::Phone) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
                 return None;
             }
             if op == 41 {
-                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+                let tutti = crate::password_dati::conti(self.info().kind == AppKind::Phone);
+                let resto = tutti.as_bytes().get(off as usize..).unwrap_or(&[]);
+                return Some(resto[..resto.len().min(4096)].to_vec());
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
-            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000, self.info().kind == AppKind::Phone).then(alloc::vec::Vec::new);
+        }
+        if op == 63 {
+            // Chiamate cifrate chieste da Messaggi (`voce_dati`): 0 il prossimo ordine, 1 come va.
+            if self.info().kind != AppKind::Phone || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if off == 0 {
+                return Some(crate::voce_dati::prendi().into_bytes());
+            }
+            crate::voce_dati::dice(core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?);
+            return Some(alloc::vec::Vec::new());
         }
         if op == 42 {
             // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
@@ -722,6 +965,42 @@ impl Iso {
                 cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
             }
             return Some(alloc::vec::Vec::new());
+        }
+        if op == 43 {
+            // Posta, «Allega»: il file lo sceglie l'utente fra i più recenti; l'app vede solo quello.
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            let fs = &*cx.fs;
+            let mut v: alloc::vec::Vec<Id> = [fs.docs, fs.downloads, fs.pictures]
+                .into_iter()
+                .flat_map(|d| fs.sorted(d, crate::fs::Sort::Name, false))
+                .filter(|&f| matches!(fs.node(f).kind, Kind::Text(_) | Kind::Code(_) | Kind::Rich(_) | Kind::Office(_) | Kind::Image { .. }))
+                .collect();
+            v.sort_by_key(|&f| u32::MAX - fs.node(f).mtime);
+            v.truncate(12);
+            let voci = v.iter().enumerate().map(|(k, &f)| crate::app::MenuItem::vera(fs.node(f).name.clone(), ALLEGA + k as u16)).collect();
+            self.allegabili = v;
+            self.chiedi = Some(Chiede::Menu(voci, self.at.0 + 160, self.at.1 + 8));
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 44 {
+            // Il file scelto: nome e byte, un pezzo da `off`.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            if off == 0 {
+                let (nome, dati) = match &cx.fs.node(f).kind {
+                    Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => (cx.fs.node(f).name.clone(), t.clone().into_bytes()),
+                    Kind::Office(v) => (cx.fs.node(f).name.clone(), v.clone()),
+                    _ => crate::importa::jpeg_of(cx.fs, f)?,
+                };
+                let n = cut(&nome, 100);
+                self.allegato = [&[n.len() as u8][..], n, &dati].concat();
+            }
+            let resto = self.allegato.get(off as usize..)?;
+            return Some(resto[..resto.len().min(4096)].to_vec());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
@@ -762,16 +1041,28 @@ impl Iso {
         }
         if op == 14 {
             // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
-            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti). Risposta: nulla.
-            let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti; poi u16 = brano dopo, 0 = nessuno).
+            // Risposta: nulla.
+            let file = |h: usize| h.checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            let track = file(h as usize);
+            cx.media.poi = d.get(2..4).and_then(|b| file(u16::from_le_bytes([b[0], b[1]]) as usize));
             let stato = d.get(1).copied().unwrap_or(0);
             let playing = track.is_some() && stato & 1 != 0;
+            // Uno alla volta: chi parte ferma chi suonava, e chi è fermo non toglie il posto a un altro.
+            match cx.media.chi.filter(|&c| c != self.prog) {
+                Some(_) if !playing => return Some(alloc::vec::Vec::new()),
+                Some(c) if cx.media.playing => cx.media.basta = Some(c),
+                _ => {}
+            }
+            cx.media.chi = track.map(|_| self.prog);
             (cx.media.casuale, cx.media.ripeti) = (stato & 2 != 0, stato & 4 != 0);
             let (title, artist) = track.map(|f| crate::apps::music::meta(cx.fs, f)).map(|m| (m.0, m.1)).unwrap_or_default();
             let changed = cx.media.track != track || cx.media.playing != playing;
             cx.media.track = track;
             (cx.media.title, cx.media.artist, cx.media.playing, cx.media.pos) = (title, artist, playing, off);
-            cx.media.dur = track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000);
+            // Quanto dura un film lo sa solo chi lo legge.
+            let suo = d.get(2..6).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            cx.media.dur = suo.unwrap_or_else(|| track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000));
             if changed && playing {
                 cx.reqs.push(crate::app::Req::NowPlaying);
             }
@@ -780,6 +1071,12 @@ impl Iso {
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
             // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 && h == 1 {
+                // Accende o spegne le persone: 1 accese, 0 spente, 2 manca il modello.
+                let si = !cx.fs.persone.acceso;
+                let r = if crate::volti::accendi(cx.fs, si) { si as u8 } else { 2 };
+                return Some(alloc::vec![r]);
+            }
             if op == 9 {
                 return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
             }
@@ -801,6 +1098,10 @@ impl Iso {
             }
             return Some(alloc::vec::Vec::new());
         }
+        if op == 53 {
+            // Il file del Dizionario (dati del sistema, in sola lettura: anche il correttore), 4 KB per volta.
+            return Some(crate::dizionario::leggi(off));
+        }
         if op == 7 {
             // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
             // password), 0 = chiesta; se è giusta arriva poi il tasto `KEY_MENU | 0xFFFF`.
@@ -809,7 +1110,7 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
-        if op == 18 && h == 0 && self.prog == PAGINE {
+        if op == 18 && h == 0 && matches!(self.prog, PAGINE | RAPIDA) {
             // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
             match d.get(1..)? {
                 [] => self.fogli = off as usize,
@@ -817,8 +1118,15 @@ impl Iso {
             }
             return Some(alloc::vec::Vec::new());
         }
-        if op == 23 && self.prog == PAGINE {
-            // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
+        if op == 24 && core::mem::take(&mut self.incolla) | (off > 0 && self.letto_appunti) {
+            // Gli appunti a Testo, solo dopo che la persona ha incollato: 4 KB da `off`.
+            let c = cx.clip.as_bytes();
+            let pezzo = c.get((off as usize).min(c.len())..)?;
+            self.letto_appunti = pezzo.len() >= 4096;
+            return Some(pezzo[..pezzo.len().min(4096)].to_vec());
+        }
+        if op == 23 && matches!(self.prog, PAGINE | TESTO | TESTO_BIS) {
+            // Copia: il testo scelto va negli appunti, a pezzi (`off` = quale).
             let t = core::str::from_utf8(d.get(1..)?).ok()?;
             if off == 0 {
                 cx.clip.clear();
@@ -830,6 +1138,8 @@ impl Iso {
         let off = off as usize;
         let node = cx.fs.node(f);
         let bytes: &[u8] = match &node.kind {
+            _ if self.dati.is_some() && op != 17 => return None,
+            _ if self.dati.is_some() => self.dati.as_ref()?,
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes(),
             Kind::Office(v) => v,
             _ => return None,
@@ -887,6 +1197,16 @@ impl Iso {
             q.push(k);
         }
     }
+    /// Dice all'app a bitmap quanti pixel veri ha il posto `r`.
+    fn area(&mut self, cx: &Ctx, r: Rect) {
+        self.at = (r.x, r.y, 1);
+        self.pix.scale = cx.scale.max(1);
+        let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
+        if self.d.sys && self.pix.area != area {
+            self.pix.area = area;
+            self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
+        }
+    }
     /// Punto (x, y) della scrivania in pixel dell'area dell'app a bitmap.
     fn at_px(&self, x: i32, y: i32) -> (i32, i32) {
         let (ox, oy, _) = self.at;
@@ -913,12 +1233,15 @@ impl Drop for Iso {
         if let Some(h) = hooks() {
             (h.close)(self.prog);
         }
+        if self.info().kind == AppKind::Phone {
+            crate::voce_dati::caduta();
+        }
     }
 }
 
 impl App for Iso {
     fn fogli(&self) -> Option<usize> {
-        (self.prog == PAGINE).then_some(self.fogli)
+        matches!(self.prog, PAGINE | RAPIDA).then_some(self.fogli)
     }
     fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
         self.fascia = None;
@@ -929,6 +1252,9 @@ impl App for Iso {
     }
     fn attesa(&self) -> bool {
         self.sorda
+    }
+    fn guscio(&self) -> crate::app::Guscio {
+        crate::app::Guscio::Nativo(self.prog)
     }
     fn kind(&self) -> AppKind {
         self.info().kind
@@ -944,7 +1270,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music | AppKind::Mail) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -980,18 +1306,23 @@ impl App for Iso {
             return;
         }
         if self.d.guarda {
-            return self.vis.draw(cx, p, r);
+            let pix = self.info().pix;
+            if pix {
+                self.area(cx, r);
+            }
+            return self.vis.draw(cx, p, r, pix.then_some(&self.pix.foto));
+        }
+        if self.prog == PROIETTORE {
+            // Un film che non si legge, o ancora nessuno.
+            let (t, f) = if self.d.status.is_empty() { ("Nessun filmato", "Apri un filmato da File per guardarlo qui.") } else { (self.d.status.as_str(), "Il formato non è fra quelli che il sistema conosce, o il file è rovinato.") };
+            p.fill(r, th.window);
+            crate::ui::vuoto(p, cx.icons, r, crate::icons::Sym::Play, t, f, None, th);
+            return;
         }
         if self.info().pix {
             // L'app disegna a pixel veri: le si dice la misura dell'area (non quella rimpicciolita
             // dall'animazione di apertura) e la sua bitmap si copia sul posto, ingrandita se è più piccola.
-            self.at = (r.x, r.y, 1);
-            self.pix.scale = cx.scale.max(1);
-            let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
-            if self.d.sys && self.pix.area != area {
-                self.pix.area = area;
-                self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
-            }
+            self.area(cx, r);
             let tema = (th.dark as u32) << 24 | th.accent & 0xFF_FFFF;
             if self.d.sys && self.pix.tema != tema {
                 self.pix.tema = tema;
@@ -1063,6 +1394,9 @@ impl App for Iso {
     fn bare(&self) -> bool {
         self.d.guarda
     }
+    fn sotto_testa(&self) -> Option<i32> {
+        (self.prog == PROIETTORE && self.d.guarda).then(|| self.vis.luce())
+    }
     fn give(&mut self, f: Id) -> bool {
         if !self.files.contains(&f) {
             self.files.push(f);
@@ -1075,17 +1409,20 @@ impl App for Iso {
             return true;
         }
         let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
-        self.told = self.told.min(h - 1);
+        if h <= self.told {
+            // Solo lui: non anche quelli arrivati dopo, o resterebbe aperto l'ultimo.
+            self.riapri = h;
+        }
         if self.info().kind == AppKind::Editor {
             self.doc = h - 1;
         }
         true
     }
     fn typing(&self) -> bool {
-        self.info().kind == AppKind::Editor || self.info().pix
+        self.info().kind == AppKind::Editor || self.info().pix && self.prog != PROIETTORE
     }
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        if self.info().pix && self.d.sys && self.ask == 0 {
+        if self.info().pix && self.d.sys && !self.d.guarda && self.ask == 0 {
             let (px, py) = self.at_px(x, y);
             self.pix.ptr = Some((px, py, false));
         }
@@ -1098,7 +1435,17 @@ impl App for Iso {
     /// Tasto destro: l'app sceglie la voce lì sotto (clic con Maiusc e `SYS_DESTRO`) e il sistema
     /// apre il suo menu senza nome.
     fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<alloc::vec::Vec<MenuItem>> {
-        let items = self.d.menus.iter().find(|m| m.0.is_empty())?.1.clone();
+        let mut items = self.d.menus.iter().find(|m| m.0.is_empty()).map(|m| m.1.clone()).unwrap_or_default();
+        // Con del testo scelto, il Dizionario è a un clic da ogni app.
+        if self.prog != DIZIONARIO && self.d.scelta().is_some() {
+            if !items.is_empty() {
+                items.push(MenuItem::sep());
+            }
+            items.push(MenuItem::new("Cerca nel Dizionario", "", CERCA_PAROLA));
+        }
+        if items.is_empty() {
+            return None;
+        }
         let (ox, oy, k) = self.at;
         if self.ask == 0 && x >= ox && y >= oy {
             self.send(clic(((x - ox) / k, (y - oy) / k), Mods { shift: true, ..Mods::NONE }) | SYS_DESTRO);
@@ -1192,15 +1539,43 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
+    fn restore(&mut self, saved: &str) {
+        if let Some(t) = parola(saved).filter(|_| self.prog == DIZIONARIO) {
+            t.chars().for_each(|c| self.send(KEY_CTRL | KEY_ALT | c as u32));
+            self.send(K_INCOLLA);
+        }
+    }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if id == CERCA_PAROLA {
+            if let Some(t) = self.d.scelta() {
+                cx.reqs.push(Req::Dizionario(t.into()));
+            }
+            return;
+        }
+        if let Some(&f) = id.checked_sub(ALLEGA).and_then(|k| self.allegabili.get(k as usize)) {
+            if !self.files.contains(&f) {
+                self.files.push(f);
+            }
+            let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
+            self.told = self.told.max(h);
+            return self.send(KEY_OPEN | h as u32);
+        }
         if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
             if let Some(&chat) = self.persone.get(k as usize) {
                 crate::messaggi_dati::share_to(chat);
             }
             return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
         }
+        use haiku_testo::draw::{COPIA, INCOLLA};
         match id.checked_sub(APP_IDS) {
-            Some(id) => self.send(KEY_MENU | id as u32),
+            // Solo un'app col record 22: per le altre questi numeri sono suoi.
+            Some(c @ (COPIA | INCOLLA)) if self.d.copia.is_some() => {
+                appunti(&self.d, cx.clip, c == COPIA).into_iter().flatten().for_each(|c| self.send(c));
+            }
+            Some(id) => {
+                self.incolla |= id == 5 && matches!(self.prog, TESTO | TESTO_BIS);
+                self.send(KEY_MENU | id as u32)
+            }
             None if id == GIU => self.player.chiudi(),
             None => {}
         }
@@ -1247,6 +1622,13 @@ impl App for Iso {
                 _ => {}
             }
         }
+        if let Some(v) = tasto_appunti(k, m).and_then(|c| appunti(&self.d, cx.clip, c)) {
+            v.into_iter().for_each(|c| self.send(c));
+            return true;
+        }
+        if matches!(self.prog, TESTO | TESTO_BIS) && tasto_appunti(k, m) == Some(false) {
+            self.incolla = true;
+        }
         // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
         if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
             let riga = cx.clip.lines().next().unwrap_or("").replace('\t', " ");
@@ -1268,7 +1650,7 @@ impl App for Iso {
         }
     }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
-        if self.info().pix && self.d.sys && self.ask == 0 {
+        if self.info().pix && self.d.sys && !self.d.guarda && self.ask == 0 {
             self.pix.ptr = None;
             self.send_ptr(self.at_px(x, y), false);
         }
@@ -1310,7 +1692,7 @@ impl App for Iso {
             }
             return;
         }
-        if self.info().pix {
+        if self.info().pix && !self.d.guarda {
             if self.d.sys {
                 self.pix.ptr = None;
                 self.send_ptr(self.at_px(x, y), true);
@@ -1351,7 +1733,13 @@ impl App for Iso {
         }
         let suona = |m: &crate::app::Media| (m.track, m.playing, m.casuale, m.ripeti, m.pos / 1000);
         let prima = suona(cx.media);
-        if self.prog == MUSICA || self.d.player {
+        let mio = cx.media.chi.is_none_or(|c| c == self.prog);
+        if cx.media.basta == Some(self.prog) {
+            // È partito un altro.
+            cx.media.basta = None;
+            self.send(KEY_MENU | 0xFD00 | 1);
+        }
+        if (self.prog == MUSICA || self.d.player || self.d.guarda) && mio {
             // Player del sistema: play/pausa, successivo, precedente, casuale, ripeti, punto del brano
             // e brano scelto da fuori.
             if let Some(ms) = cx.media.vai.take() {
@@ -1368,11 +1756,12 @@ impl App for Iso {
                 }
             }
         }
-        if self.prog == 2 && cx.cfg.citta != self.citta {
+        if matches!(self.prog, 2 | 4) && cx.cfg.citta != self.citta {
             self.citta = cx.cfg.citta;
             self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
-        if let Some(h) = hooks() {
+        // Prima che l'app parta il kernel butterebbe i tasti: restano qui (la parola da cercare).
+        if let Some(h) = hooks().filter(|_| self.alive) {
             let q = self.coda.get_mut();
             let n = q.iter().take_while(|&&k| (h.key)(self.prog, k)).count();
             q.drain(..n);
@@ -1413,6 +1802,9 @@ impl App for Iso {
                 self.told += 1;
                 self.send(KEY_OPEN | self.told as u32);
             }
+            if let h @ 1.. = core::mem::take(&mut self.riapri) {
+                self.send(KEY_OPEN | h as u32);
+            }
             if let Some(r) = (h.req)(self.prog) {
                 let a = self.serve(cx, r);
                 (h.answer)(self.prog, a.as_deref());
@@ -1433,7 +1825,7 @@ impl App for Iso {
             self.d = d;
         }
         let dt = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(500);
-        if self.d.player && cx.media.playing {
+        if (self.d.player || self.d.guarda) && mio && cx.media.playing {
             cx.media.pos = (cx.media.pos + dt).min(cx.media.dur);
         }
         let muove = self.player.muove(cx.now_ms) || self.d.guarda && (cx.media.playing || self.vis.muove(false, cx.now_ms));
@@ -1453,6 +1845,11 @@ impl App for Iso {
                 }
             })
         });
+        // Un film nuovo: la finestra prende le sue proporzioni.
+        let forma = (self.pix.foto.w, self.pix.foto.h);
+        if fresh && self.prog == PROIETTORE && core::mem::replace(&mut self.pix.di, cx.media.track) != cx.media.track && forma.0 > 0 {
+            cx.reqs.push(Req::Forma(forma.0 * 256 / self.pix.scale, forma.1 * 256 / self.pix.scale));
+        }
         old != self.px || fresh || muove || self.sent.3.scaduta() || self.d.player && prima != suona(cx.media)
     }
 }
@@ -1512,7 +1909,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 54] = [
+const SEGNI: [Sym; 61] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -1520,7 +1917,8 @@ const SEGNI: [Sym; 54] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down, Sym::Voce,
+    Sym::Cruscotto, Sym::Strati, Sym::Processore, Sym::Memoria, Sym::SchedaGrafica, Sym::Gear,
 ];
 
 /// Il bit del clic col tasto destro, per chi ha un menu senza nome.
@@ -1857,6 +2255,16 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 scelto = Some(c[1]);
                 c = &c[2..];
             }
+            (27, 12..) if c.len() >= 12 + c[11] as usize => {
+                let e = 12 + c[11] as usize;
+                crate::ui::andamento(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), &c[12..e], c[9] & 1 != 0, col(c[10]), th);
+                c = &c[e..];
+            }
+            (28, 10..) if c.len() >= 10 + c[9] as usize => {
+                let (rc, e) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), 10 + c[9] as usize);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
+                c = &c[e..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1967,7 +2375,9 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let n = u(c, 11) as usize;
                 let s = core::str::from_utf8(&c[13..13 + n]).unwrap_or("?");
                 let size = if c[9] == 0 { th.fs } else { c[9] as i32 };
-                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10]));
+                // Col bit 7 la frase è dell'interfaccia, non della persona: si traduce.
+                let s = if c[10] & 128 != 0 { crate::lang::tr(s) } else { s };
+                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10] & 127));
                 c = &c[13 + n..];
             }
             _ => return,
@@ -2054,6 +2464,10 @@ pub struct Decl {
     verbi: alloc::vec::Vec<MenuItem>,
     /// Una cosa appena fatta che si annulla (record 17, `App::fatto`).
     pub fatto: Option<crate::app::Fatto>,
+    /// Quello che «Copia» prende adesso (record 22): l'app usa gli appunti (`incolla`).
+    pub copia: Option<String>,
+    /// La parola o le poche parole scelte (record 23), per «Cerca nel Dizionario».
+    parola: Option<String>,
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
@@ -2065,6 +2479,9 @@ pub struct Decl {
 }
 
 impl Decl {
+    fn scelta(&self) -> Option<&str> {
+        self.parola.as_deref().or(self.copia.as_deref()).and_then(parola)
+    }
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
@@ -2254,6 +2671,14 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
             }
+            23 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.parola = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
+            22 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.copia = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
             21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
                 let n = 3 + 2 * c[2] as usize;
                 (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
@@ -2269,9 +2694,45 @@ pub fn decl(mut c: &[u8]) -> Decl {
     d
 }
 
+/// Il testo scelto, se è una parola o poche (da cercare nel Dizionario).
+fn parola(t: &str) -> Option<&str> {
+    let t = t.trim();
+    (!t.is_empty() && t.len() <= 60 && !t.contains('\n') && t.split_whitespace().count() <= 3).then_some(t)
+}
+
+/// Ctrl+C e Ctrl+V (o le voci del ☰) di un'app che ha dichiarato il record 22: copia qui,
+/// o rende i tasti dell'incolla da mandarle. `None` se non è affare suo.
+pub fn appunti(d: &Decl, clip: &mut String, copia: bool) -> Option<alloc::vec::Vec<u32>> {
+    let t = d.copia.as_ref()?;
+    if copia {
+        if !t.is_empty() {
+            *clip = t.clone();
+        }
+        return Some(alloc::vec::Vec::new());
+    }
+    Some(clip.chars().take(320).map(|c| K_INCOLLA | c as u32).chain([K_INCOLLA]).collect())
+}
+
+/// Ctrl+C è copia (`Some(true)`), Ctrl+V incolla (`Some(false)`).
+pub fn tasto_appunti(k: Key, m: Mods) -> Option<bool> {
+    match k {
+        Key::Char('c' | 'C') if m.ctrl && !m.alt => Some(true),
+        Key::Char('v' | 'V') if m.ctrl && !m.alt => Some(false),
+        _ => None,
+    }
+}
+
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.
 pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
     Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
+}
+
+/// I pezzi arrivati con op 26 più l'ultimo; `None` se in memoria non c'è posto.
+fn intero(pezzi: &mut alloc::vec::Vec<u8>, coda: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut v = core::mem::take(pezzi);
+    v.try_reserve_exact(coda.len()).ok()?;
+    v.extend_from_slice(coda);
+    Some(v)
 }
 
 #[cfg(test)]

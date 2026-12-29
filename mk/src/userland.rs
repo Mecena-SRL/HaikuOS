@@ -40,17 +40,17 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
+/// Pagine al massimo per un'app (codice, dati e stack): 128 MB, per i fotogrammi di Proiettore. x86-64 mette quante tabelle delle
 /// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
 /// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
-pub const MAX_SPACE: usize = 16384;
+pub const MAX_SPACE: usize = 32768;
 pub const MAX_CODE: usize = 1024;
 
-/// Pagine di codice e di dati di un eseguibile ELF64 PIE a base 0: codice dall'inizio, dati dalla
+/// Pagine di codice e di dati di un eseguibile ELF PIE a base 0: codice dall'inizio, dati dalla
 /// prima pagina dopo il codice (`apps/app.ld`), `.bss` compreso. `None` se non entra.
 pub fn layout(elf: &[u8], machine: u16) -> Option<(usize, usize)> {
-    use haiku_elfload::{parse64, PF_W};
-    let img = parse64(elf, machine).ok()?;
+    use haiku_elfload::{parse_app, PF_W};
+    let img = parse_app(elf, machine).ok()?;
     let (mut code, mut data) = (0usize, 0usize);
     for seg in img.segments() {
         let seg = seg.ok()?;
@@ -130,13 +130,13 @@ impl<'a> Space<'a> {
         let n = prog.len().min(PAGE);
         self.pages[0].0[..n].copy_from_slice(&prog[..n]);
     }
-    /// Carica un eseguibile ELF64 per `machine`: codice (non scrivibile) nelle prime `code`
+    /// Carica un eseguibile ELF (64 bit, 32 se `EM_386`) per `machine`: codice (non scrivibile) nelle prime `code`
     /// pagine, dati (non eseguibili) nelle `data` dopo; ogni segmento sta in una zona.
     /// Un PIE va a `base` (scelta a caso da chi chiama: ASLR) e il kernel ne applica le rilocazioni,
     /// solo nei dati. Restituisce l'ingresso.
     pub fn load_elf(&mut self, elf: &[u8], machine: u16, fill: &[u8]) -> Option<u64> {
-        use haiku_elfload::{parse64, PF_W, PF_X};
-        let img = parse64(elf, machine).ok()?;
+        use haiku_elfload::{parse_app, PF_W, PF_X};
+        let img = parse_app(elf, machine).ok()?;
         let slide = if img.pie { self.base } else { 0 };
         self.load(&[], fill);
         for seg in img.segments() {
@@ -166,8 +166,9 @@ impl<'a> Space<'a> {
         }
         img.relocs(|at, add| {
             let v = slide.checked_add(add).ok_or(haiku_elfload::Error::OutOfRange)?;
-            let dst = self.bytes(slide.wrapping_add(at), 8, true).ok_or(haiku_elfload::Error::OutOfRange)?;
-            dst.copy_from_slice(&v.to_le_bytes());
+            let n = img.word();
+            let dst = self.bytes(slide.wrapping_add(at), n, true).ok_or(haiku_elfload::Error::OutOfRange)?;
+            dst.copy_from_slice(&v.to_le_bytes()[..n]);
             Ok(())
         })
         .ok()?;
@@ -354,8 +355,24 @@ pub struct Monolith {
     cpu: [(u16, bool); MAX_APPS],
     /// Thread chiesti dall'app (`SYS_THREAD_START`) e non ancora finiti, un bit a testa.
     extra: [u32; MAX_APPS],
+    /// Che cosa ha chiesto ogni app da quando è partita: disegno, file, rete, suono, tempo e quote, tasti, messaggi
+    /// (docs/monitor.md).
+    pub asks: [[u32; 7]; MAX_APPS],
     /// Chi suona per le app, coi permessi già controllati: lo mette il kernel che ha un motore audio.
     pub sound: Player,
+}
+
+/// La casella di `Monolith::asks` di una chiamata.
+fn ask(c: &Call) -> usize {
+    match c {
+        Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. } | Call::Pixels { .. } => 0,
+        Call::File { op: 30..=34, .. } => 2,
+        Call::Read { .. } | Call::File { .. } => 1,
+        Call::Sound(_) => 3,
+        Call::Input => 5,
+        Call::Send { .. } => 6,
+        Call::Want(_) | Call::Idle | Call::Exit | Call::Time => 4,
+    }
 }
 
 /// App, chiamata e pagina dati (campioni all'inizio).
@@ -368,7 +385,7 @@ fn mute(_: u8, _: Sound, _: &mut [u8]) -> Reply {
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS], sound: mute }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS], asks: [[0; 7]; MAX_APPS], sound: mute }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -388,6 +405,7 @@ impl Monolith {
         addr_of_mut!((*p).front).write_bytes(0, 1);
         addr_of_mut!((*p).cpu).write_bytes(0, 1);
         addr_of_mut!((*p).extra).write_bytes(0, 1);
+        addr_of_mut!((*p).asks).write_bytes(0, 1);
         addr_of_mut!((*p).sound).write(mute);
     }
 
@@ -405,6 +423,9 @@ impl Monolith {
         }
         if let Some(x) = self.extra.get_mut(app as usize) {
             *x = 0;
+        }
+        if let Some(a) = self.asks.get_mut(app as usize) {
+            *a = [0; 7];
         }
         // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
         if let Some(w) = self.win.0.get_mut(app as usize) {
@@ -474,6 +495,9 @@ impl Monolith {
             return (EFAULT, false);
         }
         let call = Call::decode(&buf);
+        if let (Some(c), Some(a)) = (&call, self.asks.get_mut(app as usize)) {
+            a[ask(c)] = a[ask(c)].saturating_add(1);
+        }
         let r = match call {
             Some(c @ (Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. })) => {
                 let page = sp.bytes(sp.data_va(), sp.data * PAGE, false).unwrap_or(&mut []);
@@ -501,7 +525,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=42 => match crate::sandbox::first(page, len as usize) {
+                    1..=63 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);

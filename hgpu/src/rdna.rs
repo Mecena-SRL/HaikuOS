@@ -1,8 +1,8 @@
-//! Traduttore per le GPU AMD dal 2012 al 2022: RDNA 1 e 2 (GFX10: Radeon RX 5000 e 6000, MacBook Pro
-//! 16", Steam Deck) e tutte le GCN (GFX6-9: dalle Radeon HD 7000 alle Vega e ai Ryzen 5000). Codifiche
-//! confrontate con l'assemblatore di LLVM (`tests/rdna.rs`); regole e difetti delle schede da Mesa
-//! (`src/amd/compiler/README-ISA.md`, `aco_opcodes.py` e `aco_insert_NOPs.cpp`, Copyright © Valve
-//! Corporation, licenza MIT).
+//! Traduttore per le GPU AMD dal 2012 a oggi: tutte le GCN (GFX6-9: dalle Radeon HD 7000 alle Vega e ai Ryzen
+//! 5000) e tutte le RDNA (GFX10-12: Radeon dalla RX 5000 alla RX 9000, MacBook Pro 16", Steam Deck, Ryzen dal
+//! 6000). Codifiche confrontate con l'assemblatore di LLVM (`tests/rdna.rs`); regole e difetti delle schede da
+//! Mesa (`src/amd/compiler/README-ISA.md`, `aco_opcodes.py`, `aco_assembler.cpp` e `aco_insert_NOPs.cpp`,
+//! Copyright © Valve Corporation, licenza MIT).
 //!
 //! Un'onda porta avanti insieme 32 fili (RDNA) o 64 (GCN), uno per corsia; `exec` dice quali sono
 //! accesi. Ogni filo ha fino a 256 registri suoi, l'onda un centinaio uguali per tutti. Costanti e
@@ -12,7 +12,7 @@
 //! `Kernel::width` dice sempre quanti fili porta un gruppo.
 //!
 //! Che cosa trova un'onda quando parte: v0 = posto di ogni filo nel gruppo, s0-s1 = indirizzo degli
-//! argomenti, s2 = numero del gruppo. Gli argomenti sono `Kernel::words` parole (primo filo, primo
+//! argomenti, s2 = numero del gruppo (`TTMP9` nelle RDNA 4). Gli argomenti sono `Kernel::words` parole (primo filo, primo
 //! blocco, parametri), poi `Kernel::bufs` descrittori (`buffer`). I limiti li controlla la scheda:
 //! fuori da un buffer si legge zero e non si scrive.
 
@@ -34,8 +34,12 @@ pub enum Gen {
     Gcn5,
     /// RDNA 1 e 2 (GFX10).
     Rdna,
+    /// Radeon RX 7000, Ryzen 7040, 8040 e AI 300 (GFX11).
+    Rdna3,
+    /// Radeon RX 9000 (GFX12).
+    Rdna4,
 }
-use Gen::{Gcn1, Gcn2, Gcn3, Gcn5, Rdna};
+use Gen::{Gcn1, Gcn2, Gcn3, Gcn5, Rdna, Rdna3, Rdna4};
 
 impl Gen {
     /// Le GCN 3 e 5 hanno cambiato numero a quasi tutte le istruzioni.
@@ -43,10 +47,26 @@ impl Gen {
         matches!(self, Gcn3 | Gcn5)
     }
 
-    /// Un'istruzione dei fili nella forma lunga, dal numero che ha per RDNA.
+    /// Un'istruzione dei fili nella forma lunga, dal numero che ha per RDNA 1 e 2.
     fn number(self, op: u32) -> u32 {
         match op {
             _ if self == Rdna => op,
+            _ if self > Rdna => match op {
+                0..=15 => op + 0x10,
+                0x80..=0x87 => op - 0x40,
+                0xc0..=0xc7 => op - 0x78,
+                0x10f | 0x110 if self == Rdna4 => op + 6,
+                0x116 => 0x119,
+                0x118 => 0x11a,
+                0x11a => 0x118,
+                0x128 => 0x120,
+                0x143 | 0x14b | 0x15f | 0x16f => op + 0xc8,
+                0x169 | 0x16a => op + 0x1c3,
+                0x16c => 0x32e,
+                0x16d => 0x2fc,
+                ONES => 0x31e,
+                _ => op,
+            },
             _ if self < Gcn3 => match op {
                 0x101 => 0x100,
                 ONES => 0x122,
@@ -103,7 +123,7 @@ pub const HEAD: u32 = 2;
 /// Il descrittore di un buffer: dove sta e quanti byte ha (a parole intere; zero = non c'è).
 pub fn buffer(gen: Gen, va: u64, bytes: u32) -> [u32; 4] {
     // Quattro componenti in ordine, 32 bit, limiti contati in byte.
-    let how = if gen == Rdna { 22 << 12 | 1 << 24 | 3 << 28 } else { 7 << 12 | 4 << 15 };
+    let how = if gen >= Rdna { 22 << 12 | ((gen == Rdna) as u32) << 24 | 3 << 28 } else { 7 << 12 | 4 << 15 };
     [va as u32, (va >> 32) as u32 & 0xffff, bytes & !3, 0xfac | how]
 }
 
@@ -124,7 +144,8 @@ enum Arg {
 use Arg::{K, S, V};
 
 /// Registri dell'onda con un mestiere: gli argomenti da `ARGS` in su, il risultato dei confronti, il
-/// permesso di usare la memoria del blocco, quello che non esiste, le corsie accese.
+/// permesso di usare la memoria del blocco (GCN), quello che non esiste (RDNA 1 e 2), le corsie accese. I primi quattro
+/// servono solo all'inizio.
 const ARGS: u32 = 4;
 const VCC: u32 = 106;
 const M0: u32 = 124;
@@ -156,7 +177,7 @@ impl Arg {
     }
 }
 
-// Istruzioni corte (`one`, `two`) e lunghe (`three`), coi numeri di RDNA: `Gen::number` dà gli altri.
+// Istruzioni corte (`one`, `two`) e lunghe (`three`), coi numeri di RDNA 1 e 2: `Gen::number` dà gli altri.
 const MOV: u32 = 1;
 const RCP: u32 = 42;
 const FMUL: u32 = 8;
@@ -170,6 +191,7 @@ const FMA: u32 = 0x14b;
 const MUL: u32 = 0x169;
 const MULHI: u32 = 0x16a;
 const DIV_SCALE: u32 = 0x16d;
+const DIV_FMAS: u32 = 0x16f;
 const ONES: u32 = 0x364;
 // Confronti: float; con 0x80 interi con segno, con 0xc0 senza.
 const LT: u32 = 1;
@@ -194,6 +216,9 @@ const PAD: u32 = 0xbf9f_0000;
 const WAIT_READ: u32 = 0xbfa3_ffe3;
 /// Aspetta che ciò che si è scritto sia arrivato.
 const WAIT_STORES: u32 = 0xbbfd_0000;
+/// Aspetta che i conti dei fili abbiano scritto i loro registri (RDNA 3), o `vcc` (RDNA 4).
+const WAIT_VALU: u32 = 0xbf88_0fff;
+const WAIT_VCC: u32 = 0xbf88_fffd;
 
 // Conti sulle maschere delle corsie (`mask`).
 const SAND: u32 = 14;
@@ -243,6 +268,11 @@ struct W<'a> {
     /// Un accesso alla memoria forse non ha ancora letto `exec`; dopo un accesso c'è stato un salto.
     busy: bool,
     crossed: bool,
+    /// Registri scritti da funzioni lente (reciproco, radici, esponenziale, logaritmo), e quante istruzioni fa:
+    /// le RDNA 3 prima di leggerli ne vogliono sei, o un'attesa.
+    hot: Vec<(Arg, u32)>,
+    /// I fili hanno appena riscritto `vcc`: le RDNA 4 possono rileggere quello vecchio.
+    told: bool,
     /// Un salto troppo lungo.
     far: bool,
 }
@@ -258,7 +288,13 @@ impl W<'_> {
 
     /// Un conto dell'onda.
     fn salu(&mut self, op: u32, d: u32, a: u32, b: u32) {
-        let op = if self.gen.moved() && op > 1 { op - 2 } else { op };
+        let op = match op {
+            2.. if self.gen.moved() => op - 2,
+            14..=19 if self.gen > Rdna => op + 8,
+            20 if self.gen > Rdna => 34,
+            38 if self.gen > Rdna => 44,
+            _ => op,
+        };
         self.code.push(0x8000_0000 | op << 23 | d << 16 | b << 8 | a);
     }
 
@@ -269,13 +305,13 @@ impl W<'_> {
 
     /// d = a, una maschera.
     fn keep(&mut self, d: u32, a: u32) {
-        let op = [4, 4, 1, 1, 3][self.gen as usize];
+        let op = [4, 4, 1, 1, 3, 0, 0][self.gen as usize];
         self.code.push(0xbe80_0000 | d << 16 | op << 8 | a);
     }
 
     /// d = le corsie accese, che poi diventano quelle anche in `a`, o con `or` = 1 anche quelle di `a`.
     fn save(&mut self, or: u32, d: u32, a: u32) {
-        let op = [0x24, 0x24, 0x20, 0x20, 0x3c][self.gen as usize] + or;
+        let op = [0x24, 0x24, 0x20, 0x20, 0x3c, 0x20, 0x20][self.gen as usize] + (or << (self.gen > Rdna) as u32);
         self.code.push(0xbe80_0000 | d << 16 | op << 8 | a);
     }
 
@@ -292,7 +328,11 @@ impl W<'_> {
 
     /// Aspetta che restino in viaggio al più tante letture.
     fn wait(&mut self, [bufs, group]: [u32; 2]) {
-        self.code.push(WAIT | bufs & 15 | 7 << 4 | group << 8 | bufs >> 4 << 14);
+        self.code.push(match self.gen {
+            Rdna3 => 0xbf89_0007 | bufs << 10 | group << 4,
+            Rdna4 => 0xbfc8_0000 | bufs << 8 | group,
+            _ => WAIT | bufs & 15 | 7 << 4 | group << 8 | bufs >> 4 << 14,
+        });
     }
 
     /// Aspetta le letture che servono: arrivano nell'ordine in cui sono partite.
@@ -313,20 +353,51 @@ impl W<'_> {
     /// Un'istruzione dei fili; in coda la costante che non ci sta dentro.
     fn valu(&mut self, words: &[u32], d: Arg, s: &[Arg]) {
         self.settle(&[&[d], s].concat());
+        if self.hot.iter().any(|h| s.contains(&h.0)) {
+            self.cool();
+        }
         self.code.extend(words);
         self.code.extend(s.iter().find_map(|a| a.code().1));
         self.busy = false;
+        self.told |= d == S(VCC);
+        self.hot.retain_mut(|h| {
+            h.1 += 1;
+            h.1 < 6
+        });
+    }
+
+    /// Aspetta le funzioni lente.
+    fn cool(&mut self) {
+        self.hot.clear();
+        self.code.push(WAIT_VALU);
+    }
+
+    /// Prima che i fili leggano `vcc`.
+    fn ask(&mut self) {
+        if core::mem::take(&mut self.told) && self.gen == Rdna4 {
+            self.code.push(WAIT_VCC);
+        }
     }
 
     fn one(&mut self, op: u32, d: Arg, a: Arg) {
-        let op = self.gen.number(0x180 | op) & 63;
-        self.valu(&[0x7e00_0000 | d.nr() << 17 | op << 9 | a.code().0], d, &[a]);
+        // Dalle RDNA 3 la forma corta tiene i numeri a 16 bit solo nei primi 128 registri.
+        if self.gen > Rdna && matches!((op, d, a), (10, V(128..), _) | (11, _, V(128..))) {
+            return self.three(0x180 | op, d, &[a]);
+        }
+        let n = self.gen.number(0x180 | op) & 63;
+        self.valu(&[0x7e00_0000 | d.nr() << 17 | n << 9 | a.code().0], d, &[a]);
+        if self.gen == Rdna3 && matches!(op, 37 | 39 | RCP | 46 | 51) {
+            self.hot.push((d, 0));
+        }
     }
 
     /// Il secondo operando dev'essere un registro del filo: se no ci vuole la forma lunga. Fino a GCN 4
     /// una somma corta cambia `vcc`; quella lunga cambia s0-s1, che non servono più.
     fn two(&mut self, op: u32, d: Arg, a: Arg, b: Arg) {
         let spoils = self.gen < Gcn5 && (ADD..=SUB + 1).contains(&op) && self.flag.is_some();
+        if matches!(op, 1 | ADDC) {
+            self.ask();
+        }
         match b {
             V(r) if !spoils => self.valu(&[(self.gen.number(0x100 | op) & 63) << 25 | d.nr() << 17 | r << 9 | a.code().0], d, &[a, b]),
             _ => self.three(0x100 | op, d, &[a, b]),
@@ -354,15 +425,19 @@ impl W<'_> {
                 seen.push(a);
             }
         }
+        if matches!(op, 0x101 | DIV_FMAS) {
+            self.ask();
+        }
         let more = if op == DIV_SCALE { VCC << 8 } else { 0 };
         let srcs = s.iter().rev().fold(0, |w, a| w << 9 | a.code().0);
-        let op = self.gen.number(op);
+        let n = self.gen.number(op);
         let word = match self.gen {
-            Gcn1 | Gcn2 => 0xd000_0000 | op << 17,
-            Gcn3 | Gcn5 => 0xd000_0000 | op << 16,
-            Rdna => 0xd400_0000 | op << 16,
+            Gcn1 | Gcn2 => 0xd000_0000 | n << 17,
+            Gcn3 | Gcn5 => 0xd000_0000 | n << 16,
+            _ => 0xd400_0000 | n << 16,
         };
         self.valu(&[word | more | d.nr(), srcs], d, &s);
+        self.told |= op == DIV_SCALE;
     }
 
     /// Un valore in un registro del filo.
@@ -532,7 +607,7 @@ impl W<'_> {
                 rest(self, e, q, num);
                 self.three(FMA, q, &[e, r, q]);
                 rest(self, e, q, num);
-                self.three(0x16f, q, &[e, r, q]);
+                self.three(DIV_FMAS, q, &[e, r, q]);
                 // Se il quoziente esce dai limiti il conto dà NaN: qui è infinito.
                 self.two(FMIN, q, K(f32::INFINITY.to_bits()), q);
                 self.flag = None;
@@ -604,15 +679,23 @@ impl W<'_> {
     /// Un accesso a un buffer; con `back` in `data` arriva il valore letto.
     fn buf(&mut self, op: u32, b: u8, at: Arg, data: Arg, back: bool) {
         self.access(&[at, data]);
-        let old = (back && op >= 48) as u32;
+        let atom = op >= 48;
+        let old = (back && atom) as u32;
         let op = match op {
-            28 => 28,
-            12 if self.gen.moved() => 20,
+            12 if self.gen.moved() || self.gen > Rdna => 20,
+            28 if self.gen > Rdna => 26,
+            48.. if self.gen > Rdna => op + 3,
             48..=51 if self.gen.moved() => op + 16,
-            _ if self.gen.moved() => op + 15,
+            52.. if self.gen.moved() => op + 15,
             _ => op,
         };
-        self.code.extend([0xe000_1000 | op << 18 | old << 14, 0x8000_0000 | (self.desc / 4 + b as u32) << 16 | data.nr() << 8 | at.nr()]);
+        let (desc, v, at) = (self.desc / 4 + b as u32, data.nr(), at.nr());
+        match self.gen {
+            // Le RDNA 4 vogliono sapere fin dove vale: le atomiche per tutta la scheda.
+            Rdna4 => self.code.extend([0xc400_0000 | op << 14 | 124, 1 << 30 | 1 << 23 | old << 20 | (atom as u32) << 19 | desc << 11 | v, at]),
+            Rdna3 => self.code.extend([0xe000_0000 | op << 18 | old << 14, 0x8040_0000 | desc << 16 | v << 8 | at]),
+            _ => self.code.extend([0xe000_1000 | op << 18 | old << 14, 0x8000_0000 | desc << 16 | v << 8 | at]),
+        }
         if back || self.gen < Rdna {
             self.late[0].push(if back { data } else { S(NULL) });
         }
@@ -644,7 +727,7 @@ impl W<'_> {
         let i = self.code.len();
         if let Some(o) = self.open.last_mut() {
             o.ends.push(i);
-            self.code.push(EXECZ);
+            self.code.push(if self.gen > Rdna { 0xbfa5_0000 } else { EXECZ });
         }
     }
 
@@ -656,7 +739,10 @@ impl W<'_> {
         }
         let late: Vec<Arg> = self.late.iter_mut().flat_map(core::mem::take).filter(|a| matches!(a, V(_))).collect();
         if !late.is_empty() {
-            self.code.push(WAIT | 7 << 4);
+            self.wait([0; 2]);
+        }
+        if !self.hot.is_empty() {
+            self.cool();
         }
         if core::mem::take(&mut self.busy) {
             self.code.push(WAIT_READ);
@@ -686,8 +772,8 @@ impl W<'_> {
                 if let Some(o) = self.open.iter_mut().rev().find(|o| o.start > 0) {
                     o.next = true;
                     let next = o.mask + step;
-                    self.mask(SAND, VCC, EXEC, VCC);
-                    self.mask(SOR, next, next, VCC);
+                    self.mask(SAND, 0, EXEC, VCC);
+                    self.mask(SOR, next, next, 0);
                     self.mask(SANDN, EXEC, EXEC, VCC);
                 }
                 self.leave();
@@ -711,7 +797,7 @@ impl W<'_> {
                         }
                         let by = o.start as i32 - self.code.len() as i32 - 1;
                         self.far |= by < i16::MIN as i32;
-                        self.code.push(EXECNZ | by as u32 & 0xffff);
+                        self.code.push(if self.gen > Rdna { 0xbfa6_0000 } else { EXECNZ } | by as u32 & 0xffff);
                         self.keep(EXEC, o.mask);
                     }
                 }
@@ -802,7 +888,10 @@ impl W<'_> {
                         self.one(MOV, d, t);
                     }
                     Mem::Group => {
-                        let v = [self.hold(old, 1), self.hold(new, 2)];
+                        let mut v = [self.hold(old, 1), self.hold(new, 2)];
+                        if self.gen > Rdna {
+                            v.reverse();
+                        }
                         self.lds(48, d, a, v);
                     }
                 }
@@ -810,11 +899,14 @@ impl W<'_> {
             // Da sola, un'onda fa le cose in ordine.
             Op::Barrier if self.many => {
                 self.late = Default::default();
-                self.code.push(WAIT);
-                if self.gen == Rdna {
-                    self.code.push(WAIT_STORES);
-                }
-                self.code.push(BARRIER);
+                self.wait([0; 2]);
+                self.code.extend(match self.gen {
+                    Rdna => &[WAIT_STORES, BARRIER][..],
+                    Rdna3 => &[0xbc7c_0000, 0xbfbd_0000],
+                    // Chi arriva lo dice, poi aspetta gli altri.
+                    Rdna4 => &[0xbfc1_0000, 0xbe80_4ec1, 0xbf94_ffff],
+                    _ => &[BARRIER],
+                });
                 (self.busy, self.crossed) = (false, false);
             }
             Op::Barrier => {}
@@ -866,7 +958,7 @@ pub fn emit(gen: Gen, p: Code<'_>) -> Result<Kernel, Error> {
     // Tutte le onde di un gruppo devono stare insieme in un'unità: nelle due metà di quelle RDNA, da 1024
     // registri, o nei quattro quarti delle GCN, da 256.
     let regs = 1 + given.temps as u32 + SPARE;
-    let there = if gen == Rdna { regs.next_multiple_of(16) * width.div_ceil(64) / 4 } else { regs.next_multiple_of(4) * width.div_ceil(256) };
+    let there = if gen >= Rdna { regs.next_multiple_of(16) * width.div_ceil(64) / 4 } else { regs.next_multiple_of(4) * width.div_ceil(256) };
     if regs > 256 || there > 256 {
         return Err(Error::TooBig);
     }
@@ -911,10 +1003,12 @@ pub fn emit(gen: Gen, p: Code<'_>) -> Result<Kernel, Error> {
         flag: None,
         late: Default::default(),
         open: Vec::new(),
-        many: width > if gen == Rdna { 32 } else { 64 },
+        many: width > if gen >= Rdna { 32 } else { 64 },
         mixed: gen == Rdna && bufs > 0 && p.group() > 0,
         busy: false,
         crossed: false,
+        hot: Vec::new(),
+        told: false,
         far: false,
     };
     // Gli argomenti, a pezzi da 16, 8 e 4 parole.
@@ -925,23 +1019,28 @@ pub fn emit(gen: Gen, p: Code<'_>) -> Result<Kernel, Error> {
             Gcn1 | Gcn2 => w.code.push(0xc000_0100 | size << 22 | (ARGS + at) << 15 | at),
             Gcn3 | Gcn5 => w.code.extend([0xc002_0000 | size << 18 | (ARGS + at) << 6, 4 * at]),
             Rdna => w.code.extend([0xf400_0000 | size << 18 | (ARGS + at) << 6, NULL << 25 | 4 * at]),
+            Rdna3 | Rdna4 => w.code.extend([0xf400_0000 | size << if gen == Rdna3 { 18 } else { 13 } | (ARGS + at) << 6, 124 << 25 | 4 * at]),
         }
         at += 1 << size;
     }
-    w.wait([gen.most()[0], 0]);
+    match gen {
+        Rdna4 => w.code.push(0xbfc7_0000),
+        _ => w.wait([gen.most()[0], 0]),
+    }
     // Fino a GCN 4 la memoria del blocco vuole sapere fin dove si può arrivare: ovunque.
     if gen < Gcn5 && p.group() > 0 {
         w.code.push(0xbe80_0000 | M0 << 16 | if gen == Gcn3 { 0 } else { 3 << 8 } | 193);
     }
     // Il primo filo e il blocco di questo gruppo, al posto di quelli del lancio.
+    let group = if gen == Rdna4 { 117 } else { 2 };
     if uses(|o| matches!(o, Op::Sys(_, Sys::Gid))) {
         let (k, tail) = K(width).code();
-        w.salu(38, 3, 2, k);
+        w.salu(38, 3, group, k);
         w.code.extend(tail);
         w.salu(0, ARGS, ARGS, 3);
     }
     if uses(|o| matches!(o, Op::Sys(_, Sys::Group))) {
-        w.salu(0, ARGS + 1, ARGS + 1, 2);
+        w.salu(0, ARGS + 1, ARGS + 1, group);
     }
     for (i, op) in ops.iter().enumerate() {
         w.at = i;
@@ -958,17 +1057,21 @@ pub fn emit(gen: Gen, p: Code<'_>) -> Result<Kernel, Error> {
         Gcn1 | Gcn2 => (102, (w.high + 2).div_ceil(8) - 1),
         Gcn3 => (90, 96 / 8 - 1),
         Gcn5 => (102, 2 * (w.high + 6).div_ceil(16) - 2),
-        Rdna => (106, 0),
+        _ => (106, 0),
     };
     if w.far || w.high > all {
         return Err(Error::TooBig);
     }
     // La scheda legge le istruzioni in anticipo, fino a tre righe da 64 byte oltre la fine.
-    w.code.push(END);
-    let end = (w.code.len() + 48).next_multiple_of(16);
-    w.code.resize(end, if gen == Rdna { PAD } else { NOP });
+    w.code.push(if gen > Rdna { 0xbfb0_0000 } else { END });
+    let end = (w.code.len() + 48).next_multiple_of(if gen > Rdna { 32 } else { 16 });
+    w.code.resize(end, if gen >= Rdna { PAD } else { NOP });
     // Numeri piccolissimi compresi, arrotondati al più vicino; due registri d'ingresso e il gruppo.
-    let own = if gen == Rdna { regs.div_ceil(8) - 1 | 1 << 30 } else { regs.div_ceil(4) - 1 | shared << 6 };
+    let own = match gen {
+        Rdna | Rdna3 => regs.div_ceil(8) - 1 | 1 << 30, // le letture tornano in ordine
+        Rdna4 => regs.div_ceil(8) - 1,
+        _ => regs.div_ceil(4) - 1 | shared << 6,
+    };
     let group = if gen == Gcn1 { p.group() / 64 } else { p.group() / 128 };
-    Ok(Kernel { code: w.code, width, words, bufs, rsrc: [own | 0xf0 << 12 | 1 << 21, 2 << 1 | 1 << 7 | group << 15] })
+    Ok(Kernel { code: w.code, width, words, bufs, rsrc: [own | 0xf0 << 12 | ((gen <= Rdna) as u32) << 21, 2 << 1 | 1 << 7 | group << 15] })
 }

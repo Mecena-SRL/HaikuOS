@@ -19,7 +19,7 @@ fn dati(n: &str) -> Dati {
 }
 
 fn leggi(b: Dati, nome: &str, pass: Option<&str>) -> Esito<BTreeMap<String, Vec<u8>>> {
-    let mut a = Archivio::apri(b, nome, pass, MAX)?;
+    let mut a = Archivio::apri(b, nome, pass)?;
     let voci: Vec<Voce> = a.voci().to_vec();
     voci.iter().enumerate().filter(|v| !v.1.cartella).map(|(i, v)| Ok((v.nome.clone(), a.estrai(i, MAX)?))).collect()
 }
@@ -63,7 +63,7 @@ fn archivi_veri() {
 
 fn file<'a>(m: &'a BTreeMap<String, Vec<u8>>) -> Vec<File<'a>> {
     let mut v: Vec<File> = m.iter().map(|(n, d)| File { nome: n, cartella: false, dati: d, mtime: 1_800_000_000 }).collect();
-    v.push(File { nome: "cartella vuota", cartella: true, dati: &[], mtime: 1_800_000_000 });
+    v.push(File { nome: "cartella vuota", cartella: true, dati: &haiku_arc::NIENTE, mtime: 1_800_000_000 });
     v
 }
 
@@ -94,7 +94,7 @@ fn andata_e_ritorno() {
             // Senza password, niente nomi: né in chiaro nei byte, né dall'elenco (ZIP li lascia, per formato).
             assert!(leggi(mem(b.clone()), &n, None).is_err(), "{n}");
             if !n.ends_with("zip") {
-                assert!(Archivio::apri(mem(b.clone()), &n, None, MAX).is_err(), "{n}");
+                assert!(Archivio::apri(mem(b.clone()), &n, None).is_err(), "{n}");
                 assert!(!b.windows(8).any(|w| w == b"cartella"), "{n}");
             }
         }
@@ -150,17 +150,66 @@ fn rovinati() {
 #[test]
 fn percorsi_e_bombe() {
     let zeri = vec![0u8; 1 << 22];
-    let f = [File { nome: "../../etc/passwd", cartella: false, dati: b"x", mtime: 0 }, File { nome: "C:\\zeri", cartella: false, dati: &zeri, mtime: 0 }];
+    let f = [File { nome: "../../etc/passwd", cartella: false, dati: &vec![b'x'], mtime: 0 }, File { nome: "C:\\zeri", cartella: false, dati: &zeri, mtime: 0 }];
     for come in [Crea::Origami, Crea::Zip, Crea::SetteZ, Crea::Tar] {
         let b = crea(come, &f, None, &[0; 32]).unwrap();
-        let mut a = Archivio::apri(std::rc::Rc::new(b), "a", None, MAX).unwrap();
+        let mut a = Archivio::apri(std::rc::Rc::new(b), "a", None).unwrap();
         let mut nomi: Vec<&str> = a.voci().iter().map(|v| v.nome.as_str()).collect();
         nomi.sort();
         assert_eq!(nomi, ["etc/passwd", "zeri"], "{come:?}");
         let i = a.voci().iter().position(|v| v.nome == "zeri").unwrap();
         assert_eq!(a.estrai(i, MAX), Err(Errore::Troppo), "{come:?}");
     }
-    // Un flusso che si gonfia oltre il concesso si ferma.
+    // Un flusso compresso si scorre senza gonfiarlo in memoria: la misura si vede prima di estrarre.
     let b = crea(Crea::TarGz, &f, None, &[0; 32]).unwrap();
-    assert_eq!(Archivio::apri(std::rc::Rc::new(b), "a.tar.gz", None, MAX).err(), Some(Errore::Troppo));
+    let mut a = Archivio::apri(std::rc::Rc::new(b), "a.tar.gz", None).unwrap();
+    let i = a.voci().iter().position(|v| v.nome == "zeri").unwrap();
+    assert_eq!(a.estrai(i, MAX), Err(Errore::Troppo));
+    assert_eq!(a.estrai(i, 8 * MAX).unwrap(), zeri);
+}
+
+/// Più grande dei tetti di Archivi: entra ed esce a pezzi, anche cifrato.
+#[test]
+fn grandi_a_pezzi() {
+    // Metà testo ripetuto, metà rumore (come una foto).
+    let mut x = 1u64;
+    let grande: Vec<u8> = (0..40u32 << 20)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i < 20 << 20 { b"una riga di testo\n"[i as usize % 18] } else { x as u8 }
+        })
+        .collect();
+    let f = [File { nome: "grande.bin", cartella: false, dati: &grande, mtime: 1_800_000_000 }];
+    for (come, est) in [(Crea::Origami, "ori"), (Crea::Zip, "zip"), (Crea::SetteZ, "7z"), (Crea::TarGz, "tar.gz"), (Crea::TarXz, "tar.xz"), (Crea::TarZst, "tar.zst")] {
+        for pass in [None, Some("segreta")] {
+            if pass.is_some() && est.starts_with("tar") {
+                continue;
+            }
+            let (mut b, mut pezzo_max) = (Vec::new(), 0);
+            let testa = haiku_arc::crea_su(come, &f, pass, &[9; 32], &mut |d| {
+                pezzo_max = pezzo_max.max(d.len());
+                b.extend_from_slice(d);
+                Ok(())
+            })
+            .unwrap();
+            if let Some(t) = testa {
+                b[..32].copy_from_slice(&t);
+            }
+            // tar si scrive ancora tutto insieme (l'app non lo crea).
+            assert!(pezzo_max <= 8 << 20 || est.starts_with("tar"), "{est}: pezzo da {pezzo_max}");
+            if let Ok(d) = std::env::var("HAIKU_ARC_FUORI") {
+                fs::write(format!("{d}/grande{}.{est}", if pass.is_some() { "-chiuso" } else { "" }), &b).unwrap();
+            }
+            let mut a = Archivio::apri(std::rc::Rc::new(b), "g", pass).unwrap();
+            let mut o = Vec::new();
+            a.estrai_su(0, &mut |d| {
+                o.extend_from_slice(d);
+                Ok(())
+            })
+            .unwrap();
+            assert!(o == grande, "{est} {pass:?}");
+        }
+    }
 }

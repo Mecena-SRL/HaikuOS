@@ -239,11 +239,11 @@ fn main_come_nouveau() {
     let bundle = [(0x1000, 7), (0x1004, 7), (0xe100, 0), (0x2_e100, 0), (0x1008, 9)];
     let m = |m: u32, class: u32, d: u32| (m << 14 | class, d);
     let method = [m(0x200, 0xc1c0, 5), m(0x204, 0xc1c0, 5), m(0x208, 0xc1c0, 6), m(0x300, 0xc197, 6), m(0x304, 0xc197, 8)];
-    let bufs = Bufs { pagepool: 0x1_2345_6000, bundle: 0x1_0020_0000, attrib: 0x2_fff0_0000 };
+    let bufs = Bufs { pagepool: 0x1_2345_6000, bundle: 0x1_0020_0000, attrib: 0x2_fff0_0000, extra: 0 };
     let others = OTHERS.iter().flat_map(|(c, l)| l.iter().map(|l| (*c, l.0, l.1, l.2)));
     for (chip, tpc, n, h) in MAIN.iter().map(|m| (GP104, m.0, m.1, m.2)).chain(others) {
         let mut b = Rec(String::new(), 0);
-        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), method.into_iter()).unwrap();
+        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), core::iter::empty(), core::iter::empty(), method.into_iter()).unwrap();
         assert_eq!((b.1, fnv(&b.0)), (n, h), "{tpc:?}\n{}", b.0);
     }
 }

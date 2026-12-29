@@ -219,6 +219,11 @@ pub trait Card: Send {
         false
     }
 
+    /// Un microfono nudo, senza niente che lo pulisca: il motore toglie ciò che sta sotto la voce e lo alza di 20 dB.
+    fn raw_mic(&self, _port: usize) -> bool {
+        false
+    }
+
     /// Le prese MIDI: vero per quelle da cui arriva (tastiere), falso per quelle dove si manda.
     fn keys(&self) -> &[bool] {
         &[]
@@ -232,6 +237,11 @@ pub trait Card: Send {
     /// Manda un messaggio da una presa, prima di `hear` dello stesso giro. Falso: coda piena, si riprova.
     fn say(&mut self, _key: u8, _m: Msg) -> bool {
         true
+    }
+
+    /// Vero: adesso può non avere porte, ma gliene possono nascere (chip che si presentano dopo). Il posto è suo.
+    fn late(&self) -> bool {
+        false
     }
 
     /// Falso: la scheda è stata staccata. Il motore la chiude e la toglie.

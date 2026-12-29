@@ -2,12 +2,19 @@
 //! tornare a chi l'ha chiamata in `__unwind_info` (una parola per funzione) o, se il caso è complicato, in `__eh_frame` (DWARF).
 use crate::dyld::module;
 use alloc::vec::Vec;
+use core::ptr::null_mut;
 use crate::*;
 
 /// Registri coi numeri di DWARF: 3 rbx, 6 rbp, 7 rsp, 12-15, 16 l'indirizzo dove si torna.
 pub type Regs = [usize; 17];
+/// Gli stessi, col posto anche per quelli di Arm: x0-x30, 31 la pila, 32 l'indirizzo, poi d8-d15; l'ultimo è per chi non ci serve.
+type All = [usize; 42];
+/// Dove stanno la pila e l'indirizzo.
+fn sp() -> usize { if arm::on() { 31 } else { 7 } }
+fn ip() -> usize { if arm::on() { 32 } else { 16 } }
+fn slot(n: usize) -> usize { if !arm::on() { n.min(16) } else { match n { 0..=32 => n, 72..=79 => n - 39, _ => 41 } } }
 /// Quello che le funzioni di C++ e Rust chiamano `_Unwind_Context`: una chiamata nella pila.
-pub struct Frame { r: Regs, start: usize, lsda: usize, personality: usize, how: How, sharp: bool }
+pub struct Frame { r: All, level: *mut arm::Level, start: usize, lsda: usize, personality: usize, how: How, sharp: bool }
 #[derive(Clone, Copy)]
 enum How { Short(u32), Long(usize) }
 /// La testa di un'eccezione; quello che segue è di chi l'ha lanciata.
@@ -69,10 +76,10 @@ unsafe fn entry(at: usize) -> Option<Entry> {
 /// Dove sta ogni registro di chi ha chiamato.
 #[derive(Clone, Copy)]
 enum Rule { Same, At(isize), Is(isize), Reg(usize) }
-type Row = ([Rule; 17], usize, isize);
+type Row = ([Rule; 42], usize, isize);
 /// Esegue le istruzioni fino al punto `pc`. Le espressioni DWARF non ci sono: chi le usa ferma la risalita.
 unsafe fn table(e: &Entry, pc: usize) -> Option<Row> {
-    let mut row: Row = ([Rule::Same; 17], 7, 8);
+    let mut row: Row = ([Rule::Same; 42], 7, 8);
     let mut base = row;
     let mut kept: [Row; 8] = [row; 8];
     let mut deep = 0;
@@ -85,26 +92,26 @@ unsafe fn table(e: &Entry, pc: usize) -> Option<Row> {
             let low = b as usize & 63;
             match (b >> 6, b & 63) {
                 (1, _) => at += low * e.code,
-                (2, _) => row.0[low.min(16)] = Rule::At(uleb(&mut p) as isize * e.data),
-                (3, _) => row.0[low.min(16)] = base.0[low.min(16)],
+                (2, _) => row.0[slot(low)] = Rule::At(uleb(&mut p) as isize * e.data),
+                (3, _) => row.0[slot(low)] = base.0[slot(low)],
                 (_, 0) => {}
                 (_, 1) => { at = rd(p); p += 8; }
                 (_, 2) => { at += rd::<u8>(p) as usize * e.code; p += 1; }
                 (_, 3) => { at += rd::<u16>(p) as usize * e.code; p += 2; }
                 (_, 4) => { at += rd::<u32>(p) as usize * e.code; p += 4; }
                 (_, k @ (5 | 0x11 | 0x14 | 0x15 | 0x2F)) => {
-                    let r = uleb(&mut p).min(16);
+                    let r = slot(uleb(&mut p));
                     let v = match k { 0x11 | 0x15 => sleb(&mut p), 0x2F => -(uleb(&mut p) as isize), _ => uleb(&mut p) as isize } * e.data;
                     row.0[r] = if matches!(k, 0x14 | 0x15) { Rule::Is(v) } else { Rule::At(v) };
                 }
-                (_, 6) => { let r = uleb(&mut p).min(16); row.0[r] = base.0[r]; }
-                (_, 7 | 8) => { let r = uleb(&mut p).min(16); row.0[r] = Rule::Same; }
-                (_, 9) => { let r = uleb(&mut p).min(16); row.0[r] = Rule::Reg(uleb(&mut p).min(16)); }
+                (_, 6) => { let r = slot(uleb(&mut p)); row.0[r] = base.0[r]; }
+                (_, 7 | 8) => { let r = slot(uleb(&mut p)); row.0[r] = Rule::Same; }
+                (_, 9) => { let r = slot(uleb(&mut p)); row.0[r] = Rule::Reg(slot(uleb(&mut p))); }
                 (_, 10) => { *kept.get_mut(deep)? = row; deep += 1; }
                 (_, 11) => { deep = deep.checked_sub(1)?; row = kept[deep]; }
-                (_, 12) => { row.1 = uleb(&mut p).min(16); row.2 = uleb(&mut p) as isize; }
-                (_, 0x12) => { row.1 = uleb(&mut p).min(16); row.2 = sleb(&mut p) * e.data; }
-                (_, 13) => row.1 = uleb(&mut p).min(16),
+                (_, 12) => { row.1 = slot(uleb(&mut p)); row.2 = uleb(&mut p) as isize; }
+                (_, 0x12) => { row.1 = slot(uleb(&mut p)); row.2 = sleb(&mut p) * e.data; }
+                (_, 13) => row.1 = slot(uleb(&mut p)),
                 (_, 14) => row.2 = uleb(&mut p) as isize,
                 (_, 0x13) => row.2 = sleb(&mut p) * e.data,
                 (_, 0x2E) => { uleb(&mut p); }
@@ -124,14 +131,25 @@ unsafe fn last(n: usize, f: impl Fn(usize) -> bool) -> Option<usize> {
 }
 
 impl Frame {
-    fn new(r: Regs) -> Self { Frame { r, start: 0, lsda: 0, personality: 0, how: How::Short(0), sharp: false } }
+    /// Dalla funzione che ci ha chiamati: `r` i suoi registri; quelli di un programma Arm stanno nel suo processore.
+    unsafe fn new(r: *const Regs) -> Self {
+        let mut all = [0; 42];
+        let mut level = null_mut();
+        if arm::on() {
+            let c = arm::cpu();
+            for k in 19..32 { all[k] = (*c).x[k] as usize; }
+            for k in 0..8 { all[33 + k] = (*c).v[8 + k] as usize; }
+            (all[32], level) = (all[30], thread::me().level);
+        } else { all[..17].copy_from_slice(&*r); }
+        Frame { r: all, level, start: 0, lsda: 0, personality: 0, how: How::Short(0), sharp: false }
+    }
     /// Trova la funzione dove siamo. Nessuna: la pila del programma è finita (sopra ci siamo noi).
     unsafe fn find(&mut self) -> bool {
-        let pc = self.r[16].wrapping_sub(!self.sharp as usize);
+        let pc = self.r[ip()].wrapping_sub(!self.sharp as usize);
         (self.start, self.lsda, self.personality) = (0, 0, 0);
         let Some((head, u, n)) = module(pc, "__TEXT,__unwind_info") else {
             // Le nostre funzioni non hanno niente da lasciare: si passa oltre.
-            if (&raw const __ehdr_start as usize..&raw const _etext as usize).contains(&pc) {
+            if !arm::on() && (&raw const __ehdr_start as usize..&raw const _etext as usize).contains(&pc) {
                 self.how = own(pc).map_or(How::Short(0x100_0000), How::Long);
                 return !matches!(self.how, How::Short(_)) || self.r[6] > 4096;
             }
@@ -168,7 +186,7 @@ impl Frame {
             }
         }
         self.how = How::Short(enc);
-        if enc & 0x0F00_0000 == 0x0400_0000 || enc & 0x0F00_0000 == 0 {
+        if enc & 0x0F00_0000 == if arm::on() { 0x0300_0000 } else { 0x0400_0000 } || enc & 0x0F00_0000 == 0 {
             let Some((_, eh, len)) = module(pc, "__TEXT,__eh_frame") else { return false };
             let hint = enc as usize & 0xFF_FFFF;
             let at = if enc & 0x0F00_0000 != 0 && hint != 0 { Some(eh + hint) } else { scan(eh, len, pc) };
@@ -182,8 +200,21 @@ impl Frame {
     /// Passa a chi ha chiamato.
     unsafe fn up(&mut self) -> bool {
         let r = &mut self.r;
+        let (sp, ip) = (sp(), ip());
         const SAVED: [usize; 8] = [16, 3, 12, 13, 14, 15, 6, 16];
         match self.how {
+            How::Short(e) if arm::on() => {
+                let frame = e >> 24 & 15 == 4;
+                // Senza notizie è una foglia, e può esserlo solo la prima.
+                if e >> 24 & 15 == 0 && r[ip] != r[30] { return false; }
+                let top = if frame { r[29] } else { r[sp] + (e as usize >> 12 & 0xFFF) * if e == 0 { 0 } else { 16 } };
+                let mut at = top;
+                for i in 0..9 { if e >> 24 & 15 != 0 && e >> i & 1 != 0 { let k = if i < 5 { 19 + i * 2 } else { 33 + (i - 5) * 2 }; (r[k], r[k + 1]) = (rd(at - 8), rd(at - 16)); at -= 16; } }
+                if frame { (r[29], r[30], r[sp]) = (rd(top), rd(top + 8), top + 16); } else { r[sp] = top; }
+                let same = r[ip] == r[30] && !frame && e == 0;
+                r[ip] = r[30];
+                if same { r[30] = 0; }
+            }
             How::Short(e) => match e >> 24 & 15 {
                 1 => {
                     let bp = r[6];
@@ -213,17 +244,39 @@ impl Frame {
             },
             How::Long(at) => {
                 let Some(e) = entry(at) else { return false };
-                let Some((rules, reg, off)) = table(&e, r[16].wrapping_sub(!self.sharp as usize)) else { return false };
+                let Some((rules, reg, off)) = table(&e, r[ip].wrapping_sub(!self.sharp as usize)) else { return false };
                 let cfa = r[reg].wrapping_add_signed(off);
                 let old = *r;
                 for (i, k) in rules.iter().enumerate() { match *k { Rule::Same => {} Rule::At(o) => r[i] = rd(cfa.wrapping_add_signed(o)), Rule::Is(o) => r[i] = cfa.wrapping_add_signed(o), Rule::Reg(k) => r[i] = old[k] } }
-                if matches!(rules[7], Rule::Same) { r[7] = cfa; }
+                if matches!(rules[sp], Rule::Same) { r[sp] = cfa; }
+                if arm::on() { r[ip] = r[30]; }
                 self.sharp = e.signal;
-                return r[16] != 0;
+                return self.cross();
             }
         }
         self.sharp = false;
-        self.r[16] != 0
+        self.cross()
+    }
+    /// C'è ancora qualcuno sopra? Se una funzione Arm l'abbiamo chiamata noi, si passa a chi aveva chiamato noi.
+    unsafe fn cross(&mut self) -> bool {
+        while arm::on() && self.r[32] as u64 == a64::jit::EXIT {
+            if self.level.is_null() { return false; }
+            let l = &*self.level;
+            for k in 0..13 { self.r[19 + k] = l.x[k] as usize; }
+            for k in 0..8 { self.r[33 + k] = l.d[k] as usize; }
+            (self.r[32], self.level) = (self.r[30], l.up);
+        }
+        self.r[ip()] != 0
+    }
+    /// Si riprende qui.
+    unsafe fn go(&self) -> ! {
+        if !arm::on() { jump(self.r.as_ptr().cast()); }
+        let c = arm::cpu();
+        for k in 0..32 { (*c).x[k] = self.r[k] as u64; }
+        for k in 0..8 { (*c).v[8 + k] = self.r[33 + k] as u128; }
+        (*c).pc = self.r[32] as u64;
+        arm::drop_to(c, self.level);
+        a64::jit::jump(c)
     }
 }
 /// Funzioni scritte dal programma mentre gira (LuaJIT): inizio, fine e la loro voce. Il Mac ne prende una alla volta.
@@ -278,38 +331,39 @@ climb! { _Unwind_RaiseException "rsi" raise; _Unwind_Resume_or_Rethrow "rsi" aga
 
 pub unsafe extern "C" fn raise(e: *mut Thrown, r: *const Regs) -> i32 {
     // Primo giro: chi la vuole? La pila resta com'è, così se nessuno la vuole si ferma dove è nata.
-    let mut f = Frame::new(*r);
+    let mut f = Frame::new(r);
     loop {
         if !f.find() { return 5; }
         if f.personality != 0 {
-            match core::mem::transmute::<usize, Judge>(f.personality)(1, 1, (*e).class, e, &mut f) { 6 => break, 8 => {} _ => return 3 }
+            match core::mem::transmute::<usize, Judge>(arm::to(f.personality))(1, 1, (*e).class, e, &mut f) { 6 => break, 8 => {} _ => return 3 }
         }
         if !f.up() { return 5; }
     }
-    ((*e).stop, (*e).mark) = (0, f.r[7]);
+    ((*e).stop, (*e).mark) = (0, f.r[sp()]);
     land(e, r)
 }
 /// Secondo giro: ogni funzione in mezzo pulisce le sue cose, fino a quella che la prende.
 unsafe fn land(e: *mut Thrown, r: *const Regs) -> i32 {
-    let mut f = Frame::new(*r);
+    let mut f = Frame::new(r);
     loop {
         if !f.find() { return 2; }
         if f.personality != 0 {
-            let mine = if f.r[7] == (*e).mark { 4 } else { 0 };
-            match core::mem::transmute::<usize, Judge>(f.personality)(1, 2 | mine, (*e).class, e, &mut f) { 7 => jump(&f.r), 8 if mine == 0 => {} _ => return 2 }
+            let mine = if f.r[sp()] == (*e).mark { 4 } else { 0 };
+            match core::mem::transmute::<usize, Judge>(arm::to(f.personality))(1, 2 | mine, (*e).class, e, &mut f) { 7 => f.go(), 8 if mine == 0 => {} _ => return 2 }
         }
         if !f.up() { return 2; }
     }
 }
 unsafe extern "C" fn forced(e: *mut Thrown, stop: Stop, arg: usize, r: *const Regs) -> i32 {
     ((*e).stop, (*e).mark) = (stop as usize, arg);
-    let mut f = Frame::new(*r);
+    let stop = arm::fun(stop);
+    let mut f = Frame::new(r);
     loop {
         let more = f.find();
         if stop(1, 10 | if more { 0 } else { 16 }, (*e).class, e, &mut f, arg) != 0 { return 2; }
         if !more { return 5; }
-        if f.personality != 0 { match core::mem::transmute::<usize, Judge>(f.personality)(1, 10, (*e).class, e, &mut f) { 7 => jump(&f.r), 8 => {} _ => return 2 } }
-        if !f.up() { f.r[16] = 0; }
+        if f.personality != 0 { match core::mem::transmute::<usize, Judge>(arm::to(f.personality))(1, 10, (*e).class, e, &mut f) { 7 => f.go(), 8 => {} _ => return 2 } }
+        if !f.up() { f.r[ip()] = 0; }
     }
 }
 unsafe extern "C" fn resume(e: *mut Thrown, r: *const Regs) -> ! {
@@ -321,7 +375,7 @@ pub unsafe extern "C" fn again(e: *mut Thrown, r: *const Regs) -> i32 {
     if (*e).stop == 0 { raise(e, r) } else { resume(e, r) }
 }
 unsafe extern "C" fn trace(f: unsafe extern "C" fn(*mut Frame, usize) -> i32, arg: usize, r: *const Regs) -> i32 {
-    let mut k = Frame::new(*r);
+    let (mut k, f) = (Frame::new(r), arm::fun(f));
     while k.find() { if f(&mut k, arg) != 0 { return 3; } if !k.up() { break; } }
     5
 }
@@ -329,16 +383,16 @@ unsafe extern "C" fn trace(f: unsafe extern "C" fn(*mut Frame, usize) -> i32, ar
 c! {
     fn __register_frame(at: usize) { if let Some(e) = entry(at) { LOCK.take(); (*&raw mut MADE).push([e.start, e.start + e.len, at]); LOCK.leave(); } }
     fn __deregister_frame(at: usize) { LOCK.take(); (*&raw mut MADE).retain(|m| m[2] != at); LOCK.leave(); }
-    fn _Unwind_DeleteException(e: *mut Thrown) { if let Some(f) = (*e).clean { f(1, e); } }
-    fn _Unwind_GetIP(f: *const Frame) -> usize { (*f).r[16] }
-    fn _Unwind_GetIPInfo(f: *const Frame, before: *mut i32) -> usize { *before = (*f).sharp as i32; (*f).r[16] }
-    fn _Unwind_SetIP(f: *mut Frame, v: usize) { (*f).r[16] = v; }
-    fn _Unwind_GetGR(f: *const Frame, k: i32) -> usize { (*f).r[k as usize & 15] }
-    fn _Unwind_SetGR(f: *mut Frame, k: i32, v: usize) { (*f).r[k as usize & 15] = v; }
-    fn _Unwind_GetCFA(f: *const Frame) -> usize { (*f).r[7] }
+    fn _Unwind_DeleteException(e: *mut Thrown) { if let Some(f) = arm::fun((*e).clean) { f(1, e); } }
+    fn _Unwind_GetIP(f: *const Frame) -> usize { (*f).r[ip()] }
+    fn _Unwind_GetIPInfo(f: *const Frame, before: *mut i32) -> usize { *before = (*f).sharp as i32; (*f).r[ip()] }
+    fn _Unwind_SetIP(f: *mut Frame, v: usize) { (*f).r[ip()] = v; }
+    fn _Unwind_GetGR(f: *const Frame, k: i32) -> usize { (*f).r[slot(k as usize)] }
+    fn _Unwind_SetGR(f: *mut Frame, k: i32, v: usize) { (*f).r[slot(k as usize)] = v; }
+    fn _Unwind_GetCFA(f: *const Frame) -> usize { (*f).r[sp()] }
     fn _Unwind_GetLanguageSpecificData(f: *const Frame) -> usize { (*f).lsda }
     fn _Unwind_GetRegionStart(f: *const Frame) -> usize { (*f).start }
     fn _Unwind_GetTextRelBase(_f: usize) -> usize { 0 }
     fn _Unwind_GetDataRelBase(_f: usize) -> usize { 0 }
-    fn _Unwind_FindEnclosingFunction(a: usize) -> usize { let mut f = Frame::new([0; 17]); (f.r[16], f.sharp) = (a, true); if f.find() { f.start } else { 0 } }
+    fn _Unwind_FindEnclosingFunction(a: usize) -> usize { let mut f = Frame::new(&[0; 17]); (f.r[ip()], f.sharp) = (a, true); if f.find() { f.start } else { 0 } }
 }

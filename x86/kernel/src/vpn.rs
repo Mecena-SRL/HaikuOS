@@ -6,10 +6,11 @@
 //! ciclo principale, accende, spegne, cerca il nome del server e segue la rete in uscita che cambia.
 use alloc::boxed::Box;
 use alloc::string::String;
+use core::net::IpAddr;
 
 use haiku_desk::vpn::{self as scelta, Stato};
 use haiku_net::{Handle, MTU};
-use haiku_router::fuse::{Medium, Prefer};
+use haiku_router::fuse::{Class, Medium, Prefer};
 use haiku_wg::conf::Conf;
 use haiku_wg::{tai64n, Peer, Recv};
 
@@ -236,10 +237,13 @@ fn accendi(g: &mut Giro, conf: &Conf) -> Stato {
         return g.stato;
     }
     // Il nome del server si cerca fuori dal tunnel, che ancora non c'è.
-    let Some(ip) = nic::con(Prefer::Any, || crate::netio::resolve(&conf.endpoint.0)) else {
-        // Ogni ricerca a vuoto ferma la scrivania qualche secondo: si riprova di rado.
-        g.wait = now() + 30_000;
-        return Stato::SenzaServer;
+    let ip = match nic::con(Prefer::Any, || crate::netio::find(&conf.endpoint.0, false)) {
+        None => return Stato::Collego,
+        Some(Some((IpAddr::V4(ip), _))) => ip.octets(),
+        _ => {
+            g.wait = now() + 30_000;
+            return Stato::SenzaServer;
+        }
     };
     let c = Client {
         peer: Peer::new(conf.private, conf.public, conf.psk, rng::u64() as u32),
@@ -267,8 +271,13 @@ fn accendi(g: &mut Giro, conf: &Conf) -> Stato {
     Stato::Collego
 }
 
+pub fn accesa() -> bool {
+    scelta::get().is_some_and(|v| v.accesa)
+}
+
 /// Un giro, dal ciclo principale dopo `nic::poll_all`.
 pub fn poll() {
+    let _t = crate::misure::qui(crate::misure::VPN);
     let g = giro();
     if scelta::gen() != g.gen {
         g.gen = scelta::gen();
@@ -345,6 +354,7 @@ pub fn dns() -> Option<usize> {
 /// connessioni sono quelle del Browser.
 pub fn test() {
     use haiku_desk::vie::{self, Via};
+    use web::http::Connector;
     if crate::kfs::read("/Library/Vpn").is_some() {
         return; // secondo avvio: la configurazione arriva dal disco
     }
@@ -360,7 +370,7 @@ pub fn test() {
     let pagina = |cosa: &str, v: Via, host: &str| {
         vie::set(vie::BROWSER, v);
         let (t, mut n, mut buf) = (now(), 0usize, [0u8; 8192]);
-        let r = crate::netio::desk_connect(vie::BROWSER, host, 80, false).and_then(|mut s| {
+        let r = crate::netio::KConnector::new(Class::Normal, vie::BROWSER).connect(host, 80, false).and_then(|mut s| {
             s.write_all(b"GET / HTTP/1.1\r\n\r\n")?;
             loop {
                 match s.read(&mut buf)? {

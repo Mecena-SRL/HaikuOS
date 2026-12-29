@@ -1453,7 +1453,10 @@ fn old_files_move_into_system_accounts() {
     assert_eq!(e.take_accounts_change(), None);
 }
 
-/// Rete di prova: `carta.test` risponde (la pagina `/due` a parte), gli altri siti no.
+/// `lenta.test` risponde solo da quando questa è vera.
+static ADESSO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Rete di prova: `carta.test` risponde (la pagina `/due` a parte), `lenta.test` quando può, gli altri siti no.
 fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
@@ -1478,8 +1481,22 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
             Ok(n)
         }
     }
+    struct Lenta(Reply);
+    impl web::http::Stream for Lenta {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            self.0.write_all(req)
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            self.0.read(buf)
+        }
+        fn recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, web::http::HttpError> {
+            if ADESSO.load(std::sync::atomic::Ordering::Relaxed) { self.read(buf).map(Some) } else { Ok(None) }
+        }
+    }
     match host {
         "carta.test" => Ok(Box::new(Reply(Vec::new(), 0))),
+        "lenta.test" => Ok(Box::new(Lenta(Reply(Vec::new(), 0)))),
+        "musica.test" => sito_net(host),
         _ => Err(web::http::HttpError::Transport("nessuna rete".into())),
     }
 }
@@ -1567,6 +1584,57 @@ fn la_pagina_del_browser_e_viva() {
     assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Mail));
 }
 
+/// Mentre una pagina arriva quella di prima resta viva, e la barra dice dove si va; Esc ci rinuncia. Una pagina ritrovata
+/// all'accesso si carica solo quando il foglio si vede.
+#[test]
+fn il_browser_non_aspetta_la_rete() {
+    use haiku_desk::{app::App, apps::web::{set_net, Web}};
+    set_net(carta_net);
+    fn web(d: &mut Desk) -> &mut Web {
+        let id = d.window_ids()[0];
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Web) }
+    }
+    fn vai(d: &mut Desk, u: &str) {
+        d.key(Key::F(6), Mods::NONE);
+        d.type_text(u);
+        d.key(Key::Enter, Mods::NONE);
+    }
+    fn dove(d: &mut Desk) -> (String, String, String) {
+        let w = web(d);
+        (w.b.tab().title().into(), w.keep().unwrap(), w.stato().into())
+    }
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| (d.settle(), d.frame(&mut buf, 1280)).0;
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Browser, None);
+    draw(&mut d);
+    vai(&mut d, "carta.test/viva");
+    draw(&mut d);
+    vai(&mut d, "lenta.test/due");
+    draw(&mut d);
+    let f = d.frame_of(a).unwrap();
+    d.click(f.x + 20, f.y + 55);
+    d.type_text("Ciao");
+    d.click(f.x + 20, f.y + 85);
+    draw(&mut d);
+    assert_eq!(dove(&mut d), ("Ciao".into(), "https://lenta.test/due".into(), "Caricamento di lenta.test…".into()));
+    d.key(Key::Esc, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(dove(&mut d), ("Ciao".into(), "https://carta.test/viva".into(), "Sicuro".into()));
+    vai(&mut d, "lenta.test/due");
+    draw(&mut d);
+    ADESSO.store(true, std::sync::atomic::Ordering::Relaxed);
+    draw(&mut d);
+    assert_eq!(dove(&mut d), ("Seconda".into(), "https://lenta.test/due".into(), "Sicuro".into()));
+    let mut e = desk(1280, 800);
+    e.load_tables(&d.tables_text());
+    e.settle();
+    assert!(web(&mut e).b.page().is_none() && web(&mut e).url() == "https://lenta.test/due");
+    draw(&mut e);
+    draw(&mut e);
+    assert_eq!(web(&mut e).b.tab().title(), "Seconda");
+}
+
 /// A casa aperta il Browser riempie da sé l'accesso di un sito salvato, una volta sola, e chi aveva il fuoco lo ritrova.
 #[test]
 fn il_browser_riempie_l_accesso() {
@@ -1632,11 +1700,6 @@ fn browser_like_gnome_web() {
     use haiku_desk::app::{App, Cursor};
     use haiku_desk::apps::web::{set_net, Web};
     set_net(carta_net);
-    // Senza rete per quel sito: una pagina d'errore chiara, nessun panico.
-    let mut w = Web::new();
-    assert_eq!((w.url(), w.kind()), ("about:home", AppKind::Browser));
-    w.go("http://example.org/");
-    assert_eq!(w.b.tab().current().unwrap().title, "Errore di caricamento");
     let mut d = desk(1280, 800);
     let ctrl = Mods { ctrl: true, ..Mods::NONE };
     let web = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Web) };
@@ -1648,7 +1711,14 @@ fn browser_like_gnome_web() {
             d.frame(&mut buf, 1280);
         }
     };
-    // Nuova scheda: si scrive subito; Invio mostra l'attesa, poi la pagina arriva.
+    // Senza rete per quel sito: una pagina d'errore chiara, nessun panico.
+    let a = d.open(AppKind::Browser, None);
+    assert_eq!((web(&mut d, a).url(), web(&mut d, a).kind()), ("about:home", AppKind::Browser));
+    web(&mut d, a).go("http://example.org/");
+    draw(&mut d);
+    assert_eq!(web(&mut d, a).b.tab().title(), "Errore di caricamento");
+    d.close(a);
+    // Nuova scheda: si scrive subito, e Invio apre la pagina.
     let a = d.open(AppKind::Browser, None);
     draw(&mut d);
     d.type_text("carta.test");
@@ -1764,7 +1834,7 @@ fn orologio_come_gnome() {
     assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
     d.tick(d.now + 2000);
     d.event(Event::Key(Key::Enter, Mods::NONE));
-    assert!(!d.voce_attiva());
+    assert!(!d.voce_attiva() && d.volume_uscita() == d.media.volume);
     let id = d.window_ids()[0];
     d.close(id);
     d.settle();
@@ -1798,7 +1868,7 @@ fn calcolatrice_come_gnome() {
     assert_eq!(c.c.text(), "55");
     d.key(Key::Char('2'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.c.sci && c.status() == Some("Gradi"));
+    assert!(c.c.view == 1 && c.status() == Some("Gradi"));
     d.type_text("sin(30)*8");
     assert_eq!(c.c.preview().as_deref(), Some("4"));
     d.key(Key::Char('z'), ctrl);
@@ -1806,14 +1876,14 @@ fn calcolatrice_come_gnome() {
     // Cronologia e scelte stanno nel promemoria della persona, per ricominciare dov'eri.
     d.key(Key::Esc, Mods::NONE);
     d.settle();
-    assert!(d.memo.contains("calc o 1 0 1 0") && d.memo.contains("calc h "), "{}", d.memo);
+    assert!(d.memo.contains("calc o 1 0 1 0") && d.memo.contains("calc H "), "{}", d.memo);
     d.close(id);
     d.settle();
     let id = d.open(AppKind::Calculator, None);
     d.settle();
     d.frame(&mut buf, 1280);
     let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Calc) };
-    assert!(c.c.sci && c.c.hist.len() == 2 && c.c.hist[1].expr == "Ans÷4");
+    assert!(c.c.view == 1 && c.c.hist.len() == 2 && c.c.hist[1].expr == "Ans÷4");
 }
 
 #[test]
@@ -2025,6 +2095,7 @@ fn phone_and_tools_share_the_phone_logic() {
     use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
+    a.t.ph.modem.online = true; // Una linea di prova.
     a.t.chiama("+39123");
     assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
     let mut m = Messages::new();
@@ -2092,7 +2163,7 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
     }
     m.send(13);
     let out = haiku_desk::messaggi_dati::take_outbox();
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 2);
     assert_eq!(out[0].0, bob.mailbox());
     // La busta si apre solo con le chiavi di Bob (che qui ha solo la cassaforte).
     let mut b = bob;
@@ -2183,8 +2254,8 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
 }
@@ -2268,8 +2339,8 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&hex(&inbox[0])));
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
 #[test]
@@ -2286,6 +2357,16 @@ fn messaggi_miniature_sopravvivono_al_riavvio() {
     b.c.have.clear();
     b.load_thumbs(&t);
     assert_eq!(b.c.have, vec![key]);
+}
+
+#[test]
+fn messaggi_un_file_ricevuto_finisce_in_documenti() {
+    let mut d = desk(800, 500);
+    let docs = d.fs.docs;
+    for name in ["../../nota.pdf", "nota.pdf"] {
+        haiku_desk::apps::messages::save_file(&mut d.fs, None, name, b"%PDF\xff".to_vec());
+    }
+    assert!(d.fs.lookup(docs, "nota.pdf").is_some() && d.fs.lookup(docs, "nota 2.pdf").is_some());
 }
 
 #[test]
@@ -3479,6 +3560,7 @@ fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
     let id = d.open(AppKind::Phone, None);
     d.settle();
     let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.ph.modem.online = true;
     a.t.chiama("3471125590");
     let fine = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
@@ -7796,4 +7878,90 @@ fn in_testo_il_doppio_clic_sceglie_la_parola() {
     d.tick(d.now + 1600);
     let t = String::from_utf8_lossy(d.fs.testo(f)).into_owned();
     assert!(["alfaalfa", "gammagamma", "gammabeta", "gammaalfa"].iter().any(|s| t.ends_with(s)), "{t}");
+}
+
+/// La rete di un sito con manifest e icona.
+fn sito_net(_: &str) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Reply(Vec<u8>, usize);
+    impl web::http::Stream for Reply {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            let (kind, body): (&str, &[u8]) = match req.split(|&b| b == b' ').nth(1) {
+                Some(b"/m.json") => ("application/manifest+json", br##"{"name":"Carta da Musica","short_name":"Spartiti","start_url":"/suona#x","icons":[{"src":"/i.svg","sizes":"any"}]}"##),
+                Some(b"/i.svg") => ("image/svg+xml", b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#d00\"/></svg>"),
+                _ => ("text/html", b"<title>Pagina</title><link rel=manifest href=/m.json><p>Suona.</p>"),
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len());
+            *self = Reply([head.as_bytes(), body].concat(), 0);
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.0.len() - self.1);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    Ok(Box::new(Reply(Vec::new(), 0)))
+}
+
+/// Un sito diventa un'app: pacchetto senza programma, col nome e l'icona del manifest; si installa, si apre nella sua
+/// finestra senza barra dell'indirizzo, e col Cestino se ne va.
+#[test]
+fn un_sito_diventa_un_app() {
+    use haiku_desk::{apps::web::set_net, pacchetti, sito};
+    set_net(carta_net); // la rete è una sola per tutte le prove, che girano insieme
+    let b = sito::pacco("https://musica.test/").unwrap();
+    let a = pacchetti::verifica(&b).unwrap();
+    assert_eq!((a.id.as_str(), a.name.as_str(), a.site.as_deref(), a.caps, a.icon.is_some()), ("sito.musica.test", "Spartiti", Some("https://musica.test/suona"), 0, true));
+    assert!(sito::pacco("http://musica.test/").is_err(), "solo https");
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let f = pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+    d.settle();
+    assert_eq!(d.fs.path(f), "/Applications/Spartiti.hpk");
+    let k = AppKind::Pkg(pacchetti::di(&d.fs, f).unwrap());
+    let w = d.open(k, None);
+    for _ in 0..3 {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    }
+    let app = d.app_of(w).unwrap();
+    assert_eq!((app.kind(), app.title(&Default::default()).as_str(), app.has_toolbar(), app.keep()), (k, "Spartiti", false, None));
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    for t in 2..6 {
+        d.tick(t * 1000);
+    }
+    assert!(d.app_of(w).is_none(), "la finestra si chiude");
+}
+
+#[test]
+fn messaggi_un_vocale_si_scrive_e_si_rilegge() {
+    // Mezzo secondo di onda quadra, stereo Q31: il WAV μ-law torna quasi uguale.
+    let heard: Vec<i32> = (0..8000).map(|i| if i / 40 % 2 == 0 { 1 << 29 } else { -(1 << 29) }).collect();
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    assert_eq!(wav.len(), 44 + 4000);
+    let mut s = prisma::audio::Stream::open(wav).unwrap();
+    assert_eq!((s.rate, s.channels), (8000, 1));
+    let first = s.next_q31().unwrap()[0];
+    assert!((first - (1 << 29)).abs() < 1 << 25, "{first}");
+    let mut d = desk(800, 500);
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    let k = haiku_messaggi::att_key("Vocale-1-2.wav", wav.len());
+    haiku_desk::apps::messages::save_voice(&mut d.fs, None, "Vocale-1-2.wav", wav.clone());
+    assert_eq!(haiku_desk::apps::messages::find_voice(&d.fs, k), Some(wav));
+}
+
+#[test]
+fn messaggi_la_copia_si_fa_e_si_rimette() {
+    let mut d = desk(800, 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new([3; 32]));
+    m.c.receive(haiku_messaggi::Chan::Sms, "+39 1", "Carla", "ricordami");
+    assert!(m.backup(&mut d.fs, None, false, "una frase lunga", 5).is_ok());
+    let mut n = haiku_desk::apps::messages::Messages::new();
+    assert!(n.backup(&mut d.fs, None, true, "frase sbagliata", 6).is_err());
+    assert_eq!(n.backup(&mut d.fs, None, true, "una frase lunga", 7), Ok("Copia rimessa"));
+    assert_eq!(n.c.chats[0].msgs[0].text, "ricordami");
+    assert_eq!(n.c.vault.as_ref().map(|v| v.address()), m.c.vault.as_ref().map(|v| v.address()));
 }

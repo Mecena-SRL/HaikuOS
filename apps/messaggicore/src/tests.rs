@@ -56,9 +56,9 @@ fn cerca_nei_messaggi_e_nuovo_dal_testo() {
     a.key(27);
     assert_eq!(a.rows.len(), 2);
     a.key(K_CTRL | 'f' as u32);
-    type_(&mut a, "zzz");
+    type_(&mut a, "3331234567");
     a.key(13);
-    assert_eq!(a.cur().unwrap().peer, "zzz");
+    assert_eq!(a.cur().unwrap().peer, "3331234567");
     assert_eq!(a.cur().unwrap().chan, Chan::Sms);
 }
 
@@ -307,7 +307,7 @@ fn trama_passa_dal_relay() {
         let mb: [u8; 32] = cifra::unhex(&peer).unwrap().try_into().unwrap();
         assert!(relay.put(mb, 5, &cifra::unhex(&wire).unwrap()));
     }
-    assert_eq!(relay.waiting(), 1);
+    assert_eq!(relay.waiting(), 2, "il nome e il messaggio");
     let mb = b.vault.as_ref().unwrap().mailbox();
     for blob in relay.take(&mb, 6) {
         assert!(b.receive_wire(&cifra::hex(&blob)));
@@ -705,7 +705,7 @@ fn carta_arriva_su_trama() {
     assert!(a.accept_invite(&b.invite().unwrap(), "B"));
     type_(&mut a, "/luogo Bar | via Roma");
     a.key(13);
-    assert_eq!(deliver(&mut a, &mut [&mut b]), 1);
+    assert_eq!(deliver(&mut a, &mut [&mut b]), 3, "prechiave, nome e carta");
     b.accept();
     assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
 }
@@ -978,4 +978,232 @@ fn allegato_con_un_pezzo_perso_riparte_e_si_conferma() {
     deliver(&mut b, &mut [&mut a]);
     assert!(a.chats.iter().find(|c| c.id == id).unwrap().msgs.last().unwrap().wait.is_empty());
     assert!(!a.tick(5000));
+}
+
+/// Consegna tutto quello che c'è in uscita, finché non resta niente.
+fn consegna(all: &mut [Messaggi]) {
+    let addr: Vec<String> = all.iter().map(|m| m.vault.as_ref().unwrap().address()).collect();
+    loop {
+        let wires: Vec<_> = all.iter_mut().flat_map(|m| core::mem::take(&mut m.out)).collect();
+        if wires.is_empty() {
+            return;
+        }
+        for (_, to, w) in wires {
+            let i = addr.iter().position(|a| *a == to).unwrap();
+            all[i].receive_wire(&w);
+        }
+    }
+}
+
+#[test]
+fn gruppo_fra_chi_non_si_conosce() {
+    let mut p = [trama(1), trama(2), trama(3)];
+    // Bob e Carla incollano l'invito di Alice; fra loro non si sono mai scritti.
+    let code = p[0].invite().unwrap();
+    for i in [1, 2] {
+        assert!(p[i].accept_invite(&code, "Alice"));
+        type_(&mut p[i], "ciao");
+        p[i].key(13);
+        consegna(&mut p);
+        p[0].accept();
+    }
+    let peers: Vec<String> = [1, 2].iter().map(|&i| p[i].vault.as_ref().unwrap().address()).collect();
+    let g = p[0].new_group("Gita", &[&peers[0], &peers[1]]).unwrap();
+    p[0].sel = Some(g);
+    type_(&mut p[0], "si parte");
+    p[0].key(13);
+    consegna(&mut p);
+    // Bob e Carla rispondono insieme, prima di aver ricevuto niente l'uno dall'altra.
+    for (i, t) in [(1, "vengo"), (2, "anch'io")] {
+        p[i].sel = p[i].chats.iter().find(|c| c.peer.starts_with("g:")).map(|c| c.id);
+        type_(&mut p[i], t);
+        p[i].key(13);
+    }
+    consegna(&mut p);
+    for i in [1, 2] {
+        type_(&mut p[i], "a dopo");
+        p[i].key(13);
+        consegna(&mut p);
+    }
+    for m in &p {
+        let c = m.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap();
+        let all: String = c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("|");
+        assert!(all.contains("vengo") && all.contains("anch'io") && all.matches("a dopo").count() == 2, "{all}");
+        assert!(c.msgs.iter().filter(|m| m.mine).all(|m| m.wait.is_empty()), "consegne confermate");
+        assert!(m.requests.is_empty());
+    }
+}
+
+#[test]
+fn silenzia_e_blocca() {
+    let mut p = [trama(1), trama(2)];
+    let code = p[0].invite().unwrap();
+    assert!(p[1].accept_invite(&code, "A"));
+    type_(&mut p[1], "ciao");
+    p[1].key(13);
+    consegna(&mut p);
+    p[0].accept();
+    p[0].page = false;
+    p[0].news.clear();
+    for (cmd, msgs, news) in [(16, 2, 0), (17, 2, 0), (17, 3, 1)] {
+        // Silenziata: arriva senza avviso. Bloccata: non arriva. Sbloccata: di nuovo tutto.
+        p[0].menu(cmd);
+        type_(&mut p[1], "ehi");
+        p[1].key(13);
+        consegna(&mut p);
+        assert_eq!((p[0].chats[0].msgs.len(), p[0].news.len()), (msgs, news), "voce {cmd}");
+    }
+    let mut again = app(800, 500);
+    p[0].menu(16);
+    again.load(&p[0].save());
+    assert_eq!(again.chats[0].quiet, 1);
+}
+
+#[test]
+fn vocale_col_microfono_al_posto_di_invia() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.out.clear();
+    paint(&mut a);
+    let mic = a.hits.iter().find(|h| h.1 == Hit::Micro).unwrap().0;
+    a.key(K_CLICK | (mic[0] as u32 + 2) << 12 | (mic[1] as u32 + 2));
+    paint(&mut a);
+    assert!(a.voice == Some(0) && a.hits.iter().any(|h| h.1 == Hit::Annulla));
+    let send = a.hits.iter().find(|h| h.1 == Hit::Send).unwrap().0;
+    a.key(K_CLICK | (send[0] as u32 + 2) << 12 | (send[1] as u32 + 2));
+    assert!(a.voice_done);
+    a.voice = None;
+    assert!(a.attach("Vocale-1-2.wav", &[0; 44 + 8000 * 12]));
+    assert_eq!(a.cur().unwrap().msgs.last().unwrap().text, "Vocale 0:12");
+    // Dopo il riavvio il vocale si riconosce ancora (e si può riascoltare).
+    let key = a.cur().unwrap().msgs.last().unwrap().att;
+    let mut c = trama(1);
+    c.load(&a.save());
+    assert!(c.chats.iter().flat_map(|c| &c.msgs).any(|m| m.att == key && key != 0));
+    assert!(is_voice("Vocale-1-2.wav") && !is_voice("Vocale-../x.wav"));
+}
+
+#[test]
+fn profilo_il_nome_arriva_con_la_tilde_e_resta() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.account = "Anna".into();
+    a.told.clear();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.out.clear();
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().any(|c| c.name == "~Anna"), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    let mut c = trama(2);
+    c.load(&b.save());
+    assert!(c.chats.iter().any(|c| c.name == "~Anna"));
+    // Chi non vuole dirlo, non lo dice.
+    a.compose = "/profilo -".into();
+    a.send();
+    assert_eq!(a.my_name(), "");
+    let mut s = trama(3);
+    s.receive(Chan::Sms, "+39 333 1234567", "+39 333 1234567", "ciao");
+    assert!(s.from_book(|_| Some("Carla".into())));
+    assert_eq!(s.chats[0].name, "Carla");
+}
+
+#[test]
+fn copia_e_ripristino_senza_sessioni() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    // La busta col nome e l'invito, rimasta in coda dal primo messaggio.
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    let give = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, _, w) in core::mem::take(&mut from.out) {
+            to.receive_wire(&w);
+        }
+    };
+    let scrivi = |m: &mut Messaggi, t: &str| {
+        m.sel = m.chats.first().map(|c| c.id);
+        m.compose = t.into();
+        m.send();
+    };
+    let has = |m: &Messaggi, t: &str| m.chats.iter().flat_map(|c| &c.msgs).any(|x| x.text == t);
+    give(&mut b, &mut a);
+    scrivi(&mut a, "prima");
+    give(&mut a, &mut b);
+    scrivi(&mut b, "risposta");
+    give(&mut b, &mut a);
+    let copy = a.copy_text();
+    assert!(!copy.lines().any(|l| l.starts_with("P ")), "{copy}");
+    let old = a.copy_text();
+    // Apparecchio nuovo, con un altro seme.
+    let mut n = trama(9);
+    n.restore(&old, 7);
+    assert_eq!(n.vault.as_ref().unwrap().address(), a.vault.as_ref().unwrap().address());
+    assert!(has(&n, "prima") && has(&n, "risposta"));
+    scrivi(&mut n, "dal nuovo");
+    give(&mut n, &mut b);
+    assert!(has(&b, "dal nuovo"));
+    scrivi(&mut b, "ti leggo");
+    give(&mut b, &mut n);
+    assert!(has(&n, "ti leggo"));
+    // Anche chi era stato invitato ricomincia: ha l'invito dell'altro, arrivato col nome.
+    let mut m = trama(8);
+    m.restore(&b.copy_text(), 9);
+    scrivi(&mut m, "anch'io");
+    give(&mut m, &mut n);
+    assert!(has(&n, "anch'io"));
+}
+
+#[test]
+fn profilo_senza_nome_manda_solo_l_invito() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.told.clear();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().all(|c| !c.name.starts_with('~')), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    assert!(b.names.is_empty(), "{:?}", b.names);
+}
+
+#[test]
+fn chiamata_invito_accetto_e_chiudi() {
+    use crate::chiamata::Voce;
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let pass = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, w) in core::mem::take(&mut from.ring) {
+            to.receive_wire(&w);
+        }
+    };
+    (a.now_s, b.now_s) = (1000, 1001);
+    a.sel = a.chats.first().map(|c| c.id);
+    a.start_call();
+    assert!(matches!(a.voce.pop(), Some(Voce::Prepara(_))));
+    a.call_ready(([10, 0, 0, 1], 4000), 1000);
+    pass(&mut a, &mut b);
+    assert!(matches!(b.voce.pop(), Some(Voce::Squilla(_))));
+    b.call_ready(([10, 0, 0, 2], 5000), 1002);
+    let Some(Voce::Avvia(k, r)) = b.voce.pop() else { panic!() };
+    assert_eq!(r, ([10, 0, 0, 1], 4000));
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Avvia(k, ([10, 0, 0, 2], 5000))));
+    b.call_closed();
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Chiudi));
+    assert!(a.call.is_none() && b.call.is_none());
+    // Senza risposta si smette; un invito vecchio non squilla.
+    a.start_call();
+    a.call_ready(([10, 0, 0, 1], 4000), 2000);
+    a.call_tick(2061);
+    assert!(a.call.is_none());
+    a.ring.truncate(1);
+    b.now_s = 2500;
+    pass(&mut a, &mut b);
+    assert!(b.call.is_none() && b.chats.iter().flat_map(|c| &c.msgs).any(|m| m.text == "Chiamata persa"));
 }

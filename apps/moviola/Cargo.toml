@@ -1,0 +1,25 @@
+[package]
+name = "haiku-app-moviola"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Moviola, il programma (docs/moviola.md). Non sa dove gira: file, suono, orologio e finestra li dà il guscio."
+
+[dependencies]
+desk = { package = "haiku-desk", path = "../../desk", default-features = false, features = ["snella"] }
+hdraw = { path = "../../hdraw" }
+haiku-moviola = { path = "../../moviola" }
+haiku-scambio = { path = "../../scambio" }
+prisma = { path = "../../prisma" }
+libm = "0.2"
+
+[workspace]
+
+# Le prove disegnano la finestra intera centinaia di volte.
+[profile.test]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

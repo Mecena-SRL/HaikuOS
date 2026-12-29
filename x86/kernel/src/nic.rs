@@ -12,28 +12,12 @@ use haiku_router::eth::{Arp, ARP_LEN};
 use haiku_router::fuse::{Class, Fuse, Medium, Prefer};
 
 use crate::console::{put_dec, puts};
-use crate::{e1000, r8169, timer, usbnet, vnet};
+use crate::{e1000, misure, r8169, timer, usbnet, vnet};
 
-/// Una scheda: invio e ricezione di frame Ethernet.
-pub trait Port {
-    fn name(&self) -> &'static str;
-    fn mac(&self) -> [u8; 6];
-    fn tx(&mut self, frame: &[u8]) -> bool;
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize>;
-    /// Manda gli interrupt di ricezione al core `apic` con vettore `vec` (MSI/MSI-X). Falso se la
-    /// scheda non lo sa fare: allora la sveglia resta il timer.
-    fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
-        false
-    }
-    /// Tunnel: il server risponde.
-    fn ready(&self) -> bool {
-        true
-    }
-    /// Pacchetti IP nudi, senza Ethernet (tunnel).
-    fn ip_only(&self) -> bool {
-        false
-    }
-}
+/// La scheda vista dal registro: comune col kernel a 32 bit.
+#[path = "porta.rs"]
+mod porta;
+pub use porta::Port;
 
 impl Port for vnet::Net {
     fn name(&self) -> &'static str {
@@ -50,21 +34,6 @@ impl Port for vnet::Net {
     }
     fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
         vnet::Net::route_irq(self, apic, vec)
-    }
-}
-
-impl Port for e1000::E1000 {
-    fn name(&self) -> &'static str {
-        "e1000"
-    }
-    fn mac(&self) -> [u8; 6] {
-        self.mac
-    }
-    fn tx(&mut self, frame: &[u8]) -> bool {
-        self.send(frame)
-    }
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        self.recv(out, us)
     }
 }
 
@@ -111,6 +80,8 @@ impl haiku_mk::chan::Device for PortDev {
 /// Scheda dietro il canale mk: lo stack manda messaggi, non tocca la scheda. docs/microkernel-layers.md.
 /// I frame passano per concessione: il pool resta minimo (solo messaggi senza dati).
 struct MkPort {
+    /// Byte ricevuti e mandati.
+    byte: [u64; 2],
     name: &'static str,
     mac: [u8; 6],
     ch: Box<haiku_mk::chan::Chan<PortDev, 8, 1>>,
@@ -124,10 +95,18 @@ impl Port for MkPort {
         self.mac
     }
     fn tx(&mut self, frame: &[u8]) -> bool {
+        let _t = misure::qui(misure::MK_RETE);
+        self.byte[1] += frame.len() as u64;
         self.ch.call_ro(TX, 0, frame).is_ok()
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
-        self.ch.call_rw(RX, 0, out).ok()
+        let _t = misure::qui(misure::MK_RETE);
+        let n = self.ch.call_rw(RX, 0, out).ok()?;
+        self.byte[0] += n as u64;
+        Some(n)
+    }
+    fn byte(&self) -> [u64; 2] {
+        self.byte
     }
     fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
         self.ch.call_ro(ROUTE, (apic as u64) << 8 | vec as u64, &[]).is_ok()
@@ -267,7 +246,7 @@ fn channel(p: Box<dyn Port>) -> Box<dyn Port> {
     puts("\n[ok] ");
     puts(p.name());
     puts(": dietro il canale mk\n");
-    Box::new(MkPort { name: p.name(), mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) })
+    Box::new(MkPort { byte: [0; 2], name: p.name(), mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) })
 }
 
 /// Aggiunge una scheda in fondo al registro e chiede un indirizzo (DHCP).
@@ -491,6 +470,7 @@ pub fn fusion() -> Vec<FuseInfo> {
 
 /// Esegue `f` sulla scheda `n`.
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    let _t = misure::qui(misure::RETE);
     let _g = NET.enter();
     ifaces().get_mut(n).map(f)
 }
@@ -667,6 +647,7 @@ fn net_loop(_: usize) -> usize {
             continue;
         }
         let t = timer::now_us();
+        let _t = misure::riposo();
         // SAFETY: interrupt abilitati solo per l'attesa: l'IPI di risveglio fa solo EOI.
         unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
         IDLE_US.fetch_add((timer::now_us() - t) as i64, Ordering::Relaxed);
@@ -712,6 +693,7 @@ pub fn poll_all() {
 
 /// Un giro; vero se qualche socket ha cambiato stato.
 fn poll_locked() -> bool {
+    let _t = misure::per(0, misure::RETE);
     let now = now_ms();
     LAST_POLL.store(now, Ordering::Relaxed);
     let mut changed = false;
@@ -756,6 +738,26 @@ pub fn uplink_test() {
             puts(u.map_or("nessuna", |n| ifaces()[n].name));
             puts("\n");
         }
+    }
+}
+
+/// Il core che si occupa solo della rete.
+pub fn core() -> Option<usize> {
+    (NET_CORE.load(Ordering::Relaxed) as usize).checked_sub(1)
+}
+
+/// Per il Monitor attività: ogni scheda, che cos'è, se è collegata, byte ricevuti e mandati.
+pub fn conta(mut f: impl FnMut(&str, &str, bool, u64, u64)) {
+    for i in fusion() {
+        let Some(&[da, a]) = ifaces().iter().find(|x| x.name == i.name).map(|x| x.link.nic.port.byte()).as_ref() else { continue };
+        let tipo = match i.medium {
+            Medium::Usb => "USB",
+            Medium::Wifi => "Wi-Fi",
+            Medium::Tunnel => "tunnel",
+            Medium::Cellular => "rete mobile",
+            Medium::Cable => "cavo",
+        };
+        f(i.name, tipo, i.healthy, da, a);
     }
 }
 

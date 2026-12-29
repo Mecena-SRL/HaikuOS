@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use core::arch::asm;
 
 use haudio::hal::{Bus, Card, Mem};
+use haudio::hda::Hda;
 use haudio::virtio::{Virtio, Way, TYPE};
 
 pub use crate::ecam::window;
@@ -76,6 +77,11 @@ pub fn regs(at: usize) -> Box<dyn Bus> {
     Box::new(Regs(at))
 }
 
+/// Un controller HDA coi registri a `at`.
+pub fn hda(_: crate::pci::Dev, at: usize) -> Option<Box<dyn Card>> {
+    Some(Box::new(Hda::new(regs(at))?))
+}
+
 /// Sul PCI non c'è altro che `sndpci` non sappia.
 pub fn other(_: crate::pci::Dev) -> Option<Box<dyn Card>> {
     None
@@ -94,7 +100,6 @@ pub fn cards(mut add: impl FnMut(Box<dyn Card>)) {
             None => kprintln!("[avviso] virtio-sound senza porte, o non parte"),
         }
     }
-    crate::ecam::init();
     crate::sndpci::cards(add);
 }
 

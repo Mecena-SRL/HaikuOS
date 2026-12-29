@@ -1,6 +1,6 @@
 //! XML di Final Cut 7 (xmeml), quello che Premiere e Resolve leggono e scrivono. Il tempo è in fotogrammi; accanto a un
 //! passaggio `start` o `end` valgono −1. I filtri che Moviola non ha restano come sigillo, con l'XML com'era.
-use crate::cantiere::{base, pezzo, Cantiere, MASSIMO};
+use crate::cantiere::{base, leggi_tc, pezzo, Cantiere, MASSIMO};
 use crate::xml::{apri, figlio, fuga, percorso, testo_di, url};
 use crate::{Errore, Resoconto};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
@@ -26,7 +26,7 @@ fn timecode(n: Node, c: Cadenza) -> (Tempo, bool) {
     let c = cadenza(t).unwrap_or(c);
     let s = testo_di(t, "string");
     let df = testo_di(t, "displayformat") == "DF" || s.contains(';');
-    (numero(t, "frame").map(|f| c.da(f)).or_else(|| c.leggi(s)).unwrap_or(0), df)
+    (numero(t, "frame").map(|f| c.da(f)).or_else(|| leggi_tc(c, s)).unwrap_or(0), df)
 }
 
 struct Lettore<'a, 'i> {
@@ -434,6 +434,10 @@ impl Scrittore<'_> {
         } else if q.dopo == 0 {
             "end"
         } else {
+            // L'XML 7 sa dire solo inizio, centro o fine.
+            if c.a(taglio) != (c.a(taglio - q.avanti) + c.a(taglio + q.dopo)) / 2 {
+                self.r.vicino("dissolvenza non centrata: il taglio va al centro", &q.tipo);
+            }
             "center"
         };
         let nome = match q.tipo.as_str() {
@@ -510,7 +514,7 @@ impl Scrittore<'_> {
         let ripresa = film.get::<Ripresa>(p.fonte);
         let annidata = film.get::<Serie>(p.fonte).filter(|_| livello < 4);
         if ripresa.is_none() && annidata.is_none() {
-            self.r.perso("pezzo senza ripresa (titolo, colore, velo)", &p.nome);
+            self.r.perso("titolo, colore o velo: resta un buco", &p.nome);
         } else {
             self.r.pezzi += 1;
             let corsa = p.quando(p.fine()) - p.quando(p.a);

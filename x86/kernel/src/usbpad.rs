@@ -61,7 +61,7 @@ pub fn open(hc: &mut Hc, mut d: Dev, config: u8, id: (u16, u16), found: &[Found]
         } else {
             Some(Game::new(f, id, n))
         };
-        let (Some(game), Some(mem)) = (game, Dma::new(2)) else { continue };
+        let (Some(game), Some(mem)) = (game, hc.pool.alloc(2)) else { continue };
         slots.push(Slot {
             id: NEXT.fetch_add(1, Relaxed),
             game,
