@@ -32,6 +32,8 @@ struct Core {
 static CORI: [Core; CPUS] = [const { Core { da: AtomicU64::new(0), conto: AtomicU16::new(FERMO), lavoro: AtomicU64::new(0), presta: AtomicU16::new(KERNEL as u16) } }; CPUS];
 /// Cicli e volte, chi × luogo. `VIA`: di chi non c'è più, perché i totali non tornino indietro.
 static TEMPO: [[AtomicU64; LUOGHI]; CHI] = [const { [const { AtomicU64::new(0) }; LUOGHI] }; CHI];
+/// `TEMPO` all'ultima lettura: scrivere le righe dura, e intanto i conti corrono.
+static LETTO: [[AtomicU64; LUOGHI]; CHI] = [const { [const { AtomicU64::new(0) }; LUOGHI] }; CHI];
 static VOLTE: [[AtomicU32; LUOGHI]; CHI] = [const { [const { AtomicU32::new(0) }; LUOGHI] }; CHI];
 static VIA: [[AtomicU64; 2]; LUOGHI] = [const { [const { AtomicU64::new(0) }; 2] }; LUOGHI];
 /// µs di scheda grafica, per chi; e per scheda, coi lavori finiti.
@@ -142,8 +144,8 @@ fn us(cicli: u64) -> u64 {
     (cicli as u128 * 1_000_000 / timer::tsc().1 as u128) as u64
 }
 
-/// Porta nella tabella il tempo dei conti ancora aperti, di tutti i core.
-fn assesta() {
+/// Porta nella tabella il tempo dei conti ancora aperti, di tutti i core, e la fotografa. Dà il lavoro dei core allora.
+fn assesta() -> [u64; CPUS] {
     for k in &CORI {
         if k.da.load(Relaxed) != 0 {
             let conto = k.conto.load(Relaxed);
@@ -151,13 +153,15 @@ fn assesta() {
             segna(k, conto, ora.saturating_sub(k.da.swap(ora, Relaxed)));
         }
     }
+    TEMPO.iter().flatten().zip(LETTO.iter().flatten()).for_each(|(t, l)| l.store(t.load(Relaxed), Relaxed));
+    core::array::from_fn(|c| CORI[c].lavoro.load(Relaxed))
 }
 
-/// Il conto di `chi`: µs di ogni luogo, poi le volte. Dà i µs di scheda grafica.
+/// Il conto di `chi` all'ultima lettura: µs di ogni luogo, poi le volte. Dà i µs di scheda grafica.
 fn tempi(chi: u8, n: &mut [u64; 2 * LUOGHI]) -> u64 {
     let chi = chi as usize % CHI;
     for l in 0..LUOGHI {
-        n[l] = us(TEMPO[chi][l].load(Relaxed));
+        n[l] = us(LETTO[chi][l].load(Relaxed));
         n[LUOGHI + l] = VOLTE[chi][l].load(Relaxed) as u64;
     }
     GRAFICHE[chi].load(Relaxed)
@@ -202,15 +206,15 @@ fn righe(o: &mut String) {
     let org = cpumk::conta();
     let m = unimem::stats();
     // Per ultimi e nello stesso momento l'ora, i core e i conti: così tornano.
-    assesta();
+    let lavoro = assesta();
     riga(o, "ora", "", "", "", &[timer::now_us()]);
-    for (c, k) in CORI.iter().enumerate().take_while(|&(c, _)| c == 0 || smp::online(c)) {
+    for (c, &l) in lavoro.iter().enumerate().take_while(|&(c, _)| c == 0 || smp::online(c)) {
         let ruolo = if c == 0 { 0 } else if nic::core() == Some(c) { 2 } else { 1 };
-        riga(o, "core", &format!("{c}"), "", "", &[us(k.lavoro.load(Relaxed)), ruolo]);
+        riga(o, "core", &format!("{c}"), "", "", &[us(l), ruolo]);
     }
     for (l, &(tipo, sigla)) in LUOGO.iter().enumerate() {
         let t = |i: usize| VIA[l][i].load(Relaxed);
-        let cicli = TEMPO.iter().fold(t(0), |s, c| s + c[l].load(Relaxed));
+        let cicli = LETTO.iter().fold(t(0), |s, c| s + c[l].load(Relaxed));
         let volte = VOLTE.iter().fold(t(1), |s, c| s + c[l].load(Relaxed) as u64);
         let (us, si) = (us(cicli), |v: bool| v as u64);
         match (tipo, l) {

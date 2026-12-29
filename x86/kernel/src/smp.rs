@@ -218,6 +218,16 @@ pub fn slice_timer(n: u32) {
     }
 }
 
+/// Il vettore di prelazione su questo core, appena gli interrupt si riaccendono: come se il tick arrivasse adesso.
+pub fn subito() -> bool {
+    // SAFETY: solo lettura; la scrive `start` prima che esistano app.
+    let apic = unsafe { APIC };
+    if apic != 0 {
+        icr(apic, 1 << 18 | 1 << 14 | PREEMPT_VEC as u32);
+    }
+    apic != 0
+}
+
 /// Chiede di fermare il thread di app sul core `c` al prossimo tick.
 pub fn preempt(c: usize) {
     if let Some(f) = PREEMPT.get(c) {
