@@ -221,13 +221,19 @@ impl Params {
 
 /// Argon2id completo: password, sale, segreto opzionale `k`, dati associati `x`.
 pub fn argon2id(out: &mut [u8], pwd: &[u8], salt: &[u8], k: &[u8], x: &[u8], par: Params) {
+    argon2(2, out, pwd, salt, k, x, par)
+}
+
+/// Come sopra col tipo scelto: 0 = Argon2d (lo usano i file di KeePass), 2 = Argon2id.
+#[allow(clippy::too_many_arguments)]
+pub fn argon2(y: u32, out: &mut [u8], pwd: &[u8], salt: &[u8], k: &[u8], x: &[u8], par: Params) {
     let Params { t, m, p } = par;
     assert!(t >= 1 && p >= 1 && m >= 8 * p && out.len() >= 4);
     let le = |v: u32| v.to_le_bytes();
     let mut h0 = [0u8; 72];
     {
         let mut h = Blake2b::new(64);
-        h.update(&le(p)).update(&le(out.len() as u32)).update(&le(m)).update(&le(t)).update(&le(0x13)).update(&le(2));
+        h.update(&le(p)).update(&le(out.len() as u32)).update(&le(m)).update(&le(t)).update(&le(0x13)).update(&le(y));
         h.update(&le(pwd.len() as u32)).update(pwd).update(&le(salt.len() as u32)).update(salt);
         h.update(&le(k.len() as u32)).update(k).update(&le(x.len() as u32)).update(x);
         h.finalize(&mut h0[..64]);
@@ -250,7 +256,7 @@ pub fn argon2id(out: &mut [u8], pwd: &[u8], salt: &[u8], k: &[u8], x: &[u8], par
     for pass in 0..t as usize {
         for s in 0..4usize {
             for l in 0..lanes {
-                let indep = pass == 0 && s < 2;
+                let indep = y == 2 && pass == 0 && s < 2;
                 let mut input: Block = [0; 128];
                 let mut addr: Block = [0; 128];
                 if indep {
@@ -259,7 +265,7 @@ pub fn argon2id(out: &mut [u8], pwd: &[u8], salt: &[u8], k: &[u8], x: &[u8], par
                     input[2] = s as u64;
                     input[3] = mprime as u64;
                     input[4] = t as u64;
-                    input[5] = 2;
+                    input[5] = y as u64;
                 }
                 let next_addr = |input: &mut Block, addr: &mut Block| {
                     input[6] += 1;

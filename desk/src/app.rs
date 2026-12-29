@@ -309,6 +309,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Macchina
     } else if crate::apps::iso::ready() && filmato(k, name) {
         AppKind::Proiettore
+    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("kdbx") {
+        AppKind::Passwords
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Office(_)) && crate::riserva::e_carattere(name) {
@@ -358,6 +360,10 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
         if si && !v.contains(&a) {
             v.push(a);
         }
+    }
+    // Il CSV di un altro gestore di password.
+    if estensione(name) == "csv" {
+        v.push(AppKind::Passwords);
     }
     // «Apri con → Posta»: un messaggio nuovo col file allegato.
     if crate::apps::iso::ready() && matches!(k, Kind::Text(_) | Kind::Code(_) | Kind::Rich(_) | Kind::Office(_) | Kind::Image { .. }) {
@@ -468,6 +474,9 @@ pub enum Req {
     /// L'app chiede la password della persona prima di mostrare qualcosa di chiuso (Foto › Nascoste):
     /// se è giusta il sistema le manda `App::go("sblocca")`.
     Unlock(AppKind),
+    /// Copia una password o un codice: non entra nel vassoio degli appunti e si toglie dopo 90 secondi,
+    /// anche ad app chiusa, o bloccando lo schermo.
+    CopiaSegreta(String),
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
     /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.

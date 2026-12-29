@@ -13,8 +13,10 @@ mod tests;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use kintsugi::argon2::Params;
+use zeroize::Zeroize;
 pub use haiku_password::vault::{Field, Item, Kind};
-use haiku_password::{check, csv, gen, totp::Totp, Drbg};
+use haiku_password::{check, csv, gen, kdbx, totp::Totp, Drbg};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
@@ -114,6 +116,7 @@ pub enum Ask {
     Delete,
     Share,
     Group,
+    Export,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -144,6 +147,8 @@ pub struct Portachiavi {
     pub now: u64,
     last: u64,
     pub locked: bool,
+    /// «Apri» premuto a cassaforte chiusa: chi ospita chiede la password, poi chiama `unlock`.
+    pub wants_unlock: bool,
     pub drawer: Drawer,
     pub sel: Option<[u8; 16]>,
     pub view: Vec<usize>,
@@ -153,13 +158,16 @@ pub struct Portachiavi {
     pub cerca: bool,
     pub ed: Option<Edit>,
     pub ask: Option<Ask>,
+    /// Domanda della password di un file KeePass: il file da importare (`None` = si esporta) e ciò
+    /// che si sta scrivendo.
+    pub kx: Option<(Option<Vec<u8>>, String)>,
     /// Password della voce scelta mostrata (fino al cambio di voce).
     pub shown: bool,
     /// Sugli schermi stretti la scheda al posto della lista.
     pub page: bool,
     /// Testo da mettere negli appunti, CSV da scrivere: li prende chi ospita il cuore.
     pub copy: Option<String>,
-    pub export: Option<String>,
+    pub export: Option<(&'static str, Vec<u8>)>,
     /// Voce da mandare con Messaggi (`vault::encode` di una voce, senza cronologia né gruppo).
     pub share: Option<Vec<u8>>,
     /// Voci trovate trapelate dal controllo in rete (lo fa la scrivania, se l'utente lo accende).
@@ -183,6 +191,7 @@ impl Portachiavi {
             now: 0,
             last: 0,
             locked: false,
+            wants_unlock: false,
             drawer: Drawer::All,
             sel: None,
             view: Vec::new(),
@@ -191,6 +200,7 @@ impl Portachiavi {
             cerca: false,
             ed: None,
             ask: None,
+            kx: None,
             shown: false,
             page: false,
             copy: None,
@@ -237,8 +247,13 @@ impl Portachiavi {
 
     pub fn lock(&mut self) {
         (self.locked, self.shown, self.ask, self.ed, self.finding) = (true, false, None, None, false);
+        self.kx = None;
         self.find.clear();
         self.refresh();
+    }
+
+    pub fn unlock(&mut self) {
+        (self.locked, self.wants_unlock, self.last) = (false, false, self.now);
     }
 
     fn live(&self) -> impl Iterator<Item = (usize, &Item)> {
@@ -434,6 +449,55 @@ impl Portachiavi {
         }
     }
 
+    /// Un file `.kdbx` dato con Apri con: chiede la sua password.
+    pub fn open_kdbx(&mut self, file: Vec<u8>) {
+        if !self.locked {
+            (self.kx, self.ed, self.ask) = (Some((Some(file), String::new())), None, None);
+        }
+    }
+
+    /// Invio nella domanda del file KeePass.
+    fn kx_done(&mut self) {
+        let Some((file, mut pw)) = self.kx.take() else { return };
+        let now = self.now * 1000;
+        let mut r = |b: &mut [u8]| self.rng.fill(b);
+        match file {
+            Some(f) => match kdbx::open(&f, &pw, now, &mut r) {
+                Ok(new) => self.add(new, 0),
+                Err(kdbx::Error::Open) => {
+                    self.note = "Password del file sbagliata".into();
+                    self.kx = Some((Some(f), String::new()));
+                }
+                Err(kdbx::Error::Heavy) => self.note = "Il file chiede troppa memoria: in KeePass abbassala a 64 MB".into(),
+                Err(kdbx::Error::Format) => self.note = "File non letto: in KeePass salvalo come KDBX 4".into(),
+            },
+            None if pw.chars().count() < 8 => {
+                self.note = "Almeno 8 caratteri per la password del file".into();
+                self.kx = Some((None, pw));
+                return;
+            }
+            None => {
+                self.export = Some(("Password.kdbx", kdbx::save(&self.items, &pw, Params::DEFAULT, &mut r)));
+                self.note = "Esportate cifrate in Documenti/Password.kdbx".into();
+            }
+        }
+        pw.zeroize();
+    }
+
+    /// Voci arrivate da un file (più `joined` codici già uniti a voci che c'erano).
+    fn add(&mut self, new: Vec<Item>, joined: usize) {
+        let found = new.len() + joined;
+        let n = csv::add_new(&mut self.items, new) + joined;
+        self.note = match (found, n) {
+            (0, _) => "Nel file non ci sono password né codici".into(),
+            (_, 0) => "Le voci del file c'erano già".into(),
+            (f, n) if f == n => format!("Importate {n} voci"),
+            (f, n) => format!("Importate {n} voci (già presenti: {})", f - n),
+        };
+        self.dirty |= n > 0;
+        self.refresh();
+    }
+
     /// Conferma data: fa il gesto chiesto.
     fn yes(&mut self) {
         match self.ask.take() {
@@ -456,6 +520,10 @@ impl Portachiavi {
             Some(Ask::Group) => {
                 self.group = self.cur().map(|i| i.id);
                 self.note = "Scegli in Messaggi la conversazione Trama: la voce resterà aggiornata per tutti".into();
+            }
+            Some(Ask::Export) => {
+                self.export = Some(("Password.csv", csv::export(&self.items).into_bytes()));
+                self.note = "Esportate in Documenti/Password.csv: il file è in chiaro, cancellalo dopo l'uso".into();
             }
             None => {}
         }
@@ -499,16 +567,7 @@ impl Portachiavi {
             }
             new.push(Item { kind: Kind::Login, id, when: now, fields });
         }
-        let found = new.len() + joined;
-        let n = csv::add_new(&mut self.items, new) + joined;
-        self.note = match (found, n) {
-            (0, _) => "Nel file non ci sono password né codici".into(),
-            (_, 0) => "Le voci del file c'erano già".into(),
-            (f, n) if f == n => format!("Importate {n} voci"),
-            (f, n) => format!("Importate {n} voci (già presenti: {})", f - n),
-        };
-        self.dirty |= n > 0;
-        self.refresh();
+        self.add(new, joined);
     }
 
     pub fn wheel(&mut self, d: i32) {
@@ -542,9 +601,10 @@ impl Portachiavi {
             Hit::Gen => self.regen(),
             Hit::Done => self.done(),
             Hit::Cancel => self.ed = None,
+            Hit::Yes if self.kx.is_some() => self.kx_done(),
             Hit::Yes => self.yes(),
-            Hit::No => self.ask = None,
-            Hit::Unlock => self.locked = false,
+            Hit::No => (self.ask, self.kx) = (None, None),
+            Hit::Unlock => self.wants_unlock = true,
             Hit::Find | Hit::Nothing => {}
         }
     }
@@ -596,13 +656,23 @@ impl Portachiavi {
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
         if self.locked {
-            self.locked = b != 13;
+            self.wants_unlock = b == 13;
             return b == 13;
         }
         if self.ask.is_some() {
             match b {
                 13 => self.yes(),
                 27 | 8 => self.ask = None,
+                _ => return false,
+            }
+            return true;
+        }
+        if let Some((_, pw)) = &mut self.kx {
+            match (b, ch) {
+                (13, _) => self.kx_done(),
+                (27, _) => self.kx = None,
+                (8 | K_PAROLA | K_TUTTO, _) => canc(pw, b),
+                (_, Some(c)) if !ctrl && pw.len() < 200 => pw.push(c),
                 _ => return false,
             }
             return true;
@@ -681,6 +751,10 @@ impl Portachiavi {
 
     /// Voci del ☰ e dei verbi (`draw::declare`).
     pub fn menu(&mut self, id: u16) -> Option<bool> {
+        // A cassaforte chiusa nessuna voce del menu fa qualcosa.
+        if self.locked {
+            return None;
+        }
         match id {
             1 => self.new_item(),
             2 => self.edit(),
@@ -690,11 +764,9 @@ impl Portachiavi {
             6 => self.copy_field(Field::User),
             7 => self.copy_field(Field::Totp),
             8 => self.ask = self.cur().map(|_| Ask::Show),
-            9 => {
-                self.export = Some(csv::export(&self.items));
-                self.note = "Esportate in Documenti/Password.csv: il file è in chiaro, cancellalo dopo l'uso".into();
-            }
+            9 => self.ask = Some(Ask::Export),
             10 => self.lock(),
+            14 => (self.kx, self.ed, self.ask) = (Some((None, String::new())), None, None),
             11 => self.finding = true,
             12 => self.ask = self.cur().map(|_| Ask::Share),
             13 => self.ask = self.cur().map(|_| Ask::Group),
@@ -717,6 +789,9 @@ impl Portachiavi {
         }
         if self.locked {
             return "Password è chiusa · Invio per aprire".into();
+        }
+        if self.kx.is_some() {
+            return "Invio conferma · Esc annulla".into();
         }
         if self.ed.is_some() {
             return "Invio salva · Esc annulla · Tab campo dopo · Ctrl+G nuova password".into();

@@ -158,3 +158,53 @@ fn passkey() {
     assert_eq!(for_host(&v, "gist.github.com").count(), 1);
     assert_eq!(for_host(&v, "github.com.evil.io").count(), 0);
 }
+
+/// File fatto con `keepassxc-cli` (dati finti): KDBX 4, AES-256, Argon2d, gzip, un gruppo, una voce
+/// nel cestino e una con la cronologia. Poi il nostro file, avanti e indietro.
+#[test]
+fn kdbx_di_keepassxc_e_nostro() {
+    use haiku_password::kdbx::{self, Error};
+    let mut n = 0u8;
+    let mut r = |b: &mut [u8]| b.iter_mut().for_each(|x| (*x, n) = (n, n.wrapping_add(7)));
+    let file = include_bytes!("dati/keepassxc.kdbx");
+    assert_eq!(kdbx::open(file, "sbagliata", 1, &mut r), Err(Error::Open));
+    let v = kdbx::open(file, "prova-finta", 1, &mut r).unwrap();
+    let t = |i: &Item, f| String::from_utf8_lossy(i.get(f).unwrap_or_default()).into_owned();
+    let all: Vec<_> = v.iter().map(|i| (t(i, Field::Title), t(i, Field::User), t(i, Field::Secret))).collect();
+    let row = |a: &str, b: &str, c: &str| (a.into(), b.into(), c.into());
+    assert_eq!(all, [row("Banca finta", "mario", "segr&<to>-finto"), row("Rete", "a", "cambiata-2")]);
+    assert_eq!(t(&v[0], Field::Site), "www.esempio.it");
+    assert!(t(&v[0], Field::Notes).contains("due"));
+    // Un secondo file (pykeepass): Argon2d, ChaCha20 o AES.
+    let v = kdbx::open(include_bytes!("dati/argon2d.kdbx"), "prova-finta", 1, &mut r).unwrap();
+    assert_eq!(row("Finta", "u", "s3greta-finta"), (t(&v[0], Field::Title), t(&v[0], Field::User), t(&v[0], Field::Secret)));
+    // Ogni tipo di voce torna com'era.
+    let mk = |kind, fields: &[(Field, &[u8])]| Item { kind, id: [kind as u8; 16], when: 1, fields: fields.iter().map(|(f, v)| (*f, v.to_vec())).collect() };
+    let items = [
+        mk(Kind::Login, &[(Field::Title, b"A & <B>"), (Field::Site, b"a.it"), (Field::Secret, "perché".as_bytes()), (Field::Totp, b"otpauth://totp/A?secret=GEZDGNBVGY3TQOJQ")]),
+        mk(Kind::Wifi, &[(Field::Title, b"Casa"), (Field::Secret, b"wifi-finta")]),
+        mk(Kind::Passkey, &[(Field::Title, b"s.it"), (Field::Secret, &[0, 255, 3]), (Field::CredId, &[9; 16]), (Field::Handle, b"u")]),
+        mk(Kind::Note, &[(Field::Title, b"N"), (Field::Notes, b"1\n2")]),
+        mk(Kind::Card, &[(Field::Title, b"C"), (Field::Secret, b"0000")]),
+    ];
+    let out = kdbx::save(&items, "prova-finta", kintsugi::argon2::Params { t: 1, m: 64, p: 1 }, &mut r);
+    assert!(!out.windows(10).any(|w| w == b"wifi-finta"));
+    let back = kdbx::open(&out, "prova-finta", 1, &mut r).unwrap();
+    assert_eq!(back.len(), items.len());
+    for (a, b) in items.iter().zip(&back) {
+        assert_eq!(a.kind, b.kind);
+        for (f, v) in &a.fields {
+            if *f == Field::Totp {
+                assert!(b.get(*f).is_some());
+            } else {
+                assert_eq!(b.get(*f), Some(&v[..]), "{:?} {f:?}", a.kind);
+            }
+        }
+    }
+    let mut bad = out.clone();
+    *bad.iter_mut().rev().nth(40).unwrap() ^= 1;
+    assert_eq!(kdbx::open(&bad, "prova-finta", 1, &mut r), Err(Error::Open));
+    for n in [0, 10, 80, out.len() - 1] {
+        assert!(kdbx::open(&out[..n], "prova-finta", 1, &mut r).is_err());
+    }
+}

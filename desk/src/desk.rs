@@ -652,6 +652,8 @@ pub struct Desk {
     admin_for: Option<AppKind>,
     /// Chi ha chiesto la password della persona (`Req::Unlock`): usa lo stesso foglio dell'amministratore.
     unlock_for: Option<AppKind>,
+    /// Il segreto negli appunti e quando ci è entrato (ms).
+    segreto: Option<(String, u32)>,
     admin_sel: usize,
     /// Conferma appena data: vale per l'app in attesa.
     admin_pass: bool,
@@ -1010,6 +1012,7 @@ impl Desk {
             admin_until: None,
             admin_for: None,
             unlock_for: None,
+            segreto: None,
             admin_sel: 0,
             admin_pass: false,
             lock_msg: "",
@@ -2849,7 +2852,18 @@ impl Desk {
         }
     }
 
+    /// Toglie dagli appunti la password copiata, se è ancora lì.
+    fn scorda_segreto(&mut self) {
+        if self.segreto.take().is_some_and(|s| s.0 == self.clip) {
+            self.clip.clear();
+        }
+    }
+
     pub fn lock(&mut self) {
+        self.scorda_segreto();
+        for w in self.wins.iter_mut().filter(|w| w.app.kind() == AppKind::Passwords) {
+            w.app.go("chiudi");
+        }
         self.save_all();
         self.custodisci();
         self.overlay = Overlay::Lock;
@@ -3014,9 +3028,10 @@ impl Desk {
         let (mine, inst) = (self.unlock_mia(), matches!(self.unlock_for, Some(AppKind::Installer | AppKind::Terminal)));
         let uid = if mine { Some(self.uid) } else { admins.get(self.admin_sel).copied() };
         let name = uid.and_then(|u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
-        let what = if inst { "Un'app nuova entra in Applicazioni, per tutti." } else if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
+        let keys = self.unlock_for == Some(AppKind::Passwords);
+        let what = if inst { "Un'app nuova entra in Applicazioni, per tutti." } else if keys { "Le password si aprono con la tua password." } else if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
         let altro = if admins.len() > 1 && !mine { " (Tab: altro amministratore)" } else { "" };
-        [(if inst { "Installare l'app?" } else if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }).into(), what.into(), format!("Password di {name}{altro}")]
+        [(if inst { "Installare l'app?" } else if keys { "Password è chiusa" } else if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }).into(), what.into(), format!("Password di {name}{altro}")]
     }
 
     /// La password pende dalla barra di sistema, l'unica zona che nessuna app copre né disegna
@@ -3090,7 +3105,7 @@ impl Desk {
     }
 
     fn process_reqs(&mut self) {
-        if !self.clip.is_empty() && self.tray.first() != Some(&self.clip) {
+        if !self.clip.is_empty() && self.tray.first() != Some(&self.clip) && self.segreto.as_ref().is_none_or(|s| s.0 != self.clip) {
             let c = self.clip.clone();
             self.tray.retain(|t| *t != c);
             self.tray.insert(0, c);
@@ -3117,6 +3132,10 @@ impl Desk {
                 }
                 Req::Launch(k) => {
                     self.avvia(k);
+                }
+                Req::CopiaSegreta(s) => {
+                    self.clip.clone_from(&s);
+                    self.segreto = Some((s, self.now));
                 }
                 Req::Unlock(k) => {
                     self.unlock_for = Some(k);
@@ -3290,6 +3309,9 @@ impl Desk {
             self.avviso = None;
             self.scene_ok = false;
             busy = true;
+        }
+        if self.segreto.as_ref().is_some_and(|s| now.wrapping_sub(s.1) > 90_000) {
+            self.scorda_segreto();
         }
         busy |= self.porta_tick();
         if let Some(e) = self.fs.arrivi_passo() {

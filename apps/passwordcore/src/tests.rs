@@ -85,8 +85,41 @@ fn si_chiude_da_sola() {
     assert!(p.locked && p.ed.is_none());
     let mut o = Vec::new();
     p.paint(&mut o);
+    // Invio chiede di aprire: la password la controlla il sistema. Intanto il menu è muto.
     p.key(13);
+    assert!(p.locked && p.wants_unlock);
+    assert_eq!((p.menu(9), p.menu(5), p.export.is_none()), (None, None, true));
+    p.unlock();
     assert!(!p.locked);
+    // Esportare in chiaro chiede Conferma.
+    p.menu(9);
+    assert_eq!((p.ask, p.export.is_none()), (Some(Ask::Export), true));
+    p.key(13);
+    assert!(p.export.is_some());
     assert_eq!(draw::spaced("04718362"), "0471 8362");
     assert_eq!(draw::spaced("482913"), "482 913");
+}
+
+#[test]
+fn keepass_avanti_e_indietro() {
+    let mut p = app();
+    p.import("name,url,username,password\nA,https://a.it,u,s3greta-finta\n");
+    p.menu(14);
+    typ(&mut p, "corta");
+    p.key(13);
+    assert!(p.kx.is_some() && p.export.is_none());
+    typ(&mut p, "-e-lunga");
+    p.key(13);
+    let (nome, file) = p.export.take().unwrap();
+    assert_eq!((nome, p.kx.is_none()), ("Password.kdbx", true));
+    let mut q = app();
+    q.open_kdbx(file);
+    let mut o = Vec::new();
+    q.paint(&mut o);
+    typ(&mut q, "sbagliata");
+    q.key(13);
+    assert!(q.kx.is_some() && q.items.is_empty());
+    typ(&mut q, "corta-e-lunga");
+    assert_eq!(q.key(13), Some(true));
+    assert_eq!(text(&q.items[0], Field::Secret), "s3greta-finta");
 }

@@ -69,7 +69,7 @@ fn base32_enc(b: &[u8]) -> String {
     o
 }
 
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
     for c in s.bytes().filter(|c| !matches!(c, b'=' | b'\n' | b'\r' | b' ')) {
         let v = match c {

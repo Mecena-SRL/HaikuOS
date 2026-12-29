@@ -84,7 +84,11 @@ pub fn import(s: &str, now: u64, r: Rand) -> Vec<Item> {
 
 /// Aggiunge le voci nuove saltando quelle già presenti (stesso sito, utente e password). Torna quante.
 pub fn add_new(mine: &mut Vec<Item>, new: Vec<Item>) -> usize {
-    let key = |i: &Item| (i.get(Field::Site).map(Vec::from), i.get(Field::User).map(Vec::from), i.get(Field::Secret).map(Vec::from));
+    // Senza segreto (note, codici) conta anche il titolo: due note non sono la stessa.
+    let key = |i: &Item| {
+        let g = |f| i.get(f).map(Vec::from);
+        (g(Field::Site), g(Field::User), g(Field::Secret), i.get(Field::Secret).is_none().then(|| (g(Field::Title), g(Field::Notes))))
+    };
     let mut n = 0;
     for it in new {
         if !mine.iter().any(|m| m.kind != Kind::Gone && key(m) == key(&it)) {
