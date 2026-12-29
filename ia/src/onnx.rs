@@ -1,4 +1,5 @@
-//! Lettore ed esecutore di reti ONNX in virgola mobile, solo le operazioni che usano i nostri modelli (OCR).
+//! Lettore ed esecutore di reti ONNX in virgola mobile, solo le operazioni che usano i nostri modelli (OCR, ascolto).
+//! I pesi a 8 bit (punto zero 0) si leggono come f32 e i prodotti si fanno in virgola mobile.
 //! Tensori `[canali per primi]` in f32; anche le forme (interi piccoli) sono tensori. I lavori grossi
 //! (convoluzioni e prodotti) si dividono fra i core di [`Team`].
 use crate::Team;
@@ -79,6 +80,10 @@ fn tensor(t: &[u8]) -> Option<(&str, Tensor)> {
         raw.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32).collect()
     } else if kind == 1 {
         raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    } else if kind == 2 || kind == 9 {
+        raw.iter().map(|&b| b as f32).collect()
+    } else if kind == 3 {
+        raw.iter().map(|&b| b as i8 as f32).collect()
     } else {
         return None;
     };
@@ -113,7 +118,8 @@ pub struct Net<'a> {
     fixed: Vec<Option<Box<Tensor>>>,
     /// Quanti nodi leggono ogni valore: all'ultimo si libera.
     uses: Vec<u32>,
-    input: usize,
+    /// Gli ingressi veri (quelli dichiarati che non sono pesi), coi nomi.
+    inputs: Vec<(&'a str, usize)>,
     output: usize,
 }
 
@@ -136,13 +142,16 @@ impl<'a> Net<'a> {
         let mut nodes = Vec::new();
         for (_, _, n) in fields(graph).filter(|f| f.0 == 1) {
             let (mut op, mut inputs, mut output, mut attr) = ("", Vec::new(), None, BTreeMap::new());
+            let mut extra = Vec::new();
             for (k, _, data) in fields(n) {
                 match k {
                     1 => inputs.push(id(&mut names, &mut fixed, text(data))),
                     2 if output.is_none() => output = Some(id(&mut names, &mut fixed, text(data))),
+                    // Di `DynamicQuantizeLinear` non si quantizza niente: scala 1 e zero 0.
+                    2 => extra.push(id(&mut names, &mut fixed, text(data))),
                     4 => op = text(data),
                     5 => {
-                        let (mut name, mut a, mut value) = ("", Attr::default(), None);
+                        let (mut name, mut a, mut value) = ("", Attr::default(), None::<Tensor>);
                         for (k, int, data) in fields(data) {
                             match k {
                                 1 => name = text(data),
@@ -153,13 +162,20 @@ impl<'a> Net<'a> {
                                 _ => {}
                             }
                         }
-                        // Una costante è un valore fisso, non un nodo.
-                        if let (Some(v), Some(o)) = (value, output) {
-                            fixed[o] = Some(Box::new(v));
+                        // Una costante è un valore fisso, non un nodo; in `ConstantOfShape` è il riempimento.
+                        match (value, output) {
+                            (Some(v), Some(o)) if op == "Constant" => fixed[o] = Some(Box::new(v)),
+                            (Some(v), _) => a.float = *v.v.first()?,
+                            _ => {}
                         }
                         attr.insert(name, a);
                     }
                     _ => {}
+                }
+            }
+            if op == "DynamicQuantizeLinear" {
+                for (i, v) in extra.into_iter().zip([1.0, 0.0]) {
+                    fixed[i] = Some(Box::new(Tensor::new(&[], vec![v])));
                 }
             }
             if op != "Constant" {
@@ -167,20 +183,26 @@ impl<'a> Net<'a> {
             }
         }
         let value = |k: u64| Some(text(fields(fields(graph).find(|f| f.0 == k)?.2).find(|f| f.0 == 1)?.2));
-        // L'ingresso vero: quello dichiarato che non è un peso.
-        let input = fields(graph).filter(|f| f.0 == 11).filter_map(|v| names.get(text(fields(v.2).find(|f| f.0 == 1)?.2))).copied().find(|&i| fixed[i].is_none())?;
+        let inputs: Vec<(&str, usize)> = fields(graph)
+            .filter(|f| f.0 == 11)
+            .filter_map(|v| {
+                let name = text(fields(v.2).find(|f| f.0 == 1)?.2);
+                Some((name, *names.get(name)?))
+            })
+            .filter(|&(_, i)| fixed[i].is_none())
+            .collect();
         let output = *names.get(value(12)?)?;
         let mut uses = vec![0; fixed.len()];
         nodes.iter().for_each(|n| n.inputs.iter().for_each(|&i| uses[i] += 1));
         uses[output] += 1;
-        Some(Net { nodes, fixed, uses, input, output })
+        Some(Net { nodes, fixed, uses, inputs, output })
     }
 
     /// `None` se un'operazione o una forma non tornano.
     pub fn run(&self, input: Tensor, team: &dyn Team) -> Option<Tensor> {
         let mut live: Vec<Option<Tensor>> = self.fixed.iter().map(|_| None).collect();
         let mut left = self.uses.clone();
-        live[self.input] = Some(input);
+        live[self.inputs.first()?.1] = Some(input);
         for n in &self.nodes {
             let out = {
                 let arg = |i: usize| -> Option<&Tensor> {
@@ -195,6 +217,55 @@ impl<'a> Net<'a> {
                 if left[i] == 0 {
                     live[i] = None;
                 }
+            }
+        }
+        live[self.output].take()
+    }
+
+    /// Un passo di un decodificatore: `passo` cambia a ogni chiamata, `fermo` no. Ciò che dipende solo da `fermo` e
+    /// dai pesi si calcola la prima volta e resta in `memo` (vuoto all'inizio). Se l'uscita è un `MatMul` si calcola
+    /// solo l'ultima riga: basta il prossimo pezzo di parola.
+    pub fn next(&self, passo: (&str, Tensor), fermo: (&str, &Tensor), memo: &mut Vec<Option<Tensor>>, team: &dyn Team) -> Option<Tensor> {
+        let at = |name: &str| self.inputs.iter().find(|i| i.0 == name).map(|i| i.1);
+        let mut moves = vec![false; self.fixed.len()];
+        moves[at(passo.0)?] = true;
+        for n in &self.nodes {
+            moves[n.output] = n.inputs.iter().any(|&i| moves[i]);
+        }
+        if memo.is_empty() {
+            memo.resize_with(self.fixed.len(), || None);
+            memo[at(fermo.0)?] = Some(fermo.1.clone());
+        }
+        let mut live: Vec<Option<Tensor>> = self.fixed.iter().map(|_| None).collect();
+        let mut left = self.uses.clone();
+        live[at(passo.0)?] = Some(passo.1);
+        for n in &self.nodes {
+            if !moves[n.output] && memo[n.output].is_some() {
+                continue;
+            }
+            let out = {
+                let arg = |i: usize| -> Option<&Tensor> {
+                    let at = *n.inputs.get(i)?;
+                    self.fixed[at].as_deref().or(live[at].as_ref()).or(memo[at].as_ref())
+                };
+                if n.output == self.output && n.op == "MatMul" {
+                    let x = arg(0)?;
+                    let m = *x.dims.last()?;
+                    matmul(&Tensor::new(&[1, m], x.v.get(x.v.len().checked_sub(m)?..)?.to_vec()), arg(1)?, team)?
+                } else {
+                    step(n, &arg, team)?
+                }
+            };
+            if moves[n.output] {
+                live[n.output] = Some(out);
+                for &i in &n.inputs {
+                    left[i] -= 1;
+                    if left[i] == 0 {
+                        live[i] = None;
+                    }
+                }
+            } else {
+                memo[n.output] = Some(out);
             }
         }
         live[self.output].take()
@@ -241,6 +312,63 @@ fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     axpy_any(y, a, x)
 }
 
+/// `y += a[0]·x0 + … + a[3]·x3`, con `x` le quattro righe di seguito: un quarto delle riletture di `y`.
+#[inline(always)]
+fn axpy4_any(y: &mut [f32], a: [f32; 4], x: &[f32]) {
+    let n = y.len();
+    let (x0, x) = x.split_at(n);
+    let (x1, x) = x.split_at(n);
+    let (x2, x3) = x.split_at(n);
+    for ((((y, x0), x1), x2), x3) in y.iter_mut().zip(x0).zip(x1).zip(x2).zip(&x3[..n]) {
+        *y += a[0] * x0 + a[1] * x1 + a[2] * x2 + a[3] * x3;
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn axpy4_avx2(y: &mut [f32], a: [f32; 4], x: &[f32]) {
+    axpy4_any(y, a, x)
+}
+fn axpy4(y: &mut [f32], a: [f32; 4], x: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if haiku_gpu::jit::Level::here() >= haiku_gpu::jit::Level::Avx2 {
+        // SAFETY: il processore ha AVX2 e FMA.
+        return unsafe { axpy4_avx2(y, a, x) };
+    }
+    axpy4_any(y, a, x)
+}
+
+/// `e^x` per `x ≤ 0` (errore relativo 1e-5), senza chiamate: il ciclo si vettorizza.
+#[inline(always)]
+fn exp(x: f32) -> f32 {
+    let x = x.max(-87.0) * core::f32::consts::LOG2_E;
+    // La parte intera (per difetto: `x` non è positivo) va nell'esponente.
+    let i = x as i32 - 1;
+    let f = x - i as f32;
+    let p = 1.0 + f * (0.693_153 + f * (0.240_153_6 + f * (0.055_826_3 + f * (0.008_989_3 + f * 0.001_877_6))));
+    p * f32::from_bits(((i + 127) as u32) << 23)
+}
+#[inline(always)]
+fn softmax_any(v: &mut [f32]) {
+    let top = v.iter().copied().fold(f32::MIN, f32::max);
+    v.iter_mut().for_each(|v| *v = exp(*v - top));
+    let k = 1.0 / v.iter().sum::<f32>();
+    v.iter_mut().for_each(|v| *v *= k);
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn softmax_avx2(v: &mut [f32]) {
+    softmax_any(v)
+}
+/// Softmax di una riga, sul posto.
+fn softmax(v: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if haiku_gpu::jit::Level::here() >= haiku_gpu::jit::Level::Avx2 {
+        // SAFETY: il processore ha AVX2 e FMA.
+        return unsafe { softmax_avx2(v) };
+    }
+    softmax_any(v)
+}
+
 struct Window {
     stride: [usize; 2],
     dil: [usize; 2],
@@ -271,13 +399,28 @@ fn inside(w: usize, out: usize, stride: usize, off: usize, pad: usize) -> (usize
 }
 
 fn conv(n: &Node, x: &Tensor, w: &Tensor, bias: Option<&Tensor>, team: &dyn Team) -> Option<Tensor> {
-    let [b, c, h, wd] = *x.dims.as_slice() else { return None };
-    let [oc, per, kh, kw] = *w.dims.as_slice() else { return None };
+    // A una dimensione (il suono) è come un'immagine alta una riga.
+    let line = x.dims.len() == 3;
+    let (b, c, h, wd) = match *x.dims.as_slice() {
+        [b, c, w] => (b, c, 1, w),
+        [b, c, h, w] => (b, c, h, w),
+        _ => return None,
+    };
+    let (oc, per, kh, kw) = match *w.dims.as_slice() {
+        [o, p, k] => (o, p, 1, k),
+        [o, p, kh, kw] => (o, p, kh, kw),
+        _ => return None,
+    };
     let group = n.int("group", 1) as usize;
     if per * group != c || oc % group != 0 {
         return None;
     }
-    let win = window(n, [kh, kw], [h, wd])?;
+    let win = if line {
+        let (s, d, p) = (n.int("strides", 1) as usize, n.int("dilations", 1) as usize, n.int("pads", 0) as usize);
+        Window { stride: [1, s], dil: [1, d], pad: [0, p], out: [1, (wd + 2 * p).checked_sub(d * (kw - 1) + 1)? / s + 1] }
+    } else {
+        window(n, [kh, kw], [h, wd])?
+    };
     let [oh, ow] = win.out;
     let mut y = vec![0.0; b * oc * oh * ow];
     split(team, &mut y, oh * ow, &|j, y| {
@@ -309,7 +452,8 @@ fn conv(n: &Node, x: &Tensor, w: &Tensor, bias: Option<&Tensor>, team: &dyn Team
             y.iter_mut().for_each(|v| *v += bias.v[o]);
         }
     });
-    Some(Tensor::new(&[b, oc, oh, ow], y))
+    let dims: &[usize] = if line { &[b, oc, ow] } else { &[b, oc, oh, ow] };
+    Some(Tensor::new(dims, y))
 }
 
 /// Convoluzione trasposta senza gruppi né margini (la testa del rilevatore).
@@ -431,8 +575,12 @@ fn matmul(a: &Tensor, b: &Tensor, team: &dyn Team) -> Option<Tensor> {
     split(team, &mut y, p, &|j, row| {
         let (g, r) = (j / n, j % n);
         let w = if lead_b.is_empty() { &b.v[..] } else { &b.v[g * m * p..][..m * p] };
-        for (k, &x) in a.v[(g * n + r) * m..][..m].iter().enumerate() {
-            axpy(row, x, &w[k * p..][..p]);
+        let x = &a.v[(g * n + r) * m..][..m];
+        for (k, x) in x.chunks_exact(4).enumerate() {
+            axpy4(row, [x[0], x[1], x[2], x[3]], &w[4 * k * p..][..4 * p]);
+        }
+        for k in m - m % 4..m {
+            axpy(row, x[k], &w[k * p..][..p]);
         }
     });
     let mut dims = lead_a.to_vec();
@@ -473,7 +621,73 @@ fn step<'t>(n: &Node, arg: &dyn Fn(usize) -> Option<&'t Tensor>, team: &dyn Team
     let x = arg(0)?;
     let map = |f: &dyn Fn(f32) -> f32| Some(Tensor::new(&x.dims, x.v.iter().map(|&v| f(v)).collect()));
     match n.op {
-        "Identity" => Some(x.clone()),
+        "Identity" | "DynamicQuantizeLinear" => Some(x.clone()),
+        "MatMulInteger" | "ConvInteger" => {
+            // Solo pesi e ingressi con punto zero 0.
+            if (2..4).any(|i| arg(i).is_some_and(|z| z.v.iter().any(|&z| z != 0.0))) {
+                return None;
+            }
+            if n.op == "MatMulInteger" {
+                matmul(x, arg(1)?, team)
+            } else {
+                conv(n, x, arg(1)?, None, team)
+            }
+        }
+        "DequantizeLinear" => {
+            let (scale, zero) = (arg(1)?, arg(2));
+            if scale.v.len() != 1 || zero.is_some_and(|z| z.v.len() != 1) {
+                return None;
+            }
+            let (k, z) = (scale.v[0], zero.map_or(0.0, |z| z.v[0]));
+            map(&|v| (v - z) * k)
+        }
+        "Cast" => match n.int("to", 1) {
+            1 => Some(x.clone()),
+            9 => map(&|v| (v != 0.0) as u8 as f32),
+            _ => map(&libm::truncf),
+        },
+        "Equal" => binary(x, arg(1)?, |a, b| (a == b) as u8 as f32),
+        "Less" => binary(x, arg(1)?, |a, b| (a < b) as u8 as f32),
+        "Where" => {
+            // NaN segna «prendi il secondo».
+            let t = binary(x, arg(1)?, |c, a| if c != 0.0 { a } else { f32::NAN })?;
+            binary(&t, arg(2)?, |t, b| if t.is_nan() { b } else { t })
+        }
+        "Range" => {
+            let (end, delta) = (arg(1)?.v[0], arg(2)?.v[0]);
+            let count = libm::ceilf((end - x.v[0]) / delta).max(0.0) as usize;
+            Some(Tensor::new(&[count], (0..count).map(|i| x.v[0] + i as f32 * delta).collect()))
+        }
+        "ConstantOfShape" => {
+            let dims: Vec<usize> = x.v.iter().map(|&d| d as usize).collect();
+            let v = vec![n.attr.get("value").map_or(0.0, |a| a.float); dims.iter().product()];
+            Some(Tensor { dims, v })
+        }
+        "Expand" => {
+            let dims: Vec<usize> = arg(1)?.v.iter().map(|&d| d as usize).collect();
+            let like = Tensor { v: vec![0.0; dims.iter().product()], dims };
+            binary(x, &like, |a, _| a)
+        }
+        "Gather" => {
+            let index = arg(1)?;
+            let a = axis(n.int("axis", 0) as f32, x.dims.len())?;
+            let (outer, len): (usize, usize) = (x.dims[..a].iter().product(), x.dims[a]);
+            let inner: usize = x.dims[a + 1..].iter().product();
+            let mut v = Vec::with_capacity(outer * index.v.len() * inner);
+            for o in 0..outer {
+                for &i in &index.v {
+                    let i = if i < 0.0 { len.checked_sub(-i as usize)? } else { i as usize };
+                    if i >= len {
+                        return None;
+                    }
+                    v.extend_from_slice(&x.v[(o * len + i) * inner..][..inner]);
+                }
+            }
+            let mut dims = x.dims[..a].to_vec();
+            dims.extend(&index.dims);
+            dims.extend(&x.dims[a + 1..]);
+            Some(Tensor { dims, v })
+        }
         "Relu" => map(&|v| v.max(0.0)),
         "Sigmoid" => map(&|v| 1.0 / (1.0 + libm::expf(-v))),
         "HardSigmoid" => {
@@ -559,16 +773,16 @@ fn step<'t>(n: &Node, arg: &dyn Fn(usize) -> Option<&'t Tensor>, team: &dyn Team
             let a = axis(n.int("axis", -1) as f32, x.dims.len())?;
             let (len, inner) = (x.dims[a], strides(&x.dims)[a]);
             let mut v = x.v.clone();
-            for block in v.chunks_mut(len * inner) {
-                for i in 0..inner {
-                    let top = (0..len).fold(f32::MIN, |m, k| m.max(block[k * inner + i]));
-                    let mut sum = 0.0;
-                    for k in 0..len {
-                        let e = libm::expf(block[k * inner + i] - top);
-                        block[k * inner + i] = e;
-                        sum += e;
+            if inner == 1 {
+                split(team, &mut v, len, &|_, row| softmax(row));
+            } else {
+                let mut row = vec![0.0; len];
+                for block in v.chunks_mut(len * inner) {
+                    for i in 0..inner {
+                        row.iter_mut().enumerate().for_each(|(k, r)| *r = block[k * inner + i]);
+                        softmax(&mut row);
+                        row.iter().enumerate().for_each(|(k, &r)| block[k * inner + i] = r);
                     }
-                    (0..len).for_each(|k| block[k * inner + i] /= sum);
                 }
             }
             Some(Tensor::new(&x.dims, v))
@@ -589,7 +803,10 @@ fn step<'t>(n: &Node, arg: &dyn Fn(usize) -> Option<&'t Tensor>, team: &dyn Team
             Some(Tensor::new(&dims, v))
         }
         "Transpose" => {
-            let perm: Vec<usize> = n.ints("perm").iter().map(|&p| p as usize).collect();
+            let mut perm: Vec<usize> = n.ints("perm").iter().map(|&p| p as usize).collect();
+            if perm.is_empty() {
+                perm = (0..x.dims.len()).rev().collect();
+            }
             (perm.len() == x.dims.len()).then(|| transpose(x, &perm))
         }
         "Shape" => Some(Tensor::new(&[x.dims.len()], x.dims.iter().map(|&d| d as f32).collect())),
