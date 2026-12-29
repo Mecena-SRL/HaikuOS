@@ -45,6 +45,8 @@ pub unsafe fn shout(b: &[u8]) {
     raw!(1, 2, b.as_ptr(), b.len());
 }
 pub unsafe fn quit(code: i32) -> ! {
+    #[cfg(feature = "conta")]
+    for (k, n) in a64::jit::SLOW.iter().enumerate() { let n = n.load(core::sync::atomic::Ordering::Relaxed); if n > 999 { say!("conta {n} {:08x}\n", k << 10); } }
     raw!(231, code);
     loop { asm!("ud2") }
 }
@@ -58,7 +60,7 @@ pub fn to_mac(s: i32) -> i32 {
     (1..32).find(|&i| SIG[i as usize] as i32 == s).unwrap_or(0)
 }
 pub fn mask_linux(m: u32) -> u64 {
-    (1..32).filter(|s| m >> (s - 1) & 1 != 0 && SIG[*s as usize] != 0).fold(0, |a, s| a | 1 << (SIG[s as usize] - 1))
+    (1..32).filter(|s| !(cfg!(feature = "spia") && *s == 11) && m >> (s - 1) & 1 != 0 && SIG[*s as usize] != 0).fold(0, |a, s| a | 1 << (SIG[s as usize] - 1))
 }
 pub fn mask_mac(m: u64) -> u32 {
     (1..32).filter(|&s| SIG[s as usize] != 0 && m >> (SIG[s as usize] - 1) & 1 != 0).fold(0, |a, s| a | 1 << (s - 1))
@@ -79,18 +81,28 @@ const ORDER: [u8; 18] = [13, 11, 14, 12, 8, 9, 10, 15, 0, 1, 2, 3, 4, 5, 6, 7, 1
 
 /// Riceve ogni segnale e lo racconta al programma come fa il Mac; i registri che lui cambia valgono (così fa Go).
 unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
+    if s == 11 {
+        if arm::fell(uc.add(5)) { return; }
+        if cfg!(feature = "spia") && *info.add(2) <= 0 { arm::tell(uc.add(5), 0); return; }
+        // Il programma non se ne occupa: la prossima volta, che è subito, si muore come sempre.
+        if ACTIONS[11].f < 2 { arm::tell(uc.add(5), *(info.add(4) as *const u64)); raw!(13, 11, &[0usize, 0x0400_0000, restorer as *const () as usize, 0] as *const usize, 0, 8); return; }
+    }
     let sig = to_mac(s);
     if s == 17 { net::kid_died(); }
     let a = ACTIONS[sig as usize & 31];
     if a.f < 2 { return; }
     me().called = true;
     let errno = me().errno;
+    let regs = uc.add(5);
+    let fault = matches!(s, 4 | 5 | 7 | 8 | 11);
+    let arm = (!me().cpu.is_null()).then(|| arm::context(regs, if fault { *(info.add(4) as *const u64) } else { 0 }));
+    let mut new = arm;
+    let pause = arm::Pause::new(regs, a.flags & 1 != 0);
     if a.flags & 0x40 == 0 {
-        let f: extern "C" fn(i32) = core::mem::transmute(a.f);
+        let f: extern "C" fn(i32) = core::mem::transmute(arm::to(a.f));
         f(sig);
     } else {
         let (addr, pid) = ((info.add(4) as *const u64).read(), info.add(4).read());
-        let fault = matches!(s, 4 | 5 | 7 | 8 | 11);
         let mut i = [0i32; 26];
         (i[0], i[2]) = (sig, *info.add(2));
         if fault { *(i.as_mut_ptr().add(6) as *mut u64) = addr; } else { (i[3], i[4], i[5]) = (pid, *info.add(5), *info.add(6)); }
@@ -98,19 +110,23 @@ unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
         let mut m = [0u64; 90];
         m[0] = if s == 11 { 14 } else { 0 };
         m[1] = if fault { addr } else { 0 };
-        let regs = uc.add(5);
         for (k, &o) in ORDER.iter().enumerate() { m[2 + k] = *regs.add(o as usize); }
         let mut u = [0u64; 8];
         u[0] = (mask_mac(*uc.add(37)) as u64) << 32;
-        (u[5], u[6]) = (712, m.as_mut_ptr() as u64);
-        let f: extern "C" fn(i32, *mut i32, *mut u64) = core::mem::transmute(a.f);
+        (u[5], u[6]) = match &mut new { Some(m) => (816, m.as_mut_ptr() as u64), _ => (712, m.as_mut_ptr() as u64) };
+        let f: extern "C" fn(i32, *mut i32, *mut u64) = core::mem::transmute(arm::to(a.f));
         f(sig, i.as_mut_ptr(), u.as_mut_ptr());
-        for (k, &o) in ORDER.iter().enumerate() { regs.add(o as usize).write_volatile(m[2 + k]); }
+        if arm.is_none() { for (k, &o) in ORDER.iter().enumerate() { regs.add(o as usize).write_volatile(m[2 + k]); } }
         *uc.add(37) = mask_linux((u[0] >> 32) as u32);
     }
     me().errno = errno;
+    drop(pause);
+    // Solo dopo un errore: altrove il segnale può essere arrivato a metà di un'istruzione.
+    if let Some(m) = new.filter(|m| fault && Some(*m) != arm) { arm::resume(regs, &m); }
 }
 
+/// Un salto a una funzione Arm è un errore di memoria che ci serve sempre (`arm::fell`).
+pub unsafe fn catch() { raw!(13, 11, &[on_signal as *const () as usize, 0x4C00_0004, restorer as *const () as usize, 0] as *const usize, 0, 8); }
 pub unsafe fn first() {
     // Chi ci ha avviati può averci lasciato segnali da ignorare (`nohup`).
     for s in 1..32 {
@@ -137,7 +153,7 @@ c! {
             let f = n.flags;
             let flags = 0x0400_0004 | (f & 1) << 27 | (f & 2) << 27 | (f & 4) << 29 | (f & 8) >> 3 | (f & 0x10) << 26 | (f & 0x20) >> 4;
             // Qualcuno aspetta un figlio con `kqueue`: il segnale ci serve comunque.
-            let ours = n.f < 2 && s == 20 && net::KIDS.load(core::sync::atomic::Ordering::Relaxed) >= 0;
+            let ours = n.f < 2 && s == 11 && arm::on() || n.f < 2 && s == 20 && net::KIDS.load(core::sync::atomic::Ordering::Relaxed) >= 0;
             let k: [usize; 4] = [if n.f < 2 && !ours { n.f } else { on_signal as *const () as usize }, flags as u32 as usize | (ours as usize) << 28, restorer as *const () as usize, mask_linux(n.mask) as usize];
             return call!(13, l, k.as_ptr(), 0, 8) as i32;
         }
@@ -169,6 +185,12 @@ c! {
     fn sigismember(m: *const u32, s: i32) -> i32 { (*m >> (s - 1) & 1) as i32 }
     // La struttura ha gli stessi campi in un altro ordine, e «spento» è un altro numero.
     fn sigaltstack(new: *const [usize; 3], old: *mut [usize; 3]) -> i32 {
+        if arm::on() {
+            let was = me().alt;
+            if !old.is_null() { *old = if was[1] == 0 { [0, 0, 4] } else { [was[0], was[1], arm::aside() as usize] }; }
+            if !new.is_null() { me().alt = if (*new)[2] & 4 != 0 { [0; 3] } else { *new }; }
+            return 0;
+        }
         let mut o = [0usize; 3];
         let n = if new.is_null() { [0; 3] } else { let n = *new; [n[0], if n[2] & 4 != 0 { 2 } else { 0 }, n[1].max(2048)] };
         let r = call!(131, if new.is_null() { null() } else { n.as_ptr() }, o.as_mut_ptr()) as i32;

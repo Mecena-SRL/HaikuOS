@@ -4,16 +4,17 @@
 use crate::*;
 use alloc::vec::Vec;
 
-const FLOAT: u16 = 2;
-const LONG: u16 = 4;
-const STRUCT: u16 = 13;
+pub const FLOAT: u16 = 2;
+pub const LONG: u16 = 4;
+pub const STRUCT: u16 = 13;
 const COMPLEX: u16 = 15;
 #[repr(C)]
-pub struct Kind { size: usize, align: u16, kind: u16, parts: *const *mut Kind }
+pub struct Kind { pub size: usize, pub align: u16, pub kind: u16, parts: *const *mut Kind }
 // SAFETY: quelli nostri non si scrivono.
 unsafe impl Sync for Kind {}
 #[repr(C)]
 pub struct Call { abi: u32, n: u32, args: *const *mut Kind, ret: *mut Kind, bytes: u32, flags: u32 }
+impl Call { pub fn new(ret: *mut Kind, args: &[*mut Kind]) -> Call { Call { abi: 2, n: args.len() as u32, args: args.as_ptr(), ret, bytes: 0, flags: 0 } } }
 macro_rules! kinds { ($($n:ident $size:literal $align:literal $kind:literal;)*) => { $( static $n: Kind = Kind { size: $size, align: $align, kind: $kind, parts: core::ptr::null() }; export!(stringify!($n) => &raw const $n); )* } }
 kinds! {
     ffi_type_void 1 1 0; ffi_type_float 4 4 2; ffi_type_double 8 8 3; ffi_type_longdouble 16 16 4; ffi_type_uint8 1 1 5; ffi_type_sint8 1 1 6; ffi_type_uint16 2 2 7; ffi_type_sint16 2 2 8;
@@ -22,7 +23,7 @@ kinds! {
 }
 
 /// I pezzi di una struttura. Se la misura manca la si calcola.
-unsafe fn parts<'a>(k: *mut Kind) -> &'a [*mut Kind] {
+pub unsafe fn parts<'a>(k: *mut Kind) -> &'a [*mut Kind] {
     let mut n = 0;
     while !(*(*k).parts.add(n)).is_null() { n += 1; }
     core::slice::from_raw_parts((*k).parts, n)
@@ -41,7 +42,7 @@ unsafe fn measure(k: *mut Kind) -> bool {
     at > 0
 }
 /// Dove va: per ogni otto byte, `true` se in un registro dei decimali. `None`: in memoria.
-unsafe fn places(k: *mut Kind) -> Option<Vec<bool>> {
+pub unsafe fn places(k: *mut Kind) -> Option<Vec<bool>> {
     unsafe fn look(k: *mut Kind, at: usize, o: &mut [bool; 2]) -> bool {
         if (*k).kind == LONG || at % (*k).align.max(1) as usize != 0 { return false; }
         if (*k).kind == STRUCT {
@@ -55,7 +56,7 @@ unsafe fn places(k: *mut Kind) -> Option<Vec<bool>> {
     ((*k).size <= 16 && look(k, 0, &mut o)).then(|| o[..(*k).size.div_ceil(8)].to_vec())
 }
 /// Un numero intero corto si allarga a otto byte, col suo segno.
-unsafe fn wide(k: u16, p: *const u8) -> u64 {
+pub unsafe fn wide(k: u16, p: *const u8) -> u64 {
     match k { 5 => *p as u64, 6 => *p as i8 as u64, 7 => (p as *const u16).read_unaligned() as u64, 8 => (p as *const i16).read_unaligned() as u64, FLOAT | 9 => (p as *const u32).read_unaligned() as u64, 1 | 10 => (p as *const i32).read_unaligned() as u64, _ => (p as *const u64).read_unaligned() }
 }
 /// Il risultato come torna nei registri: due interi, due decimali.
@@ -122,7 +123,7 @@ pub unsafe fn of(t: &[u8]) -> *mut Kind {
     k as *const Kind as *mut Kind
 }
 /// Chiama `f`; `k`: il tipo della risposta e poi quelli degli argomenti.
-pub unsafe fn plain(k: &[*mut Kind], f: usize, to: *mut u8, args: &[*const u8]) { let c = Call { abi: 2, n: args.len() as u32, args: k[1..].as_ptr(), ret: k[0], bytes: 0, flags: 0 }; ffi_call(&c, f, to, args.as_ptr()) }
+pub unsafe fn plain(k: &[*mut Kind], f: usize, to: *mut u8, args: &[*const u8]) { let c = Call::new(k[0], &k[1..]); ffi_call(&c, f, to, args.as_ptr()) }
 
 const HOOKS: usize = 1024;
 /// Di ogni gancio: preso, che tipi ha, chi chiama, con che cosa.
@@ -136,6 +137,11 @@ unsafe extern "C" fn hooks() {
         "movsd [rsp+48], xmm0", "movsd [rsp+56], xmm1", "movsd [rsp+64], xmm2", "movsd [rsp+72], xmm3", "movsd [rsp+80], xmm4", "movsd [rsp+88], xmm5", "movsd [rsp+96], xmm6", "movsd [rsp+104], xmm7",
         "mov rdi, [rbp+8]", "mov rsi, rsp", "lea rdx, [rbp+24]", "lea rcx, [rsp+112]", "call {}", "cmp eax, 4", "jne 2f", "fld tbyte ptr [rsp+144]",
         "2: mov rax, [rsp+112]", "mov rdx, [rsp+120]", "movsd xmm0, [rsp+128]", "movsd xmm1, [rsp+136]", "leave", "add rsp, 8", "ret", sym hooked)
+}
+/// `pc` è un gancio: i tipi della risposta e degli argomenti.
+pub unsafe fn closure<'a>(pc: usize) -> Option<(*mut Kind, &'a [*mut Kind])> {
+    let i = pc.wrapping_sub(hooks as *const () as usize) / 10;
+    (i < HOOKS && !USED[i].1.is_null()).then(|| ((*USED[i].1).ret, core::slice::from_raw_parts((*USED[i].1).args, (*USED[i].1).n as usize)))
 }
 unsafe extern "C" fn hooked(i: usize, regs: *const [u64; 14], stack: *const u64, back: *mut Back) -> u32 {
     let (_, call, f, with) = USED[i];
@@ -156,12 +162,12 @@ unsafe extern "C" fn hooked(i: usize, regs: *const [u64; 14], stack: *const u64,
 
 c! {
     fn ffi_prep_cif(c: *mut Call, abi: u32, n: u32, ret: *mut Kind, args: *const *mut Kind) -> i32 {
-        if abi != 2 { return 2; }
+        if abi != if arm::on() { 1 } else { 2 } { return 2; }
         if !measure(ret) || (0..n as usize).any(|i| !measure(*args.add(i))) { return 1; }
-        *c = Call { abi, n, args, ret, bytes: 0, flags: 0 };
+        *c = Call { abi, n, args, ret, bytes: 0, flags: u32::MAX };
         0
     }
-    fn ffi_prep_cif_var(c: *mut Call, abi: u32, _fixed: u32, n: u32, ret: *mut Kind, args: *const *mut Kind) -> i32 { ffi_prep_cif(c, abi, n, ret, args) }
+    fn ffi_prep_cif_var(c: *mut Call, abi: u32, fixed: u32, n: u32, ret: *mut Kind, args: *const *mut Kind) -> i32 { let r = ffi_prep_cif(c, abi, n, ret, args); (*c).flags = fixed; r }
     fn ffi_get_struct_offsets(_abi: u32, k: *mut Kind, o: *mut usize) -> i32 {
         if (*k).kind != STRUCT || !measure(k) { return 1; }
         let mut at = 0;
@@ -169,6 +175,13 @@ c! {
         0
     }
     fn ffi_call(c: *const Call, f: usize, to: *mut u8, args: *const *const u8) {
+        if arm::on() && a64::jit::holds(f as u64) {
+            let (ret, n, mut out) = ((*c).ret, (*c).n as usize, alloc::vec![0u64; (*(*c).ret).size.div_ceil(8)]);
+            arm::direct(f, ret, core::slice::from_raw_parts((*c).args, n), (*c).flags as usize, core::slice::from_raw_parts(args, n), out.as_mut_ptr().cast());
+            if to.is_null() || (*ret).kind == 0 { return; }
+            if matches!((*ret).kind, STRUCT | COMPLEX | FLOAT) { core::ptr::copy_nonoverlapping(out.as_ptr().cast(), to, (*ret).size); } else { (to as *mut u64).write_unaligned(wide((*ret).kind, out.as_ptr().cast())); }
+            return;
+        }
         let (mut regs, mut stack, mut g, mut x, ret) = ([0u64; 14], Vec::new(), 0, 0, (*c).ret);
         let kept = if (*ret).kind == 0 { Some(Vec::new()) } else { places(ret) };
         // Un risultato grande lo scrive chi è chiamato, dove gli si dice.

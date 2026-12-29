@@ -25,9 +25,9 @@ struct Form { hz: f64, kind: u32, flags: u32, packet: u32, frames: u32, frame: u
 /// Numeri con la virgola, uno accanto all'altro: il formato dell'uscita.
 const OURS: Form = Form { hz: HZ, kind: q(b"lpcm"), flags: 9, packet: 8, frames: 1, frame: 8, ch: 2, bits: 32, _z: 0 };
 /// `AudioTimeStamp`.
-#[repr(C)] struct Stamp { sample: f64, host: u64, rate: f64, _word: u64, _smpte: [u32; 6], flags: u32, _z: u32 }
+#[repr(C)] pub struct Stamp { sample: f64, host: u64, rate: f64, _word: u64, _smpte: [u32; 6], flags: u32, _z: u32 }
 /// `AudioBufferList`, con posto per tutti i canali.
-#[repr(C)] struct Bufs { n: u32, _z: u32, b: [Buf; 8] }
+#[repr(C)] pub struct Bufs { n: u32, _z: u32, b: [Buf; 8] }
 #[repr(C)] #[derive(Clone, Copy)]
 struct Buf { ch: u32, bytes: u32, at: *mut u8 }
 
@@ -66,7 +66,7 @@ impl Unit {
         self.at += n as f64;
         let (mut flags, mut ok) = (0u32, false);
         if let Some(r) = self.render { ok = r(self.with, &mut flags, &t, 0, n as u32, &mut b) == 0; }
-        if let Some(p) = self.proc { ok = p(OUT, &t, &Bufs { n: 0, ..core::ptr::read(&b) }, &t, &mut b, &t, self.with) == 0; }
+        if let Some(p) = arm::fun(self.proc) { ok = p(OUT, &t, &Bufs { n: 0, ..core::ptr::read(&b) }, &t, &mut b, &t, self.with) == 0; }
         // `kAudioUnitRenderAction_OutputIsSilence`.
         if !ok || flags & 16 != 0 { return alloc::vec![0.0; n * ch]; }
         let step = f.frame as usize / if apart { 1 } else { ch };
@@ -252,7 +252,7 @@ c! {
         let me = unit(o);
         match w {
             8 if side == 1 && n >= 40 => { let f = *(v as *const Form); if f.kind != q(b"lpcm") || !(1..=8).contains(&f.ch) || !(1000.0..=768000.0).contains(&f.hz) || !(1..=64).contains(&f.bits) || f.frame == 0 { return -10868; } me.form = f; }
-            23 if n >= 16 => { let p = v as *const usize; (me.render, me.with) = (core::mem::transmute::<usize, Option<Render>>(*p), *p.add(1)); }
+            23 if n >= 16 => { let p = v as *const usize; (me.render, me.with) = (core::mem::transmute::<usize, Option<Render>>(arm::to(*p)), *p.add(1)); }
             _ => {}
         }
         0

@@ -88,7 +88,7 @@ impl File {
         let mut k = 0;
         while k < self.out.len() {
             let (p, n) = (self.out.as_ptr().add(k), self.out.len() - k);
-            let r = match self.own { Some(o) if o[2] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, *const u8, i32) -> i32>(o[2])(o[0], p, n as i32) as isize, Some(_) => -1, None => file::write(self.fd, p, n) };
+            let r = match self.own { Some(o) if o[2] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, *const u8, i32) -> i32>(arm::to(o[2]))(o[0], p, n as i32) as isize, Some(_) => -1, None => file::write(self.fd, p, n) };
             if r < 0 { if thread::me().errno == 4 { continue; } self.err = true; break; }
             k += r as usize;
         }
@@ -103,7 +103,7 @@ impl File {
         self.at = 0;
         self.inp.clear();
         self.inp.reserve(SIZE);
-        let r = match self.own { Some(o) if o[1] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, i32) -> i32>(o[1])(o[0], self.inp.as_mut_ptr(), SIZE as i32) as isize, Some(_) => -1, None => file::read(self.fd, self.inp.as_mut_ptr(), SIZE) };
+        let r = match self.own { Some(o) if o[1] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, i32) -> i32>(arm::to(o[1]))(o[0], self.inp.as_mut_ptr(), SIZE as i32) as isize, Some(_) => -1, None => file::read(self.fd, self.inp.as_mut_ptr(), SIZE) };
         if r > 0 { self.inp.set_len(r as usize); }
         (self.eof, self.err) = (self.eof || r == 0, self.err || r < 0);
         r > 0
@@ -186,7 +186,7 @@ c! {
         let g = enter(f);
         let ok = g.flush();
         if let Some((p, _)) = g.mem { g.share(p); }
-        if let Some(o) = g.own { if o[4] != 0 { core::mem::transmute::<usize, extern "C" fn(usize) -> i32>(o[4])(o[0]); } } else if g.mem.is_none() { raw!(3, g.fd); }
+        if let Some(o) = g.own { if o[4] != 0 { core::mem::transmute::<usize, extern "C" fn(usize) -> i32>(arm::to(o[4]))(o[0]); } } else if g.mem.is_none() { raw!(3, g.fd); }
         leave(g);
         ALLS.take();
         let l = &mut *&raw mut ALL;
@@ -276,7 +276,7 @@ c! {
         let f = enter(f);
         f.flush();
         let d = if how == 1 { d - (f.inp.len() - f.at) as i64 } else { d };
-        let r = match f.own { Some(o) if o[3] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, i64, i32) -> i64>(o[3])(o[0], d, how) as isize, Some(_) => fail(29) as isize, None => call!(8, f.fd, d, how) };
+        let r = match f.own { Some(o) if o[3] != 0 => core::mem::transmute::<usize, extern "C" fn(usize, i64, i32) -> i64>(arm::to(o[3]))(o[0], d, how) as isize, Some(_) => fail(29) as isize, None => call!(8, f.fd, d, how) };
         if r >= 0 { f.inp.clear(); (f.at, f.eof) = (0, false); }
         leave(f);
         if r < 0 { -1 } else { 0 }
