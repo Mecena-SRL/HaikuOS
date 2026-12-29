@@ -1,5 +1,5 @@
 ; Un programma di Windows 3.1 scritto a mano: intestazione NE, una finestra con testo, rettangolo e MessageBox.
-; Esc la chiude ed esce con 5 più il numero riletto da P.INI. Rifare: nasm -f bin -o finestra.exe finestra.asm
+; Esc la chiude ed esce con 5 più il numero riletto da P.INI e quello della libreria. Rifare: nasm -f bin -o finestra.exe finestra.asm
         bits 16
         db 'MZ'
         times 0x3c-2 db 0
@@ -14,7 +14,7 @@ ne:     db 'NE', 5, 1
         dw 1024, 4096           ; heap e pila
         dw start-code, 1        ; CS:IP
         dw 0, 2                 ; SS:SP
-        dw 2, 4                 ; segmenti, moduli
+        dw 2, 5                 ; segmenti, moduli
         dw 0
         dw segments-ne, segments_end-ne, names-ne, modules-ne, names-ne
         dd 0
@@ -25,12 +25,13 @@ segments:
         dw (code-$$)/16, code_end-code, 0x0100, code_end-code
         dw (data-$$)/16, data_end-data, 0x0001, data_end-data
 segments_end:
-modules: dw k-names, u-names, g-names, d-names
+modules: dw k-names, u-names, g-names, d-names, l-names
 names:  db 0
 k:      db 6, 'KERNEL'
 u:      db 4, 'USER'
 g:      db 3, 'GDI'
 d:      db 5, 'DDEML'
+l:      db 8, 'LIBRERIA'
 entries: db 0
 
 ; Una chiamata a una funzione importata: la correzione mette l'indirizzo al posto di 0:FFFF.
@@ -126,6 +127,11 @@ fine:   push ds                 ; chiede un gruppo e un'icona al Program Manager
         push word ini-data
         api 1, 127              ; GetPrivateProfileInt
         add al, [msg-data+4]
+        push ax
+        api 5, 1                ; LIBRERIA.1: rende quello che il suo LibMain ha messo nei suoi dati
+        mov bx, ax
+        pop ax
+        add al, bl
         mov ah, 4Ch
         api 1, 102              ; DOS3Call
 
