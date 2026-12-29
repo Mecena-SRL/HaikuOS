@@ -309,7 +309,7 @@ impl Pc {
                 put(self, 4, 2, 0x200);
                 // La lista dei modi sta nel blocco stesso.
                 put(self, 14, 4, (es as u32) << 16 | di.wrapping_add(34) as u32);
-                put(self, 18, 2, 32);
+                put(self, 18, 2, 64); // 4 MB: ci sta anche 1024x768 a 32 bit
                 for (k, m) in vga::VESA.iter().map(|m| m.0).chain([0xffff]).enumerate() { put(self, 34 + 2 * k as u16, 2, m as u32); }
             }
             1 => match vga::VESA.iter().find(|m| m.0 == cx & 0x1ff) {
