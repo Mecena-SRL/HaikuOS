@@ -13,6 +13,7 @@ mod dpmi;
 mod sound;
 mod vga;
 mod win16;
+pub use win16::Shortcut;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -188,6 +189,8 @@ pub struct Pc {
     /// Un programma a 16 bit ha chiesto di far partire un programma a 32 bit (Win32), che qui non gira: percorso,
     /// parametri e cartella di lavoro. La macchina si ferma con i file com'erano.
     pub launched: Option<(String, String, String)>,
+    /// Le icone che un installatore ha chiesto al Program Manager.
+    pub shortcuts: Vec<win16::Shortcut>,
     /// Il programma ha scritto, creato o tolto un file da quando chi ospita l'ha rimesso a falso.
     pub changed: bool,
     /// Istruzioni per microsecondo: quanto va veloce la macchina.
@@ -246,7 +249,7 @@ impl Pc {
         hw.ram[0x484] = 24;
         hw.ram[0x485] = 16;
         let mut pc = Pc {
-            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, launched: None, speed: 8, state: State::Exited(0),
+            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, launched: None, shortcuts: Vec::new(), speed: 8, state: State::Exited(0),
             dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(), cd: false,
         };
         pc.set_mode(3);
@@ -265,7 +268,7 @@ impl Pc {
     /// I file scritti dal programma, da conservare: per ognuno lunghezza del nome, nome, lunghezza, byte.
     pub fn saved(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for f in self.files.iter().filter(|f| f.dirty && !f.name.is_empty() && f.name.len() < 256) {
+        for f in self.files.iter().filter(|f| f.dirty && !f.name.is_empty() && !f.name.starts_with("D:") && f.name.len() < 256) {
             out.push(f.name.len() as u8);
             out.extend_from_slice(f.name.as_bytes());
             out.extend_from_slice(&(f.data.len() as u32).to_le_bytes());

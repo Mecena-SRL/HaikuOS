@@ -32,6 +32,11 @@ impl Rete<'_> {
         self.chiedi(35, k, &[], 0, &[])?;
         Some(([self.0[0], self.0[1], self.0[2], self.0[3]], u16::from_le_bytes([self.0[4], self.0[5]])))
     }
+    /// Op 63, solo Telefono: le chiamate cifrate chieste da Messaggi. Senza `dati` il prossimo ordine.
+    pub fn chiamata(&mut self, dati: &str) -> String {
+        let n = self.chiedi(63, 0, &[], !dati.is_empty() as u32, dati.as_bytes()).unwrap_or(0);
+        core::str::from_utf8(&self.0[..n]).unwrap_or("").into()
+    }
     pub fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
         self.passa(31, k, d.as_ptr() as u64, d.len()).is_some()
     }

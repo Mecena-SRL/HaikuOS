@@ -104,6 +104,8 @@ fn windows() {
     pc.key(1, 27, true);
     assert_eq!(pc.run(200_000), State::Exited(12), "{}", pc.text());
     assert!(pc.saved().ends_with(b"[P]\r\nn=7\r\n"), "P.INI");
+    let s = &pc.shortcuts[0];
+    assert_eq!([&s.group, &s.name, &s.program, &s.args, &s.dir], ["Prove", "Uno, due", "C:\\P\\A.EXE", "-x", "C:\\P"]);
 }
 
 /// La funzione del mouse (INT 33h AX=0Ch) chiamata a ogni evento: aspetta il tasto e lo restituisce.
