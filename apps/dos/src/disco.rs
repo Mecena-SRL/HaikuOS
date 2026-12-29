@@ -106,7 +106,8 @@ impl Pc {
     /// l'uno né l'altro, o non ha programmi.
     pub fn mount(&mut self, disco: Box<dyn Disco>, len: u64, nome: &str) -> Option<String> {
         self.lettore = Lettore { disco: Some(disco), len, ..Default::default() };
-        let names = if self.lettore.vec(0x8001, 5).is_some_and(|v| v == b"CD001") { self.iso()? } else { self.zip(len)? };
+        self.cd = self.lettore.vec(0x8001, 5).is_some_and(|v| v == b"CD001");
+        let names = if self.cd { self.iso()? } else { self.zip(len)? };
         let voglio = nome.rsplit_once('.').map_or(nome, |p| p.0);
         let mut scelto: Option<(u8, String)> = None;
         for path in names {
@@ -126,6 +127,14 @@ impl Pc {
             if scelto.as_ref().is_none_or(|s| voto < s.0) { scelto = Some((voto, path)); }
         }
         scelto.map(|s| s.1)
+    }
+
+    /// Il programma installato su `C:` (scritto da chi ha girato prima): il più grande che non sia un installatore.
+    pub fn installed(&self) -> Option<String> {
+        self.files.iter().filter(|f| f.dirty && !f.name.starts_with("D:")).filter(|f| {
+            let file = f.name.rsplit('\\').next().unwrap_or("");
+            file.strip_suffix(".EXE").is_some_and(|b| !["SETUP", "INSTALL", "UNINST", "UNINSTAL", "UNWISE"].contains(&b))
+        }).max_by_key(|f| f.data.len()).map(|f| f.name.clone())
     }
 
     fn zip(&mut self, len: u64) -> Option<Vec<String>> {
@@ -174,6 +183,7 @@ impl Pc {
                 if r[25] & 2 != 0 {
                     if path.matches('/').count() < 8 { todo.push((u32at(r, 2), u32at(r, 10), path)); }
                 } else {
+                    let path = alloc::format!("D:/{path}");
                     self.add_far(&path, Far { at: u32at(r, 2) as u64 * 2048, size: u32at(r, 10), packed: 0 });
                     names.push(path);
                 }

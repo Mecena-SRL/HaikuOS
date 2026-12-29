@@ -215,7 +215,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dos => "dos giochi programmi com exe",
-            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo master system game gear mega drive genesis sega",
+            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo master system game gear mega drive genesis sega super nintendo snes",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -433,6 +433,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// Il Dizionario, già sulla parola.
+    Dizionario(String),
     /// La finestra di chi chiede prende la forma del video `w`×`h`, al più tre quarti dello schermo.
     Forma(i32, i32),
     /// Archivi, per farne un archivio di questi (della stessa cartella).

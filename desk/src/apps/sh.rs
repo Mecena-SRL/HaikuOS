@@ -58,7 +58,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("help", "help"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
-    ("ia", "ia <domanda>"),
+    ("ia", "ia <domanda> | ia leggi <foto>"),
     ("hostname", "hostname"),
     ("id", "id"),
     ("ip", "ip"),
@@ -1802,9 +1802,18 @@ impl Sh {
             }
             "ia" => {
                 if a.is_empty() {
-                    return Err("uso: ia <domanda>".into());
+                    return Err("uso: ia <domanda> | ia leggi <foto>".into());
                 }
-                crate::ia::chiedi(&a.join(" "))?;
+                // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Senza un nome di file è una domanda.
+                match a {
+                    [verbo, p] if verbo == "leggi" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
+                        let i = self.at(cx, p)?;
+                        let Kind::Image { cap, .. } = cx.fs.node(i).kind else { return Err("non è un'immagine".into()) };
+                        let foto = crate::foto_casa::pixel(cx.fs, i, cap, 2048).ok_or("di quest'immagine non ci sono i punti")?;
+                        crate::ia::leggi(&foto.px, foto.w as usize)?;
+                    }
+                    _ => crate::ia::chiedi(&a.join(" "))?,
+                }
                 self.ia = Some((String::new(), false));
             }
             "ls" => self.ls(cx, a, io)?,

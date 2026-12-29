@@ -1071,6 +1071,11 @@ impl<S: Side> Testo<S> {
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
+        // Record 23: la parola scelta, per «Cerca nel Dizionario» del tasto destro.
+        if let Some((a, b)) = self.sel().filter(|(a, b)| a.row == b.row && b.col - a.col <= 40) {
+            o.push(23);
+            put_str(o, &self.get(a, b));
+        }
         let (sel, undo, redo) = (self.sel().is_none() as u8, self.undo.is_empty() as u8, self.redo.is_empty() as u8);
         menu(o, "Modifica");
         item(o, 1, undo, "Ctrl Z", "Annulla");

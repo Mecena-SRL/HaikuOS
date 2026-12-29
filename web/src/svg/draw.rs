@@ -1,7 +1,7 @@
 //! Dalla scena ai pixel premoltiplicati, a qualunque misura. Ogni pezzo chiede memoria e pixel al contatore del foglio:
 //! quando finiscono, il resto non si disegna.
 
-use super::path::{rect, stroke, Path, Poly, P};
+use super::path::{rect, stroke, Path, Pen, Poly, P};
 use super::{bounds, fx, turned, Group, Ink, Node, Paint, Run, Svg, Text};
 use crate::image::Pic;
 use crate::font::Glyph;
@@ -12,20 +12,57 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 /// Foglio largo `w` e alto `h`.
-struct Sheet<'a> {
-    px: Vec<u32>,
-    w: i32,
-    h: i32,
-    k: &'a Meter,
+pub struct Sheet<'a> {
+    pub px: Vec<u32>,
+    pub w: i32,
+    pub h: i32,
+    pub k: &'a Meter,
+    /// Dove si disegna, e quanto lascia passare ognuno dei suoi pixel (tutto, se non c'è).
+    pub cut: [i32; 4],
+    pub veil: Option<Rc<Vec<u8>>>,
+    /// Quanto copre quello che si disegna, fino a 255.
+    pub alpha: u32,
 }
 
 impl<'a> Sheet<'a> {
-    fn new(w: i32, h: i32, k: &'a Meter) -> Option<Sheet<'a>> {
-        Some(Sheet { px: k.sheet(w, h)?, w, h, k })
+    pub fn new(w: i32, h: i32, k: &'a Meter) -> Option<Sheet<'a>> {
+        Some(Sheet { px: k.sheet(w, h)?, w, h, k, cut: [0, 0, w, h], veil: None, alpha: 255 })
     }
 
-    fn row(&mut self, y: i32) -> &mut [u32] {
+    pub fn row(&mut self, y: i32) -> &mut [u32] {
         &mut self.px[(y * self.w) as usize..((y + 1) * self.w) as usize]
+    }
+
+    /// Posa un inchiostro nel riquadro `r`, quanto dice `a` pixel per pixel (senza: del tutto).
+    fn lay(&mut self, [x0, y0, x1, y1]: [i32; 4], a: Option<Vec<u8>>, fill: &Fill) {
+        let w = (x1 - x0) as usize;
+        if let (None, None, Fill::Flat(c)) = (&a, &self.veil, fill) {
+            let c = scale(*c, self.alpha);
+            for y in y0..y1 {
+                let row = &mut self.row(y)[x0 as usize..x1 as usize];
+                if c >> 24 == 255 { row.fill(c) } else { row.iter_mut().for_each(|d| *d = over(*d, c)) }
+            }
+            return;
+        }
+        let mut a = a.unwrap_or_else(|| alloc::vec![255; w * (y1 - y0) as usize]);
+        let (c, k) = (self.cut, self.alpha);
+        for (y, a) in (y0..y1).zip(a.chunks_mut(w)) {
+            let by = |a: &mut u8, v: u32| *a = ((*a as u32 * v * k + 32512) / 65025) as u8;
+            match &self.veil {
+                Some(v) => a.iter_mut().zip(&v[((y - c[1]) * (c[2] - c[0]) + x0 - c[0]) as usize..]).for_each(|(a, v)| by(a, *v as u32)),
+                None if k < 255 => a.iter_mut().for_each(|a| by(a, 255)),
+                None => {}
+            }
+            let row = self.row(y)[x0 as usize..x1 as usize].iter_mut().zip(&*a);
+            match fill {
+                Fill::Flat(c) => row.filter(|(_, a)| **a > 0).for_each(|(d, a)| *d = over(*d, scale(*c, *a as u32))),
+                Fill::Ramp(g) => (x0..).zip(row).filter(|(_, (_, a))| **a > 0).for_each(|(x, (d, a))| *d = over(*d, scale(g.at(x, y), *a as u32))),
+                Fill::Tile(t, k) => match t.row(x0, y, w).filter(|_| *k == 255) {
+                    Some(px) => row.zip(px).for_each(|((d, a), p)| *d = over(*d, scale(*p, *a as u32))),
+                    None => (x0..).zip(row).filter(|(_, (_, a))| **a > 0).for_each(|(x, (d, a))| *d = over(*d, scale(t.at(x, y), *a as u32 * k / 255))),
+                },
+            }
+        }
     }
 }
 
@@ -107,7 +144,7 @@ fn pixels(b: [f32; 4], w: i32, h: i32) -> Option<[i32; 4]> {
     (r[0] < r[2] && r[1] < r[3]).then_some(r)
 }
 
-fn moved(m: &M, x: i32, y: i32) -> M {
+pub fn moved(m: &M, x: i32, y: i32) -> M {
     [m[0], m[1], m[2], m[3], m[4] - x as f32, m[5] - y as f32]
 }
 
@@ -136,7 +173,8 @@ fn shape(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
     }
 }
 
-fn line(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
+/// Il tratto di `path`.
+pub fn line(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
     let (pen, um) = (&ink.pen, m);
     if ink.stroke == Paint::None || !s.k.limit.room(path.cost() + 32 * path.0.len()) {
         return;
@@ -149,11 +187,8 @@ fn line(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
     } else {
         (path, m)
     };
-    // Quanto sporge: le punte degli angoli, o gli estremi quadrati.
-    let r = pen.width / 2.0 * if pen.join == 0 { pen.miter.max(1.5) } else { 1.5 };
-    let (rx, ry) = (r * hypot(m[0], m[2]), r * hypot(m[1], m[3]));
-    let Some(b) = path.bounds(m).map(|b| grown(b, [rx, ry, rx, ry])) else { return };
-    fill(s, b, false, &ink.stroke, um, &mut |r, x, y| {
+    let Some(b) = path.bounds(m).map(|b| grown(b, juts(pen, m))) else { return };
+    fill(s, b, false, &ink.stroke, um, false, &mut |r, x, y| {
         let m = moved(m, x, y);
         let (mut at, mut start) = (None::<P>, (0.0, 0.0));
         stroke(path, pen, scale_of(&m), &mut |p| {
@@ -171,18 +206,40 @@ fn line(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
     });
 }
 
+/// Quanto un tratto visto da `m` sporge dalla sua linea: le punte degli angoli, o gli estremi quadrati.
+pub fn juts(pen: &Pen, m: &M) -> [f32; 4] {
+    let r = pen.width / 2.0 * if pen.join == 0 { pen.miter.max(1.5) } else { 1.5 };
+    let (rx, ry) = (r * hypot(m[0], m[2]), r * hypot(m[1], m[3]));
+    [rx, ry, rx, ry]
+}
+
 /// Riempie il contorno visto da `m` con un inchiostro che sta nello spazio visto da `um`.
-fn pour(s: &mut Sheet, m: &M, path: &Path, even: bool, paint: &Paint, um: &M) {
-    if *paint != Paint::None {
+pub fn pour(s: &mut Sheet, m: &M, path: &Path, even: bool, paint: &Paint, um: &M) {
+    if !matches!(paint, Paint::None) {
         if let Some(b) = path.bounds(m) {
-            fill(s, b, even, paint, um, &mut |r, x, y| path.pour(r, &moved(m, x, y)));
+            let whole = path.as_rect(m).is_some_and(|r| r.iter().all(|v| *v == floor(*v)));
+            fill(s, b, even, paint, um, whole, &mut |r, x, y| path.pour(r, &moved(m, x, y)));
         }
     }
 }
 
-/// Riempie quello che `trace` versa in un foglio di copertura: gli si dà il foglio e dove ha l'angolo. `b` lo contiene.
-fn fill(s: &mut Sheet, b: [f32; 4], even: bool, paint: &Paint, um: &M, trace: &mut dyn FnMut(&mut Raster, i32, i32)) {
-    let Some([x0, y0, x1, y1]) = pixels(b, s.w, s.h) else { return };
+/// Quanto copre ogni pixel del riquadro quello che `trace` versa: gli si dà il foglio di copertura e dove ha l'angolo.
+pub fn coverage([x0, y0, x1, y1]: [i32; 4], even: bool, k: &Meter, trace: &mut dyn FnMut(&mut Raster, i32, i32)) -> Option<Vec<u8>> {
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    if !k.limit.room(w * h * 5) || !k.spend(w * h * 4) {
+        return None;
+    }
+    let mut r = Raster::new(w, h);
+    r.left = k.left();
+    trace(&mut r, x0, y0);
+    k.spend((k.left() - r.left) as usize).then(|| if even { r.mask_evenodd(x0, y0) } else { r.mask(x0, y0) }.a)
+}
+
+/// Riempie quello che `trace` versa (vedi `coverage`); `b` lo contiene, e con `whole` è tutto pieno.
+fn fill(s: &mut Sheet, b: [f32; 4], even: bool, paint: &Paint, um: &M, whole: bool, trace: &mut dyn FnMut(&mut Raster, i32, i32)) {
+    let c = s.cut;
+    let r = pixels(b, s.w, s.h).map(|r| [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[2]), r[3].min(c[3])]);
+    let Some(r) = r.filter(|r| r[0] < r[2] && r[1] < r[3]) else { return };
     let tile;
     let fill = match paint {
         Paint::None => return,
@@ -203,25 +260,15 @@ fn fill(s: &mut Sheet, b: [f32; 4], even: bool, paint: &Paint, um: &M, trace: &m
             let Some(sampler) = Sampler::new(&tile, w as usize, &mul(&pm, &[1.0 / kx, 0.0, 0.0, 1.0 / ky, 0.0, 0.0]), true) else { return };
             Fill::Tile(sampler, (p.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32)
         }
-    };
-    let (w, h) = (x1 - x0, y1 - y0);
-    if !s.k.limit.room((w * h) as usize * 5) || !s.k.spend((w * h) as usize * 4) {
-        return;
-    }
-    let mut r = Raster::new(w as usize, h as usize);
-    r.left = s.k.left();
-    trace(&mut r, x0, y0);
-    if !s.k.spend((s.k.left() - r.left) as usize) {
-        return;
-    }
-    let mask = if even { r.mask_evenodd(x0, y0) } else { r.mask(x0, y0) };
-    for (y, a) in (y0..).zip(mask.a.chunks(w as usize)) {
-        let row = &mut s.row(y)[x0 as usize..x1 as usize];
-        match &fill {
-            Fill::Flat(c) => row.iter_mut().zip(a).filter(|(_, a)| **a > 0).for_each(|(d, a)| *d = over(*d, scale(*c, *a as u32))),
-            Fill::Ramp(g) => (x0..).zip(row.iter_mut().zip(a)).filter(|(_, (_, a))| **a > 0).for_each(|(x, (d, a))| *d = over(*d, scale(g.at(x, y), *a as u32))),
-            Fill::Tile(t, k) => (x0..).zip(row.iter_mut().zip(a)).filter(|(_, (_, a))| **a > 0).for_each(|(x, (d, a))| *d = over(*d, scale(t.at(x, y), *a as u32 * k / 255))),
+        Paint::Tile(t) => {
+            let Some(sampler) = Sampler::part(t.px.get(t.at..).unwrap_or(&[]), t.stride, t.size, &mul(um, &t.m), t.wrap, t.near) else { return };
+            Fill::Tile(sampler, 255)
         }
+    };
+    let a = if whole { None } else { coverage(r, even, s.k, trace) };
+    let n = (r[2] - r[0]) as usize * (r[3] - r[1]) as usize;
+    if a.is_some() || whole && s.k.limit.room(n) && s.k.spend(n * 2) {
+        s.lay(r, a, &fill);
     }
 }
 
@@ -237,6 +284,7 @@ fn image(s: &mut Sheet, m: &M, size: (f32, f32), pic: &Pic) {
         Pic::Photo(p) => p.at(w as u32, h as u32, s.k.limit.free),
         Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h, s.k),
         Pic::Film(f) => Some(f.image(w as u32, h as u32).px),
+        Pic::Canvas(_) => None,
     };
     let Some(px) = px.filter(|p| !p.is_empty()) else { return };
     let Some(p) = Sampler::new(&px, w as usize, &mul(m, &[size.0 / w as f32, 0.0, 0.0, size.1 / h as f32, 0.0, 0.0]), false) else { return };
@@ -287,7 +335,7 @@ fn group(s: &mut Sheet, m: &M, g: &Group) {
 
 // --- Testo -------------------------------------------------------------------------------------
 
-fn text(s: &mut Sheet, m: &M, t: &Text) {
+pub fn text(s: &mut Sheet, m: &M, t: &Text) {
     if !s.k.limit.room(t.runs.iter().map(|r| r.text.len()).sum::<usize>() * 256) {
         return;
     }

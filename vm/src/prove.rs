@@ -71,6 +71,22 @@ fn la_tastiera_risponde_e_interrompe() {
 }
 
 #[test]
+fn il_mouse_risponde_e_si_muove() {
+    let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
+    let mut leggi = |m: &mut Macchina, f: &mut Finta| (io(m, f, 0x64, true, 0) & 0x21, io(m, f, 0x60, true, 0));
+    // Non abilitato: fermo. Abilitato: «ricevuto», poi pacchetti di tre byte dalla porta ausiliaria.
+    m.d.topo(1, 5, 5);
+    assert_eq!(leggi(&mut m, &mut f).0, 0);
+    io(&mut m, &mut f, 0x64, false, 0xA8);
+    io(&mut m, &mut f, 0x64, false, 0xD4);
+    io(&mut m, &mut f, 0x60, false, 0xF4);
+    assert_eq!(leggi(&mut m, &mut f), (0x21, 0xFA));
+    m.d.topo(1, -2, 3);
+    let p: Vec<u8> = (0..3).map(|_| leggi(&mut m, &mut f).1).collect();
+    assert_eq!(p, [8 | 1 | 0x10 | 0x20, 0xFE, 0xFD]);
+}
+
+#[test]
 fn niente_virtualizzazione_nell_ospite() {
     let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
     let mut s = Stato { uscita: U_CPUID, lunga: 2, ..Stato::default() };

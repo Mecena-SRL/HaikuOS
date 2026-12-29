@@ -240,6 +240,9 @@ impl Pc {
     }
 
     pub(crate) fn user(&mut self, n: u16, a: &Args, stub: u16) -> Out {
+        if let Some(out) = self.dde(n, a) { return out; }
+        // Le funzioni che caricano risorse dicono di quale modulo, col primo argomento.
+        if matches!(n, 87 | 89 | 150 | 173 | 174 | 175 | 176 | 218 | 219 | 239 | 240 | 241 | 242) { self.win.inst = a.w(0); }
         let h = a.w(0);
         Out::Ret(match n {
             1 => { let (text, title) = (self.string(a.l(1)), self.string(a.l(2))); return self.message_box(h, &text, &title, a.w(3), stub); }
@@ -485,12 +488,13 @@ impl Pc {
         let [_, _, cw, ch] = self.win_ref(h).map_or([0; 4], client);
         if !matches!(proc, Proc::Far(_)) { return Out::Ret(h as u32); }
         // Il CREATESTRUCT, in un angolo del mucchio locale.
-        let at_create = self.local_alloc(34, true);
+        let data = self.win.data;
+        let at_create = self.local_alloc(data, 34, true);
         let create = (self.win.data as u32) << 16 | at_create as u32;
         let p = self.far(create);
         for (k, v) in [a.w(9), menu, parent, a.w(6), a.w(5), a.w(4), a.w(3)].into_iter().enumerate() { self.poke(p + 4 + 2 * k as u32, 2, v as u32); }
         for (k, v) in [(0, a.l(10)), (18, style), (22, a.l(1)), (26, class)] { self.poke(p + k, 4, v); }
-        self.win.locals.retain(|l| l.0 != at_create);
+        self.local_free(data, at_create);
         let size = (ch as u32) << 16 | cw as u32 & 0xffff;
         Out::Do(alloc::vec![msg(h, 1, 0, create), msg(h, WM_SIZE, 0, size)], Some(h as u32))
     }

@@ -217,7 +217,7 @@ fn apri(iso: &[u8]) -> Result<(), &'static str> {
 }
 
 /// Ciò che la finestra «Macchina virtuale» chiede al kernel.
-pub static GANCI: haiku_desk::apps::macchina::Ganci = haiku_desk::apps::macchina::Ganci { apri, giro: |t| passo(t.map(u64::from)).is_some(), schermo, chiudi: spegni };
+pub static GANCI: haiku_desk::apps::macchina::Ganci = haiku_desk::apps::macchina::Ganci { apri, giro: |t| passo(t).is_some(), schermo, chiudi: spegni };
 
 /// Le chiamate del gestore, tranne `RITORNA` (la gestisce `user`).
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {

@@ -90,6 +90,7 @@ fn esteso() {
 fn windows() {
     let mut pc = Pc::new();
     pc.add("FINESTRA.EXE", include_bytes!("finestra.exe").to_vec());
+    pc.add("LIBRERIA.DLL", include_bytes!("libreria.dll").to_vec());
     pc.start("FINESTRA.EXE", "").unwrap();
     assert_eq!(pc.run(200_000), State::Running, "{}", pc.text());
     let (w, h, px) = pc.frame();
@@ -102,7 +103,10 @@ fn windows() {
     pc.key(0x1c, 13, true);
     pc.run(200_000);
     pc.key(1, 27, true);
-    assert_eq!(pc.run(200_000), State::Exited(5), "{}", pc.text());
+    assert_eq!(pc.run(200_000), State::Exited(15), "{}", pc.text());
+    assert!(pc.saved().ends_with(b"[P]\r\nn=7\r\n"), "P.INI");
+    let s = &pc.shortcuts[0];
+    assert_eq!([&s.group, &s.name, &s.program, &s.args, &s.dir], ["Prove", "Uno, due", "C:\\P\\A.EXE", "-x", "C:\\P"]);
 }
 
 /// La funzione del mouse (INT 33h AX=0Ch) chiamata a ogni evento: aspetta il tasto e lo restituisce.
@@ -133,13 +137,8 @@ impl dos::disco::Disco for Disco {
     fn gonfia(&mut self, _: &[u8], _: usize) -> Option<Vec<u8>> { None }
 }
 
-/// Un CD e uno ZIP montati senza tenerli in memoria: il programma legge un file e ne ripete l'inizio.
-#[test]
-fn disco() {
-    // mov dx,nome; mov ax,3D00h; int 21h; mov bx,ax; mov cx,2; mov dx,200h; mov ah,3Fh; int 21h;
-    // mov bx,200h; mov al,[bx]; mov ah,4Ch; int 21h; nome: db "D\F",0
-    let prog: &[u8] = &[0xba, 0x1d, 1, 0xb8, 0, 0x3d, 0xcd, 0x21, 0x89, 0xc3, 0xb9, 2, 0, 0xba, 0, 2, 0xb4, 0x3f, 0xcd, 0x21,
-        0xbb, 0, 2, 0x8a, 7, 0xb4, 0x4c, 0xcd, 0x21, b'D', b'\\', b'F', 0];
+/// Un CD con il programma GIOCO.COM e il file D\F di 100 byte che valgono 42.
+fn iso(prog: &[u8]) -> Vec<u8> {
     let dati = [42u8; 100];
     // ISO 9660: descrittore al settore 16, radice al 18, cartella D al 19, programma al 20, dati al 21.
     let mut iso = vec![0u8; 22 * 2048];
@@ -161,6 +160,18 @@ fn disco() {
     iso[19 * 2048..][..d.len()].copy_from_slice(&d);
     iso[20 * 2048..][..prog.len()].copy_from_slice(prog);
     iso[21 * 2048..][..dati.len()].copy_from_slice(&dati);
+    iso
+}
+
+/// Un CD e uno ZIP montati senza tenerli in memoria: il programma legge un file e ne ripete l'inizio.
+#[test]
+fn disco() {
+    // mov dx,nome; mov ax,3D00h; int 21h; mov bx,ax; mov cx,2; mov dx,200h; mov ah,3Fh; int 21h;
+    // mov bx,200h; mov al,[bx]; mov ah,4Ch; int 21h; nome: db "D\F",0
+    let prog: &[u8] = &[0xba, 0x1d, 1, 0xb8, 0, 0x3d, 0xcd, 0x21, 0x89, 0xc3, 0xb9, 2, 0, 0xba, 0, 2, 0xb4, 0x3f, 0xcd, 0x21,
+        0xbb, 0, 2, 0x8a, 7, 0xb4, 0x4c, 0xcd, 0x21, b'D', b'\\', b'F', 0];
+    let dati = [42u8; 100];
+    let iso = iso(prog);
     // ZIP senza compressione con gli stessi due file.
     let (mut zip, mut indice) = (Vec::new(), Vec::new());
     for (name, data) in [("GIOCO.COM", prog), ("D/F", &dati[..])] {
@@ -189,4 +200,19 @@ fn disco() {
         pc.start(&program, "").unwrap();
         assert_eq!(pc.run(100_000), State::Exited(42));
     }
+}
+
+/// Il CD è D:: MSCDEX lo dice (un lettore, lettera 3) e da C: si legge «D:\D\F».
+#[test]
+fn cd() {
+    // mov ax,1500h; xor bx,bx; int 2Fh; add cl,bl; mov si,cx; scegli C:; apri; leggi 2; al = byte + si
+    let prog: &[u8] = &[0xb8, 0, 0x15, 0x31, 0xdb, 0xcd, 0x2f, 0x00, 0xd9, 0x89, 0xce, 0xb2, 2, 0xb4, 0x0e, 0xcd, 0x21,
+        0xba, 0x30, 1, 0xb8, 0, 0x3d, 0xcd, 0x21, 0x89, 0xc3, 0xb9, 2, 0, 0xba, 0, 2, 0xb4, 0x3f, 0xcd, 0x21,
+        0xa0, 0, 2, 0x89, 0xf1, 0x00, 0xc8, 0xb4, 0x4c, 0xcd, 0x21, b'D', b':', b'\\', b'D', b'\\', b'F', 0];
+    let image = iso(prog);
+    let mut pc = Pc::new();
+    let len = image.len() as u64;
+    let program = pc.mount(Box::new(Disco(image)), len, "gioco.iso").expect("niente programma");
+    pc.start(&program, "").unwrap();
+    assert_eq!(pc.run(100_000), State::Exited(46));
 }

@@ -1,15 +1,50 @@
-# Dizionario di sistema: dati e licenza
+# Dizionario
 
-> Stato: 362 coppie italiano-inglese nel binario (`desk/src/apps/dict.rs`). Nessuna rete.
+Italiano e inglese, tutto senza rete. L'app è `apps/dizionario` (isolata), il lettore dei dati `dizionario/`
+(`haiku-dizionario`, riusabile: cerca, voce, «forse cercavi»).
 
-## Fonte e licenza
+## C'è e manca (contro Dizionario del Mac, GNOME Wordbook, KDE)
 
-- **Dati:** scritti per questo progetto, da zero, da chi ha lavorato al repo. Licenza **CC0 1.0** (pubblico dominio): si possono copiare, cambiare e usare senza attribuzione.
-- **Perché non Wiktionary:** la scelta preferita era Wiktionary (CC BY-SA 4.0, con attribuzione). Dall'ambiente di lavoro i suoi server non sono raggiungibili (connessione negata dal proxy), quindi non è stata usata.
-- **Come ampliare:** un import da Wiktionary è possibile in futuro. Andrà dichiarato in questo file con attribuzione e licenza CC BY-SA 4.0. I dati importati non si mescolano con quelli CC0 senza questa dichiarazione.
+| Cosa | Mac | GNOME/KDE | Noi |
+|---|---|---|---|
+| Definizioni ed esempi senza rete | sì | sì (inglese) | sì, 387.000 voci italiane |
+| Forme di verbi e plurali («andrò» porta ad «andare») | sì | in parte | sì |
+| Sinonimi e contrari da premere | sì | sì | sì |
+| Traduzione italiano ↔ inglese | sì | no | sì, 52.000 parole inglesi |
+| Pronuncia scritta e sillabe, origine | sì | in parte | sì |
+| Risultati mentre si scrive, «forse cercavi» | sì | sì | sì |
+| Indietro/avanti, recenti, preferite, parola a caso | in parte | sì | sì |
+| Testo più grande | sì | sì | sì |
+| «Cerca nel Dizionario» dalle altre app | sì, ovunque | in parte | tasto destro su testo scelto, in Testo e nelle app che dicono cosa è scelto |
+| Ascoltare la pronuncia | sì | sì | manca (la voce di sistema `voce/` c'è) |
+| Controllo ortografico mentre si scrive | sì | sì | manca: è un mattone comune da fare su `haiku-dizionario` |
+| «Cerca» dal Browser, da Carta, da Posta | sì | in parte | manca |
+| Definizioni inglesi, altre lingue, Wikipedia | sì | in parte | manca |
+
+## Dati e licenze
+
+Il file `dizionario.hdz` (13 MB) è un file grande del sistema ([file-di-sistema.md](file-di-sistema.md)): sta
+nella ISO accanto ai modelli, **non** nel repo né nel kernel. Lo fa `dizionario/scarica.sh` (lo chiama la
+pubblicazione) da fonti fisse; `dizionario/fai.py` è deterministico, e l'impronta è in `sistema/grandi.txt`.
+
+| Fonte | Cosa | Licenza |
+|---|---|---|
+| [Wikizionario](https://it.wiktionary.org), estratto `snizio/parsed-italian-wiktionary` (Hugging Face) | voci italiane | CC BY-SA 4.0 |
+| MultiWordNet (`omwn/omw-data`) | significati italiani allineati all'inglese | CC BY 3.0 |
+| WordNet 3.0, Princeton (`omwn/omw-data`) | parole inglesi | WordNet (permissiva) |
+| `dizionario/dati/coppie.txt` | 362 traduzioni scritte da noi | CC0 |
+
+Il file con i dati CC BY-SA è separato dal codice (MIT/Apache) e porta dentro fonti e avvisi: nell'app,
+☰ → «Fonti e licenze». Senza il file (simulatore, immagine di prova) restano le 362 parole di `piccolo.hdz`.
+
+## Prove
+
+`cd dizionario && HDZ=percorso/dizionario.hdz cargo test --release`. Nel sistema: un disco ISO9660 con
+`sistema/dizionario.hdz` e `.SHA` (`x86/scripts/grandi.py iso`) accanto a `haikuos.img` in QEMU.
+
+Schermata: [design/screens/identity/dizionario.png](../design/screens/identity/dizionario.png).
 
 ## Limiti
 
-- 362 voci: non è un dizionario completo. Le forme coniugate e i plurali non sono coperti.
-- Le traduzioni sono sintetiche (una per parola): vanno controllate.
-- Anteprima: [screenshots/dizionario/dizionario_anteprima.png](screenshots/dizionario/dizionario_anteprima.png).
+- Le traduzioni vengono dai significati allineati: a volte la più usata non è la prima.
+- Solo x86-64 legge il file grande; su ARM64 ci sono le 362 parole.

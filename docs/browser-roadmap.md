@@ -70,6 +70,13 @@ pagina può averne da leggere 16 MB. Chi va nella cronologia ha 50 ms per finire
 cambiano i dati sotto, tornando si riapre da capo. I service worker rispondono in un colpo solo: se la pagina sta scrivendo
 sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
 
+**Il disegno libero (`<canvas>`).** Un foglio è un blocco di pixel (`canvas.rs`) con lo stesso pittore di SVG: percorsi,
+tratti, sfumature, motivi e caratteri passano da `svg/`, quindi una correzione vale per tutti e due. `host/canvas.rs` ha
+lo stato e legge gli argomenti, `host/canvas.js` le classi intorno (`ImageData`, `ImageBitmap`, `OffscreenCanvas`).
+Un'immagine di un altro sito si vede, ma chiude il foglio: da lì in poi nessuno script ne rilegge i pixel, a meno che quel
+sito lo permetta (CORS). Ogni disegno ha un tetto di punti e di pixel. Curve e tratteggi seguono la direzione vera della
+linea: misurati contro l'area esatta sbagliano meno di Chromium.
+
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
@@ -77,7 +84,7 @@ sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
   che non c'è (Temporal, memoria condivisa, `eval` in altri mondi…). Di `intl402` ne passano 703 su 1.091.
 - **Web app offline**: `web/tests/offline.rs`. Contro Chromium: idb, idb-keyval, Dexie, localForage, PouchDB, e una web app
   intera con Preact, Dexie, MiniSearch e Workbox (installata, senza rete, riavviata, in due schede): stesse righe.
-- **Pagine maligne**: `web/tests/limiti.rs`, 35 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
+- **Pagine maligne**: `web/tests/limiti.rs`, 40 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
 - **Librerie vere**: 35 pacchetti npm (React, Vue, jQuery, D3, Lodash, Day.js…) danno gli stessi risultati di Node.
 - **Pagine a confronto con Chromium**: stessa pagina, stessi gesti, console riga per riga (`web/examples/viva.rs`,
   `naviga.rs`); riquadro di ogni elemento e foto affiancate (`apps/browser/examples/foto.rs`, `SALVA=1`). A Chromium
@@ -99,8 +106,8 @@ script non lo vedono mai. Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 
 1. **Risposte a pezzi**: oggi una risposta si usa quando è arrivata intera. Servono la pagina disegnata mentre scende,
    `EventSource`, i flussi veri di `fetch`; poi la cache sul disco. Uno script lungo va sospeso e ripreso, e una pagina
    grande va impaginata solo dove cambia (Wikipedia, 1,7 MB, si ridispone tutta a ogni script).
-2. **Interfacce che le app usano**: AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
-   (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
+2. **Interfacce che le app usano**: Shadow DOM vero (oggi i figli stanno in chiaro), scegliere e copiare il testo della
+   pagina col mouse, WebAssembly, WebSocket, `Worker`, `<iframe>`, AVIF, `contenteditable`, WebGL.
 3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, codifiche a
    più byte.
 4. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.
