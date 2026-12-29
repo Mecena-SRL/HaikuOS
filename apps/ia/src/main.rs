@@ -189,7 +189,9 @@ pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
             let testo = occhi.as_ref().zip(righe.pop()).and_then(|(o, q)| o.riga(zona(r).1, q, &Squadra(1 + r.aiutanti as usize)));
             match testo {
                 Some(mut t) => {
-                    t.push('\n');
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
                     let mut n = t.len().min(abi::TESTO);
                     while !t.is_char_boundary(n) {
                         n -= 1;

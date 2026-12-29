@@ -179,13 +179,19 @@ impl<'a> Ocr<'a> {
         if classi != self.caratteri.len() + 1 {
             return None;
         }
-        let (mut out, mut prima) = (String::new(), 0);
+        let (mut out, mut prima, mut sicurezza, mut n) = (String::new(), 0, 0.0, 0);
         for t in y.v.chunks(classi) {
             let c = t.iter().enumerate().fold((0, f32::MIN), |m, (i, &v)| if v > m.1 { (i, v) } else { m }).0;
             if c != 0 && c != prima {
                 out.push_str(&self.caratteri[c - 1]);
+                sicurezza += t[c];
+                n += 1;
             }
             prima = c;
+        }
+        // Le icone e i fregi si leggono come caratteri a caso, ma con poca sicurezza: via.
+        if sicurezza < 0.7 * n as f32 {
+            out.clear();
         }
         Some(out)
     }

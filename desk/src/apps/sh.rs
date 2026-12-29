@@ -1804,9 +1804,9 @@ impl Sh {
                 if a.is_empty() {
                     return Err("uso: ia <domanda> | ia leggi <foto>".into());
                 }
-                // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Se il file non c'è, è una domanda.
+                // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Senza un nome di file è una domanda.
                 match a {
-                    [verbo, p] if verbo == "leggi" && self.at(cx, p).is_ok() => {
+                    [verbo, p] if verbo == "leggi" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
                         let i = self.at(cx, p)?;
                         let Kind::Image { cap, .. } = cx.fs.node(i).kind else { return Err("non è un'immagine".into()) };
                         let foto = crate::foto_casa::pixel(cx.fs, i, cap, 2048).ok_or("di quest'immagine non ci sono i punti")?;

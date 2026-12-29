@@ -1076,7 +1076,17 @@ pub fn cerca(path: &str) -> Option<(kintsugi::Ino, u64)> {
 pub fn pezzo(ino: kintsugi::Ino, at: u64, out: &mut [u8]) -> bool {
     let _t = crate::misure::qui(crate::misure::FILE);
     let s = st();
-    let Some(v) = s.pool.as_mut().and_then(|p| p.read(s.fs, ino, at, out.len()).ok()) else { return false };
+    let Some(p) = s.pool.as_mut() else { return false };
+    // I file grandi si leggono una volta sola: tenerli in memoria riempirebbe l'heap del kernel.
+    let cache = crate::mem::big_heap();
+    if cache {
+        p.set_cache(0, 24 << 20);
+    }
+    let v = p.read(s.fs, ino, at, out.len()).ok();
+    if cache {
+        p.set_cache(24 << 20, 24 << 20);
+    }
+    let Some(v) = v else { return false };
     let intero = v.len() == out.len();
     if intero {
         out.copy_from_slice(&v);

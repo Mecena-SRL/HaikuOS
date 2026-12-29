@@ -139,17 +139,23 @@ fn apri_occhi(s: &mut Servizio) -> Result<(), &'static str> {
         return Ok(());
     }
     let manca = "mancano i modelli dell'OCR";
-    let [a, b, c] = OCR.map(grandi::tutto);
+    let [a, b, c] = OCR.map(grandi::apri);
     let parti = [a.ok_or(manca)?, b.ok_or(manca)?, c.ok_or(manca)?];
-    let immagine: usize = parti.iter().map(|p| p.len().next_multiple_of(PAGE)).sum();
+    let lunghi = [0, 1, 2].map(|i| parti[i].len() as usize);
+    let immagine: usize = lunghi.iter().map(|n| n.next_multiple_of(PAGE)).sum();
     let mut pagine = Pagine::default();
     pagine.mappa(abi::OCR_DATI, (immagine + IMMAGINE) / PAGE, false, &mut s.tabelle)?;
+    // Un pezzo per volta: l'heap del kernel è piccolo.
+    let mut buf = alloc::vec![0; PEZZO];
     let mut at = 0;
-    for p in &parti {
-        pagine.scrivi(at, p);
-        at += p.len().next_multiple_of(PAGE);
+    for (f, lungo) in parti.iter().zip(lunghi) {
+        for n in 0..f.pezzi() {
+            let letti = f.leggi(n, &mut buf).ok_or("i modelli dell'OCR non si leggono")?;
+            pagine.scrivi(at + n * PEZZO, &buf[..letti]);
+        }
+        at += lungo.next_multiple_of(PAGE);
     }
-    s.occhi = Some(Occhi { lunghi: parti.map(|p| p.len() as u64), immagine, larga: 0, alta: 0, pagine });
+    s.occhi = Some(Occhi { lunghi: lunghi.map(|n| n as u64), immagine, larga: 0, alta: 0, pagine });
     Ok(())
 }
 
