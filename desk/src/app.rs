@@ -468,6 +468,9 @@ pub enum Req {
     /// L'app chiede la password della persona prima di mostrare qualcosa di chiuso (Foto › Nascoste):
     /// se è giusta il sistema le manda `App::go("sblocca")`.
     Unlock(AppKind),
+    /// Copia una password o un codice: non entra nel vassoio degli appunti e si toglie dopo 90 secondi,
+    /// anche ad app chiusa, o bloccando lo schermo.
+    CopiaSegreta(String),
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
     /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.

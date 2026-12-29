@@ -92,6 +92,8 @@ pub fn leak_count(suffix: &str, reply: &str) -> u64 {
 /// Il riempimento automatico vale solo per lo stesso sito o un suo sottodominio.
 pub fn same_site(saved: &str, page: &str) -> bool {
     let (s, p) = (saved.trim_end_matches('.'), page.trim_end_matches('.'));
+    // «www.poste.it» salvato vale anche per «poste.it» e i suoi sottodomini.
+    let s = s.strip_prefix("www.").filter(|r| r.contains('.')).unwrap_or(s);
     s.eq_ignore_ascii_case(p)
         || (p.len() > s.len() && p.as_bytes()[p.len() - s.len() - 1] == b'.' && p[p.len() - s.len()..].eq_ignore_ascii_case(s))
 }
@@ -103,8 +105,13 @@ pub fn lookalike(saved: &str, page: &str) -> bool {
     }
     let base = |h: &str| -> String {
         let mut it = h.rsplit('.');
-        let _tld = it.next();
-        it.next().unwrap_or(h).to_ascii_lowercase()
+        let tld = it.next().unwrap_or(h);
+        let mut n = it.next().unwrap_or(h);
+        // «bbc.co.uk»: il nome è «bbc», non «co».
+        if tld.len() == 2 && ["co", "com", "org", "net", "gov", "ac"].contains(&n) {
+            n = it.next().unwrap_or(n);
+        }
+        n.to_ascii_lowercase()
     };
     let (a, b) = (base(saved), base(page));
     let fold = |s: &str| -> String {

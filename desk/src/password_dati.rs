@@ -24,12 +24,14 @@ struct Store {
     /// Cassetti condivisi: da rimandare ai membri dopo un salvataggio; voce da condividere (scelta in Password).
     shared: bool,
     group_req: Option<[u8; 16]>,
+    /// Seme già usato: ogni `random()` ne dà uno nuovo.
+    n: u64,
 }
 
 /// (chiave, file) della cassaforte nella casa di un utente; `None` se non si apre.
 pub type HomeFn = fn(&str) -> Option<([u8; 32], Vec<u8>)>;
 
-static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false, home: None, user: String::new(), migrated: false, shared: false, group_req: None };
+static mut STORE: Store = Store { file: Vec::new(), key: None, random: [0; 32], dirty: false, gen: 0, sync: false, home: None, user: String::new(), migrated: false, shared: false, group_req: None, n: 0 };
 
 fn store() -> &'static mut Store {
     // SAFETY: la scrivania gira su un solo thread.
@@ -48,8 +50,16 @@ pub fn set_random(seed: [u8; 32]) {
     store().random = seed;
 }
 
+/// Un seme nuovo a ogni chiamata: lo stesso seme darebbe le stesse password generate, gli stessi id
+/// e gli stessi nonce.
 pub fn random() -> [u8; 32] {
-    store().random
+    let s = store();
+    s.n += 1;
+    let mut d = haiku_password::Drbg::new(&s.random);
+    d.mix(&s.n.to_le_bytes());
+    let mut out = [0; 32];
+    d.fill(&mut out);
+    out
 }
 
 /// Senza chiave (anteprime, prove) le voci vivono solo con la finestra.
@@ -97,7 +107,8 @@ pub fn items() -> Option<Vec<Item>> {
 /// Le voci cambiate: si sigillano e il kernel le scrive.
 pub fn save(items: &[Item], rng: &mut dyn FnMut(&mut [u8])) {
     let s = store();
-    if let Some(k) = s.key {
+    // Un file che non si apre con questa chiave non si sovrascrive: sono le voci di qualcuno.
+    if let Some(k) = s.key.filter(|k| s.file.is_empty() || vault::open(k, &s.file).is_ok()) {
         s.file = vault::seal(&k, items, rng);
         s.dirty = true;
         s.gen += 1;
@@ -111,10 +122,7 @@ pub fn generation() -> u32 {
 }
 
 fn rng() -> impl FnMut(&mut [u8]) {
-    let s = store();
-    let mut d = haiku_password::Drbg::new(&s.random);
-    d.mix(&s.gen.to_le_bytes());
-    d.mix(&s.file);
+    let mut d = haiku_password::Drbg::new(&random());
     move |b| d.fill(b)
 }
 

@@ -10,6 +10,8 @@ use chacha20poly1305::XChaCha20Poly1305;
 use zeroize::Zeroize;
 
 const MAGIC: &[u8; 4] = b"HPW1";
+/// Password di prima tenute per ogni voce.
+const HISTORY: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u8)]
@@ -73,7 +75,16 @@ impl Item {
                 self.fields.insert(0, (Field::Old, old));
             }
         }
-        self.fields.retain(|(k, _)| *k != f);
+        // Cronologia corta: oltre i 255 campi la voce perderebbe proprio la password di adesso.
+        let mut old = 0;
+        self.fields.retain_mut(|(k, v)| {
+            old += (*k == Field::Old) as usize;
+            let keep = *k != f && (*k != Field::Old || old <= HISTORY);
+            if !keep {
+                v.zeroize();
+            }
+            keep
+        });
         self.fields.push((f, v.into()));
         self.when = now;
     }

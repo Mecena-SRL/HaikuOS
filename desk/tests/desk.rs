@@ -7965,3 +7965,28 @@ fn messaggi_la_copia_si_fa_e_si_rimette() {
     assert_eq!(n.c.chats[0].msgs[0].text, "ricordami");
     assert_eq!(n.c.vault.as_ref().map(|v| v.address()), m.c.vault.as_ref().map(|v| v.address()));
 }
+
+#[test]
+fn password_chiusa_e_appunti_segreti() {
+    use haiku_desk::apps::passwords::Passwords;
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Passwords, None);
+    d.settle();
+    let app = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Passwords) };
+    app(&mut d).c.copy = Some("s3greto".into());
+    d.tick(d.now + 100);
+    d.tick(d.now + 100);
+    assert_eq!(d.clip, "s3greto");
+    // Bloccando lo schermo gli appunti si svuotano e Password si chiude.
+    d.lock();
+    assert!(d.clip.is_empty() && app(&mut d).c.locked);
+    d.key(Key::Enter, Mods::NONE);
+    // E dopo 90 secondi si svuotano anche ad app chiusa.
+    app(&mut d).c.unlock();
+    app(&mut d).c.copy = Some("altro".into());
+    d.tick(d.now + 100);
+    d.tick(d.now + 100);
+    d.close(id);
+    d.tick(d.now + 91_000);
+    assert!(d.clip.is_empty());
+}

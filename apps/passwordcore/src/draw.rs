@@ -394,6 +394,7 @@ impl Portachiavi {
             Ask::Delete => (format!("Eliminare {n}?"), "Elimina"),
             Ask::Share => (format!("Mandare {n} con Messaggi?"), "Manda"),
             Ask::Group => (format!("Condividere {n} e tenerla aggiornata per tutti?"), "Condividi"),
+            Ask::Export => ("Esportare tutte le password in chiaro?".into(), "Esporta"),
         };
         let (cw, ch) = ((w - 40).min(lh * 20), lh * 6);
         let r = [(w - cw) / 2, (h - ch) / 2, cw, ch];

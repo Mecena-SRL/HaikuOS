@@ -114,6 +114,7 @@ pub enum Ask {
     Delete,
     Share,
     Group,
+    Export,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -144,6 +145,8 @@ pub struct Portachiavi {
     pub now: u64,
     last: u64,
     pub locked: bool,
+    /// «Apri» premuto a cassaforte chiusa: chi ospita chiede la password, poi chiama `unlock`.
+    pub wants_unlock: bool,
     pub drawer: Drawer,
     pub sel: Option<[u8; 16]>,
     pub view: Vec<usize>,
@@ -183,6 +186,7 @@ impl Portachiavi {
             now: 0,
             last: 0,
             locked: false,
+            wants_unlock: false,
             drawer: Drawer::All,
             sel: None,
             view: Vec::new(),
@@ -239,6 +243,10 @@ impl Portachiavi {
         (self.locked, self.shown, self.ask, self.ed, self.finding) = (true, false, None, None, false);
         self.find.clear();
         self.refresh();
+    }
+
+    pub fn unlock(&mut self) {
+        (self.locked, self.wants_unlock, self.last) = (false, false, self.now);
     }
 
     fn live(&self) -> impl Iterator<Item = (usize, &Item)> {
@@ -457,6 +465,10 @@ impl Portachiavi {
                 self.group = self.cur().map(|i| i.id);
                 self.note = "Scegli in Messaggi la conversazione Trama: la voce resterà aggiornata per tutti".into();
             }
+            Some(Ask::Export) => {
+                self.export = Some(csv::export(&self.items));
+                self.note = "Esportate in Documenti/Password.csv: il file è in chiaro, cancellalo dopo l'uso".into();
+            }
             None => {}
         }
     }
@@ -544,7 +556,7 @@ impl Portachiavi {
             Hit::Cancel => self.ed = None,
             Hit::Yes => self.yes(),
             Hit::No => self.ask = None,
-            Hit::Unlock => self.locked = false,
+            Hit::Unlock => self.wants_unlock = true,
             Hit::Find | Hit::Nothing => {}
         }
     }
@@ -596,7 +608,7 @@ impl Portachiavi {
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
         if self.locked {
-            self.locked = b != 13;
+            self.wants_unlock = b == 13;
             return b == 13;
         }
         if self.ask.is_some() {
@@ -681,6 +693,10 @@ impl Portachiavi {
 
     /// Voci del ☰ e dei verbi (`draw::declare`).
     pub fn menu(&mut self, id: u16) -> Option<bool> {
+        // A cassaforte chiusa nessuna voce del menu fa qualcosa.
+        if self.locked {
+            return None;
+        }
         match id {
             1 => self.new_item(),
             2 => self.edit(),
@@ -690,10 +706,7 @@ impl Portachiavi {
             6 => self.copy_field(Field::User),
             7 => self.copy_field(Field::Totp),
             8 => self.ask = self.cur().map(|_| Ask::Show),
-            9 => {
-                self.export = Some(csv::export(&self.items));
-                self.note = "Esportate in Documenti/Password.csv: il file è in chiaro, cancellalo dopo l'uso".into();
-            }
+            9 => self.ask = Some(Ask::Export),
             10 => self.lock(),
             11 => self.finding = true,
             12 => self.ask = self.cur().map(|_| Ask::Share),

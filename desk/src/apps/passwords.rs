@@ -1,7 +1,8 @@
 //! Password (docs/password.md): il cuore `haiku_portachiavi` (`apps/passwordcore`) disegnato a
 //! comandi come Contatti. Le voci stanno nella cassaforte `password_dati` (cifrata, `HPW1`); un CSV
 //! o un testo con `otpauth://` dato con Apri con si importa; «Esporta» scrive Password.csv in
-//! Documenti. Gli appunti con una password si svuotano dopo 90 secondi. Cerca sta nel titolo
+//! Documenti. Ciò che si copia va negli appunti segreti
+//! (`Req::CopiaSegreta`). Cerca sta nel titolo
 //! (`SYS_CERCA`, record 10), mai a cassaforte chiusa.
 use super::iso;
 use crate::app::*;
@@ -30,8 +31,6 @@ pub struct Passwords {
     rng: Drbg,
     pending: Vec<Id>,
     pronto: bool,
-    /// Password messa negli appunti e quando (ms): si toglie dopo 90 s se è ancora lì.
-    clip: Option<(String, u32)>,
     /// Ultimo salvataggio visto della cassaforte: se un altro (Impostazioni › Wi-Fi) salva, si fonde.
     seen: u32,
     at: (i32, i32),
@@ -55,7 +54,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, seen: dati::generation(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
         p.sync();
         p
     }
@@ -93,6 +92,14 @@ impl App for Passwords {
     fn size(&self) -> (i32, i32) {
         (1000, 600)
     }
+    fn go(&mut self, to: &str) {
+        match to {
+            "sblocca" => self.c.unlock(),
+            "chiudi" => self.c.lock(),
+            _ => return,
+        }
+        self.sync();
+    }
     fn typing(&self) -> bool {
         self.c.ed.is_some() || self.c.finding
     }
@@ -100,7 +107,9 @@ impl App for Passwords {
         self.pending.push(f);
         true
     }
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        // Passando ad altro la password mostrata torna coperta.
+        self.c.shown &= focus;
         let th = *cx.th;
         self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
@@ -132,15 +141,14 @@ impl App for Passwords {
             }
         }
         if let Some(s) = self.c.copy.take() {
-            *cx.clip = s.clone();
-            self.clip = Some((s, cx.now_ms));
+            cx.reqs.push(Req::CopiaSegreta(s));
         }
-        if let Some((s, t)) = &self.clip {
-            if cx.now_ms.wrapping_sub(*t) > 90_000 {
-                if cx.clip == s {
-                    cx.clip.clear();
-                }
-                self.clip = None;
+        if core::mem::take(&mut self.c.wants_unlock) {
+            if cx.has_password {
+                cx.reqs.push(Req::Unlock(AppKind::Passwords));
+            } else {
+                self.go("sblocca");
+                changed = true;
             }
         }
         for f in core::mem::take(&mut self.pending) {

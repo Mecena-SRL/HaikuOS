@@ -85,8 +85,17 @@ fn si_chiude_da_sola() {
     assert!(p.locked && p.ed.is_none());
     let mut o = Vec::new();
     p.paint(&mut o);
+    // Invio chiede di aprire: la password la controlla il sistema. Intanto il menu è muto.
     p.key(13);
+    assert!(p.locked && p.wants_unlock);
+    assert_eq!((p.menu(9), p.menu(5), p.export.is_none()), (None, None, true));
+    p.unlock();
     assert!(!p.locked);
+    // Esportare in chiaro chiede Conferma.
+    p.menu(9);
+    assert_eq!((p.ask, p.export.is_none()), (Some(Ask::Export), true));
+    p.key(13);
+    assert!(p.export.is_some());
     assert_eq!(draw::spaced("04718362"), "0471 8362");
     assert_eq!(draw::spaced("482913"), "482 913");
 }

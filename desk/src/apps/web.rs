@@ -375,7 +375,7 @@ struct Sito {
 
 /// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di scrivere
 /// utente e password nei campi, o di copiare password e codice; su un sito che ne imita uno salvato
-/// avvisa e non offre nulla. Gli appunti si svuotano dopo 90 s.
+/// avvisa e non offre nulla. Le copie vanno negli appunti segreti (`Req::CopiaSegreta`).
 #[derive(Default)]
 struct Keys {
     /// Pagina e casseforti guardate, e quando.
@@ -383,7 +383,6 @@ struct Keys {
     seen: u32,
     hint: Option<crate::password_dati::Hint>,
     r: [Rect; 3],
-    clip: Option<(String, u32)>,
     /// Ultima copia (quale, quando): la riga lo dice per 4 secondi.
     done: Option<(usize, u32)>,
 }
@@ -851,8 +850,7 @@ impl Web {
             }
             _ => totp.as_deref().and_then(haiku_password::totp::Totp::parse).map(|t| t.code(super::passwords::unix(cx.time)).0).unwrap_or_default(),
         };
-        *cx.clip = s.clone();
-        self.keys.clip = Some((s, cx.now_ms));
+        cx.reqs.push(Req::CopiaSegreta(s));
         self.keys.done = Some((i, cx.now_ms));
     }
 
@@ -1808,14 +1806,6 @@ impl App for Web {
             }
         } else {
             self.bg.1 = None;
-        }
-        if let Some((s, t)) = &self.keys.clip {
-            if cx.now_ms.wrapping_sub(*t) > 90_000 {
-                if cx.clip == s {
-                    cx.clip.clear();
-                }
-                self.keys.clip = None;
-            }
         }
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.3) >= 8000) {
             self.toast = None;
