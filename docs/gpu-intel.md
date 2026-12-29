@@ -57,7 +57,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 | Comandi | `intel.rs`, `intel/xe.rs` (lancio della 12,5) | un contesto (la 7ª non ne ha bisogno), un anello, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 | Copie e schermo | `hgpu/src/kernels.rs` | programmi della nostra lingua, come tutto il resto |
 | Schermo dopo la sospensione | `intel/screen.rs` | il pannello interno di Ivy Bridge, Haswell e Broadwell |
-| Suono dei monitor | `intel/sound.rs`, `intel/aux.rs` | HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
+| Suono dei monitor | `intel/sound.rs`, `intel/aux_ch.rs` | HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
 
 - **Difetti noti della 12ª**, aggirati come fa Linux: un evento può non arrivare mai in memoria (dopo 10 µs lo si legge dai registri), gli indirizzi di partenza si danno prima di passare dal disegno al calcolo, prima di un riavvio si ferma anche chi legge i comandi in anticipo.
 - **Registri portati dai lanci.** La scheda li legge da una cache sua, e un invio poteva trovarci quelli dell'invio di prima: dal 28/12/2026 ogni invio la svuota, come fa Linux. Riguardava tutte le generazioni.

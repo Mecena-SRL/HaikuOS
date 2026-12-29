@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use haiku_gpu::host::Host;
 
-use super::aux::Aux;
+use super::aux_ch::Aux;
 use super::chip::{Hw, Model, BDW, CHV, GLK, HSW};
 use super::{Card, Regs};
 use crate::sound::{self, Sink, Wires};
