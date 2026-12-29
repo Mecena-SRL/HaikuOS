@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::Ordering::Relaxed;
 
 use haiku_desk::ia::{Hooks, Passo};
 use haiku_sistema::grandi::PEZZO;
@@ -110,8 +111,8 @@ enum Lavoro {
 }
 
 static mut S: Option<Servizio> = None;
-/// Cosa serve agli aiutanti del passo in corso: tabelle, ingresso e la richiesta del primo.
-static mut AIUTO: (u64, u64, u64) = (0, 0, 0);
+/// Cosa serve agli aiutanti del passo in corso: il processo e la richiesta del primo.
+static mut AIUTO: Option<(*const Processo, u64)> = None;
 static mut GIRO: u64 = 0;
 static mut LAVORO: Option<Lavoro> = None;
 
@@ -171,9 +172,9 @@ const TETTO: u32 = 600_000;
 /// L'aiutante `k`: entra nel servizio su questo core con lo stack numero `k`.
 fn aiutante(k: usize) -> usize {
     // SAFETY: scritto dal core 0 prima di dare il lavoro, fermo finché gli aiutanti non tornano.
-    let (cr3, entry, primo) = unsafe { *addr_of!(AIUTO) };
+    let Some((p, primo)) = (unsafe { (*addr_of!(AIUTO)).map(|(p, primo)| (&*p, primo)) }) else { return 0 };
     let at = primo - k as u64 * abi::PILA;
-    user::run_aiutante(k, cr3, entry, at - 8, at, TETTO);
+    user::run_aiutante(k, p, at - 8, at, TETTO);
     0
 }
 
@@ -211,12 +212,18 @@ fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
     let mut mask = 0;
     if matches!(op, abi::PASSO | abi::OCR | abi::OCR_RIGA | abi::ASCOLTA_PASSO) && (1..=abi::AIUTANTI as u64).all(|k| scrivi(at - k * abi::PILA, abi::AIUTA, 0).is_some()) {
         // SAFETY: nessun aiutante è in giro.
-        unsafe { *addr_of_mut!(AIUTO) = (s.p.cr3, s.p.entry, at) };
+        unsafe { *addr_of_mut!(AIUTO) = Some((&s.p, at)) };
         mask = smp::avvia(abi::AIUTANTI, aiutante);
     }
     let Some(r) = scrivi(at, op, mask.count_ones() as u64) else { return abi::ROTTO };
-    let esito = user::run_driver(s.p.cr3, s.p.entry, at - 8, at, TETTO);
+    let esito = user::run_driver(&s.p, at - 8, at, TETTO);
+    if esito.is_none() {
+        user::BASTA.store(true, Relaxed);
+    }
     smp::attendi(mask);
+    if user::BASTA.swap(false, Relaxed) {
+        return abi::ROTTO;
+    }
     let Some(esito) = esito else { return abi::ROTTO };
     if matches!(op, abi::PASSO | abi::OCR_RIGA | abi::ASCOLTA_PASSO) {
         // SAFETY: come sopra, il processo è di nuovo fermo.
