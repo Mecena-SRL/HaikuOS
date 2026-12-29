@@ -211,7 +211,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dos => "dos giochi programmi com exe",
-            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo",
+            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo master system game gear sega",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",

@@ -7,6 +7,9 @@ pub mod gb;
 pub mod gba;
 pub mod nes;
 pub mod psg;
+pub mod sms;
+mod sn76489;
+pub mod z80;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -42,7 +45,7 @@ pub trait Console: Send {
 }
 
 /// Le estensioni delle cartucce che conosciamo.
-pub const ESTENSIONI: [&str; 5] = ["gba", "agb", "gb", "gbc", "nes"];
+pub const ESTENSIONI: [&str; 7] = ["gba", "agb", "gb", "gbc", "nes", "sms", "gg"];
 
 /// La console giusta per la cartuccia.
 pub fn open(name: &str, rom: Vec<u8>) -> Result<Box<dyn Console>, &'static str> {
@@ -51,6 +54,7 @@ pub fn open(name: &str, rom: Vec<u8>) -> Result<Box<dyn Console>, &'static str> 
         "gba" | "agb" if (0xc0..=32 << 20).contains(&rom.len()) => Ok(Box::new(gba::Gba::new(rom))),
         "gb" | "gbc" if (0x8000..=8 << 20).contains(&rom.len()) => Ok(Box::new(gb::Gb::new(rom))),
         "nes" if rom.len() <= 4 << 20 => Ok(Box::new(nes::Nes::new(rom)?)),
+        "sms" | "gg" if (0x2000..=4 << 20).contains(&rom.len()) => Ok(Box::new(sms::Sms::new(rom, e == "gg"))),
         _ if ESTENSIONI.contains(&e.as_str()) => Err("Il file non è una cartuccia intera."),
         _ => Err("Questa console non c'è ancora."),
     }

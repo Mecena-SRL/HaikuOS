@@ -11,6 +11,7 @@ Ivan (28/12/2026): giocare ai giochi delle console d'epoca aprendo i propri file
 | Game Boy Advance (`.gba`, `.agb`) | gira |
 | Game Boy, Game Boy Color (`.gb`, `.gbc`) | gira (MBC1, 2, 3, 5) |
 | NES (`.nes`) | gira (schede 0, 1, 2, 3, 4, 7, 11, 66) |
+| Master System, Game Gear (`.sms`, `.gg`) | gira (mapper Sega) |
 | SNES, Mega Drive, altre | da fare |
 
 Le console con giochi cifrati restano fuori.
@@ -29,3 +30,4 @@ casi limite) e 12 giochi liberi di gbadev-org/games, avviati e guardati per 700 
 gioco, comandi e immagine a posto. Il suono non è mai stato ascoltato.
 Game Boy (28/12): `cpu_instrs`, `instr_timing`, `halt_bug`, `dmg-acid2` e 16 giochi liberi di gbdev/database.
 NES (28/12): `nestest`, `official_only`, `cpu_timing_test6`, `sprite_hit basics` e demo libere di nes-test-roms.
+Master System (29/12): `zexdoc` (Z80) e giochi liberi di retrobrews/sms-games. Game Gear mai provato con un gioco vero.
