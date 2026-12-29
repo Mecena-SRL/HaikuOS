@@ -77,8 +77,19 @@ os._exit(not same)
 PY
   schermo=$?
   wait $q; rc=$?; kill $w 2>/dev/null
-  if [ $rc -ne 124 ] && [ $schermo = 0 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && [ "$(sed '1,/risveglio da S3/d' build/s3.log | grep -acE '^\[blk\] (nvme|ahci)[0-9]: area di prova.*verifica ok')" = 2 ] && grep -qaF "[ok] audio dal vivo dopo S3" build/s3.log && grep -qaF "[acpi] rete ripartita sul suo core" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 7 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "$scusa"
-  then echo "OK    sospensione S3 ($m, $n core)"; else echo "FALLITO sospensione S3 ($m, $n core, uscita $rc, schermo $schermo)"; tail -5 build/s3.log; fail=1; fi
+  # Ogni condizione ha un nome: se una manca si dice quale, e il registro resta.
+  dopo() { sed '1,/risveglio da S3/d' build/s3.log; }
+  no=""; vuole() { [ "$2" = "$3" ] || no="$no; $1 $2 invece di $3"; }
+  [ $rc -ne 124 ] || no="; non finisce"
+  vuole "schermo diverso" $schermo 0
+  vuole "dischi verificati" "$(dopo | grep -acE '^\[blk\] (nvme|ahci)[0-9]: area di prova.*verifica ok')" 2
+  vuole "registrazioni e riproduzioni" "$(dopo | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" 7
+  for c in "1 [acpi] core secondari ripartiti" "1 [ok] audio dal vivo dopo S3" "1 [acpi] rete ripartita sul suo core" "1 [acpi] thread di app in corso ripresi dopo S3" \
+    "2 [ok] rete USB 0525:a4a2" "1 si dorme durante una scansione" "2 radio calibrata"; do vuole "«${c#* }»" "$(grep -acF "${c#* }" build/s3.log)" "${c%% *}"; done
+  for c in "2 firmware intero" "1 firmware riavviato"; do vuole "«${c#* }»" "$(grep -cF "${c#* }" build/s3-wifi.log)" "${c%% *}"; done
+  ! grep -aF "[ERRORE]" build/s3.log | grep -v "$scusa" || no="$no; errori"
+  if [ -z "$no" ]; then echo "OK    sospensione S3 ($m, $n core)"
+  else echo "FALLITO sospensione S3 ($m, $n core)$no"; cp build/s3.log build/s3-fallito-$m-$n.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale
 exit $fail
