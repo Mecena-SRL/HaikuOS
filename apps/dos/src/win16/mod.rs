@@ -26,7 +26,8 @@ const KERNEL: u8 = 0;
 const USER: u8 = 1;
 const GDI: u8 = 2;
 /// Dal quarto in poi i moduli ci sono solo di nome: rispondono zero.
-const MODULES: [&str; 7] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG", "DDEML"];
+const MODULES: [&str; 13] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG", "DDEML", "SHELL", "MMSYSTEM", "VER",
+    "LZEXPAND", "TOOLHELP", "WIN87EM"];
 
 /// Un passo in coda da fare nel programma prima di tornare a chi ha chiamato.
 pub(crate) enum Step {
@@ -35,6 +36,10 @@ pub(crate) enum Step {
     Call((u16, u16), Vec<u16>),
     /// La finestra se ne va davvero (dopo il suo `WM_DESTROY`).
     Free(u16),
+    /// Avvia una libreria: ingresso, maniglia, dati e mucchio.
+    Init((u16, u16), u16, u16, u16),
+    /// Rimette DS, ES, SI, DI, CX com'erano.
+    Regs([u16; 2], [u32; 3]),
 }
 
 struct Cont {
@@ -53,11 +58,15 @@ pub(crate) struct Win {
     stubs: u16,
     data: u16,
     psp: u16,
-    path: String,
+    /// Il programma è il primo, poi le librerie.
+    modules: Vec<load::Module>,
+    /// Librerie da avviare: ingresso, maniglia, dati, mucchio.
+    inits: Vec<((u16, u16), u16, u16, u16)>,
     res: Vec<res::Res>,
-    /// Mucchio locale nel segmento dei dati: dove sta e i pezzi presi (inizio, lunghezza).
-    heap: (u16, u16),
-    locals: Vec<(u16, u16)>,
+    /// Di quale modulo si stanno cercando le risorse.
+    inst: u16,
+    /// Pezzi presi nei mucchi locali: (segmento, inizio, lunghezza).
+    locals: Vec<(u16, u16, u16)>,
     /// Blocchi globali: selettore, inizio, byte.
     globals: Vec<(u16, u32, u32)>,
     classes: Vec<Class>,
@@ -88,14 +97,14 @@ pub(crate) struct Win {
 }
 
 impl Win {
-    pub(crate) fn path_empty(&self) -> bool { self.path.is_empty() }
+    pub(crate) fn path_empty(&self) -> bool { self.modules.is_empty() }
 }
 
 /// Gli argomenti di ogni funzione nell'ordine in cui si scrivono: `w` una parola, `l` due (anche un puntatore).
 fn signature(module: u8, n: u16) -> Option<&'static str> {
     let table: &[(u16, &str)] = match module {
         KERNEL => &[(3, ""), (5, "ww"), (7, "w"), (15, "wl"), (16, "wlw"), (17, "w"), (18, "w"), (19, "w"), (20, "w"),
-            (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (49, "wlw"), (51, "lw"), (52, "l"), (91, ""),
+            (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (48, "w"), (49, "wlw"), (50, "wl"), (95, "l"), (96, "w"), (51, "lw"), (52, "l"), (91, ""),
             (57, "llw"), (58, "llllw"), (59, "lll"), (74, "llw"), (81, "w"), (82, "wlw"), (83, "lw"), (84, "wlw"), (85, "lw"),
             (86, "wlw"), (88, "ll"), (89, "ll"), (90, "l"), (97, "wlwl"), (102, ""), (107, "w"), (127, "llwl"), (128, "llllwl"),
             (129, "llll"), (131, ""), (132, ""), (134, "lw"), (135, "lw"), (136, "w"), (166, "lw"), (207, "w"), (349, "wll"),
@@ -172,6 +181,9 @@ impl Pc {
         for (i, &v) in words.iter().enumerate() { self.poke(at + 2 * i as u32, 2, v as u32); }
     }
 
+    pub(crate) fn save_regs(&self) -> Step {
+        Step::Regs([self.cpu.seg[DS].sel, self.cpu.seg[ES].sel], [self.cpu.r[SI], self.cpu.r[DI], self.cpu.r[CX]])
+    }
     fn jump(&mut self, (cs, ip): (u16, u16)) {
         let _ = self.cpu.load(&mut self.hw, CS, cs);
         self.cpu.ip = ip as u32;
@@ -191,6 +203,23 @@ impl Pc {
             match step {
                 Step::Call(proc, words) => return self.call(proc, &words),
                 Step::Free(hwnd) => self.free_window(hwnd),
+                Step::Init(entry, handle, data, heap) => {
+                    let back = self.save_regs();
+                    if let Some(c) = self.win.cont.last_mut() { c.todo.push_front(back); }
+                    self.cpu.r[DI] = handle as u32;
+                    self.cpu.r[CX] = heap as u32;
+                    self.cpu.r[SI] = 0;
+                    let _ = self.cpu.load(&mut self.hw, ES, 0);
+                    let _ = self.cpu.load(&mut self.hw, DS, data);
+                    for v in [self.win.stubs, NEXT] { self.cpu.push(&mut self.hw, 2, v as u32); }
+                    self.set(AX, data);
+                    return self.jump(entry);
+                }
+                Step::Regs([ds, es], [si, di, cx]) => {
+                    (self.cpu.r[SI], self.cpu.r[DI], self.cpu.r[CX]) = (si, di, cx);
+                    let _ = self.cpu.load(&mut self.hw, DS, ds);
+                    let _ = self.cpu.load(&mut self.hw, ES, es);
+                }
                 Step::Msg(m) => if let Some(last) = self.deliver(m) {
                     if let Some(c) = self.win.cont.last_mut() { c.last = last; }
                 } else { return },
