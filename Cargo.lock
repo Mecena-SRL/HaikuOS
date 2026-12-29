@@ -645,6 +645,7 @@ dependencies = [
  "hdraw",
  "libc",
  "rustls",
+ "x86lin",
 ]
 
 [[package]]
@@ -1746,6 +1747,21 @@ checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
 dependencies = [
  "curve25519-dalek",
  "rand_core",
+]
+
+[[package]]
+name = "x86cpu"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "x86lin"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "x86cpu",
 ]
 
 [[package]]
