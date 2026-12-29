@@ -13,7 +13,7 @@ use alloc::collections::BTreeMap;
 
 use haiku_gpu::host::Host;
 
-use super::aux::{Aux, CLOCK};
+use super::aux_ch::{Aux, CLOCK};
 use super::chip::{Hw, Model, BDW, HSW, IVB};
 use super::{Card, Regs};
 use crate::board::PAGE;

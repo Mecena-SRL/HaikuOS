@@ -1,6 +1,6 @@
 //! Il canale di servizio dei DisplayPort (AUX), su cui parlano il pannello dopo il sonno (`screen.rs`) e il suono
 //! dei monitor (`sound.rs`). Registri e tempi da `intel_dp_aux.c` di i915 (Linux, Copyright © Intel Corporation,
-//! licenza MIT).
+//! licenza MIT). Il file non si chiama `aux` perché Windows non accetta quel nome, e lì il repo non si scaricava.
 
 use haiku_gpu::host::Host;
 

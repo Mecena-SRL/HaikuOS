@@ -13,7 +13,7 @@
 //! Registri, comandi e ordine da i915 (Linux) e da Mesa (`src/intel`), Copyright © Intel Corporation,
 //! licenza MIT. Mai provato su una scheda vera: `tests/intel.rs` ne imita una.
 
-mod aux;
+mod aux_ch;
 mod chip;
 mod pages;
 mod screen;
