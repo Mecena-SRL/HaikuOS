@@ -206,6 +206,8 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 | Rimozione di un disco a caldo (anche con snapshot) | Fatto | `remove_device_online_with_snapshots` |
 | Rimozione da un RAID largo quanto il pool (stripe ristrette) | Fatto | `remove_device_from_a_raid_as_wide_as_the_pool`, `raid5_on_three_disks_shrinks_to_two` |
 | Riduzione e ingrandimento di un disco a caldo | Fatto | `shrink_and_grow_device_online`, `failed_shrink_then_grow_keeps_data` |
+| Con tre SSD o più uno si consuma prima degli altri, apposta (`Io::worn`); lo spazio utile non cambia | Fatto | `ssds_do_not_wear_out_together` |
+| Compattazione dello spazio libero a passi, con il pool in uso: le zone da 1 MB che costano meno si vuotano, e i loro blocchi vanno nei buchi più stretti che bastano; snapshot e copie istantanee restano condivisi | Fatto | `kintsugi/tests/compact.rs` |
 | Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
 | Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
 | TRIM automatico (dopo la quarantena) e manuale | Fatto | `trim_frees_blocks_on_ssd` |
@@ -289,7 +291,7 @@ Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs),
 | Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
 | Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
 | Limiti | per cartella condivisa | per volume (con spazio garantito), per cartella, anche annidate, e per utente |
-| Usura diversa fra SSD (RAID F1) | sì | **manca** |
+| Usura diversa fra SSD (RAID F1) | sì | sì, da tre SSD in su: il più consumato (lo dice lui, SMART) riceve più scritture; con parità larga quanto il pool la differenza è solo sui record piccoli |
 | Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
 
 ## 7. Supporti diversi
@@ -356,7 +358,7 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: la protezione di un volume cambia in sottofondo, riprende dopo un riavvio e finché dura se ne può scegliere un'altra (`kfs::protect`; stesso script, avvii 10-12);
    - fatto: un disco, sano o mancante, esce dal pool in sottofondo e l'uscita riprende dopo un riavvio; finché dura si può tenere (`kfs::keep_disk`). Stesso script, avvii 8 e 9;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
-   - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
+   - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering (`start_maintain`) ogni minuto dopo 10 s senza input, al massimo 64 MB per giro e a passi; compattazione dello spazio libero (`start_compact`), se serve, ogni 10 minuti; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
 2. **Parallelismo nel kernel**:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
@@ -400,7 +402,7 @@ Prossimi, ordinati per beneficio diviso costo:
   - `verify` li rifà da zero e li confronta (`tests/limiti.rs`). Un sistema di prima di questa funzione non li tiene: `Pool::recount_limits` li rifà, ogni settimana con la verifica;
   - l'utente è chi ha creato il file dalla rete (WebDAV, SFTP). Chi scrive dal computer non dice chi è: il file è di chi è la cartella (`Pool::give` dà la casa al suo utente quando entra), quindi il limite vale anche lì. Si scelgono dall'app Server; chi li supera riceve 507.
 - **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
-- **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
+- **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti ci pensa la compattazione (`src/compact.rs`), a sistema fermo; con meno di 64 GB occupati anche sul momento, mentre chi scrive aspetta. Con più dati, chi scrive prima che sia finita riceve ancora «spazio finito». Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
 - **Rename:** controlla i cicli risalendo i genitori.
 - **Symlink:** `lookup` non li segue (`readlink` sì).
@@ -408,14 +410,14 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Rimozione di un disco da un RAID largo quanto il pool:** si fa; i blocchi toccati diventano più stretti e restano così anche se poi si aggiunge un disco. Si riallargano solo con una riscrittura dei file. Rifiutata solo se lo spazio non basta (`NoSpace`).
 - **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
 - **Cambio di protezione:** i blocchi già scritti non cambiano indirizzo logico (così le snapshot restano intatte): la nuova disposizione sta in una tabella tenuta in memoria, che cresce con i blocchi convertiti e cala quando i file si riscrivono. Va avanti in sottofondo. Un volume per volta, e non mentre un disco esce o si ricostruisce. Se lo spazio finisce a metà (si tiene da parte 1/64 del pool, al massimo 64 MB) i dati restano leggibili e il volume dichiara ancora la protezione di prima; i blocchi già convertiti restano convertiti. Con un disco mancante Dischi lo rifiuta.
-- **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
+- **Discesa dei dati freddi, compattazione e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati). Le prime due a passi, la riduzione in un colpo solo. I dati caldi salgono senza visite.
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
-- **Verifica e ricostruzione:** la coda dei record da controllare sta in memoria (circa 100 byte per record). Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. Anche i metadati si leggono a passi: ciò che cambia nel frattempo si riguarda alla fine. Restano in un colpo solo la riscrittura dell'albero del pool alla fine di una ricostruzione e la lettura della mappa di ogni disco (32 MB per TB).
+- **Verifica e ricostruzione:** la memoria non dipende dalla taglia dei dischi, salvo un bit per blocco visitato (32 MB per TB). Si visitano gli alberi, si mettono in coda 16.000 blocchi (3 MB), si controllano in ordine di posto e si riprende. Con un disco appena sostituito e più di 16.000 blocchi gli alberi si leggono due volte: la prima per la mappa del disco nuovo. Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. Anche i metadati si leggono a passi: ciò che cambia nel frattempo si riguarda alla fine. Restano in un colpo solo la riscrittura dell'albero del pool alla fine di una ricostruzione e la lettura della mappa di ogni disco (32 MB per TB).
 - **Disco nuovo o tornato:** la sua mappa la fa la visita degli alberi. Fino ad allora i blocchi nuovi vanno solo sugli altri dischi (come quando il disco mancava) e si separano subito dopo; se dei metadati sono persi il disco aspetta il giro dopo. La mappa si fa ancora tutta in una volta quando non c'è un altro disco su cui scrivere, quando un volume è illeggibile e quando si ridimensiona un disco.
 - **Togliere un disco (sano o mancante):** va avanti in sottofondo; prima di uscire gli alberi si riguardano, sempre a passi, finché sul disco non resta niente. Uno per volta. Con meno dischi delle copie, le copie in più finiscono sullo stesso disco: tornano separate aggiungendone uno.
 - **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità si salva solo ciò che il disco rotto fa ancora leggere.
 - **Recupero da un disco che cede:** il disco vecchio va lasciato collegato fino alla fine della ricostruzione. Dopo 8 letture fallite di fila si considera morto. I blocchi nelle zone illeggibili, senza altre copie, restano persi.
-- **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
+- **Space map:** la mappa in memoria (`src/mappa.rs`) costa al massimo 1 bit per blocco (32 MB di RAM per 1 TB di disco); i tratti da 128 MB tutti liberi o tutti pieni non costano niente. La raccolta dello spazio (`gc`) ne tiene un'altra finché dura.
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
 - **Prestazioni su hardware reale:** non misurate.
 - **Cassaforti:**

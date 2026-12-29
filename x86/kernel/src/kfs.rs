@@ -90,6 +90,8 @@ enum Work {
     Remove(usize),
     /// Controllo dei soli alberi dopo l'avvio: si dice solo se manca qualcosa.
     Trees,
+    /// Dati freddi sull'HDD, o spazio libero da compattare: solo a sistema fermo, cede il posto a ogni altro.
+    Tidy,
     /// Un volume cambia protezione. `check`: la verifica che ha interrotto (`asked`), da rifare dopo.
     Protect { check: Option<bool> },
     /// Un disco è tornato, o la ricostruzione era a metà allo spegnimento.
@@ -532,7 +534,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
-    let work = p.progress().filter(|g| !g.trees).map(|g| haiku_disks::pool::Work { kind: match g {
+    let work = p.progress().filter(|g| !g.trees && !g.tidy).map(|g| haiku_disks::pool::Work { kind: match g {
         _ if g.leaving.is_some() => WorkKind::Leave,
         _ if g.rebuild => WorkKind::Rebuild,
         _ if g.protecting.is_some() => WorkKind::Protect,
@@ -873,7 +875,7 @@ pub fn check() -> Result<String, String> {
 fn start_check(asked: bool) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    if let Some(g) = pool.progress().filter(|g| !g.trees) {
+    if let Some(g) = pool.progress().filter(|g| !g.trees && !g.tidy) {
         // La ricostruzione verifica già ogni blocco.
         return Err(if g.protecting.is_some() { "un volume sta cambiando protezione, aspetta che finisca".into() } else if g.leaving.is_some() { "un disco sta uscendo dal pool, aspetta che finisca".into() } else if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
     }
@@ -918,6 +920,15 @@ fn work(idle_us: u64) {
         }
     }
     let Some(p) = s.pool.as_mut() else { return };
+    if w == Work::Tidy {
+        let t = p.tiered();
+        match r {
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: spazio non riordinato: {}", why(e))),
+            Ok(_) if t.demoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD", t.demoted)),
+            Ok(_) => kprintln!(&format!("[ok] Kintsugi: spazio libero compattato, {} blocchi spostati", p.compacted())),
+        }
+        return;
+    }
     let r = match r {
         Ok(r) => r.unwrap_or_default(),
         Err(e) => {
@@ -2427,8 +2438,10 @@ const TIER_EVERY_US: u64 = 60_000_000;
 /// Inattività prima del tiering, e prima della verifica programmata.
 const TIER_IDLE_US: u64 = 10_000_000;
 const SCRUB_IDLE_US: u64 = 120_000_000;
-/// Blocchi da 4 KB spostati al massimo per giro di tiering (la scrivania resta reattiva).
-const TIER_BUDGET: u64 = 256;
+/// Blocchi da 4 KB spostati al massimo per giro di tiering (64 MB), a piccoli passi.
+const TIER_BUDGET: u64 = 16_384;
+/// Ogni quanto guardare se lo spazio libero è a pezzetti.
+const COMPACT_EVERY_US: u64 = 600_000_000;
 const SCRUB_FILE: &str = "/sistema/ultima-verifica";
 
 use haiku_disks::pool::{days, scrub_due, Protection};
@@ -2568,6 +2581,13 @@ fn watch_health() {
             s.alerts.push((format!("Disco {}", e.model), msg.into()));
         }
     }
+    // Il pool consuma di più l'SSD già più consumato: così non si rompono tutti insieme.
+    if let Some(p) = s.pool.as_mut() {
+        for (slot, m) in s.members.iter().enumerate() {
+            let used = m.and_then(|m| s.disks.get(m.0)?.smart?.percent_used);
+            p.set_wear(slot, used.unwrap_or(0));
+        }
+    }
 }
 
 /// Manutenzione del pool di sistema, dal ciclo della scrivania. `idle_us`: tempo dall'ultimo input.
@@ -2589,6 +2609,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     let _t = crate::misure::qui(crate::misure::FILE);
     clock(now_us);
     static mut NEXT_TIER: u64 = 0;
+    static mut NEXT_COMPACT: u64 = 0;
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
     static mut NEXT_PLAN: u64 = 0;
@@ -2600,9 +2621,12 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         *next_smart = now_us + SMART_EVERY_US;
         watch_health();
     }
-    if st().pool.as_ref().is_some_and(|p| p.progress().is_some()) {
-        // Un lavoro per volta: tiering e verifica aspettano.
-        return work(idle_us);
+    if let Some(g) = st().pool.as_ref().and_then(|p| p.progress()) {
+        // Un lavoro per volta: gli altri aspettano. Riordinare si fa solo a sistema fermo, e intanto non ferma
+        // le copie automatiche e il resto.
+        if !g.tidy || idle_us >= TIER_IDLE_US {
+            return work(idle_us);
+        }
     }
     crate::system::step(now_us, idle_us);
     let Some(p) = st().pool.as_mut() else { return };
@@ -2610,10 +2634,24 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };
     if idle_us >= TIER_IDLE_US && now_us >= *next_tier {
         *next_tier = now_us + TIER_EVERY_US;
-        match p.maintain(TIER_BUDGET) {
-            Ok(r) if r.demoted + r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD, {} sull'SSD", r.demoted, r.promoted)),
+        match p.start_maintain(TIER_BUDGET) {
+            Ok(r) if r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'SSD", r.promoted)),
             Ok(_) => {}
             Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
+        }
+        // SAFETY: kernel a thread singolo, usata solo da qui.
+        let next_compact = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_COMPACT) };
+        if p.progress().is_none() && now_us >= *next_compact {
+            *next_compact = now_us + COMPACT_EVERY_US;
+            match p.start_compact() {
+                Ok(true) => *next_compact = now_us,
+                Ok(false) => {}
+                Err(e) => kprintln!(&format!("[avviso] Kintsugi: spazio libero non compattato: {}", why(e))),
+            }
+        }
+        if p.progress().is_some() {
+            st().work = Some(Work::Tidy);
+            return;
         }
     }
     // SAFETY: kernel a thread singolo, usata solo da qui.
