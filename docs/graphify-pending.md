@@ -820,4 +820,5 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- Ramo claude/project-thread-5iiywd: `sip/` (nuovo crate), `apps/telefono/src/linea.rs`, `apps/rete.rs` (UDP), `x86/kernel/src/flussi.rs` (`Udp`), `x86/scripts/test-telefono.sh`, `docs/telefono-app.md`.
 - 28/12: programmi Windows a 32 bit: `cushion/src/win/x86.rs` (`words`, `fast`, `TOP`), `apps/hcrt/src/{x86,seh32,cxx32,cxx64,old}.rs`, DLL `apps/bin/{hcrt,huser}-i686.dll`, `Pe::coda` in `scarta/src/app.rs`; prove `apps/win/epoca.c`, `due` in `cushion/tests/win.rs`, `sette_in_coda` in `scarta/tests/prove.rs`.
