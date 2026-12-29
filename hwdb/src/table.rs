@@ -195,8 +195,8 @@ pub const ENTRIES: &[Entry] = &[
     // ---- Dischi ----
     e("storage-ahci", Kind::Storage, X86, &[PciClass(0x01, 0x06, 0x01)],
         &[spec("AHCI 1.3.1")], Done, "x86/kernel/src/ahci.rs", ""),
-    e("storage-nvme", Kind::Storage, BOTH, &[PciClass(0x01, 0x08, 0x02)],
-        &[lx("drivers/nvme/host/pci.c", L::Gpl2), spec("NVMe 1.4")], Done, "x86/kernel/src/nvme.rs", "anche T2 (da verificare su Mac)"),
+    e("storage-nvme", Kind::Storage, BOTH, &[PciClass(0x01, 0x08, 0x02), Pci(0x106B, 0x2001), Pci(0x106B, 0x2003), Pci(0x106B, 0x2005)],
+        &[lx("drivers/nvme/host/pci.c", L::Gpl2), spec("NVMe 1.4")], Done, "x86/kernel/src/nvme.rs", "anche i Mac: T2 e MacBook 12\" (da verificare su Mac)"),
     e("storage-nvme-apple", Kind::Storage, ARM, &[Dt("apple,nvme-ans2")],
         &[lx("drivers/nvme/host/apple.c", L::Gpl2)],
         Planned, "", "ANS2 di Apple Silicon: coda e DART diversi dal NVMe standard"),
