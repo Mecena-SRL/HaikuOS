@@ -96,6 +96,7 @@ impl Casella {
         match k {
             Key::Char('a' | 'A') if m.cmd() => n > 0,
             Key::Char(_) => !m.cmd() && !m.alt,
+            Key::Enter if m.alt => self.t.righe,
             Key::Enter => self.t.righe && !m.cmd() && (m.shift || self.t.modo & T_MANDA == 0),
             Key::Up | Key::Down | Key::PgUp | Key::PgDn => self.t.righe && n > 0,
             Key::Backspace | Key::Delete | Key::Home | Key::End => n > 0,
@@ -197,7 +198,9 @@ impl Caselle {
         let c = if cerca { Some(&mut self.titolo) } else { self.v.iter_mut().find(|c| c.st & 1 != 0) };
         let Some(c) = c.filter(|c| c.nostra() && c.sua(k, m)) else { return code(k, m).filter(|&c| c != 0).map(|c| [c].into()) };
         if c.t.righe {
-            if k != SCRITTO {
+            if k == Key::Enter && m.alt {
+                c.t.correggi();
+            } else if k != SCRITTO {
                 c.t.key(k, m);
             }
             return Some(c.manda(self.ora));
@@ -289,6 +292,18 @@ mod tests {
                 k.v[0].accorda(&s, 1, 0, false);
             }
         }
+    }
+
+    #[test]
+    fn alt_invio_corregge_nel_riquadro() {
+        let (mut k, d, mut s, mut p) = (Caselle::default(), Decl::default(), String::from("perche no"), usize::MAX);
+        k.v.push(Casella::default());
+        k.v[0].t.righe = true;
+        k.v[0].accorda(&s, 1, 0, false);
+        for c in k.tasto(&d, Key::Enter, Mods { alt: true, ..Mods::NONE }).unwrap() {
+            haiku_testo::scrivi(&mut s, &mut p, c);
+        }
+        assert_eq!((s.as_str(), k.v[0].t.cur), ("perché no", 9));
     }
 
     #[test]

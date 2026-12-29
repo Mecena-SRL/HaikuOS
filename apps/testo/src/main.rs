@@ -94,6 +94,37 @@ fn parole_avanti(out: &mut Out, posto: &mut u32, preso: &mut usize) -> bool {
     true
 }
 
+/// Gli appunti del sistema, se la persona ha appena incollato.
+fn appunti(out: &mut Out) -> Option<String> {
+    let mut v = Vec::new();
+    loop {
+        let b = ask(out, 24, 0, v.len() as u32)?;
+        v.extend_from_slice(b);
+        if b.len() < 4096 || v.len() > MAX_FILE {
+            return Some(String::from_utf8_lossy(&v).into_owned());
+        }
+    }
+}
+
+/// Quel che si è copiato va negli appunti del sistema, a pezzi.
+fn copia(out: &mut Out, mut s: &str) {
+    for i in 0.. {
+        if s.is_empty() {
+            return;
+        }
+        let mut n = s.len().min(4000);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(23, 0, b"", i, s[..n].as_bytes(), &mut out.reply);
+        if d.file_wait(&mut out.reply).is_none() {
+            return;
+        }
+        s = &s[n..];
+    }
+}
+
 /// Legge tutto il file `h` dato dall'utente (non oltre quel che Testo apre).
 fn load(out: &mut Out, h: u8) -> Option<Vec<u8>> {
     let mut v = Vec::new();
@@ -145,7 +176,9 @@ extern "C" fn vai() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0, base: None }, Vec::new());
-    (t.suggerisce, t.rivede) = (true, true);
+    (t.suggerisce, t.rivede, t.appunti_fuori) = (true, true, true);
+    // Gli appunti già mandati al sistema.
+    let mut mandati = String::new();
     let mut redraw = true;
     let (mut posto, mut preso) = (0, 0);
     loop {
@@ -194,9 +227,31 @@ extern "C" fn vai() -> ! {
             doc.base = doc.base.map(|_| text.clone());
             t.segna(text);
             (t.suggerisce, t.rivede, t.dorme, t.esegui) = (suggerisce, rivede, dorme, volte);
+            t.appunti_fuori = true;
+            mandati.clear();
             t.resize(m);
-        } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {
-            (doc.dirty, doc.at) = (true, now(&mut out.reply));
+        } else if k & 0xF000_0000 != K_FILE {
+            if k == haiku_testo::K_CTRL | 'v' as u32 || k == haiku_testo::K_MENU | 5 {
+                if let Some(s) = appunti(out) {
+                    t.clip_in(&s);
+                    mandati = s;
+                }
+            }
+            let cambiato = t.key(k) == Some(true);
+            if cambiato {
+                (doc.dirty, doc.at) = (true, now(&mut out.reply));
+            }
+            // Copia e Taglia: dal cuore agli appunti del sistema.
+            if t.clip != mandati {
+                mandati.clone_from(&t.clip);
+                copia(out, &mandati);
+            }
+            if !cambiato && k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
+                if doc.dirty {
+                    save(out, &mut t, &mut doc);
+                }
+                doc.base.get_or_insert_with(|| t.text());
+            }
         } else if k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
             // Si va a scrivere altrove, o si chiude: si salva subito.
             if doc.dirty {
