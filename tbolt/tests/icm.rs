@@ -66,7 +66,7 @@ impl Bus for Fw {
             self.mails.push(v & 0xFF);
             self.reg.insert(reg, v & 0x7FFF_FFFF);
         }
-        while reg == TX_RING + 8 && self.tx != (self.r(TX_RING + 8) >> 16) as usize {
+        while reg == TX_RING + 8 && self.r(TX_OPTIONS) >> 31 != 0 && self.tx != (self.r(TX_RING + 8) >> 16) as usize {
             let (d, b) = self.at(TX_RING, self.tx);
             let info = self.info(d);
             let len = (info & 0xFFF) as usize;
