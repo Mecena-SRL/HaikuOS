@@ -2,11 +2,12 @@
 //!
 //! Tutta la memoria dell'app è un buffer solo. La tavola di un lancio o di un disegno sta lì dentro, scritta dal processore: dove comincia
 //! ogni gruppo di descrittori, quanto si spostano quelli mobili, le costanti. Un descrittore è di [`DESCRITTORE`] parole.
-use crate::modulo::{Errore, Esito};
+use crate::modulo::{Errore, Esito, Tipo};
 use crate::programma::{Numero, Programma, Risorsa};
 use crate::traduci::{Dove, Figura, Memoria, Mondo, Quale};
 use crate::{F, U};
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use haiku_gpu::typed::{Buf, Shader, Writer};
 
@@ -27,6 +28,32 @@ pub struct Legami {
     pub posti: BTreeMap<(u32, u32), (u32, Option<u32>)>,
     /// Chi legge oltre la fine di una memoria trova zero, e chi ci scrive non scrive.
     pub robusta: bool,
+}
+
+/// Descrittori di fila da cui un programma arriva alla memoria dell'app: di che gruppo, da che sua parola, quanti.
+#[derive(Clone, Copy, Debug)]
+pub struct Guardati {
+    pub gruppo: u32,
+    pub da: u32,
+    pub quanti: u32,
+    /// Quale spostamento si somma al primo.
+    pub mobile: Option<u32>,
+    pub immagini: bool,
+}
+impl Legami {
+    /// Tutto ciò che un programma nomina. Niente, se non si può sapere quanto è lunga una fila.
+    pub fn guardati(&self, p: &Programma) -> Option<Vec<Guardati>> {
+        let mut v = Vec::new();
+        for r in p.risorse() {
+            let immagini = match p.m.tipo(r.tipo).ok()? {
+                Tipo::Lettore => continue,
+                t => matches!(t, Tipo::Immagine(_) | Tipo::Letta(_)),
+            };
+            let (da, mobile) = *self.posti.get(&(r.gruppo, r.legame))?;
+            v.push(Guardati { gruppo: r.gruppo, da, quanti: r.quante, mobile: mobile.map(|m| GRUPPI + m), immagini });
+        }
+        v.iter().all(|g| g.gruppo < GRUPPI && g.quanti > 0).then_some(v)
+    }
 }
 
 /// Com'è fatta un'immagine e come la si legge sta in memoria: un programma che non lo sa deve guardare ogni volta, e prepararsi a tutto.

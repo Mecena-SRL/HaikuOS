@@ -72,6 +72,9 @@ impl Own {
             Cmd::Dispatch { pipe, params, bufs, first, threads } => {
                 Own(Cmd::Dispatch { pipe, params: &[], bufs: &[], first, threads }, params.to_vec(), bufs.to_vec())
             }
+            Cmd::DispatchUpTo { pipe, params, bufs, threads, count } => {
+                Own(Cmd::DispatchUpTo { pipe, params: &[], bufs: &[], threads, count }, params.to_vec(), bufs.to_vec())
+            }
             Cmd::Copy { src, dst } => Own(Cmd::Copy { src, dst }, vec![], vec![]),
             Cmd::Fill { dst, value } => Own(Cmd::Fill { dst, value }, vec![], vec![]),
             Cmd::CopyRect { src, sp, dst, dp, line, rows } => Own(Cmd::CopyRect { src, sp, dst, dp, line, rows }, vec![], vec![]),
@@ -83,6 +86,7 @@ impl Own {
     fn cmd(&self) -> Cmd<'_> {
         match self.0 {
             Cmd::Dispatch { pipe, first, threads, .. } => Cmd::Dispatch { pipe, params: &self.1, bufs: &self.2, first, threads },
+            Cmd::DispatchUpTo { pipe, threads, count, .. } => Cmd::DispatchUpTo { pipe, params: &self.1, bufs: &self.2, threads, count },
             c => c,
         }
     }
@@ -168,7 +172,7 @@ impl Slow {
     fn time(&self, c: &Own) -> u64 {
         let far = |s: &Span| if self.s.local == 0 || self.mem(s.mem).unwrap().1 { s.len } else { 0 };
         let ps = match &c.0 {
-            Cmd::Dispatch { pipe, threads, .. } => {
+            Cmd::Dispatch { pipe, threads, .. } | Cmd::DispatchUpTo { pipe, threads, .. } => {
                 let (_, ops, block, _) = self.pipes.iter().find(|p| p.0 == *pipe).unwrap();
                 let per = if c.1.len() == 5 { c.1[3] as u64 } else { 1 };
                 let bus: u64 = if self.s.local == 0 { 0 } else { c.2.iter().map(far).sum() };
@@ -381,6 +385,22 @@ fn gather() -> Program<64> {
     p
 }
 
+/// `y[g] = y[g] + g + P0`, solo nei primi `x[0]` blocchi.
+fn up_to() -> Program<64> {
+    let mut p = Program::new();
+    let (g, two, six, zero, k) = (p.gid(), p.konst(2), p.konst(6), p.konst(0), p.param(0));
+    let (block, count) = (p.shr(g, six), p.load(1, zero));
+    let ours = p.lt(block, count);
+    p.begin_if(ours);
+    let at = p.shl(g, two);
+    let v = p.load(0, at);
+    let v = p.add(v, g);
+    let v = p.add(v, k);
+    p.store(0, at, v);
+    p.end_if();
+    p
+}
+
 /// `y[P0 - 1 - g] = x[g]`, e conta in `y[0]` i dispari di `x` se P1 è 1: scrive dove vuole.
 fn scatter() -> Program<64> {
     let mut p = Program::new();
@@ -429,8 +449,8 @@ fn come_una_scheda_sola() {
         let (mut t, _) = team(w, &specs);
         let (ref_ram, ref_ops) = (Box::leak(vec![0u32; WORDS * 16].into_boxed_slice()), Box::leak(vec![Op::Loop; 1024].into_boxed_slice()));
         let mut one = Soft::<'_, 64, 16>::new("una", ref_ram, ref_ops, &w.lines, || 0);
-        let (a, b, c, d) = (splitmix(), own(), gather(), scatter());
-        let codes = [a.code().unwrap(), b.code().unwrap(), c.code().unwrap(), d.code().unwrap()];
+        let (a, b, c, d, e) = (splitmix(), own(), gather(), scatter(), up_to());
+        let codes = [a.code().unwrap(), b.code().unwrap(), c.code().unwrap(), d.code().unwrap(), e.code().unwrap()];
         let pipes = codes.map(|c| (t.pipeline(c).unwrap(), one.pipeline(c).unwrap()));
         let extra: &'static mut [u32] = Box::leak(vec![0u32; WORDS].into_boxed_slice());
         let part = Part { addr: extra.as_ptr() as usize, len: WORDS * 4 };
@@ -458,7 +478,7 @@ fn come_una_scheda_sola() {
                 while y == x {
                     y = pick(w);
                 }
-                let kind = w.rand(8);
+                let kind = w.rand(9);
                 let s = [span(w, x.0, 4), span(w, y.0, 4)];
                 let l = s[0].len.min(s[1].len);
                 let (sb, db) = (span(w, x.0, 256), span(w, y.0, 256));
@@ -471,6 +491,12 @@ fn come_una_scheda_sola() {
                     let pipe = |k: usize| if i == 0 { pipes[k].0 } else { pipes[k].1 };
                     let run = |k: usize, params: &[u32], bufs: &[Span], first, threads| Own::new(&Cmd::Dispatch { pipe: pipe(k), params, bufs, first, threads });
                     cmds.push(Own::new(&ALL));
+                    // Quanti blocchi fare lo dice una memoria, scritta un momento prima.
+                    let count = Span { len: 12, ..on(sb) };
+                    if kind == 8 && sb.len >= 12 {
+                        let blocks = Span { len: 4, ..count };
+                        cmds.extend([Cmd::Fill { dst: count, value: 1 }, ALL, Cmd::Fill { dst: blocks, value: value % (threads / 64 + 1) }, ALL].iter().map(Own::new));
+                    }
                     cmds.push(match kind {
                         0 | 1 => Own::new(&Cmd::Copy { src: Span { len: l, ..on(s[0]) }, dst: Span { len: l, ..on(s[1]) } }),
                         2 => Own::new(&Cmd::Fill { dst: on(s[1]), value }),
@@ -482,6 +508,7 @@ fn come_una_scheda_sola() {
                             let n = (sb.len.min(db.len) / 4) as u32 / 64 * 64;
                             run(3, &[n, value & 1], &[on(db), on(sb)], 0, n)
                         }
+                        8 if sb.len >= 12 => Own::new(&Cmd::DispatchUpTo { pipe: pipe(4), params: &[k], bufs: &[on(db), on(sb)], threads, count }),
                         _ => Own::new(&ALL),
                     });
                 }

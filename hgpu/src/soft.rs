@@ -110,6 +110,11 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
     fn step(&self, c: &Cmd<'_>) -> Result<(), Error> {
         let copy = |s: &[AtomicU32], d: &[AtomicU32]| s.iter().zip(d).for_each(|(s, d)| d.store(s.load(Relaxed), Relaxed));
         match *c {
+            Cmd::DispatchUpTo { pipe, params, bufs, threads, count } => {
+                let blocks = self.words(count)?[0].load(Relaxed);
+                let threads = blocks.saturating_mul(self.pipes.get(pipe.0)?.shape.block()).min(threads);
+                self.step(&Cmd::Dispatch { pipe, params, bufs, first: 0, threads })?;
+            }
             Cmd::Copy { src, dst } => copy(self.words(src)?, self.words(dst)?),
             Cmd::Fill { dst, value } => self.words(dst)?.iter().for_each(|w| w.store(value, Relaxed)),
             Cmd::CopyRect { src, sp, dst, dp, line, rows } => {

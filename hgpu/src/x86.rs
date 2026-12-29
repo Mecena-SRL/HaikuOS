@@ -53,8 +53,9 @@ impl Level {
         }
         let cpu = |leaf| __cpuid_count(leaf, 0);
         let one = cpu(1).ecx;
-        // OSXSAVE e FMA; poi AVX2; e i registri larghi li deve salvare il sistema.
-        let wide = one & (1 << 27 | 1 << 12) == 1 << 27 | 1 << 12 && cpu(0).eax >= 7 && cpu(7).ebx & 1 << 5 != 0;
+        // OSXSAVE, FMA e i mezzi float; poi AVX2; e i registri larghi li deve salvare il sistema.
+        const NEED: u32 = 1 << 27 | 1 << 12 | 1 << 29;
+        let wide = one & NEED == NEED && cpu(0).eax >= 7 && cpu(7).ebx & 1 << 5 != 0;
         // SAFETY: il processore ha XSAVE, poi AVX2.
         let n = if wide && unsafe { xcr0() } & 6 == 6 { 2 + unsafe { gathers() } as u8 } else { (one >> 19 & 1) as u8 };
         SEEN.store(n + 1, Relaxed);
@@ -105,9 +106,10 @@ pub enum Rm {
 }
 use Rm::{I, L, M};
 
-/// Codifica: prefisso (0, 66, F3, F2), mappa (0F, 0F38, 0F3A), codice.
+/// Codifica: prefisso (0, 66, F3, F2), mappa (0F, 0F38, 0F3A; con `W` per chi vuole quel bit), codice.
 #[derive(Clone, Copy)]
 pub struct Enc(pub u8, pub u8, pub u8);
+const W: u8 = 0x80;
 
 pub const MOVAPS: Enc = Enc(0, 1, 0x28);
 pub const MOVAPS_ST: Enc = Enc(0, 1, 0x29);
@@ -157,6 +159,11 @@ pub const SUBPD: Enc = Enc(1, 1, 0x5c);
 pub const ADDPD: Enc = Enc(1, 1, 0x58);
 pub const DIVPD: Enc = Enc(1, 1, 0x5e);
 pub const VINSERTI128: Enc = Enc(1, 3, 0x38);
+pub const VPERMQ: Enc = Enc(1, 3 | W, 0x00);
+pub const VPSHUFB: Enc = Enc(1, 2, 0x00);
+pub const VPMOVZXWD: Enc = Enc(1, 2, 0x33);
+pub const VCVTPH2PS: Enc = Enc(1, 2, 0x13);
+pub const VCVTPS2PH_ST: Enc = Enc(1, 3, 0x1d);
 const PINSRD: Enc = Enc(1, 3, 0x22);
 const PINSRW: Enc = Enc(1, 1, 0xc4);
 /// d = le parole a base + ogni filo dell'indice, dove `a` è acceso; poi `a` è spento.
@@ -292,7 +299,7 @@ impl Asm {
         let Enc(pp, map, op) = e;
         let hi = if let Rm::X(x) = b { x >> 3 } else { 0 };
         if self.avx() {
-            self.bytes(&[0xc4, (!d >> 3 & 1) << 7 | 1 << 6 | (hi ^ 1) << 5 | map, (!a & 15) << 3 | (wide as u8) << 2 | pp, op]);
+            self.bytes(&[0xc4, (!d >> 3 & 1) << 7 | 1 << 6 | (hi ^ 1) << 5 | map & !W, map & W | (!a & 15) << 3 | (wide as u8) << 2 | pp, op]);
         } else {
             if pp > 0 {
                 self.bytes(&[[0x66, 0xf3, 0xf2][pp as usize - 1]]);

@@ -6,7 +6,7 @@
 //! numeri sta ([`Real`]).
 //! Si parte supponendo tutto uguale e si ripassa il programma finché niente peggiora più.
 
-use crate::{math, BinOp as B, Code, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, R};
+use crate::{math, opt, BinOp as B, Code, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, R};
 use alloc::{vec, vec::Vec};
 
 /// Per quali fili una cosa è uguale.
@@ -291,6 +291,7 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
     let row = if let Near::Row(r) | Near::Vector(r) = near { r } else { None };
     let ops = p.ops();
     let still = if near == Near::Block { still(ops) } else { Vec::new() };
+    let tight = near == Near::Block || matches!(near, Near::Vector(_)) && p.block() % 8 == 0;
     let mut now: Vec<Option<Shape>> = vec![None; p.regs()];
     let mut path = vec![Same::All; ops.len()];
     let mut fork = vec![Same::All; ops.len()];
@@ -315,9 +316,10 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
             let g = |r: R| now[r.0 as usize].unwrap_or(Shape::is(0));
             let new = match *op {
                 _ if row == Some(i) => Shape::any(Same::Near),
-                // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola.
-                Op::Sys(_, Sys::Lid) if near != Near::Block => Shape::upto(Same::No, p.block() - 1),
-                Op::Sys(_, Sys::Group) if near != Near::Block => Shape::any(Same::No),
+                // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola. Ma un vettore sta tutto in un blocco di
+                // vettori interi.
+                Op::Sys(_, Sys::Lid) if !tight => Shape::upto(Same::No, p.block() - 1),
+                Op::Sys(_, Sys::Group) if !tight => Shape::any(Same::No),
                 // Il posto e il numero in un gruppo di fili che contiene vettori interi.
                 Op::Bin(o @ (B::And | B::Shr | B::Rem | B::Div), _, a, b) if matches!(near, Near::Vector(_)) && matches!(def(a), Some(Op::Sys(_, Sys::Gid))) && whole(o, g(b)).is_some() => {
                     let k = whole(o, g(b)).unwrap_or(8);
@@ -411,6 +413,7 @@ fn un(o: U, a: Shape, flat: Same) -> Shape {
     let from = |lo: f32, hi: f32| Real { lo, hi, nan: false };
     let real = match o {
         U::Ones => return Shape::upto(flat, 32),
+        U::FToH => return Shape::upto(flat, 0xFFFF),
         // Chi non è un numero fa zero, chi è troppo grande il massimo.
         U::FToI if r.lo > -1.0 => return Shape::upto(flat, r.hi.max(0.0) as i32 as u32),
         U::FToU => return Shape::upto(flat, r.hi.max(0.0) as u32),
@@ -462,6 +465,86 @@ fn bin(o: B, a: Shape, b: Shape, flat: Same) -> Shape {
         B::FMax => Shape::real(flat, a.real.neg().min(b.real.neg()).neg()),
         _ => Shape::any(flat),
     }
+}
+
+/// Per ogni operazione: scrive una variabile che qualche filo, spento in quel momento, può ancora leggere com'era? Un filo spento aspetta
+/// l'altrimenti o la fine di una condizione, il prossimo giro di un ciclo o la sua uscita: conta che cosa si legge da lì in poi. `fork` e
+/// `quit` sono quelli di [`Shapes`].
+pub(crate) fn keeps(ops: &[Op], fork: &[Same], quit: &[Same]) -> Vec<bool> {
+    let mut count = 0;
+    let vars: Vec<Option<usize>> = opt::writes(ops).into_iter().map(|w| (w > 1).then(|| (count, count += 1).0)).collect();
+    let (var, none) = (|r: R| vars[r.0 as usize], vec![0u64; count.div_ceil(64)]);
+    let join = |a: &mut Vec<u64>, b: &[u64]| a.iter_mut().zip(b).for_each(|(a, b)| *a |= b);
+    // Per ogni condizione e ogni ciclo, le variabili che si leggono dall'altrimenti (o dalla cima) e da dopo la fine. Si va all'indietro,
+    // finché ciò che serve in cima ai cicli non cresce più.
+    let mut wait: Vec<[Vec<u64>; 2]> = ops.iter().map(|o| [(); 2].map(|_| if matches!(o, Op::If(_) | Op::Loop) { none.clone() } else { Vec::new() })).collect();
+    // Dove comincia ciò che finisce qui.
+    let (mut start, mut open) = (vec![0; ops.len()], Vec::new());
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Op::If(_) | Op::Loop => open.push(i),
+            Op::EndIf | Op::EndLoop => start[i] = open.pop().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let mut more = count > 0;
+    while core::mem::take(&mut more) {
+        let mut live = none.clone();
+        let mut open: Vec<usize> = Vec::new();
+        for (i, op) in ops.iter().enumerate().rev() {
+            let round = || open.iter().rfind(|i| matches!(ops[**i], Op::Loop)).map_or(0, |i| *i);
+            match op {
+                Op::EndIf => {
+                    open.push(start[i]);
+                    wait[start[i]] = [live.clone(), live.clone()];
+                }
+                Op::Else => {
+                    let w = &mut wait[*open.last().unwrap_or(&0)];
+                    w[0] = core::mem::replace(&mut live, w[1].clone());
+                }
+                Op::EndLoop => {
+                    open.push(start[i]);
+                    let w = &mut wait[start[i]];
+                    w[1] = core::mem::replace(&mut live, w[0].clone());
+                }
+                Op::If(_) => {
+                    open.pop();
+                    join(&mut live, &wait[i][0]);
+                }
+                Op::Loop => {
+                    open.pop();
+                    join(&mut live, &wait[i][0]);
+                    more |= live != wait[i][0];
+                    wait[i][0] = live.clone();
+                }
+                Op::BreakIf(_) => join(&mut live, &wait[round()][1]),
+                Op::NextIf(_) => join(&mut live, &wait[round()][0]),
+                _ => {}
+            }
+            if let Some(v) = op.dst().and_then(var) {
+                live[v / 64] &= !(1 << (v % 64));
+            }
+            op.src().filter_map(var).for_each(|v| live[v / 64] |= 1 << (v % 64));
+        }
+    }
+    // I rami aperti: per una condizione se si è nell'altrimenti, per un ciclo se qualcuno può essere già al giro dopo.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    let mut keeps = |(i, op): (usize, &Op)| {
+        match op {
+            Op::If(_) | Op::Loop => open.push((i, false)),
+            Op::EndIf | Op::EndLoop => _ = open.pop(),
+            Op::Else => open.last_mut().into_iter().for_each(|o| o.1 = true),
+            Op::NextIf(_) => open.iter_mut().rfind(|o| matches!(ops[o.0], Op::Loop)).into_iter().for_each(|o| o.1 = true),
+            _ => {}
+        }
+        let v = op.dst().and_then(var)?;
+        let reads = |i: usize, k: usize| wait[i][k][v / 64] >> (v % 64) & 1 != 0;
+        Some(open.iter().any(|&(i, then)| match ops[i] {
+            Op::Loop => quit[i] == Same::No && reads(i, 1) || then && fork[i] == Same::No && reads(i, 0),
+            _ => fork[i] == Same::No && reads(i, then as usize),
+        }))
+    };
+    ops.iter().enumerate().map(|o| keeps(o) == Some(true)).collect()
 }
 
 /// Come il programma usa ogni buffer.

@@ -122,6 +122,7 @@ impl Own {
     fn cmd(&self) -> Cmd<'_> {
         match self.0 {
             Cmd::Dispatch { pipe, first, threads, .. } => Cmd::Dispatch { pipe, params: &self.1, bufs: &self.2, first, threads },
+            Cmd::DispatchUpTo { pipe, threads, count, .. } => Cmd::DispatchUpTo { pipe, params: &self.1, bufs: &self.2, threads, count },
             c => c,
         }
     }
@@ -687,7 +688,7 @@ impl<'a, H: Host> Team<'a, H> {
                     put(i, Span { mem: b.mem, off: b.off + from, len: to - from }, how);
                 }
             }
-            Cmd::Barrier { .. } | Cmd::Timestamp { .. } => {}
+            Cmd::DispatchUpTo { .. } | Cmd::Barrier { .. } | Cmd::Timestamp { .. } => {}
         }
         t
     }
@@ -827,8 +828,9 @@ impl<'a, H: Host> Team<'a, H> {
         (done == threads && (2..=CARDS).contains(&v.len())).then_some(v)
     }
 
-    /// Un comando coi riferimenti della scheda `k`; le memorie che le mancano nascono qui.
-    fn translate(&mut self, k: usize, c: &Cmd<'_>) -> Result<Own, Error> {
+    /// Un comando coi riferimenti della scheda `k`; le memorie che le mancano nascono qui. `count`: è
+    /// un lancio intero, e quanti blocchi ha lo dice quella memoria.
+    fn translate(&mut self, k: usize, c: &Cmd<'_>, count: Option<Span>) -> Result<Own, Error> {
         let mut on = |s: Span| -> Result<Span, Error> { Ok(Span { mem: self.home(k, s.mem)?, ..s }) };
         let c = match *c {
             Cmd::Copy { src, dst } => Cmd::Copy { src: on(src)?, dst: on(dst)? },
@@ -840,16 +842,21 @@ impl<'a, H: Host> Team<'a, H> {
             }
             Cmd::Dispatch { pipe, params, bufs, first, threads } => {
                 let bufs = bufs.iter().map(|b| on(*b)).collect::<Result<_, _>>()?;
+                let count = count.map(&mut on).transpose()?;
                 let pipe = self.pipes.get(pipe.0)?.on[k].ok_or(Error::Unsupported)?;
-                return Ok(Own(Cmd::Dispatch { pipe, params: &[], bufs: &[], first, threads }, params.to_vec(), bufs));
+                let c = match count {
+                    Some(count) => Cmd::DispatchUpTo { pipe, params: &[], bufs: &[], threads, count },
+                    None => Cmd::Dispatch { pipe, params: &[], bufs: &[], first, threads },
+                };
+                return Ok(Own(c, params.to_vec(), bufs));
             }
-            Cmd::Barrier { .. } | Cmd::Timestamp { .. } => return Err(Error::Unsupported),
+            Cmd::DispatchUpTo { .. } | Cmd::Barrier { .. } | Cmd::Timestamp { .. } => return Err(Error::Unsupported),
         };
         Ok(Own(c, vec![], vec![]))
     }
 
     /// Un pezzo sulla scheda `k`: aspetta chi deve, porta i dati, si mette in fila.
-    fn run(&mut self, k: usize, c: &Cmd<'_>, own: Own, now: &mut Now) -> Result<(), Error> {
+    fn run(&mut self, k: usize, c: &Cmd<'_>, own: Own, count: Option<Span>, now: &mut Now) -> Result<(), Error> {
         if now.gated >> k & 1 == 0 {
             now.gated |= 1 << k;
             if !self.reached(k, now.gate[k]) {
@@ -857,8 +864,8 @@ impl<'a, H: Host> Team<'a, H> {
             }
             (0..self.cards.len()).for_each(|o| self.after(k, o, now.gate[o]));
         }
-        let t = self.touches(c);
-        for (s, u) in t.iter().flatten() {
+        let t: Vec<_> = self.touches(c).into_iter().flatten().chain(count.map(|s| (s, Use::Read))).collect();
+        for (s, u) in &t {
             self.ready(k, *s, *u, now)?;
         }
         let (ns, calc) = self.work(k, c);
@@ -867,12 +874,15 @@ impl<'a, H: Host> Team<'a, H> {
             let card = &mut self.cards[k];
             card.threads += threads as u64;
             card.open.calc += calc;
-            card.open.runs.push((pipe, threads));
+            // Se quanti erano lo sa solo la scheda, dal suo tempo non si impara.
+            card.open.runs.extend(count.is_none().then_some((pipe, threads)));
         }
-        t.iter().flatten().try_for_each(|(s, u)| self.mark(k, *s, *u, now))
+        t.iter().try_for_each(|(s, u)| self.mark(k, *s, *u, now))
     }
 
     fn place(&mut self, c: &Cmd<'_>, now: &mut Now) -> Result<(), Error> {
+        let count = if let Cmd::DispatchUpTo { count, .. } = *c { Some(count) } else { None };
+        let c = &c.plain();
         match *c {
             Cmd::Barrier { after, before } => {
                 for c in &mut self.cards {
@@ -896,9 +906,11 @@ impl<'a, H: Host> Team<'a, H> {
         let mut ban = 0;
         'again: loop {
             let (cut, mut made) = (self.cut(c, ban)?, Vec::new());
+            // Chi lo divide non sa quanti blocchi dare a ognuno: li dà tutti.
+            let count = count.filter(|_| cut.len() == 1);
             for (k, c) in cut {
-                match self.translate(k, &c) {
-                    Ok(own) => made.push((k, c, own)),
+                match self.translate(k, &c, count) {
+                    Ok(own) => made.push((k, c, own, count)),
                     Err(Error::NoSpace) => {
                         ban |= 1 << k;
                         continue 'again;
@@ -906,7 +918,7 @@ impl<'a, H: Host> Team<'a, H> {
                     Err(e) => return Err(e),
                 }
             }
-            return made.into_iter().try_for_each(|(k, c, own)| self.run(k, &c, own, now));
+            return made.into_iter().try_for_each(|(k, c, own, count)| self.run(k, &c, own, count, now));
         }
     }
 

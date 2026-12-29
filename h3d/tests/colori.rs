@@ -750,7 +750,7 @@ fn scene_a_caso() {
             (c.prova.maschera, c.prova.coperto) = (c.prova.maschera && intera, c.prova.coperto && intera);
             colpi.push(c);
         }
-        let misure = if giro % 3 == 0 { Misure::default() } else { Misure { triangoli: 1 + casuale(&mut s) % 40, angoli: 24 * (1 + casuale(&mut s) % 40) } };
+        let misure = if giro % 3 == 0 { Misure::default() } else { Misure { triangoli: 1 + casuale(&mut s) % 40, angoli: 24 * (1 + casuale(&mut s) % 40), pezzi: casuale(&mut s) % 9 } };
         let passi = [0, 16, 0, 24][giro % 4];
         let fogli: Lati = core::array::from_fn(|_| (giro % 5 == 0 && casuale(&mut s) % 2 == 0).then(|| lati.map(|l| l + casuale(&mut s) % 30)));
         // Le stesse figure, anche create da un programma di geometria: gli stessi bit, se non si divide in tratti.

@@ -11,7 +11,7 @@
 
 use crate::opt::{self, Target};
 use crate::pieces::{self, Kind, Ops, Piece, Place, Plan};
-use crate::shape::{Same, Shape, Shapes};
+use crate::shape::{self, Same, Shape, Shapes};
 use crate::x86::{Rm::{I, L, M}, *};
 use crate::{AtomOp, BinOp as B, Code, Error, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, DEPTH, PARAMS, R};
 use alloc::{vec, vec::Vec};
@@ -76,7 +76,7 @@ pub fn target(level: Level) -> Target {
     let native: fn(&Op) -> bool = match level {
         Level::Sse2 => |o| base(o) && !matches!(o, Op::Un(U::FFloor | U::FCeil | U::FTrunc | U::FRound, ..) | Op::Bin(B::Min | B::Max | B::IMin | B::IMax, ..)),
         Level::Sse41 => base,
-        Level::Avx2 | Level::Gather => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..)),
+        Level::Avx2 | Level::Gather => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..) | Op::Un(U::HToF | U::FToH, ..)),
     };
     Target { native, imm: opt::consts, flat: false }
 }
@@ -118,8 +118,10 @@ struct Gen<'a> {
     /// Il segno di ogni lettura fatta in anticipo, e dove stanno i segni.
     early: &'a [u32],
     marks: i32,
-    /// Registri scritti più volte; quelli che sono solo tutto acceso o spento.
-    var: Vec<bool>,
+    /// Le scritture che lasciano com'era a chi è spento ([`shape::keeps`]), e se quella di adesso lo è.
+    keeps: Vec<bool>,
+    keep: bool,
+    /// I registri che sono solo tutto acceso o spento.
     truth: Vec<bool>,
     pool: Vec<[u32; 8]>,
     lanes: usize,
@@ -148,6 +150,7 @@ struct Rare {
     /// Dove comincia, e dove torna.
     to: [Label; 2],
     masked: bool,
+    keep: bool,
     piece: usize,
     /// Dove si nota un indirizzo fuori posto.
     note: i32,
@@ -202,9 +205,10 @@ impl Gen<'_> {
         self.shape(r).flat() != Same::No
     }
 
-    /// Di una variabile cambiano solo i fili accesi. Se vale lo stesso per tutti no: chi la legge guarda il primo filo, anche spento.
+    /// Di una variabile che serve ancora a chi è spento cambiano solo i fili accesi. Se vale lo stesso per tutti no: chi la legge guarda il
+    /// primo filo, anche spento.
     fn blend(&self, d: R) -> bool {
-        self.masked && self.var[d.0 as usize] && !self.flat(d)
+        self.masked && self.keep && !self.flat(d)
     }
     /// Dove calcolare il risultato: il registro di `d`, o `T1` se poi va fuso o salvato.
     fn out(&self, d: R) -> X {
@@ -560,7 +564,7 @@ impl Gen<'_> {
         self.subs.push((key, l));
         l
     }
-    /// Legge a indirizzi qualsiasi: il risultato è in `T1`. I fili spenti leggono la prima parola.
+    /// Legge a indirizzi qualsiasi: il risultato è in `T1`. Per i fili spenti si controlla la prima parola.
     fn gather(&mut self, op: Op, at: R) {
         let sub = self.routine(op, self.shape(at).zeros > 1);
         let rm = self.rm(at);
@@ -591,11 +595,12 @@ impl Gen<'_> {
     fn fast(&mut self, op: Op, i: usize) -> bool {
         let (Some(m), Some(at)) = (op.mem(), op.src().next()) else { return false };
         let s = self.shape(at);
-        let row = s.same != Same::No && s.step == 4;
+        // Una parola sì e una no: chi tiene due parole per filo.
+        let [row, pair] = [4, 8].map(|n| s.same != Same::No && s.step == n);
         let one = self.flat(at);
         let good = match op {
-            Op::Load(..) => row || one,
-            Op::Store(..) => row && (!self.masked || self.a.avx()),
+            Op::Load(..) => row || pair || one,
+            Op::Store(..) => row && !self.masked || (row || pair) && self.a.avx(),
             _ => false,
         };
         if !good {
@@ -608,10 +613,37 @@ impl Gen<'_> {
             self.a.bytes(&[0xa8, 3]); // test al, 3
             self.a.jcc(JNE, rare);
         }
-        self.a.int(false, &[0x3b], RAX, M(RBP, entry + if row { 12 } else { 8 }));
+        let wide = 4 * self.lanes as u8;
+        if pair {
+            // Ci devono stare due vettori.
+            self.a.load32(RSI, M(RBP, entry + 12));
+            self.a.bytes(&[0x83, 0xee, wide]); // sub esi, un vettore
+            self.a.jcc(JB, rare);
+            self.a.bytes(&[0x39, 0xf0]); // cmp eax, esi
+        } else {
+            self.a.int(false, &[0x3b], RAX, M(RBP, entry + if row { 12 } else { 8 }));
+        }
         self.a.jcc(JAE, rare);
         self.a.load64(RCX, M(RBP, entry));
         match op {
+            Op::Store(_, _, v) if pair => {
+                let (x, odd, none) = (self.x(v, T1), self.table([!0, 0, !0, 0, !0, 0, !0, 0]), self.konst(0));
+                // I primi quattro fili, poi gli altri: il valore due volte di fila, e la maschera con uno zero in mezzo.
+                self.a.un_i(VPERMQ, T1, Rm::X(x), 0xd8);
+                if !self.masked {
+                    self.a.mov(T0, odd);
+                }
+                for (e, x) in [(UNPCKLPS, T2), (UNPCKHPS, T1)] {
+                    if self.masked {
+                        self.a.un_i(VPERMQ, T0, Rm::X(EXEC), 0xd8);
+                        self.a.bin(e, T0, T0, none);
+                    }
+                    self.a.bin(e, x, T1, Rm::X(T1));
+                    self.a.bin(VPMASKMOVD_ST, x, T0, I(RCX, RAX));
+                    self.a.bytes(&[0x83, 0xc0, wide]); // add eax, un vettore
+                }
+                self.a.place(back);
+            }
             Op::Store(_, _, v) => {
                 let x = self.x(v, T1);
                 if self.masked {
@@ -625,6 +657,16 @@ impl Gen<'_> {
                 let t = self.out(d);
                 if row {
                     self.a.un(MOVUPS, t, I(RCX, RAX));
+                } else if pair {
+                    self.a.un(MOVUPS, T1, I(RCX, RAX));
+                    self.a.bytes(&[0x83, 0xc0, wide]); // add eax, un vettore
+                    self.a.un(MOVUPS, T2, I(RCX, RAX));
+                    self.a.bin_i(SHUFPS, T1, T1, Rm::X(T2), 0x88);
+                    if self.a.avx() {
+                        self.a.un_i(VPERMQ, t, Rm::X(T1), 0xd8);
+                    } else {
+                        self.a.mov(t, Rm::X(T1));
+                    }
                 } else {
                     self.a.splat(t, I(RCX, RAX));
                 }
@@ -634,7 +676,7 @@ impl Gen<'_> {
             _ => {}
         }
         let note = if self.early[i] > 0 { self.mark(self.early[i]) } else { FAULT };
-        self.rare.push(Rare { op, to: [rare, back], masked: self.masked, piece: self.now, note });
+        self.rare.push(Rare { op, to: [rare, back], masked: self.masked, keep: self.keep, piece: self.now, note });
         true
     }
 
@@ -823,6 +865,7 @@ impl Gen<'_> {
     }
 
     fn op(&mut self, op: Op, i: usize, has_else: bool) {
+        self.keep = op.dst().is_some() && self.keeps[i];
         match op {
             Op::Bin(_, d, a, b) if self.row == Some(i) => self.row(d, a, b),
             Op::Const(d, v) => {
@@ -864,6 +907,26 @@ impl Gen<'_> {
             Op::Un(U::FNeg, d, a) => self.with(PXOR, d, a, SIGN),
             Op::Un(U::FAbs, d, a) => self.with(PAND, d, a, !SIGN),
             Op::Un(U::FToI, d, a) => self.to_int(d, a),
+            Op::Un(U::HToF, d, a) => {
+                // Le metà basse in fila nel primo mezzo registro.
+                let (t, x, low) = (self.out(d), self.x(a, T1), self.table([0x0504_0100, 0x0d0c_0908, !0, !0, 0x0504_0100, 0x0d0c_0908, !0, !0]));
+                self.a.bin(VPSHUFB, T1, x, low);
+                self.a.un_i(VPERMQ, T1, Rm::X(T1), 8);
+                self.a.un(VCVTPH2PS, t, Rm::X(T1));
+                self.put(d, t);
+            }
+            Op::Un(U::FToH, d, a) => {
+                let (t, x, nan) = (self.out(d), self.x(a, T1), self.shape(a).real.nan);
+                self.a.un_i(VCVTPS2PH_ST, x, Rm::X(T2), 0);
+                self.a.un(VPMOVZXWD, if nan { T2 } else { t }, Rm::X(T2));
+                if nan {
+                    // Un solo NaN, come `math::to_half`.
+                    let one = self.konst(0x7e00);
+                    self.a.bin_i(CMPPS, T1, x, Rm::X(x), 3);
+                    self.a.blend(t, T2, one, T1);
+                }
+                self.put(d, t);
+            }
             Op::Un(o, d, a) => {
                 let (t, m) = (self.out(d), self.rm(a));
                 match o {
@@ -937,7 +1000,7 @@ impl Gen<'_> {
                 self.a.alu_i(7, M(RBP, self.mark(i as u32)), 0);
                 self.a.jcc(JNE, rare);
                 self.a.place(back);
-                self.rare.push(Rare { op, to: [rare, back], masked: false, piece: self.now, note: FAULT });
+                self.rare.push(Rare { op, to: [rare, back], masked: false, keep: false, piece: self.now, note: FAULT });
             }
             Op::If(c) => self.begin_if(c, self.shapes.fork[i] == Same::No, has_else),
             Op::Else => self.begin_else(),
@@ -1283,6 +1346,9 @@ impl Gen<'_> {
             self.a.load64(RSI, M(RBP, entry));
             self.a.bytes(&[0x48, 0x81, 0xee, 0, 0, 0, 0x80]); // sub rsi, -2^31
             self.a.bin(PXOR, T1, T1, Rm::X(T1));
+            if masked {
+                self.a.mov(T2, Rm::X(EXEC));
+            }
             self.a.bin(VPGATHERDD, T1, T2, I(RSI, T0));
             self.a.bytes(&[0xc3]);
             self.a.place(odd);
@@ -1399,10 +1465,10 @@ impl Gen<'_> {
 
     /// In fondo: le strade rare degli accessi in fila e quelli un filo per volta.
     fn tails(&mut self, plan: &Plan) {
-        for Rare { op, to: [rare, back], masked, piece, note } in core::mem::take(&mut self.rare) {
+        for Rare { op, to: [rare, back], masked, keep, piece, note } in core::mem::take(&mut self.rare) {
             self.sit(&plan.pieces[piece]);
             self.a.place(rare);
-            self.masked = masked;
+            (self.masked, self.keep) = (masked, keep);
             match op {
                 Op::Barrier => self.a.store_i(M(RBP, note), 1),
                 Op::Load(d, _, at) => {
@@ -1474,7 +1540,9 @@ impl Native {
             row: plan.row,
             early: &plan.early,
             marks,
-            var: writes.iter().map(|w| *w > 1).collect(),
+            // Col perno il programma c'è due volte.
+            keeps: plan.shapes.fork.chunks(ops.len().max(1)).zip(plan.shapes.quit.chunks(ops.len().max(1))).flat_map(|(f, q)| shape::keeps(&ops, f, q)).collect(),
+            keep: false,
             truth,
             pool: Vec::new(),
             lanes: level.lanes(),

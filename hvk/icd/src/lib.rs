@@ -7,6 +7,7 @@
 mod coda;
 mod comandi;
 mod copie;
+mod davanti;
 mod disegni;
 mod immagini;
 mod istanza;

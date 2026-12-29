@@ -77,19 +77,21 @@ fn a_caso(fai: fn(u64) -> Caso) {
     assert!(one.is_some() || out_of == 0 || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
 }
 
-/// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa o ognuno la sua, anche fuori
+/// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa, ognuno la sua o una sì e una no, anche fuori
 /// dal buffer: lì legge zero, non scrive niente e il lancio lo dice.
 #[test]
 fn fuori_dai_buffer() {
     const N: u32 = 13;
-    for (level, shape, half) in levels().flat_map(|l| (0..6).map(move |k| (l, k / 2, k % 2 == 1))) {
+    const PAROLE: u32 = 35;
+    for (level, shape, half) in levels().flat_map(|l| (0..8).map(move |k| (l, k / 2, k % 2 == 1))) {
         let mut p = Program::<32>::new();
         p.block = 1;
         let (g, two, one, from, none) = (p.gid(), p.konst(2), p.konst(1), p.param(0), p.param(1));
         let i = match shape {
             0 => g,
             1 => p.konst(0),
-            _ => p.xor(g, none), // chi compila non sa che è `g`
+            2 => p.xor(g, none), // chi compila non sa che è `g`
+            _ => p.shl(g, one),
         };
         let at = p.shl(i, two);
         let at = p.add(at, from);
@@ -106,16 +108,16 @@ fn fuori_dai_buffer() {
         }
         let e = Exec::new(p.code().unwrap(), level);
         let lanes = if level >= Level::Avx2 { 8 } else { 4 };
-        for from in [0u32, 4, 8, 12, 16, 30, 40, 56, 60, 1, 2, !0 - 7] {
-            let mut mem: Vec<u32> = (0..15).map(|i| 1000 + i).collect();
+        for from in (0..4 * PAROLE + 8).step_by(4).chain([1, 2, 30, !0 - 3, !0 - 7, !0 - 31, !0 - 63]) {
+            let mut mem: Vec<u32> = (0..PAROLE).map(|i| 1000 + i).collect();
             let mut out = vec![7u32; N as usize];
             let (mut mem2, mut out2, mut fault) = (mem.clone(), out.clone(), false);
             // Il gruppo legge tutto insieme, poi scrive: tra scritture uguali vince l'ultimo filo.
             for first in (0..N).step_by(lanes) {
                 let group = || (first..N.min(first + lanes as u32)).filter(|g| !half || g % 2 == 1);
                 let place = |g: u32| {
-                    let a = if shape == 1 { from } else { (g << 2).wrapping_add(from) };
-                    (a % 4 == 0 && a < 60).then_some(a as usize / 4)
+                    let a = [g << 2, 0, g << 2, g << 3][shape].wrapping_add(from);
+                    (a % 4 == 0 && a < 4 * PAROLE).then_some(a as usize / 4)
                 };
                 for g in group() {
                     fault |= place(g).is_none();

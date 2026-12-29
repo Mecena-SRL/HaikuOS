@@ -346,6 +346,12 @@ pub enum Cmd<'a> {
     /// I fili `first .. first + threads`, arrotondati al blocco. `first` è multiplo del blocco:
     /// dividere un lancio tra due schede vuol dire farne due.
     Dispatch { pipe: Pipe, params: &'a [u32], bufs: &'a [Span], first: u32, threads: u32 },
+    /// Come `Dispatch` dal filo 0, ma quanti blocchi lanciare lo dice `count`, letto quando il lancio
+    /// comincia: tre parole (blocchi, 1, 1) a un multiplo di 32 byte, come le vogliono le schede.
+    /// Chi le scrive non supera mai `threads`, perché le schede non lo controllano; il programma ha
+    /// blocchi di 64 fili o di una potenza di due più grande, e si ferma da sé oltre quel numero:
+    /// chi non sa leggerlo li lancia tutti ([`Cmd::plain`]).
+    DispatchUpTo { pipe: Pipe, params: &'a [u32], bufs: &'a [Span], threads: u32, count: Span },
     /// Ciò che hanno scritto i lavori `after` è pronto prima che comincino i lavori `before`.
     Barrier { after: Work, before: Work },
     /// Scrive l'orologio della scheda (64 bit, a un multiplo di 8 byte) quando i comandi prima sono
@@ -387,7 +393,15 @@ pub fn rows_len(pitch: u32, line: u32, rows: u32) -> u64 {
     if rows == 0 || line == 0 { 0 } else { (rows - 1) as u64 * pitch as u64 + line as u64 }
 }
 
-impl Cmd<'_> {
+impl<'a> Cmd<'a> {
+    /// Per chi non sa leggere da una memoria quanti blocchi lanciare.
+    pub fn plain(self) -> Cmd<'a> {
+        match self {
+            Cmd::DispatchUpTo { pipe, params, bufs, threads, .. } => Cmd::Dispatch { pipe, params, bufs, first: 0, threads },
+            c => c,
+        }
+    }
+
     /// I controlli uguali per tutte le schede. `len` dà i byte di una memoria; `prog` i fili per
     /// blocco di un programma e quanti buffer vuole. Se non ci sono, `Handle`.
     pub fn check(&self, len: impl Fn(Mem) -> Result<u64, Error>, prog: impl Fn(Pipe) -> Result<(u32, usize), Error>) -> Result<(), Error> {
@@ -408,10 +422,18 @@ impl Cmd<'_> {
                 span(src).and(span(dst))?;
                 (sp | dp | line) % 4 == 0 && rows_len(sp, line, rows) <= src.len && rows_len(dp, line, rows) <= dst.len
             }
-            Cmd::Dispatch { pipe, params, bufs, first, .. } => {
+            Cmd::Dispatch { pipe, params, bufs, .. } | Cmd::DispatchUpTo { pipe, params, bufs, .. } => {
                 bufs.iter().try_for_each(|b| span(*b))?;
                 let (block, need) = prog(pipe)?;
-                first % block == 0 && (need..=BUFS).contains(&bufs.len()) && params.len() <= PARAMS && bufs.iter().all(|b| b.off % ALIGN == 0)
+                let threads = match *self {
+                    Cmd::DispatchUpTo { count, .. } => {
+                        span(count)?;
+                        count.len == 12 && count.off % 32 == 0 && block >= 64 && block.is_power_of_two()
+                    }
+                    Cmd::Dispatch { first, .. } => first % block == 0,
+                    _ => true,
+                };
+                threads && (need..=BUFS).contains(&bufs.len()) && params.len() <= PARAMS && bufs.iter().all(|b| b.off % ALIGN == 0)
             }
             Cmd::Barrier { .. } => true,
             Cmd::Timestamp { dst } => {
