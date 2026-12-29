@@ -807,3 +807,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
+- 29/12, Browser: `<canvas>` 2D. Nuovi `web/src/canvas.rs` (foglio e modi di mescolare), `web/src/host/canvas.{rs,js}` (contesto, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`); tratti riscritti in `svg/path.rs` (`Knot`: punto e direzioni vere), usati anche da SVG; `raster.rs`: motivi, coni, ridimensionamento; `image-rendering`; pixel di altri siti chiusi agli script (`Load::is_clean`).
