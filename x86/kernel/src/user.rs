@@ -358,7 +358,7 @@ pub const PREEMPTED: u64 = u64::MAX - 1;
 pub const WAITING: u64 = u64::MAX - 3;
 /// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
 static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
-/// `REST`: il thread ha detto `Idle` e da allora non ha avuto da fare, lascia il core al prossimo tick. `BACK`: è
+/// `REST`: il thread ha detto `Idle` e lascia il core appena torna in ring 3 (`smp::subito`). `BACK`: è
 /// ripartito da lì, magari fra lo sguardo a un tubo ancora pieno e l'`Idle` che ne segue. Quell'`Idle` non vale, se no
 /// dormirebbe sulla sveglia che ha appena avuto.
 static IDLE: [[AtomicU8; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicU8::new(BUSY) }; MAX_THREADS] }; MAX_APPS];
@@ -368,6 +368,8 @@ const BACK: u8 = 2;
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
 static mut SLICE_LEFT: u32 = 0;
+/// Sul core 0 il prossimo `user_timer` viene da `smp::subito`, non dal timer del sistema.
+static SUBITO: AtomicBool = AtomicBool::new(false);
 /// Prelazioni fatte (per la prova).
 static PREEMPTIONS: AtomicU32 = AtomicU32::new(0);
 static LIFE: Life = Life::new();
@@ -404,7 +406,7 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
     // SAFETY: interrupt spenti nel gestore; SLICE_LEFT è solo del core 0; cima dello stack del thread.
     unsafe {
         let (a, t) = (*((top - 16) as *const u64) as usize, *((top - 24) as *const u64) as usize);
-        if c == 0 {
+        if c == 0 && !SUBITO.swap(false, Ordering::Relaxed) {
             apic_tick_rust();
         }
         if in_driver() {
@@ -513,10 +515,15 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         if op == 2 || !back {
             idle.store(if op == 2 && !back { REST } else { BUSY }, Ordering::Relaxed);
         }
-        // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
-        if c == 0 && op == 2 && !back {
-            // SAFETY: SLICE_LEFT è solo del core 0.
-            unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+        // `Idle`: il turno finisce adesso. Aspettare il tick (1 ms) girando a vuoto costava a ogni app ferma l'8% di un core.
+        if op == 2 && !back {
+            if c == 0 {
+                // SAFETY: SLICE_LEFT è solo del core 0.
+                unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+            }
+            if TURN[c].load(Ordering::Relaxed) && crate::smp::subito() && c == 0 {
+                SUBITO.store(true, Ordering::Relaxed);
+            }
         }
     }
     if exited {
@@ -1355,8 +1362,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     }
     let app = slots[prog as usize];
     ISO_SEEN[app as usize].store(crate::timer::now_us().max(1), Ordering::Relaxed);
-    let (y, mo, d, h, mi, sec) = crate::rtc::datetime();
-    let clock = ((crate::timer::now_us() / 1000) as u32, h * 3600 + mi * 60 + sec, [(y - 2000) as u8, mo as u8, d as u8]);
+    let ms = crate::timer::now_us() / 1000;
+    let (y, mo, d, h, mi, sec) = crate::rtc::datetime_a(ms);
+    let clock = (ms as u32, h * 3600 + mi * 60 + sec, [(y - 2000) as u8, mo as u8, d as u8]);
     let run = with_mono(|m| {
         m.clock = clock;
         let drop = m.sb.caps(app).map_or(haiku_caps::Caps::none(), |c| c.without(allow));

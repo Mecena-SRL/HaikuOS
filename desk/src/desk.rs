@@ -317,6 +317,8 @@ const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 /// 45 è già «Versioni…» (`fogli::VERSIONI`).
 pub const SOSPENDI: u16 = 937;
+/// 940-947 sono le voci del vassoio.
+pub const MONITOR: u16 = 916;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
@@ -432,7 +434,7 @@ pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages | AppKind::Monitor)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -2018,7 +2020,7 @@ impl Desk {
     /// Ctrl+Alt+Canc: schermata del sistema, che nessuna app riceve o imita (blocca, cambia
     /// persona, termina un foglio, spegni).
     pub fn system_screen(&mut self) {
-        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::sep()];
+        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::new("Monitor attività", "Ctrl Maiusc Esc", MONITOR).sym(Sym::Cruscotto), MenuItem::sep()];
         for (k, w) in self.wins.iter().enumerate().take(10) {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
@@ -5588,6 +5590,10 @@ impl Desk {
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
         }
+        // Ctrl+Maiusc+Esc: chi lavora e quanto pesa, anche quando l'app davanti non risponde.
+        if k == Key::Esc && m.ctrl && m.shift && !m.alt {
+            return self.menu_action(MONITOR);
+        }
         // Alt+F4 chiude il foglio davanti, come ovunque (prima dell'app: F4 in File è il terminale).
         if k == Key::F(4) && m.alt && !m.ctrl && !m.sup && self.overlay == Overlay::None {
             return self.menu_action(950);
@@ -6647,6 +6653,9 @@ impl Desk {
             }
             3 | 6 => self.lock(),
             SOSPENDI => self.ask_sleep(),
+            MONITOR => {
+                self.open(AppKind::Monitor, None);
+            }
             4 | 5 => {
                 self.save_all();
                 self.custodisci();

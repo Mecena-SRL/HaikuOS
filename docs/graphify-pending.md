@@ -783,6 +783,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Moviola nel browser: `apps/moviola/web` (guscio, `pagina/lavora.js`), `pellicola::{Scheda, Proiettore}` (noi o la scheda video), `ricorda.rs`, `hvideo/src/sse.rs` (vettori in WebAssembly).
 - Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs` e `hv/{svm,vmx}.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.
 - 28/12: `apps/dos`: `saved`/`restore`, i salvataggi restano (`apps/dos-finestra`); `gioco.rs` ha `giro`.
+- 28/12, Monitor attività: `apps/monitorcore` (`Monitor`, `foto`, `strati`, `mappa`, `pagine`, `rapporto`), app `apps/monitor`, `x86/kernel/src/misure.rs` (conti del tempo «chi × luogo», `righe`, `assesta`), `desk/src/misure.rs` (`Ganci`, `conto`, `qui`, `Posto`), `desk/src/desk/misura.rs`, `File` op 50-52, comandi `monitor` `ps` `top` `kill` in `sh.rs`, `ui::andamento`, suono sul conto di chi suona (`haudio::Engine::{own, whose}`), `smp::subito` (un'app ferma lascia il core subito), Ctrl+Maiusc+Esc (`desk::MONITOR`), prova `x86/scripts/test-monitor.sh`; docs/monitor.md.
 - 28/12, Android: `cushion/src/binder.rs` (binder: `/dev/binder`, `hwbinder`, `vndbinder`; trait `Peers`, unito in `sys.rs`), `Mem::force`, prove `binder_prove.rs` e `tests/binder.c`; piano in `docs/android.md`.
 - 28/12: `apps/officina/src/script.rs` (nuovo): `.jar`, Python, shell, Perl, Ruby, Tcl come app (`script::apri`); nella scrivania `officina::script`, `pacchetto`.
 - 28/12 Anteprima: Doc::shrink in apps/pdfcore (edit.rs, pages.rs), voce «Riduci il peso» in apps/pagine.
@@ -821,6 +822,7 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- DOS: mouse nella finestra (INT 33h con funzione a eventi, DPMI 0303), registro delle interruzioni in servizio, 32 MB estesi, file fino a 8 MB; si gioca il campo minato FreeBASIC a 1024x768 (apps/dos, apps/dos-finestra).
 - 29/12 console: apps/retro sms.rs (Master System, Game Gear), z80.rs e sn76489.rs comuni (riusabili dal Mega Drive)
 - 29/12 console: apps/retro md.rs (Mega Drive), m68k.rs (68000, riusabile) e ym2612.rs
 - Ramo claude/project-thread-5iiywd: `sip/` (nuovo crate), `apps/telefono/src/linea.rs`, `apps/rete.rs` (UDP), `x86/kernel/src/flussi.rs` (`Udp`), `x86/scripts/test-telefono.sh`, `docs/telefono-app.md`.
