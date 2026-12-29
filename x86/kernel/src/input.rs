@@ -139,10 +139,9 @@ pub fn wake(cfg: Option<u8>) {
 /// Senza controller PS/2 (Mac, PC recenti) lo stato vale 0xFF: non è un byte.
 pub fn byte() -> Option<(u8, bool)> {
     let st = unsafe { inb(STATUS) };
-    if st != 0xFF && st & 1 != 0 {
-        return Some((unsafe { inb(DATA) }, st & 0x20 != 0));
-    }
-    crate::usbhid::byte()
+    let b = if st != 0xFF && st & 1 != 0 { Some((unsafe { inb(DATA) }, st & 0x20 != 0)) } else { crate::usbhid::byte() }?;
+    crate::riposo::sveglia();
+    Some(b)
 }
 
 /// Evento per i giochi: clic del mouse (coordinate logiche) ed Esc.

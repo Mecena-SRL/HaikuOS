@@ -13,8 +13,8 @@ da guscio in `desk/src/apps/monitor.rs` dove le app isolate non ci sono). Studio
 - **Chiudi** (come la ×: chiede se salvare) e **Ferma subito** (chiede conferma: non salva). I pezzi del sistema non si chiudono.
 - **Modalità avanzata:** Storia (ultimi 10 minuti), Tempi (chi × dove, costo di una volta), Richieste per tipo. «Esporta»
   scrive tutto in un file di testo nei Documenti.
-- **Terminale:** `monitor [app | dove | parti | richieste | tutto] [-s]`, `ps`, `top`, `kill finestra`. `-s` scrive anche sulla
-  porta seriale, per le prove in emulatore.
+- **Terminale:** `monitor [app | dove | parti | richieste | tutto] [-n secondi] [-s]`, `ps`, `top`, `kill finestra`. `-s`
+  scrive anche sulla porta seriale, per le prove in emulatore.
 - **Ctrl+Maiusc+Esc** lo apre da ovunque; c'è anche nella schermata di Ctrl+Alt+Canc.
 - Scrivania, telefono e schermi piccoli; frecce ovunque; chiaro e sera.
 

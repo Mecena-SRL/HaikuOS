@@ -157,6 +157,7 @@ impl Monitor {
                 let h = 42 + righe * 34 + 6;
                 foglio(o, [x, y, w, h]);
                 occhiello(o, [x + 14, y + 13, w - 28, 16], "Core");
+                label(o, x + 14, y + 13, w - 28, self.nota(), TEXT2, 4, &self.passo().risvegli());
                 let cw = (w - 28) / n;
                 for (i, (m, ruolo)) in core.iter().enumerate() {
                     let (cx, cy) = (x + 14 + i as i32 % n * cw, y + 38 + i as i32 / n * 34);

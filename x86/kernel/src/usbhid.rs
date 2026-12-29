@@ -864,6 +864,7 @@ fn poll(s: &mut State) {
             if e.kind() != EVT_TRANSFER {
                 continue;
             }
+            crate::riposo::qualcosa();
             if let Some(c) = host.cams.iter_mut().find(|c| c.d.slot == e.slot()) {
                 c.event(&mut host.hc, &e);
                 continue;

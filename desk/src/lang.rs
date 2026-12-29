@@ -1221,6 +1221,7 @@ const EN: &[(&str, &str)] = &[
     ("Misura predefinita", "Default size"),
     ("Misure", "Sizes"),
     ("Misuro per un secondo…", "Measuring for a second…"),
+    ("Misuro…", "Measuring…"),
     ("Mittente", "From"),
     ("Modalità avanzata", "Advanced mode"),
     ("Modifica", "Edit"),

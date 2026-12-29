@@ -74,10 +74,10 @@ fn i_conti_tornano() {
 #[test]
 fn differenze_fra_due_letture() {
     let (mut a, mut b) = (String::new(), String::new());
-    for (t, ora, us) in [(&mut a, 10_000_000, 100), (&mut b, 12_000_000, 500_100)] {
+    for (t, ora, us, sonni) in [(&mut a, 10_000_000, 100, 50), (&mut b, 12_000_000, 500_100, 2_050)] {
         riga(t, "ora", "", "", "", &[ora]);
-        riga(t, "core", "0", "", "", &[us, 0]);
-        riga(t, "core", "1", "", "", &[0, 1]);
+        riga(t, "core", "0", "", "", &[us, 0, sonni, 0]);
+        riga(t, "core", "1", "", "", &[0, 1, 40, sonni / 50]);
         riga(t, "app", "w1", "Uno", "", &[us]);
     }
     riga(&mut b, "app", "w2", "Nuova", "", &[1_000]);
@@ -86,6 +86,7 @@ fn differenze_fra_due_letture() {
     let p = c.passo();
     // Mezzo secondo in due, su due core: un quarto di un core, un ottavo del computer.
     assert_eq!((p.us(), p.cpu()), (2_000_000, Some(125)));
+    assert_eq!(p.risvegli(), "1.000 risvegli al secondo, 2% dal sonno profondo");
     let una = |s| c.foto.una(Tipo::App, s).unwrap();
     assert_eq!((p.di_un_core(una("w1"), US), p.di_tutto(una("w1"))), (Some(250), Some(125)));
     // Chi è appena arrivato conta da zero, e il poco non diventa niente.

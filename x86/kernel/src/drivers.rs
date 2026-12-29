@@ -39,7 +39,7 @@ pub struct Boot {
 }
 
 /// «Grafica di base» nel menu di avvio (`loader.asm`): le schede vere non si toccano.
-fn plain() -> bool {
+pub fn plain() -> bool {
     // SAFETY: parola lasciata dal loader nella memoria bassa, in identità.
     unsafe { core::ptr::read_volatile(0x690 as *const u32) == u32::from_le_bytes(*b"BASE") }
 }

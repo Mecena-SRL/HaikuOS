@@ -217,7 +217,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     console::puts("x");
     console::put_dec(d.h as u32);
     console::puts(if wheel { " punti, rotella attiva\n" } else { " punti\n" });
-    let mut next = 0u64;
+    let mut fatto = 0u64;
     let mut last_sec = u32::MAX;
     let mut moved = true;
     let mut frames = 0u32;
@@ -373,19 +373,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         while let Some(u) = crate::usbhid::media() {
-            last_in = timer::now_us();
+            last_in = crate::riposo::sveglia();
             d.tasto_media(u);
             moved = true;
         }
         crate::btusb::leds((dec.maiusc_fisse() as u8) << 1);
         // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
         while let Some(e) = crate::usbhid::dito() {
-            last_in = timer::now_us();
+            last_in = crate::riposo::sveglia();
             d.dito(e);
             moved = true;
         }
         // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
         if fo.is_none() {
+            // La porta seriale tiene pochi caratteri: qui si resta svegli.
+            crate::riposo::sveglia();
             while let Some(b) = console::serial_read() {
                 keys.push(b);
                 key_t = timer::now_us();
@@ -415,16 +417,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
             console::puts(if on { "[ok] dischi aperto dalla scrivania\n" } else { "[ok] dischi chiuso\n" });
         }
         let now = timer::now_us();
+        // Contati dall'ultima volta: a computer fermo sono di più, ma chi arriva trova il fotogramma già pronto a partire.
+        let next = fatto + crate::riposo::passo();
         if now < next {
             // Il tempo che avanza è dei programmi che hanno ancora da fare; ogni 2 ms si rilegge l'input.
-            if !d.avanza((next - now).min(2_000) * 1000) {
+            if d.avanza((next - now).min(2_000) * 1000) {
+                crate::riposo::qualcosa();
+            } else {
                 crate::unimem::idle();
-                // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
-                crate::apic::idle();
+                // Niente da disegnare: CPU ferma per un po', poi si rilegge l'input.
+                crate::riposo::dormi();
             }
             continue;
         }
-        next = now + 16_000;
+        fatto = now;
         let t = now_time();
         if t.sec != last_sec {
             // Batteria ogni 30 s (l'EC risponde in qualche ms).
@@ -540,6 +546,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         if dirty || moved {
+            crate::riposo::qualcosa();
             let t0 = timer::now_us();
             let zone = match fo {
                 Some(f) => d.frame(f.back_px(), f.w as usize),

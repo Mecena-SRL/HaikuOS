@@ -508,6 +508,10 @@ extern "C" {
 
 /// Frame ricevuti da tutte le schede: dice al core di rete se c'è traffico.
 static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Quanti ne sono arrivati finora.
+pub fn ricevuti() -> u32 {
+    FRAMES.load(Ordering::Relaxed)
+}
 /// Tempo del core di rete a riposo e in totale (µs), per la misura del consumo.
 static IDLE_US: AtomicI64 = AtomicI64::new(0);
 /// Giro dall'interrupt attivo (dopo `init`).
@@ -628,9 +632,9 @@ fn net_loop(_: usize) -> usize {
             continue;
         }
         let t = timer::now_us();
-        let _t = misure::riposo();
+        crate::riposo::ferma();
         // SAFETY: interrupt abilitati solo per l'attesa: l'IPI di risveglio fa solo EOI.
-        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
         IDLE_US.fetch_add((timer::now_us() - t) as i64, Ordering::Relaxed);
         if !reported && timer::now_us() - start >= 30_000_000 {
             reported = true;
@@ -644,12 +648,10 @@ fn net_loop(_: usize) -> usize {
 }
 
 /// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
-/// Se tutte le schede svegliano il core da sole, basta un colpo ogni 10 ms per i tempi dei protocolli.
+/// Se tutte le schede svegliano il core da sole, basta un colpo dopo 10 ms senza giri, per i tempi dei protocolli.
 pub fn kick_core() {
     let nc = NET_CORE.load(Ordering::Relaxed);
-    static TICK: AtomicU32 = AtomicU32::new(0);
-    let t = TICK.fetch_add(1, Ordering::Relaxed);
-    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
+    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || now_ms() - LAST_POLL.load(Ordering::Relaxed) >= 10) {
         // Numero logico, non `nc - 1`: l'ID APIC è un altro numero.
         crate::smp::wake_one(ON.load(Ordering::Relaxed));
     }

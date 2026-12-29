@@ -15,7 +15,7 @@ pub enum Tipo {
     Ora,
     /// MHz, gradi, giri della ventola.
     Cpu,
-    /// µs occupati, ruolo (0 scrivania, 1 app, 2 rete).
+    /// µs occupati, ruolo (0 scrivania, 1 app, 2 rete), volte che si è svegliato, e quante dal sonno profondo.
     Core,
     /// KB: totale, libera, del sistema, dei programmi, delle app, dati compressi, quanto occupano, sulla scheda
     /// grafica, su disco; quante volte si è dovuto riprendere qualcosa.
@@ -117,6 +117,8 @@ pub const CPU_MHZ: usize = 0;
 pub const CPU_GRADI: usize = 1;
 pub const CPU_GIRI: usize = 2;
 pub const CORE_RUOLO: usize = 1;
+pub const CORE_SVEGLIE: usize = 2;
+pub const CORE_FONDE: usize = 3;
 pub const RAM_TOT: usize = 0;
 pub const RAM_LIBERA: usize = 1;
 pub const RAM_SISTEMA: usize = 2;
@@ -307,6 +309,15 @@ impl Passo<'_> {
     pub fn cpu(&self) -> Option<u64> {
         let s: Option<u64> = self.ora.di(Tipo::Core).map(|c| self.di_un_core(c, US)).sum();
         s.filter(|_| self.ora.di(Tipo::Core).next().is_some()).map(|s| s / self.quanti_core())
+    }
+    /// Quante volte al secondo si svegliano i core, tutti insieme: a computer fermo, meno è meglio.
+    pub fn risvegli(&self) -> String {
+        let s = |i| self.ora.di(Tipo::Core).map(|c| self.al_secondo(c, i)).sum::<Option<u64>>();
+        let Some(n) = s(CORE_SVEGLIE) else { return "–".into() };
+        match s(CORE_FONDE).unwrap_or(0) * 1000 / n.max(1) {
+            0 => format!("{} risvegli al secondo", mila(n)),
+            f => format!("{} risvegli al secondo, {} dal sonno profondo", mila(n), per(f)),
+        }
     }
     /// La scheda grafica più occupata, in millesimi.
     pub fn gpu(&self) -> Option<u64> {
