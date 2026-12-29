@@ -28,6 +28,7 @@ extern "C" {
     fn riscrivi(carta: u32, b: *const u8, n: usize);
     fn grida(s: *const u8, n: usize);
     fn film(n: usize);
+    fn app();
     fn esporta(n: u32, nome: *const u8, quanto: usize, richiesta: *const u8, lunga: usize);
     fn basta(n: u32);
     fn prendi(n: u32);
@@ -67,6 +68,10 @@ thread_local! {
     static CONSEGNA: RefCell<Option<(Consegna, u32, u64)>> = const { RefCell::new(None) };
 }
 
+/// Un pixel nostro come lo vuole il browser.
+fn rgba(p: u32) -> u32 {
+    p & 0xFF00_FF00 | p >> 16 & 0xFF | (p & 0xFF) << 16
+}
 fn con<T: Default>(f: impl FnOnce(&mut Guscio) -> T) -> T {
     GUSCIO.with_borrow_mut(|g| g.as_mut().map(f).unwrap_or_default())
 }
@@ -356,6 +361,12 @@ pub extern "C" fn progetto(n: usize) -> u32 {
 pub extern "C" fn mancano() -> usize {
     con(|g| g.m.mancano())
 }
+/// Una di loro aspetta un file che si chiama come gli `n` byte dell'appoggio?
+#[no_mangle]
+pub extern "C" fn aspetta_file(n: usize) -> u32 {
+    let nome = testo(n);
+    con(|g| g.m.aspetta_file(&nome)) as u32
+}
 #[no_mangle]
 pub extern "C" fn chiede_i_file() {
     con(|g| {
@@ -378,13 +389,16 @@ pub extern "C" fn dice(n: usize) {
     })
 }
 
-/// Come si chiama il film e, dopo un a capo, com'è il banco: quanti byte dell'appoggio.
-#[no_mangle]
-pub extern "C" fn vista() -> usize {
-    let s = con(|g| format!("{}\n{}", g.m.film.titolo().nome, g.m.vista()));
+/// Mette `s` nell'appoggio, e dice quanti byte sono.
+fn presta(s: String) -> usize {
     let p = appoggio(s.len());
     unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), p, s.len()) };
     s.len()
+}
+/// Come si chiama il film e, dopo un a capo, com'è il banco.
+#[no_mangle]
+pub extern "C" fn vista() -> usize {
+    presta(con(|g| format!("{}\n{}", g.m.film.titolo().nome, g.m.vista())))
 }
 #[no_mangle]
 pub extern "C" fn riprendi(n: usize) {
@@ -396,6 +410,56 @@ pub extern "C" fn riprendi(n: usize) {
 pub extern "C" fn altri(n: usize) {
     let t = testo(n);
     con(|g| g.m.altri = t.lines().map(Into::into).collect())
+}
+
+/// Quanti byte ha il diario.
+#[no_mangle]
+pub extern "C" fn diario() -> f64 {
+    con(|g| g.m.lungo() as f64)
+}
+
+// ---- Moviola come app del computer: la finestra e la barra dei menu sono del sistema
+
+/// Le voci della barra dei menu.
+#[no_mangle]
+pub extern "C" fn barra() -> usize {
+    presta(con(|g| g.m.menu_di_sistema()))
+}
+/// Quella scelta: il suo comando, `n` byte dell'appoggio, e il suo numero.
+#[no_mangle]
+pub extern "C" fn comando(n: usize, k: i32) {
+    let c = testo(n);
+    con(|g| g.m.comando(&c, k as i64))
+}
+/// La barra del titolo e ciò che dentro si tocca, in `dove`: quanti rettangoli.
+#[no_mangle]
+pub extern "C" fn appigli() -> usize {
+    con(|g| {
+        g.dove = g.m.appigli().iter().flat_map(|r| [r.x, r.y, r.w, r.h]).collect();
+        g.dove.len() / 4
+    })
+}
+/// Quanti punti lascia il titolo ai pallini della finestra.
+#[no_mangle]
+pub extern "C" fn pallini(n: i32) {
+    con(|g| {
+        g.m.pallini = n;
+        g.m.ridisegna();
+    })
+}
+/// Una riga del menu Moviola, `n` byte: 0 installarla, 1 dov'è salvato il film.
+#[no_mangle]
+pub extern "C" fn riga(quale: u32, n: usize) {
+    let s = testo(n);
+    con(|g| *if quale == 0 { &mut g.m.app } else { &mut g.m.salvato } = s)
+}
+/// L'icona, `lato` per `lato`, in RGBA.
+#[no_mangle]
+pub extern "C" fn icona(lato: i32) -> *const u32 {
+    con(|g| {
+        g.rgba = haiku_app_moviola::icona(lato).px.iter().map(|p| rgba(*p)).collect();
+        g.rgba.as_ptr() as usize
+    }) as *const u32
 }
 
 #[no_mangle]
@@ -420,6 +484,7 @@ pub extern "C" fn giro(coda: f64, ms: f64) -> u32 {
                     Uscita::Salva(nome, b) => salva(nome.as_ptr(), nome.len(), b.as_ptr(), b.len(), crc32(0, &b)),
                     Uscita::Zitto => zitto(),
                     Uscita::Film(n) => film(n),
+                    Uscita::App => app(),
                     Uscita::Esporta(n, nome, r) => esporta(n, nome.as_ptr(), nome.len(), r.as_ptr(), r.len()),
                     Uscita::Basta(n) => basta(n),
                     Uscita::Prendi(n) => prendi(n),
@@ -439,7 +504,7 @@ pub extern "C" fn disegna() -> usize {
             g.dove.extend([r.x, r.y, r.w, r.h]);
             for y in r.y..r.b() {
                 let i = (y * g.m.largo + r.x) as usize;
-                g.rgba.extend(g.m.px[i..i + r.w as usize].iter().map(|p| 0xFF00_0000 | p >> 16 & 0xFF | p & 0xFF00 | (p & 0xFF) << 16));
+                g.rgba.extend(g.m.px[i..i + r.w as usize].iter().map(|p| 0xFF00_0000 | rgba(*p)));
             }
         }
         g.dove.len() / 4

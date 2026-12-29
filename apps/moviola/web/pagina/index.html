@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Moviola</title>
-<meta name="claude:search" content="Moviola, un programma di montaggio video che gira nella pagina: si apre su un film di prova già montato, si aggiungono i propri filmati, suoni e progetti di Premiere, Final Cut, DaVinci e Avid, si taglia, si sposta, si mettono titoli e passaggi. Il film esce in MP4, MOV DNxHR, MXF, WAV, XML, EDL e OTIO, anche in verticale, mentre si continua a montare. Tre modalità: Semplice, Avanzata, Pro. Finestra scura con materiale, visore e linea del tempo, come iMovie o Final Cut.">
+<meta name="claude:search" content="Moviola, un programma di montaggio video che gira nella pagina e si installa come app sul Mac: si apre su un film di prova già montato, si aggiungono i propri filmati, suoni e progetti di Premiere, Final Cut, DaVinci e Avid, si taglia, si sposta, si mettono titoli e passaggi. Ogni gesto è salvato, con una copia del film online. Esce in MP4, MOV DNxHR, MXF, WAV, AAF, XML, EDL e OTIO mentre si continua a montare. Tre modalità: Semplice, Avanzata, Pro. Finestra scura con materiale, visore e linea del tempo, come iMovie o Final Cut.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 html, body { margin: 0; height: 100%; background: #141414; color: #ebebeb; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
@@ -12,12 +12,15 @@ body.sopra::after { content: ''; position: fixed; inset: 0; box-shadow: inset 0 
 input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
 #avviso { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; text-align: center; background: #141414; }
 #avviso[hidden] { display: none; }
+#presa { position: fixed; pointer-events: none; app-region: drag; }
+#presa i { position: absolute; app-region: no-drag; }
 #avviso button { justify-self: center; min-height: 44px; padding: 0 24px; border: 0; border-radius: 22px; background: #33c8f5; color: #06222c; font: inherit; font-weight: 600; cursor: pointer; }
 </style>
 </head>
 <body>
 <canvas id="tela" tabindex="0" role="application" aria-label="Moviola"></canvas>
 <input id="scegli" type="file" multiple tabindex="-1" aria-label="Aggiungi filmati" accept="video/*,audio/*,image/*,.mkv,.mxf,.mts,.m2ts,.hkv,.xml,.fcpxml,.otio,.edl,.ale,.aaf,.prproj,.avb,.drp,.drt,.moviola">
+<div id="presa"></div>
 <div id="avviso" role="alert" hidden></div>
 <script>
 {
@@ -60,6 +63,13 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
 
   // ---- i tasti, coi nomi che usa Moviola: sul Mac Cmd vale Ctrl
   const NOMI = { ' ': 'Spazio', Delete: 'Canc', Backspace: '⌫', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Home: 'Inizio', End: 'Fine', Enter: 'Invio', Escape: 'Esc', Tab: 'Tab' };
+  // Sul Mac lo stesso comando può arrivare due volte, dal tasto e dalla barra dei menu.
+  let ultimo = {};
+  const doppio = chi => {
+    const t = performance.now(), si = ultimo.chi && ultimo.chi !== chi && t - ultimo.t < 150;
+    if (!si) ultimo = { chi, t };
+    return si;
+  };
   addEventListener('keydown', e => {
     const c = e.code, ctrl = e.ctrlKey || e.metaKey, s = e.key.length === 1 && !ctrl ? e.key : '';
     if (/^(F\d+|Dead|Shift|Control|Alt|Meta|CapsLock|Unidentified)$/.test(e.key) || e.isComposing || ctrl && /^[rwqnl]$/i.test(e.key)) return;
@@ -67,8 +77,10 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
     if (!n) return;
     if (!(ctrl && /^[cxv]$/i.test(e.key))) e.preventDefault();
     accendi();
+    if (ctrl && doppio('tasto')) return;
     di({ tasto: [(e.shiftKey && !/[+\-]/.test(n) ? 'Maiusc+' : '') + (ctrl ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + n, s, e.repeat] });
   });
+  for (const [che, t] of [['copy', 'C'], ['cut', 'X'], ['paste', 'V']]) addEventListener(che, () => doppio('menu') || di({ tasto: ['Ctrl+' + t, ''] }));
   addEventListener('paste', e => {
     const s = e.clipboardData.getData('text');
     if (e.clipboardData.files.length) di({ file: [[...e.clipboardData.files]] }); else if (s) di({ scrive: s });
@@ -119,6 +131,69 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
     if (id) di({ salvata: [id, bene] });
   };
 
+  // ---- la casa che ci ospita: lo spazio privato di chi guarda e, se Moviola è installata, la finestra e i menu del computer
+  const usa = async c => { try { return await window.claude?.use?.(c); } catch { return null; } };
+  /// I film che stanno online: l'elenco a ogni cambiamento, e ciò che chiede nube.js.
+  let spazio;
+  const segui = async () => {
+    const [db, io] = spazio = await Promise.all([usa('db'), usa('user').then(u => u?.id())]).catch(() => []);
+    if (!db || !io) return di({ film: null });
+    const mio = db.collection('data/users/' + io);
+    mio.onSnapshot(s => s.metadata.fromCache || di({ film: s.docs.map(d => ({ uid: d.id, ...d.data() })) }), e => e.code === 'unavailable' ? setTimeout(segui, 6e4) : di({ film: null }));
+  };
+  const nube = async ([n, che, dove, x]) => {
+    try {
+      const d = spazio[0].doc(`data/users/${spazio[1]}/${dove}`), s = await (che === 'leggi' ? d.get() : d.set(x));
+      if (s?.metadata.fromCache) throw { code: 'unavailable' };
+      di({ nube: [n, s?.data()] });
+    } catch (e) { di({ nube: [n, null, e.code ?? 'unavailable'] }); }
+  };
+
+  /// Installarla, se si può, o aprire quella installata.
+  let casa = null, installa = null;
+  const installabile = async i => {
+    const s = await i?.state();
+    installa = s === 'available' ? () => i.request() : s === 'installed' && i.open ? () => i.open() : null;
+    di({ riga: [0, installa ? s === 'available' ? 'Installa come app…' : 'Apri l’app' : ''] });
+  };
+  /// Le voci di `Moviola::menu_di_sistema`. A copiare, tagliare e incollare pensa il sistema, che poi lo dice alla pagina.
+  const barra = s => {
+    const menu = [], ruolo = { ritaglia: 'cut', copia: 'copy', incolla: 'paste' };
+    for (const r of s.trimEnd().split('\n')) {
+      const [label, c, n, tasto, su] = r.split('\t');
+      if (!c && label) { menu.push({ label, submenu: [] }); continue; }
+      const v = !c ? { type: 'separator' } : ruolo[c] ? { role: ruolo[c] } : { label, click: () => doppio('menu') || di({ comando: [c, +n] }) };
+      if (/^modo/.test(c)) Object.assign(v, { type: 'checkbox', checked: !!su });
+      if (v.label && /Ctrl/.test(tasto)) v.accelerator = tasto.replace('Maiusc', 'Shift').replace('Ctrl', 'CmdOrCtrl');
+      menu.at(-1).submenu.push(v);
+    }
+    return casa.Menu.setApplicationMenu([...menu, { role: 'windowMenu' }]);
+  };
+  /// Il titolo sposta la finestra, tranne dove si tocca qualcosa: tutto in pixel.
+  const presa = v => {
+    const q = Array.from({ length: v.length / 4 }, (_, i) => v.slice(4 * i, 4 * i + 4).map(x => x / k)), [t, ...z] = q, p = id('presa');
+    const posto = (e, [x, y, w, h], da = [0, 0]) => { e.style.cssText = `left:${x - da[0]}px;top:${y - da[1]}px;width:${w}px;height:${h}px`; return e; };
+    p.hidden = !t;
+    if (t) posto(p, t).replaceChildren(...z.map(r => posto(document.createElement('i'), r, t)));
+  };
+  /// Sempre la stessa: se cambiasse, la pagina si ricaricherebbe. Mentre si installa la finestra è nascosta, e si riprova.
+  const veste = async (fra = 2000) => {
+    const f = { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 }, dragHeight: 8, backgroundColor: '#141414', width: 1440, height: 900, minWidth: 900, minHeight: 600 };
+    const r = await casa.window.setOptions(f).catch(e => console.warn('finestra', e));
+    if (r?.applied === 'next_open') setTimeout(veste, fra, fra * 2);
+    const o = await casa.window.getOptions().catch(() => null);
+    if (o?.applied.titleBarStyle === 'hiddenInset' && await casa.os.platform() === 'darwin') di({ pallini: 70 });
+  };
+  const ospite = async () => {
+    const d = await usa('desktop');
+    if (!d?.window) return installabile(d?.install);
+    casa = d;
+    di({ app: 1 });
+    veste();
+  };
+  const dati = b => new Promise(si => { const r = new FileReader(); r.onload = () => si(r.result); r.readAsDataURL(b); });
+  const detto = e => console.warn('casa', e);
+
   try {
     l = new Worker('lavora.js');
     l.onerror = e => ferma('Moviola non si è aperta: ' + (e.message || 'questo browser non la regge'), 'Riprova');
@@ -126,12 +201,25 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
       if (d.cursore) tela.style.cursor = d.cursore;
       if (d.scegli) id('scegli').click();
       if (d.salva) salva(d.salva, d.b, d.id);
+      if (d.nube) nube(d.nube);
+      if (d.installa) installa?.().then(x => {
+        if (x === 'installed') di({ dice: 'Moviola è installata: la trovi fra le applicazioni' });
+        usa('desktop').then(d => installabile(d?.install));
+      }).catch(detto);
+      if (casa) {
+        if (d.titolo) presa(d.titolo);
+        if (d.barra) barra(d.barra).catch(detto);
+        if (d.icona) dati(d.icona).then(casa.app.dock.setIcon).catch(detto);
+        if (d.bollo !== undefined) casa.app.dock.setBadge(d.bollo).catch(detto);
+      }
       if (d.caduta) ferma('Moviola si è fermata più volte. Il film è salvo: ogni gesto era già scritto. (' + d.caduta.slice(0, 300) + ')', 'Riapri');
     };
     const t = tela.transferControlToOffscreen();
     l.postMessage({ tela: t, mac, misura: misura() }, [t]);
     new ResizeObserver(() => di({ misura: misura() })).observe(tela);
-    addEventListener('visibilitychange', () => document.hidden && di({ lascia: 1 }));
+    addEventListener('visibilitychange', () => di(document.hidden ? { lascia: 1 } : { torna: 1 }));
+    addEventListener('blur', () => di({ lascia: document.hidden }));
+    segui(); ospite();
     tela.focus();
   } catch (e) { ferma('Questo browser non regge Moviola: aprila con Chrome, Edge o Safari aggiornati.'); }
 }
