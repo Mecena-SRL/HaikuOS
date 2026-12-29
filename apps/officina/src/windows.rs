@@ -13,22 +13,27 @@ pub const MAX: usize = 3 << 30;
 /// Un file, o un indirizzo, di un programma per Windows o per Mac?
 pub fn suo(cosa: &str) -> bool {
     let c = cosa.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    [".exe", ".msi", ".zip", ".dmg", ".pkg"].iter().any(|e| c.ends_with(e))
+    [".exe", ".msi", ".zip", ".dmg", ".pkg", ".appinstaller"].iter().any(|e| c.ends_with(e)) || c.rsplit_once('.').is_some_and(|x| haiku_scarta::MSIX.contains(&x.1))
 }
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let nome = cosa.split(['?', '#']).next().and_then(|c| c.rsplit('/').next()).unwrap_or(cosa);
-    let link = cosa.starts_with("https://");
-    let b = if link {
-        scarica(&mut Rete::default(), cosa)?
+    let (mut link, mut cosa) = (cosa.starts_with("https://"), cosa.to_string());
+    let mut b = if link {
+        scarica(&mut Rete::default(), &cosa)?
     } else {
-        std::fs::read(cosa).map_err(no("Il file non si legge."))?
+        std::fs::read(&cosa).map_err(no("Il file non si legge."))?
     };
+    // Un `.appinstaller` dice solo dove sta l'app.
+    if let Some(u) = haiku_scarta::rimando(&b) {
+        b = scarica(&mut Rete::default(), &u)?;
+        (link, cosa) = (true, u);
+    }
     passo(50, "Prendo i suoi file");
     let (mut d, mut dal_mac) = (Dentro::default(), None);
     if mac::riconosci(&b) {
         dal_mac = Some(mac::apri(&b, MAX)?);
-    } else if b.starts_with(b"PK") {
+    } else if b.starts_with(b"PK") && !haiku_scarta::riconosci(&b) {
         d = sciolto(&b, nome)?;
         if !d.file.iter().any(|f| f.0.to_lowercase().ends_with(".exe")) && d.file.iter().any(|f| haiku_scarta::is_mac(&f.1)) {
             let roba = d.file.drain(..).map(|f| (f.0, Cosa::File { byte: f.1, segni: 0 })).collect();
