@@ -2,7 +2,7 @@
 use crate::{
     aspetto::{Che, NOMI_FUSIONI},
     banco::*,
-    comandi::nome_di,
+    comandi::{nome_di, tasto_di},
     linea::VEDUTE,
     materiale::{NOMI_PASSAGGI, TITOLI},
     Moviola, Uscita,
@@ -54,11 +54,51 @@ pub(crate) const FORMATI: [(Formato, &str, &str); 5] = [
     (Formato::Aaf, "aaf", "AAF per Avid Media Composer"),
 ];
 
+/// I menu per una barra di sistema; `""` separa.
+const BARRA: [(&str, &[&str]); 5] = [
+    ("File", &["film", "", "importa", "esporta", "salva"]),
+    ("Modifica", &["annulla", "ripeti", "", "ritaglia", "copia", "incolla", "duplica", "", "elimina", "vuoto", "", "tuttoscelto"]),
+    ("Montaggio", &["dividi", "taglioqui", "viaprima", "viadopo", "", "passaggio", "titolo", "", "spento-c", "raggruppa", "sciogli", "", "contrario", "velmezza", "veldoppia", "vel1"]),
+    ("Film", &["suona", "indietro", "avanti", "", "capo", "coda", "inizio", "prossimo", "", "entrata", "uscita", "senza-segni", "segnalibro"]),
+    ("Vista", &["modo0", "modo1", "modo2", "", "zoom+", "zoom-", "tutto"]),
+];
+
 impl Moviola {
+    /// I menu per un sistema che li tiene in cima allo schermo, come il Mac. Una riga per voce: nome, comando, numero, tasto, e `x` se
+    /// è la scelta di adesso. Col solo nome comincia un menu; vuota separa. Chi ne sceglie una chiama [`Moviola::comando`].
+    pub fn menu_di_sistema(&self) -> String {
+        let mut s = String::new();
+        for (nome, v) in BARRA {
+            s += &format!("{nome}\n");
+            for &c in v {
+                let su = c.strip_prefix("modo").is_some_and(|n| n == format!("{}", self.v.modo));
+                match c {
+                    "" => s += "\n",
+                    "film" => {
+                        s += "Film nuovo\tfilm\t0\tCtrl+N\t\n";
+                        self.altri.iter().zip(1..).for_each(|(f, i)| s += &format!("Apri «{f}»\tfilm\t{i}\t\t\n"));
+                    }
+                    _ => s += &format!("{}\t{c}\t0\t{}\t{}\n", nome_di(c), tasto_di(c), if su { "x" } else { "" }),
+                }
+            }
+        }
+        s
+    }
+    /// Un comando scelto fuori dalla finestra. Mentre si scrive, un tasto che lì vuol dire altro resta a chi scrive.
+    pub fn comando(&mut self, c: &str, n: i64) {
+        self.menu = None;
+        if self.campo.is_some() {
+            if tasto_di(c).contains("Ctrl+") {
+                return drop(self.tasto_nel_campo(tasto_di(c)));
+            }
+            self.chiudi_campo(true);
+        }
+        self.fai(c, n);
+    }
     /// Le voci di un elenco di comandi della tabella; `""` separa.
     fn comandi(&self, v: &[&'static str]) -> Vec<Voce> {
         let mac = |t: &str| if self.mac { t.replace("Maiusc+", "⇧").replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Canc", "⌫") } else { t.into() };
-        v.iter().map(|c| Voce { nome: nome_di(c).into(), tasto: mac(crate::comandi::tasto_di(c)), cosa: Cosa::Cmd(c, 0), su: false }).collect()
+        v.iter().map(|c| Voce { nome: nome_di(c).into(), tasto: mac(tasto_di(c)), cosa: Cosa::Cmd(c, 0), su: false }).collect()
     }
     /// 0 modalità, 1 vedute, 2 fusioni, 3 le misure di una consegna.
     pub(crate) fn apri_menu(&mut self, n: i64, r: Rect) {
@@ -71,6 +111,9 @@ impl Moviola {
                 m.extend(self.altri.iter().take(8).zip(1..).map(|(s, i)| voce(&format!("Apri «{s}»"), Cosa::Cmd("film", i), false)));
                 m.push(voce("", Cosa::Niente, false));
                 m.extend(self.comandi(&["importa", "esporta", "salva"]));
+                for (s, c) in [(&self.app, Cosa::Cmd("app", 0)), (&self.salvato, Cosa::Niente)].into_iter().filter(|x| !x.0.is_empty()) {
+                    m.extend([voce("", Cosa::Niente, false), voce(s, c, false)]);
+                }
                 m
             }
             3 => self.scelte_consegna().into_iter().zip(0..).map(|((s, x), i)| Voce { tasto: x.into(), ..voce(&s, Cosa::Cmd("misura", i as i64), v.misure[v.consegna] == i) }).collect(),
@@ -297,6 +340,7 @@ impl Moviola {
                 });
             }
             "film" => self.uscite.push(Uscita::Film(n as usize)),
+            "app" => self.uscite.push(Uscita::App),
             "via-ripresa" => {
                 let id = n as Id;
                 let usi: Vec<Id> = self.film.tutti::<Pezzo>().filter(|(_, p)| p.fonte == id).map(|x| x.0).collect();
