@@ -14,7 +14,7 @@ mod kit;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_testo::forma::{leggi, MAX_FILE};
-use haiku_testo::Testo;
+use haiku_testo::{parole, Testo};
 use kit::*;
 
 #[repr(C)]
@@ -27,6 +27,8 @@ struct Out {
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
+/// Il filtro del correttore (1 MB del file del Dizionario), letto a pezzi quando non c'è altro da fare.
+static mut PAROLE: [u8; parole::BYTE] = [0; parole::BYTE];
 
 /// File dato dall'utente (0 = ancora nessuno), modifiche da salvare e ora dell'ultima.
 struct Doc {
@@ -55,6 +57,41 @@ fn ask(out: &mut Out, op: u8, h: u8, off: u32) -> Option<&[u8]> {
     d.req(op, h, b"", off, &[], &mut out.reply);
     let n = d.file_wait(&mut out.reply)?;
     Some(&out.cmds[..n])
+}
+
+/// Un altro pezzo del filtro; `preso` va a `usize::MAX` se non c'è. Vero quando è tutto qui.
+fn parole_avanti(out: &mut Out, posto: &mut u32, preso: &mut usize) -> bool {
+    if *preso >= parole::BYTE {
+        return false;
+    }
+    // La testata dice dove sta (byte 24) e quanto è lungo.
+    let at = if *posto == 0 { 24 } else { *posto + *preso as u32 };
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.req(53, 0, &[], at, &[], &mut out.reply);
+    let Some(n) = d.file_wait(&mut out.reply).filter(|&n| n >= 8) else {
+        *preso = usize::MAX;
+        return false;
+    };
+    if *posto == 0 {
+        let u = |i: usize| u32::from_le_bytes([out.cmds[i], out.cmds[i + 1], out.cmds[i + 2], out.cmds[i + 3]]);
+        *posto = u(0);
+        if u(4) as usize != parole::BYTE {
+            *preso = usize::MAX;
+        }
+        return false;
+    }
+    let n = n.min(parole::BYTE - *preso);
+    // SAFETY: un solo thread; il buffer è consegnato al cuore solo quando è pieno, e non cambia più.
+    unsafe {
+        let f = &mut *core::ptr::addr_of_mut!(PAROLE);
+        f[*preso..*preso + n].copy_from_slice(&out.cmds[..n]);
+        *preso += n;
+        if *preso < parole::BYTE {
+            return false;
+        }
+        parole::usa(&*core::ptr::addr_of!(PAROLE));
+    }
+    true
 }
 
 /// Legge tutto il file `h` dato dall'utente (non oltre quel che Testo apre).
@@ -110,6 +147,7 @@ extern "C" fn vai() -> ! {
     let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0, base: None }, Vec::new());
     (t.suggerisce, t.rivede) = (true, true);
     let mut redraw = true;
+    let (mut posto, mut preso) = (0, 0);
     loop {
         if redraw {
             t.paint(&mut v);
@@ -121,8 +159,10 @@ extern "C" fn vai() -> ! {
             if doc.dirty && now(&mut out.reply).wrapping_sub(doc.at) > 800 {
                 save(out, &mut t, &mut doc);
             }
-            call(&IDLE, &mut out.reply);
-            redraw = false;
+            redraw = parole_avanti(out, &mut posto, &mut preso);
+            if preso >= parole::BYTE && !redraw {
+                call(&IDLE, &mut out.reply);
+            }
             continue;
         };
         let volte = t.esegui;

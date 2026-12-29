@@ -15,6 +15,7 @@ pub mod forma;
 mod larghi;
 pub mod posti;
 pub use posti::Posti;
+pub mod parole;
 pub mod rivedi;
 mod syntax;
 #[cfg(test)]

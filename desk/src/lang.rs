@@ -1388,6 +1388,7 @@ const EN: &[(&str, &str)] = &[
     ("Non trattiene niente", "Holds nothing back"),
     ("Non è ancora partita: forse aspetta un permesso da te.", "It hasn't started yet: it may be waiting for your permission."),
     ("Non è cambiato niente.", "Nothing has changed."),
+    ("Non è nel dizionario", "Not in the dictionary"),
     ("Non è un programma Windows.", "It isn't a Windows program."),
     ("Normale", "Normal"),
     ("Nota a piè di pagina", "Footnote"),
