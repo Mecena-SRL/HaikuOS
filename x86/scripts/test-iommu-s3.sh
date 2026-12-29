@@ -40,6 +40,7 @@ fail=0
 check() { if grep -qaF -- "$1" "$2"; then echo "OK    $1"; else echo "FALLITO $1"; fail=1; fi; }
 check "DMA esterno: IOMMU attiva" $L
 check "[ok] IOMMU: ripristinata dopo S3" $L
+check "[ok] PCIe: finestra ECAM riaccesa dopo S3" $L
 sed '1,/risveglio da S3/d' $L > build/iommu-s3-dopo.log
 check "verifica ok" build/iommu-s3-dopo.log
 if grep -qaE "PANIC|ECCEZIONE\]" $L; then echo "FALLITO eccezione"; fail=1; fi

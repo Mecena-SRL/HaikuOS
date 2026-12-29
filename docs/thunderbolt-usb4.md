@@ -39,6 +39,7 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 | USB esterno: controller xHCI e ciò che ha attaccato | `xhci.rs` (`hot`), `usbhid.rs` (`hot`, `unplug`) | `test-pcie.sh`, scenario d |
 | Accesso ECAM, interrupt MSI-X delle porte, inserimento e rimozione, piano `haiku-mk` | `x86/kernel/src/pcie.rs` | `test-pcie.sh` |
 | SSD NVMe a caldo | `x86/kernel/src/hotdisk.rs`, `nvme.rs` (`hot`) | `test-pcie.sh`, scenario c |
+| Dialogo col firmware Thunderbolt dei PC Intel, permesso della persona | `tbolt/src/icm.rs`, `x86/kernel/src/tbolt.rs` (`pc`), `desk/src/tbolt.rs` | 9 test sull'host; `test-thunderbolt.sh` |
 | Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` | `test-pcie.sh`, scenario a; `test-iommu.sh`; `test-iommu-s3.sh` |
 
 **Inserimento:** interrupt della porta → bus negato nell'IOMMU → enumerazione → BAR assegnate nella finestra della porta → microkernel nel piano.
@@ -83,6 +84,10 @@ Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce 
 
 Se qualcosa non va basta riavviare con la voce normale: la scelta non si salva.
 
+### Dopo la sospensione
+
+Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri PCIe. SeaBIOS non lo fa: il ripristino delle porte andava nel vuoto e nessun dispositivo inserito dopo il risveglio compariva. Ora il kernel salva il registro dell'host bridge Intel (0x60, solo se contiene proprio quell'indirizzo) e lo rimette. Se la finestra resta spenta usa le porte classiche e lo scrive nel log. Prova: `test-thunderbolt.sh` inserisce un SSD prima e dopo S3.
+
 ### Limiti noti
 
 - I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort`.
@@ -126,14 +131,37 @@ Limiti:
 - Se il firmware non ha riservato bus o memoria alla porta, il contenuto del dock resta spento e il log lo dice.
 - L'uscita video del dock passa da DisplayPort, non da PCIe: serve il driver NHI o quello del firmware.
 
-## 5. Il router e l'NHI (da fare)
+## 5. Il router e l'NHI
 
 L'**NHI** (Native Host Interface) è il controller, a sua volta un dispositivo PCIe, con cui il sistema parla al router. Con anelli di messaggi si leggono e scrivono i registri dei router della catena.
 
 Chi apre i tunnel è il **connection manager**:
 
-- **nel firmware** (molti PC Thunderbolt 3): il sistema approva o rifiuta;
-- **nel software** (USB4 e Apple): il sistema scopre i router e costruisce i percorsi.
+| Dove sta | Computer | In HaikuOS |
+|---|---|---|
+| nel firmware | PC Intel: Alpine Ridge, Titan Ridge, Maple Ridge, integrati da Ice Lake a Meteor Lake | sì, mai provato su un PC vero |
+| nel sistema | AMD con USB4, Intel da Lunar Lake, Barlow Ridge (Thunderbolt 5) | da fare: il controller viene riconosciuto e il comando `thunderbolt` lo dice |
+| nel sistema | Mac con Thunderbolt 2 | solo all'accensione ([thunderbolt.md](thunderbolt.md)) |
+
+### PC Intel: il firmware apre, la persona decide
+
+`tbolt/src/icm.rs` (protocollo) e `x86/kernel/src/tbolt.rs`, modulo `pc`:
+
+1. All'avvio si accende il controller e gli si dice che il sistema c'è. Il firmware risponde col livello scelto nel BIOS.
+2. Attacchi un dispositivo: arriva un avviso col suo nome. Il nome lo dice lui, quindi non prova chi è.
+3. Nel Terminale, `thunderbolt` elenca i dispositivi e `thunderbolt consenti` dà il permesso.
+4. Il firmware apre il collegamento, e il dispositivo compare come un PCIe inserito a caldo (§4-bis e §4-ter).
+
+Regole:
+
+- **Senza IOMMU il permesso non parte.** Il comando dice di riavviare con «HaikuOS (protezione DMA, in prova)». Schermi e USB del dock non passano da qui.
+- Con livello `none` il BIOS lascia aprire tutto al firmware. Resta il blocco del DMA: senza IOMMU il dispositivo è spento.
+- Il permesso vale finché il dispositivo resta attaccato. Un altro nella stessa presa deve chiederlo di nuovo.
+- Dopo S3 si riparte da capo: il firmware ridice che cosa è attaccato.
+- Il livello `secure` si comporta come `user`: la chiave sul dispositivo non è ancora usata.
+- Non si aspetta mai: un giro ogni 50 ms. Un firmware che non risponde a tre tentativi si lascia stare.
+
+**Prova:** QEMU non ha un controller Thunderbolt. `x86/scripts/test-thunderbolt.sh` ne mette uno finto in memoria condivisa, col firmware in uno script: avviso, permesso, SSD letto, staccato, S3, di nuovo tutto; e senza IOMMU nessun permesso. `cargo test` in `tbolt/` prova rifiuti, scadenze, catene, messaggi rotti e firmware muto. I numeri dei registri vengono dalla lettura del driver di Linux, non da un controller vero.
 
 ### Livelli di sicurezza
 
@@ -154,7 +182,7 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 
 | In QEMU | Solo su hardware reale |
 |---|---|
-| ECAM, bridge, capability | NHI, router, tunnel |
+| ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`) | NHI, router, tunnel |
 | Hotplug nativo (`pcie-root-port`, `device_add`, `device_del`) | Rimozione a sorpresa staccando il cavo |
 | IOMMU VT-d, finestre, guasti, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
@@ -166,5 +194,5 @@ Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh
 1. **Prova su PC veri** della voce «protezione DMA» (§4). Se regge, diventa quella normale.
 2. **Rimappatura degli interrupt** e `ExternalFacingPort`: chiudono i due buchi noti.
 3. **Seconda fila** di dispositivi dietro un dock, audio USB e rete PCIe a caldo.
-4. **Driver NHI** sui PC con USB4: scoperta dei router, richiesta all'utente, tunnel PCIe a macchina accesa.
+4. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
 5. **AMD-Vi**, poi SMMU su ARM64.
