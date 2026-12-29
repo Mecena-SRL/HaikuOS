@@ -50,6 +50,11 @@ pub fn free_pages(addr: u64, order: usize) {
     unsafe { (*addr_of_mut!(PHYS)).free((addr >> 12) as usize, order) };
 }
 
+pub fn heap_free() -> usize {
+    // SAFETY: come sopra.
+    unsafe { (*addr_of_mut!(HEAP)).free_bytes() }
+}
+
 struct Global;
 
 // SAFETY: un solo core e nessun gestore di interruzioni che alloca: niente lucchetto, per ora.
