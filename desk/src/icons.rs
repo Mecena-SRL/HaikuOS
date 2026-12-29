@@ -65,6 +65,8 @@ pub enum AppIcon {
     Server,
     /// Installa (pacchetto su ardesia).
     Package,
+    /// Monitor attività (il battito su ardesia).
+    Monitor,
     /// Punto, l'app isolata d'esempio (bersaglio su glicine).
     Punto,
     /// App installata (`pacchetti`): la sua icona, o la tessera con l'iniziale.
@@ -210,6 +212,8 @@ pub enum Sym {
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
     Mouse, Pad, Cuffie,
+    /// Il computer da dentro (Monitor attività): misure, strati, processore, memoria, scheda grafica.
+    Cruscotto, Strati, Processore, Memoria, SchedaGrafica,
     /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
     Passaggio,
 }
@@ -363,7 +367,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩⋈";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩◔▤▣▥▦⋈";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -604,6 +608,11 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 let r = plate(&mut p, n, ARDESIA);
                 shape(&mut p, r, &[Seg::M(50.0, 16.0), Seg::L(80.0, 31.0), Seg::L(80.0, 69.0), Seg::L(50.0, 84.0), Seg::L(20.0, 69.0), Seg::L(20.0, 31.0), Seg::Z], white);
                 for (x0, y0, x1, y1) in [(22, 33, 50, 47), (50, 47, 78, 33), (50, 47, 50, 81)] { ln(&mut p, r, x0, y0, x1, y1, 5, rgb(ARDESIA)); }
+            }
+            AppIcon::Monitor => {
+                let r = plate(&mut p, n, ARDESIA);
+                rr(&mut p, r, 15, 21, 70, 58, 9, white);
+                for (x0, y0, x1, y1) in [(24, 53, 36, 53), (36, 53, 44, 34), (44, 34, 56, 67), (56, 67, 63, 48), (63, 48, 76, 48)] { ln(&mut p, r, x0, y0, x1, y1, 6, rgb(ARDESIA)); }
             }
             AppIcon::Punto => {
                 let r = plate(&mut p, n, GLICINE);
@@ -958,6 +967,11 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Legami => "collegamento",
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
+        Sym::Cruscotto => "cruscotto",
+        Sym::Strati => "strati",
+        Sym::Processore => "processore",
+        Sym::Memoria => "memoria",
+        Sym::SchedaGrafica => "scheda-grafica",
         Sym::Avviso => "avviso",
         Sym::Contagocce => "contagocce",
         Sym::Tinta => "tinta",

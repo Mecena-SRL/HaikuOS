@@ -167,6 +167,7 @@ fn aiutante(k: usize) -> usize {
 
 /// Una chiamata al servizio: scrive la richiesta in cima allo stack, lo fa girare, rilegge.
 fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
+    let _t = crate::misure::qui(crate::misure::IA);
     let size = core::mem::size_of::<abi::Richiesta>() as u64;
     let at = (s.p.rsp + 8 - size) & !15;
     // SAFETY: come in `chiedi`.
@@ -209,6 +210,12 @@ fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
         out.push_str(&String::from_utf8_lossy(&testo[..len.min(abi::TESTO)]));
     }
     esito
+}
+
+/// Il servizio è in memoria.
+pub fn accesa() -> bool {
+    // SAFETY: come in `chiedi`.
+    unsafe { (*core::ptr::addr_of!(S)).is_some() }
 }
 
 /// Il servizio, avviato se serve, con quello che `prepara` gli apre; poi `lavoro`.

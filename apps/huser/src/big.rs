@@ -68,7 +68,7 @@ w! {
     fn GetCursorInfo(p: *mut u8) -> i32 {
         *(p.add(4) as *mut u32) = 1;
         *(p.add(8) as *mut usize) = wnd::GetCursor();
-        wnd::GetCursorPos(p.add(16) as _)
+        wnd::GetCursorPos(p.add(8 + P) as _)
     }
 
     fn ImmGetCandidateListW(_c: usize, _i: u32, _p: usize, _n: u32) -> u32 { 0 }

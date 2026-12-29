@@ -3,8 +3,10 @@ apps/bin/studio-x86_64.elf
 apps/bin/officina-x86_64.gz
 apps/bin/pagine-x86_64.elf
 apps/bin/huser-x86_64.dll
+apps/bin/huser-i686.dll
 apps/bin/archivi-x86_64.elf
 apps/bin/hcrt-x86_64.dll
+apps/bin/hcrt-i686.dll
 apps/bin/testo-x86_64.elf
 apps/bin/scacchi-x86_64.elf
 apps/bin/carte-x86_64.elf
@@ -30,6 +32,7 @@ apps/bin/citta-x86_64.elf
 apps/bin/dos-x86_64.elf
 apps/bin/console-x86_64.elf
 apps/bin/proiettore-x86_64.elf
+apps/bin/monitor-x86_64.elf
 voce/dati/voce.bin
 fonts/CJK/Cjk.woff2
 fonts/Twemoji/Twemoji.ttf

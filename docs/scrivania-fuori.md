@@ -31,6 +31,7 @@ Più avanti le app interne escono anche dalla scrivania, una per una (`docs/app-
 
 - Niente ganci nuovi in `x86/kernel/src/desk.rs` senza dirlo al thread di questo lavoro: ognuno diventerà una chiamata di sistema.
 - Il codice in `desk/` deve restare `no_std` e senza accesso diretto alla macchina: compila uguale dentro e fuori.
+- Le misure del Monitor attività ([monitor.md](monitor.md)) passano da `haiku_desk::misure::Ganci`, messi dal kernel: fuori la scrivania deve tenere da sé i conti delle finestre (orologio e tabella) e chiedere il resto al kernel. Senza, il Monitor dice «Niente misure».
 - Chiamate del processo: numeri da `0x100` in `x86/kernel/src/scrivania.rs`, stessi in `apps/scrivania/src/main.rs`.
 
 Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi compilati (`haiku_gpu::jit::Prog`) sono già fuori dal kernel. Al processo basta dare loro le schede (`hdraw::Schede`: quali sono, l'orologio, le attese) e la casa (`jit::Casa`: pagine di codice e core), come fanno oggi `x86/kernel/src/{desk,smp}.rs`. Nel processo mancano un `hal::Gpu` che passi dalle chiamate (lavoro su Lanterna); finché non c'è, dipinge il processore.
@@ -38,8 +39,9 @@ Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi 
 ## Cosa fa la scrivania interna e quella fuori ancora no
 
 Prima di avviare quella fuori di norma (`x86/kernel/src/desk.rs`, `run`):
-- utenti e accesso (blocco, password, casa cifrata, messaggi, VPN e Wi-Fi salvati);
-- Wi-Fi, Bluetooth, batteria, coperchio, sospensione, spegnimento;
+- utenti e accesso, in un programma piccolo isolato a parte (blocco, password, casa cifrata, messaggi, VPN e Wi-Fi salvati);
+- Wi-Fi e Bluetooth (batteria, coperchio, sospensione, spegnimento e tavoli fatti: 0x106-0x107);
 - dischi, chiavette, telefoni, fotocamere, webcam, stampanti;
+- salvataggio di cartelle della casa, etichette, stelle, note, registrazioni dello schermo e Condivisa (PR 1646, 1713): senza, al passaggio si perderebbero dati;
 - aggiornamenti, programmi installati, Server, IA, programmi Linux, Windows e Mac;
 - secondo schermo, GPU (thread Lanterna), installazione dalla chiavetta, scrivania in caratteri sulla seriale.

@@ -9,6 +9,14 @@ fn bin(n: &str) -> String {
     format!("{}/../apps/bin/{n}", env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Lo stesso programma a 64 e a 32 bit scrive le stesse cose.
+fn due(n: &str, attesa: &str, fine: i32) {
+    for a in ["x86_64", "i686"] {
+        let r = run(&mut Real::new(), "/tmp", &[&bin(&format!("win-{n}-{a}.exe"))], "", None, |_| {});
+        assert_eq!((r.out.replace(a, "x86_64").as_str(), r.code), (attesa, fine), "{n} {a}: {}", r.err);
+    }
+}
+
 #[test]
 fn ciao() {
     let r = run(&mut Real::new(), "/tmp", &[CIAO], "", None, |_| {});
@@ -27,9 +35,11 @@ fn con_linux() {
 fn libreria_c() {
     let d = std::env::temp_dir().join(format!("hcrt-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
-    let r = run(&mut Real::new(), d.to_str().unwrap(), &[&bin("win-libc-x86_64.exe"), "a b", "\"c\"", "x\\", ""], "", None, |_| {});
+    for e in ["win-libc-x86_64.exe", "win-libc-i686.exe"] {
+        let r = run(&mut Real::new(), d.to_str().unwrap(), &[&bin(e), "a b", "\"c\"", "x\\", ""], "", None, |_| {});
+        assert_eq!((r.out.as_str(), r.code), ("[a b][\"c\"][x\\][]\n0 errori\nfine\n", 0), "{e}: {}", r.err);
+    }
     std::fs::remove_dir_all(&d).unwrap();
-    assert_eq!((r.out.as_str(), r.code), ("[a b][\"c\"][x\\][]\n0 errori\nfine\n", 0), "{}", r.err);
 
     // Nel mondo tutto finto, come nel kernel: dei file che ha cancellato, anche alla fine, non resta niente.
     let mut f = Tree::default();
@@ -74,21 +84,19 @@ fn registro() {
 /// Le funzioni di sistema più rare (`apps/win/sistema.c`).
 #[test]
 fn sistema() {
-    let r = run(&mut Real::new(), "/tmp", &[&bin("win-sistema-x86_64.exe")], "", None, |_| {});
     let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nfile 8192: salvato, ancora 111\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
         {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D} 1 0, 5\nsid 1 12 1\n";
-    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+    due("sistema", attesa, 0);
 }
 
 /// COM, GDI+, versioni e impronte (`apps/win/oggetti.c`).
 #[test]
 fn oggetti() {
-    let r = run(&mut Real::new(), "/tmp", &[&bin("win-oggetti-x86_64.exe")], "", None, |_| {});
     let attesa = "immagine 0: 2x2, 00000000 ff112233, 1\nchiusa 0 0 0, resta 0\ntabella 0 2 fino a 3: qui, fuori 8002000b, via 0\n\
         numero 0 3 42, testo 0 -7, no 1\nversione 1 30002.10000 Oggetti di prova, manca 0\n\
         sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nmd5 900150983cd24fb0d6963f7d28e17f72\n\
         base64 Y2lhbyE=\npuntatore 1 0 3,5 4x4\n";
-    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+    due("oggetti", attesa, 0);
 }
 
 /// Un server che ripete quello che riceve, e saluta quando l'altro ha finito: la sua porta.
@@ -133,13 +141,12 @@ fn coda() {
 /// Percorsi e testi di `shlwapi`, e quello che da noi non c'è (`apps/win/percorsi.c`).
 #[test]
 fn percorsi() {
-    let r = run(&mut Real::new(), "/tmp", &[&bin("win-percorsi-x86_64.exe")], "", None, |_| {});
     let attesa = concat!(
         "due.txt|uno\\|.gz||\n", "C:\\uno|C:\\||C:\\uno|C:\\uno.bak|uno.exe|\n", "due|C:\\uno\\|C:\\uno|C:\\|\"due parole\"|due parole|\\\\pc\\dati|C:\\a|\n",
         "C:\\uno\\tre.txt|C:\\tre|D:\\x|C:\\uno\\due\\tre|C:\\b|\n", "100 101 10 10 16\n", "1101\n", "C:\\una\\cart...\\nome.txt|C:\\due parole\\a.txt|10\n",
         "Due Tre|/c|=b|0 0 -1 -1\n", "ciao|31 -12|900 bytes|1.46 KB|94.1 MB|5.00 GB\n", "copia\n", "1 1 38 1 0\n", "12 1 01\n", "due uno\n"
     );
-    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+    due("percorsi", attesa, 0);
 }
 
 /// Due programmi con una memoria in comune, che si avvisano con eventi che hanno un nome (`apps/win/insieme.c`).
@@ -179,12 +186,20 @@ fn tubi() {
 /// Poi una che nessuno prende: il programma si chiude e dice perché.
 #[test]
 fn eccezioni() {
-    for e in ["win-cpp-x86_64.exe", "win-cpp3-x86_64.exe", "win-cpp4-x86_64.exe"] {
+    for e in ["win-cpp-x86_64.exe", "win-cpp3-x86_64.exe", "win-cpp4-x86_64.exe", "win-cpp3-i686.exe"] {
         let r = run(&mut Real::new(), "/tmp", &[&bin(e)], "", None, |_| {});
         assert_eq!((r.out.as_str(), r.code), ("eccezioni: 0 errori\n", 0), "{e}: {}", r.err);
     }
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-cpp-x86_64.exe"), "x"], "", None, |_| {});
     assert!(r.code == 3 && r.err.contains("terminate called after throwing an instance of 'int'"), "{} {}", r.code, r.err);
+}
+
+/// Quello che chiamano i programmi dell'epoca di Windows XP (`apps/win/epoca.c`).
+#[test]
+fn epoca() {
+    let attesa = "0 ,due 7 no,due\n----- ----- 0 22\nC:|\\Giochi\\Vecchi\\|gioco.v1|.exe D:dati\\uno.txt\n3142 2 1 123 -2\n1 4 4 10\n4 ciao\n\
+        7 5-sei-7 6 8.nove 7 1 due 3 uno due\n9 e8 20ac 2 c3 a8 3 80e83f 1\n1 1\n1000000000 12345678\n1024 1 2\n32\nfiglio due\nuscito 7\nfiglio tre\n";
+    due("epoca", attesa, 7);
 }
 
 /// I caratteri che la scrivania mette dove Windows li tiene.
