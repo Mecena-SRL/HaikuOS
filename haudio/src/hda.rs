@@ -22,7 +22,7 @@ const INTCTL: usize = 0x20;
 const CORB: usize = 0x40;
 const RIRB: usize = 0x50;
 /// Un blocco di registri per flusso, prima gli ingressi e poi le uscite.
-const SD: usize = 0x80;
+pub(crate) const SD: usize = 0x80;
 const SD_CTL: usize = 0x00;
 const SD_LPIB: usize = 0x04;
 const SD_CBL: usize = 0x08;
@@ -32,7 +32,7 @@ const SD_FMT: usize = 0x12;
 const SD_BDL: usize = 0x18;
 
 /// Anello dei campioni di una porta aperta.
-const RING: usize = 128 << 10;
+pub(crate) const RING: usize = 128 << 10;
 /// Dove stanno le risposte nella pagina dei comandi.
 const ANSWERS: usize = 2048;
 
@@ -174,40 +174,47 @@ struct Run {
 }
 
 pub struct Hda {
-    bus: Box<dyn Bus>,
+    pub(crate) bus: Box<dyn Bus>,
     name: String,
     cmd: Mem,
     bdl: Mem,
     wp: usize,
     rp: usize,
-    ports: Vec<Port>,
+    pub(crate) ports: Vec<Port>,
     ways: Vec<Way>,
     runs: Vec<Option<Run>>,
-    streams: (usize, usize),
+    pub(crate) streams: (usize, usize),
     /// Quando e quale presa si guarda la prossima volta.
     polled: (u64, usize),
     /// Codec ed elemento della grafica Intel che nasconde le uscite.
     own: Option<(u8, u8)>,
     /// Codec delle schede video AMD, un bit l'uno: parlano del monitor con comandi loro.
     amd: u16,
+    /// Gli ultimi flussi di ingresso e di uscita che non sono dei codec: li usa il DSP ([`crate::sof`]).
+    pub(crate) kept: usize,
 }
 
 impl Hda {
     /// Accende il controller e legge i codec. `None`: non risponde o non ha prese.
-    pub fn new(mut bus: Box<dyn Bus>) -> Option<Hda> {
+    pub fn new(bus: Box<dyn Bus>) -> Option<Hda> {
+        Hda::bare(bus).filter(|h| !h.ports.is_empty())
+    }
+
+    /// Lo stesso, ma va bene anche senza prese.
+    pub(crate) fn bare(mut bus: Box<dyn Bus>) -> Option<Hda> {
         let cap = bus.read(GCAP, 2) as usize;
         // Versione 1: l'unica che esiste. Un byte solo: letta insieme alla minore, in QEMU viene zero.
         if cap == 0xFFFF || bus.read(GCAP + 3, 1) != 1 {
             return None;
         }
         let (cmd, bdl) = (bus.dma(4096)?, bus.dma(4096)?);
-        let mut h = Hda { bus, name: String::new(), cmd, bdl, wp: 0, rp: 0, ports: vec![], ways: vec![], runs: vec![], streams: (cap >> 8 & 15, cap >> 12), polled: (0, 0), own: None, amd: 0 };
+        let mut h = Hda { bus, name: String::new(), cmd, bdl, wp: 0, rp: 0, ports: vec![], ways: vec![], runs: vec![], streams: (cap >> 8 & 15, cap >> 12), polled: (0, 0), own: None, amd: 0, kept: 0 };
         let codecs = h.start()?;
         for c in (0..15).filter(|c| codecs >> c & 1 != 0) {
             h.codec(c);
         }
         h.runs = h.ports.iter().map(|_| None).collect();
-        (!h.ports.is_empty()).then_some(h)
+        Some(h)
     }
 
     /// Reset e anelli dei comandi. Ritorna un bit per ogni codec presente.
@@ -640,10 +647,47 @@ impl Hda {
         self.announce(port, if tag != 0 { ch } else { 0 });
     }
 
-    fn stop(&mut self, sd: usize) {
+    pub(crate) fn stop(&mut self, sd: usize) {
         let ctl = self.bus.read(sd + SD_CTL, 1);
         self.bus.write(sd + SD_CTL, 1, ctl & !2);
         wait(&*self.bus, 10_000, |b| b.read(sd + SD_CTL, 1) & 2 == 0);
+    }
+
+    /// Una porta che non passa dai codec: qui sta solo in elenco.
+    pub(crate) fn add(&mut self, p: Port) -> usize {
+        self.runs.push(None);
+        self.ports.push(p);
+        self.ports.len() - 1
+    }
+
+    /// Prepara un flusso, fermo: le due metà dell'anello che comincia a `ring`, il formato, il numero.
+    pub(crate) fn prime(&mut self, sd: usize, ring: u64, half: usize, word: u32, tag: u32) {
+        // Il bit di reset va messo, visto, tolto e visto togliere.
+        self.stop(sd);
+        for v in [1, 0] {
+            self.bus.write(sd + SD_CTL, 1, v);
+            wait(&*self.bus, 10_000, |b| b.read(sd + SD_CTL, 1) & 1 == v);
+        }
+        let at = 128 * ((sd - SD) / 0x20);
+        for k in 0..2 {
+            let a = ring + (k * half) as u64;
+            for (i, v) in [a as u32, (a >> 32) as u32, half as u32, 0].into_iter().enumerate() {
+                self.bdl.put(at + 16 * k + 4 * i, v);
+            }
+        }
+        let list = self.bdl.bus + at as u64;
+        self.bus.write(sd + SD_BDL, 4, list as u32);
+        self.bus.write(sd + SD_BDL + 4, 4, (list >> 32) as u32);
+        self.bus.write(sd + SD_CBL, 4, 2 * half as u32);
+        self.bus.write(sd + SD_LVI, 2, 1);
+        self.bus.write(sd + SD_FMT, 2, word);
+        self.bus.write(sd + SD_CTL + 2, 1, tag << 4);
+    }
+
+    /// Un flusso preparato parte.
+    pub(crate) fn go(&mut self, sd: usize) {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.bus.write(sd + SD_CTL, 1, 2);
     }
 }
 
@@ -704,7 +748,7 @@ fn name(id: u32) -> String {
 }
 
 /// Parola di formato della specifica (3.7.1): base, moltiplicatore, divisore, bit, canali.
-fn format_word(c: Config, bits: u32) -> Option<u32> {
+pub(crate) fn format_word(c: Config, bits: u32) -> Option<u32> {
     let base = if c.rate.is_multiple_of(11_025) { 44_100 } else { 48_000 };
     let (mul, div) = (1..=8).flat_map(|m| (1..=8).map(move |d| (m, d))).find(|(m, d)| base * m == c.rate * d)?;
     let size = match (c.fmt, bits) {
@@ -728,47 +772,26 @@ impl Card for Hda {
     fn open(&mut self, port: usize, c: Config) -> Result<(), Error> {
         let input = self.ports.get(port).ok_or(Error::Unsupported)?.input;
         let (first, n) = if input { (0, self.streams.0) } else { (self.streams.0, self.streams.1) };
-        let sd = (first..first + n).map(|i| SD + 0x20 * i).find(|sd| !self.runs.iter().flatten().any(|r| r.sd == *sd)).ok_or(Error::NoSpace)?;
-        let index = (sd - SD) / 0x20;
+        let sd = (first..first + n - self.kept).map(|i| SD + 0x20 * i).find(|sd| !self.runs.iter().flatten().any(|r| r.sd == *sd)).ok_or(Error::NoSpace)?;
         // Il convertitore dichiara 20, 24 o 32 bit veri: si dà il massimo che ha.
         let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].way.iter().map(|h| h.0).collect::<Vec<_>>());
         let pcm = self.param(codec, if input { conv[0] } else { conv[conv.len() - 1] }, 0xA);
         let bits = if pcm >> 20 & 1 != 0 { 32 } else if pcm >> 19 & 1 != 0 || pcm == 0 { 24 } else { 20 };
         let word = format_word(c, bits).ok_or(Error::Unsupported)?;
 
-        // Reset del flusso: il bit va messo, visto, tolto e visto togliere.
-        self.stop(sd);
-        for v in [1, 0] {
-            self.bus.write(sd + SD_CTL, 1, v);
-            wait(&*self.bus, 10_000, |b| b.read(sd + SD_CTL, 1) & 1 == v);
-        }
         // Due metà allineate a 128 byte, con un numero intero di fotogrammi.
         let unit = 128 * c.frame() / gcd(128, c.frame());
         let half = RING / 2 / unit * unit;
         let mut buf = self.bus.dma(RING).ok_or(Error::NoSpace)?;
         buf.bytes().fill(0);
-        let at = 128 * index;
-        for k in 0..2 {
-            let a = buf.bus + (k * half) as u64;
-            for (i, v) in [a as u32, (a >> 32) as u32, half as u32, 0].into_iter().enumerate() {
-                self.bdl.put(at + 16 * k + 4 * i, v);
-            }
-        }
-        let list = self.bdl.bus + at as u64;
-        self.bus.write(sd + SD_BDL, 4, list as u32);
-        self.bus.write(sd + SD_BDL + 4, 4, (list >> 32) as u32);
-        self.bus.write(sd + SD_CBL, 4, 2 * half as u32);
-        self.bus.write(sd + SD_LVI, 2, 1);
-        self.bus.write(sd + SD_FMT, 2, word);
         // I numeri di flusso di ingressi e uscite sono separati, da 1 a 15.
-        let tag = (index - first + 1) as u32;
-        self.bus.write(sd + SD_CTL + 2, 1, tag << 4);
+        let tag = ((sd - SD) / 0x20 - first + 1) as u32;
+        self.prime(sd, buf.bus, half, word, tag);
         for k in 0..self.ways[port].pins.len() {
             self.light(port, k);
         }
         self.bind(port, tag, word, c.ch);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        self.bus.write(sd + SD_CTL, 1, 2);
+        self.go(sd);
         self.ports[port].fifo = if input { 0 } else { ((self.bus.read(sd + SD_FIFOS, 2) as usize + 1) / c.frame()) as u16 };
         self.runs[port] = Some(Run { sd, buf, size: 2 * half, frame: c.frame(), lap: Lap::default() });
         self.power(port);

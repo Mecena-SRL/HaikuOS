@@ -37,6 +37,9 @@ cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 # App di prova per i thread chiesti dall'app (`thread.rs`): solo x86-64.
 (cd fili && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp fili/target/x86_64-unknown-none/release/fili bin/fili-x86_64.elf
+# Il gestore della macchina virtuale: solo x86-64, processo grande del kernel.
+(cd vm && RUSTC_BOOTSTRAP=1 cargo build -q --release)
+cp vm/target/x86_64-scrivania/release/vm bin/vm-x86_64.elf
 # App di prova per il suono (`kit.rs`): solo x86-64.
 (cd suono && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp suono/target/x86_64-unknown-none/release/suono bin/suono-x86_64.elf

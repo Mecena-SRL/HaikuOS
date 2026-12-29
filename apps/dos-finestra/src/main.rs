@@ -1,5 +1,5 @@
 //! Il DOS in una finestra: la macchina di `apps/dos` chiusa nella sandbox. Vede solo il file che le si dà.
-//! Si apre un `.com`, un `.exe` del DOS o uno `.zip` (parte il programma che porta il suo nome, o il primo).
+//! Si apre un `.com`, un `.exe` del DOS, uno `.zip` o l'immagine di un CD (parte il programma col suo nome, o il primo).
 //! Quello che il programma scrive resta nella cartella dell'app, un file per ogni programma aperto.
 //! Il mouse (un tasto) c'è per Windows 3.1 e DOS. Non ancora: Maiusc/Ctrl/Alt da soli, tasto destro, joystick.
 #![no_std]
@@ -11,9 +11,10 @@ mod heap;
 #[macro_use]
 #[path = "../../gioco.rs"]
 mod gioco;
-mod zip;
 
+use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use gioco::kit::*;
 
@@ -22,10 +23,25 @@ const SPEED: u32 = 8;
 const SPEED_32: u32 = 40;
 /// La memoria oltre il megabyte.
 const EXT: usize = 32 << 20;
-/// Il file più grande che si apre e quanto può pesare aperto.
-const MAX_FILE: usize = 8 << 20;
+/// Un programma da solo si carica intero; uno zip o un CD si leggono dove stanno, grandi quanto si vuole.
+const MAX_FILE: u64 = 16 << 20;
 const K_ALT: u32 = 1 << 25;
 const K_SHIFT: u32 = 1 << 26;
+
+/// Il file aperto, letto a pezzi.
+struct Lontano(u8);
+impl dos::disco::Disco for Lontano {
+    fn leggi(&mut self, mut at: u64, out: &mut [u8]) -> bool {
+        out.chunks_mut(1 << 20).all(|p| {
+            let letti = gioco::intervallo(self.0, p.as_mut_ptr() as u64, p.len() as u32, at);
+            at += p.len() as u64;
+            letti.is_some_and(|r| u32::from_le_bytes([r[0], r[1], r[2], r[3]]) as usize == p.len())
+        })
+    }
+    fn gonfia(&mut self, raw: &[u8], size: usize) -> Option<Vec<u8>> {
+        web::inflate::inflate_raw(raw, size).ok().map(|r| r.0)
+    }
+}
 
 #[derive(Default)]
 struct Finestra {
@@ -97,13 +113,17 @@ impl Finestra {
         }
     }
 
-    fn avvia(&mut self, nome: &str, dati: Vec<u8>, salvati: &[u8]) -> Result<(), &'static str> {
+    fn avvia(&mut self, h: u8, len: u64, nome: &str, salvati: &[u8]) -> Result<(), &'static str> {
         let mut pc = dos::Pc::new();
         pc.speed = SPEED;
         pc.extended(EXT);
-        let programma = if dati.starts_with(b"PK\x03\x04") {
-            zip::estrai(&dati, &mut pc, nome).ok_or("Nello zip non c'è un programma del DOS.")?
+        let basso = nome.to_ascii_lowercase();
+        let programma = if basso.ends_with(".zip") || basso.ends_with(".iso") {
+            pc.mount(Box::new(Lontano(h)), len, nome).ok_or("Qui dentro non c'è un programma del DOS.")?
         } else {
+            if len > MAX_FILE { return Err("Il programma è troppo grande."); }
+            let mut dati = vec![0; len as usize];
+            if !dos::disco::Disco::leggi(&mut Lontano(h), 0, &mut dati) { return Err("Il file non si legge."); }
             // Il DOS vuole nomi 8+3.
             let (base, ext) = nome.rsplit_once('.').unwrap_or((nome, "com"));
             let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(8).collect();
@@ -133,14 +153,6 @@ impl gioco::Gioco for Finestra {
             Some(cmds[..n].to_vec())
         };
         let nome = chiedi(3, 0).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let mut dati = Vec::new();
-        while let Some(b) = chiedi(1, dati.len() as u32) {
-            let fine = b.len() < 4096;
-            // Il resto dello heap serve alla macchina.
-            if dati.len() + b.len() > MAX_FILE { return self.avviso = "Il file è troppo grande."; }
-            dati.extend_from_slice(&b);
-            if fine { break; }
-        }
         // I salvataggi del programma di prima vanno scritti prima di cambiare.
         self.salva_file(cmds, reply);
         self.pc = None;
@@ -154,7 +166,10 @@ impl gioco::Gioco for Finestra {
             salvati.extend_from_slice(&cmds[..n]);
             if n == 0 || salvati.len() > 4 << 20 { break; }
         }
-        self.avviso = self.avvia(&nome, dati, &salvati).err().unwrap_or("");
+        self.avviso = match gioco::intervallo(h, 0, 0, 0) {
+            Some(len) => self.avvia(h, u64::from_le_bytes(len), &nome, &salvati).err().unwrap_or(""),
+            None => "Il file non si legge.",
+        };
         self.nuovo = true;
     }
 

@@ -25,6 +25,39 @@ mod ahci;
 #[allow(dead_code)]
 mod pci;
 mod blkdev;
+mod nic;
+mod libc;
+#[path = "../../kernel/src/e1000.rs"]
+#[allow(dead_code)]
+mod e1000;
+#[path = "../../kernel/src/nicpci.rs"]
+#[allow(dead_code)]
+mod nicpci;
+#[path = "../../kernel/src/netio.rs"]
+#[allow(dead_code)]
+mod netio;
+#[path = "../../kernel/src/tlsio.rs"]
+mod tlsio;
+// Ciò che `netio` chiede e a 32 bit non c'è ancora: Wi-Fi, VPN, misure.
+mod ar9271 {
+    pub fn settle(_: usize) {}
+}
+mod vpn {
+    use haiku_router::fuse::Prefer;
+    pub fn dns() -> Option<usize> {
+        None
+    }
+    pub fn porta(_: [u8; 4]) -> bool {
+        false
+    }
+    pub fn via(_: Prefer, _: [u8; 4]) -> Option<usize> {
+        None
+    }
+}
+mod misure {
+    pub const RETE: usize = 0;
+    pub fn qui(_: usize) {}
+}
 mod console {
     pub fn puts(s: &str) {
         for part in s.split_inclusive('\n') {

@@ -81,7 +81,7 @@ impl Macchina {
                         casa.scrive(b);
                     }
                     // Riavvio dalla tastiera (`reboot=k`).
-                    if porta == 0x64 && v == 0xFE {
+                    if porta == 0x64 && v & 0xFF == 0xFE {
                         return Some(SPENTO);
                     }
                 }
