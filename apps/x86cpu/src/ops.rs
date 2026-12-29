@@ -423,6 +423,23 @@ impl Cpu {
         match op {
             0x80..=0x8f => { let d = self.fetch(b, v); if self.cond(op) { self.jump_rel(d, v); } }
             0x90..=0x9f => { let (_, m) = self.modrm(b, i); self.put(b, m, 1, self.cond(op) as u32); }
+            // Quello che i compilatori di oggi usano anche a 32 bit: CMOVcc, i NOP lunghi (e `endbr32`), CMPXCHG e XADD.
+            0x40..=0x4f => { let (g, m) = self.modrm(b, i); let x = self.get(b, m, v); if self.cond(op) { self.set_reg(g, v, x); } }
+            0x18..=0x1f => { self.modrm(b, i); }
+            0xb0 | 0xb1 | 0xc0 | 0xc1 => {
+                let w = if op & 1 == 0 { 1 } else { v };
+                let (g, m) = self.modrm(b, i);
+                let a = self.get(b, m, w);
+                if op < 0xc0 {
+                    let acc = self.reg(AX, w);
+                    self.alu(7, acc, a, w);
+                    if acc == a { self.put(b, m, w, self.reg(g, w)); } else { self.set_reg(AX, w, a); }
+                } else {
+                    let r = self.alu(0, a, self.reg(g, w), w);
+                    self.set_reg(g, w, a);
+                    self.put(b, m, w, r);
+                }
+            }
             0xa0 | 0xa8 => { let s = self.seg[if op == 0xa0 { FS } else { GS }].sel; self.push(b, v, s as u32); }
             0xa1 | 0xa9 => { let x = self.pop(b, v); self.load(b, if op == 0xa1 { FS } else { GS }, x as u16)?; }
             0xa3 | 0xab | 0xb3 | 0xbb | 0xba => {
@@ -603,6 +620,7 @@ impl Cpu {
                 0x6c => { let x = b.input(port, size); self.put(b, dst, size, x); di = true; }
                 _ => { let x = self.get(b, src, size); b.output(port, size, x); si = true; }
             }
+            if b.stopped() { return; }
             if si { self.set_reg(SI, a, self.reg(SI, a).wrapping_add(d)); }
             if di { self.set_reg(DI, a, self.reg(DI, a).wrapping_add(d)); }
             if i.rep == 0 { break; }

@@ -95,12 +95,12 @@ unsafe fn execvpe(p: *const u8, argv: *const *const u8, env: *const *const u8) -
 
 c! {
     fn fork() -> i32 {
-        for f in (*&raw const FORKS).iter().rev() { if f[0] != 0 { core::mem::transmute::<usize, extern "C" fn()>(f[0])(); } }
+        for f in (*&raw const FORKS).iter().rev() { if f[0] != 0 { core::mem::transmute::<usize, extern "C" fn()>(arm::to(f[0]))(); } }
         malloc::hold(true);
         let r = raw!(57);
         malloc::hold(false);
         if r == 0 { thread::me().tid = raw!(186) as i32; net::KIDS.store(-1, core::sync::atomic::Ordering::Relaxed); }
-        for f in &*&raw const FORKS { let g = f[if r == 0 { 2 } else { 1 }]; if g != 0 { core::mem::transmute::<usize, extern "C" fn()>(g)(); } }
+        for f in &*&raw const FORKS { let g = f[if r == 0 { 2 } else { 1 }]; if g != 0 { core::mem::transmute::<usize, extern "C" fn()>(arm::to(g))(); } }
         done(r) as i32
     }
     fn execve(p: *const u8, argv: *const *const u8, env: *const *const u8) -> i32 { call!(59, p, argv, env) as i32 }

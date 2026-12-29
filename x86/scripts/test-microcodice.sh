@@ -11,7 +11,7 @@ D=build/ucode; rm -rf "$D"; mkdir -p "$D/iso/boot/grub"
 nasm -f elf32 boot/loader.asm -o "$D/loader.o" && ld -m elf_i386 -Ttext 0x4400000 -e _start -o "$D/iso/boot/loader.elf" "$D/loader.o" || exit 1
 cp build/kernel.bin "$D/iso/boot/"
 tar --format=ustar -cf "$D/iso/boot/ucode.tar" -C ../firmware --exclude='*.md' microcode
-tar --format=ustar -cf "$D/iso/boot/nvfw.tar" -C ../firmware --exclude='*.md' ath9k_htc amdgpu bluetooth nvidia
+tar --format=ustar -cf "$D/iso/boot/nvfw.tar" -C ../firmware --exclude='*.md' ath9k_htc amdgpu bluetooth nvidia sof
 cat > "$D/iso/boot/grub/grub.cfg" <<'CFG'
 insmod all_video
 set timeout=0

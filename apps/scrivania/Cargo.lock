@@ -406,8 +406,10 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
  "haiku-office",
  "haiku-sistema",
+ "haiku-vol",
  "hdraw",
 ]
 
@@ -445,6 +447,7 @@ dependencies = [
  "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
+ "haiku-monitor",
  "haiku-office",
  "haiku-orologio",
  "haiku-password",
@@ -589,6 +592,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-testo",
  "haiku-trama",
+]
+
+[[package]]
+name = "haiku-monitor"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
 ]
 
 [[package]]
@@ -774,6 +784,7 @@ dependencies = [
  "haiku-uac",
  "haiku-usb",
  "haiku-virtio",
+ "prisma",
 ]
 
 [[package]]

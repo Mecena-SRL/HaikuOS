@@ -19,3 +19,8 @@ qwen() { # nome sha256
 }
 qwen qwen3.5-0.8b-q4.gguf bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517
 qwen qwen3.5-2b-q4.gguf aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+# OCR: PP-OCRv6 small (Apache 2.0, PaddleOCR).
+v6=https://huggingface.co/PaddlePaddle/PP-OCRv6_small
+prendi ocr-trova-v6.onnx ${v6}_det_onnx/resolve/main/inference.onnx d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e
+prendi ocr-leggi-v6.onnx ${v6}_rec_onnx/resolve/main/inference.onnx 5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634
+prendi ocr-caratteri-v6.yml ${v6}_rec_onnx/resolve/main/inference.yml ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1

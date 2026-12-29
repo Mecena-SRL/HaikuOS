@@ -118,9 +118,14 @@ pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>, rischio: bool) ->
     Some(())
 }
 
+pub fn acceso() -> bool {
+    driver().is_some()
+}
+
 /// Chiede `op` al driver e aspetta. `None` se non c'è, se si è guastato o se non è tornato in tempo:
 /// allora è fermato e la scheda non fa più DMA.
 pub fn chiama(op: u64, arg: u64) -> Option<u64> {
+    let _t = crate::misure::qui(crate::misure::MK_DRIVER);
     let dr = driver()?;
     (dr.info.op, dr.info.arg) = (op, arg);
     // La concessione sta in cima allo stack, rifatta a ogni chiamata.

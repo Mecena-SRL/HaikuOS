@@ -133,6 +133,8 @@ struct Batch {
     cmds: Vec<Own>,
     wait: Vec<Point>,
     value: u64,
+    /// Chi l'ha chiesto (`Host::who`).
+    who: u8,
     /// Numeri liberi prima di `value`, per dividere il lotto.
     room: u64,
     /// Stima di tutto il lotto e del solo calcolo; i lanci che ne impareranno.
@@ -494,11 +496,11 @@ impl<'a, H: Host> Team<'a, H> {
     // ---- Lotti ---------------------------------------------------------------------------------
 
     fn close(&mut self, k: usize) {
-        let c = &mut self.cards[k];
+        let (who, c) = (self.host.who(), &mut self.cards[k]);
         if !c.open.cmds.is_empty() {
             let b = take(&mut c.open);
             c.busy += c.speed.launch_ns;
-            c.queue.push_back(Batch { value: c.value, room: STEP, ns: b.ns + c.speed.launch_ns, ..b });
+            c.queue.push_back(Batch { value: c.value, who, room: STEP, ns: b.ns + c.speed.launch_ns, ..b });
             c.value += STEP;
         }
     }
@@ -955,7 +957,7 @@ impl<'a, H: Host> Team<'a, H> {
                 let cmds = b.cmds.split_off(b.cmds.len() / 2);
                 let half = b.ns / 2;
                 (b.room, b.ns, b.calc) = (b.room / 2, b.ns - half, 0);
-                let rest = Batch { cmds, value: b.value, room: b.room, ns: half, ..Batch::default() };
+                let rest = Batch { cmds, value: b.value, who: b.who, room: b.room, ns: half, ..Batch::default() };
                 b.value -= b.room;
                 c.queue.insert(1, rest);
                 true
@@ -977,6 +979,12 @@ impl<'a, H: Host> Team<'a, H> {
             c.busy = c.busy.saturating_sub(b.ns);
             c.since = now;
             done.push(b);
+        }
+        // Quando ha finito davvero: fra l'ultima occhiata e adesso, dove dice la stima.
+        let ns = done.iter().map(|b| b.ns).sum::<u64>().max(1);
+        let real = (ns / 1000).clamp(us.saturating_sub(late), us);
+        for b in &done {
+            self.host.worked(k, b.who, (real as u128 * b.ns as u128 / ns as u128) as u64);
         }
         let [b] = &done[..] else { return };
         if late * 8 > us || us < 8 || b.calc * 2 < b.ns {

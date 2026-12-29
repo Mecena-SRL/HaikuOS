@@ -25,7 +25,7 @@ fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
 }
 
 fn now_time() -> Time {
-    let (year, month, day, hour, min, sec) = rtc::datetime();
+    let (year, month, day, hour, min, sec) = rtc::datetime_a(timer::now_us() / 1000);
     Time { year, month, day, hour, min, sec }
 }
 
@@ -125,7 +125,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
+    haiku_desk::dizionario::set(crate::dizionario::leggi);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
+    haiku_desk::misure::set(&crate::misure::GANCI);
     haiku_desk::sysinfo::set_disco(crate::kfs::disco);
     if let Some(f) = fo {
         crate::update::set_fb(f);
@@ -153,6 +155,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf, seq: crate::user::iso_seq, surf: crate::user::iso_surface, big: crate::mem::big_heap });
+    haiku_desk::apps::macchina::set_ganci(&crate::hv::GANCI);
+    // Prova in QEMU (`scripts/test-vm.sh finestra`): l'immagine arriva in Scaricati.
+    #[cfg(feature = "vm-prova")]
+    if let Some((_, b)) = crate::fwcfg::file("scarica-").into_iter().next() {
+        let (dl, n) = (d.fs.downloads, b.len() as u64);
+        d.fs.add(dl, "Prova.iso", haiku_desk::fs::Kind::Office(b), n, 0);
+    }
     haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
@@ -445,17 +454,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts("\n");
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
-                    d.fs.lascia_disco();
-                    for id in (base..d.fs.len()).rev() {
-                        // Le app installate sono di tutti, non della persona.
-                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
-                            d.fs.remove(id);
-                        }
-                    }
-                    for (id, n) in &samples {
-                        d.fs.rimetti(*id, n.clone());
-                    }
-                    d.fs.seals.clear();
+                    d.fs.cambia_persona(base, &samples, |fs, id| haiku_desk::pacchetti::di(fs, id).is_some());
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);

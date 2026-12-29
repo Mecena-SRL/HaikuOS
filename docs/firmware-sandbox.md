@@ -50,7 +50,7 @@ Non aggiriamo protezioni, firme o licenze del produttore. **Firmware chiuso perm
 1. Elenco dei blob con impronta e licenza (formato e controllo all'avvio). Fatto: `fwbox.rs` (tar dal modulo GRUB `nvfw`, BLAKE2s, misura, driver proprietario, licenza obbligatoria), sulla ISO e, dal 22/12/2026, anche sul disco installato. Manca: pagine in sola lettura.
 2. ~~IOMMU su x86 (VT-d) in QEMU.~~ Primo passo fatto: `x86/kernel/src/iommu.rs`, prova `test-iommu.sh`. Manca: dominio per driver con solo i buffer concessi (mappa e smappa a ogni concessione, costo **da verificare**).
 3. SMMU su ARM64 in QEMU (`virt,iommu=smmuv3`).
-4. Firmware veri di tipo A: chiavetta Wi-Fi AR9271, GPU AMD, NVIDIA e Adreno, Bluetooth di Intel, Realtek, MediaTek e Qualcomm ([firmware/bluetooth/SOURCE.md](../firmware/bluetooth/SOURCE.md)). Manca il Wi-Fi dei portatili.
+4. Firmware veri di tipo A: chiavetta Wi-Fi AR9271, GPU AMD, NVIDIA e Adreno, Bluetooth di Intel, Realtek, MediaTek e Qualcomm ([firmware/bluetooth/SOURCE.md](../firmware/bluetooth/SOURCE.md)), processore audio dei portatili Intel ([firmware/sof/SOURCE.md](../firmware/sof/SOURCE.md)). Manca il Wi-Fi dei portatili.
 5. Interprete AML minimo per lo spegnimento e le batterie.
 
 ## Cosa non facciamo

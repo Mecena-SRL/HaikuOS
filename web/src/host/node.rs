@@ -626,6 +626,10 @@ impl Interp {
             }
             self.attr_changed(n, k);
         }
+        // la misura di un foglio, anche se è la stessa, lo fa ricominciare
+        if matches!(k, "width" | "height") {
+            self.renew_sheet(n);
+        }
         if self.host.mark_of(n) & CUSTOM != 0 {
             self.host.todo.push(React::Attr(n, k.into(), old.clone(), v.map(|v| v.into())));
         }

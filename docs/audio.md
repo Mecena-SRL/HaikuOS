@@ -12,6 +12,8 @@
 | Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
+| Portatili Intel dal 2020 | `haudio/src/{sof,nhlt}.rs`, `firmware/sof` | Il processore audio dentro il controller HDA, dall'11ª generazione ai Core Ultra: lo accende, gli dà il firmware di Intel e ne prende i microfoni del coperchio (§5). |
+| SoundWire | `haudio/src/{sdw,sdca}.rs` | Il bus a due fili che in molti di quei portatili porta altoparlanti, cuffie e microfoni: `sdw.rs` è il bus, `sdca.rs` i chip Realtek che ci stanno attaccati (§5). |
 | Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | virtio-sound | `haudio/src/virtio.rs` | Macchine virtuali, su PCI o su indirizzi fissi (ARM): fino a 384 kHz e 32 bit. |
@@ -179,12 +181,32 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | Scheda finta | tutto | host |
 | Intel HDA | uscite e ingressi, fino a 8 canali e 192 kHz, 16-32 bit, prese che si collegano e si tolgono | codec finto tipo Realtek ALC892 sull'host, QEMU, sui PC e su ARM64 (`hda-output`, `hda-micro`, `hda-duplex`); mai su un PC vero |
 | Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
+| Processore audio Intel | microfoni interni digitali, 2 o 4, a 48 kHz e 16 o 32 bit, anche dopo la sospensione | processore finto e severo sull'host, per quattro generazioni; in QEMU non esiste e il collegamento nel kernel è solo compilato; mai su un portatile vero |
+| SoundWire | altoparlanti, cuffie, microfono delle cuffie e del coperchio, a 48 kHz e 24 bit, con le cuffie che si infilano e si tolgono; anche dopo la sospensione | bus e chip finti e severi sull'host (ogni bit del fotogramma, ogni registro), per quattro generazioni e sette chip, con 76 guasti messi apposta nel driver; nel kernel solo compilato; mai su un portatile vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0, anche dietro un hub) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 | Cuffie Bluetooth | AAC e SBC, stereo o un canale, a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
+
+**Processore audio Intel** (`haudio/src/sof.rs`): dal 2020 i microfoni di quasi tutti i portatili Intel non passano dal codec ma da un processore dentro il controller.
+
+- *Quando si accende:* solo se la tabella ACPI «NHLT» (`nhlt.rs`) dice che ci sono microfoni collegati a lui, o se il firmware del computer dichiara chip su SoundWire. Dalla NHLT viene anche il blocco di regolazioni di quel portatile, che si passa intatto.
+- *Avvio in due tempi:* fino alla consegna del firmware subito; il resto lo fa `poll`, senza fermare la scrivania. Il microfono compare come non collegato e si collega quando il firmware si presenta. Se qualcosa non risponde il processore si spegne e restano le porte del codec.
+- *I codec HDA non lo attraversano:* i loro altoparlanti e cuffie restano come prima, senza ritardo in più. Il processore usa un flusso per verso, due con SoundWire, che ai codec non si danno.
+- *Suonare e registrare:* due moduli copiatori in fila, uno dalla parte del computer e uno dalla parte del collegamento, costruiti quando qualcuno usa la porta e tolti dopo. Il ritardo dichiarato è 4 ms, non misurato.
+- *Il suono:* quei microfoni sono deboli e con un fondo fisso. Il motore (`Card::raw_mic`) toglie sotto i 40 Hz e alza di 20 dB, i valori che Intel dà ai suoi.
+- *Mancano:* i portatili prima dell'11ª generazione e i microfoni dei portatili AMD.
+
+**SoundWire** (`haudio/src/{sdw,sdca}.rs`): un controller per collegamento, fino a quattro, dentro quel processore; i chip si presentano da soli.
+
+- *Quali collegamenti:* li dice il firmware (`_DSD` del dispositivo con `_ADR` 0x40000000, norma MIPI DisCo), con orologi e tempi. Li legge `Aml::soundwire` (`aml/`), che esegue anche la sua `_INI`: alcuni computer si correggono la descrizione all'avvio. Chi dichiara il controller ma nessun chip resta senza, e il processore spento.
+- *Il fotogramma:* uno per campione, di solito 50 righe per 4 colonne. La prima colonna porta un comando, le ultime i suoni uno dietro l'altro, 48 bit l'uno. Chi parla e dove sta scritto in due banchi uguali su chip e controller: si prepara quello fermo e un comando solo lo mette in uso ovunque, anche su più collegamenti insieme.
+- *I chip:* Realtek ALC711, 712, 713, 718, 721 e 722 (presa, microfoni, spesso altoparlanti), con gli amplificatori ALC1316 e 1318, anche in coppia su due collegamenti. Ognuno ha una tabella d'avvio di 46-163 passi con le tarature, fatta a pezzetti da `poll`; suonare è uguale per tutti (norma SDCA). Un chip che non si conosce si vede nel registro: `[avviso] SoundWire 0: chip 025d:…: manca il driver`.
+- *Se qualcosa va storto:* un chip che perde il passo si ripresenta e si ricomincia, al massimo tre volte, e chi suonava riprende; un bus che tace si spegne.
+- *Il ritardo* dichiarato è 8 ms in uscita, non misurato.
+- *Mancano:* Cirrus (CS42L43, CS35L56) e Maxim, ALC1320 (vuole una toppa di firmware), ALC714 e 715 (i microfoni di molti Dell con l'ALC711), ALC700, 1308; gli equalizzatori di fabbrica degli altoparlanti; i portatili AMD.
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 

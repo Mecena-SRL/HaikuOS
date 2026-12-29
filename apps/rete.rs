@@ -22,6 +22,21 @@ impl Rete<'_> {
     pub fn apri(&mut self, k: usize, host: &str, porta: u16, cifrato: bool) -> bool {
         self.chiedi(30, k, host.as_bytes(), porta as u32 | (cifrato as u32) << 16, &[]).is_some()
     }
+    /// Flusso UDP verso `host:porta` (op 30, bit 17): `scrivi` e `leggi` portano più datagrammi, ognuno dopo la sua
+    /// misura (`in_coda`, `datagrammi`). Riaprirlo cambia destinazione e tiene la porta locale.
+    pub fn udp(&mut self, k: usize, host: &str, porta: u16) -> bool {
+        self.chiedi(30, k, host.as_bytes(), porta as u32 | 1 << 17, &[]).is_some()
+    }
+    /// Op 35: il nostro indirizzo sul flusso UDP `k`.
+    pub fn locale(&mut self, k: usize) -> Option<([u8; 4], u16)> {
+        self.chiedi(35, k, &[], 0, &[])?;
+        Some(([self.0[0], self.0[1], self.0[2], self.0[3]], u16::from_le_bytes([self.0[4], self.0[5]])))
+    }
+    /// Op 63, solo Telefono: le chiamate cifrate chieste da Messaggi. Senza `dati` il prossimo ordine.
+    pub fn chiamata(&mut self, dati: &str) -> String {
+        let n = self.chiedi(63, 0, &[], !dati.is_empty() as u32, dati.as_bytes()).unwrap_or(0);
+        core::str::from_utf8(&self.0[..n]).unwrap_or("").into()
+    }
     pub fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
         self.passa(31, k, d.as_ptr() as u64, d.len()).is_some()
     }
@@ -35,11 +50,34 @@ impl Rete<'_> {
     pub fn chiudi(&mut self, k: usize) {
         self.chiedi(34, k, &[], 0, &[]);
     }
+    /// L'elenco può passare i 4 KB (i gettoni OAuth sono lunghi): si legge a pezzi.
     pub fn conti(&mut self) -> String {
-        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
-        core::str::from_utf8(&self.0[..n]).unwrap_or("").into()
+        let mut v = alloc::vec::Vec::new();
+        loop {
+            let n = self.chiedi(41, 0, &[], v.len() as u32, &[]).unwrap_or(0);
+            v.extend_from_slice(&self.0[..n]);
+            if n < 4096 {
+                return String::from_utf8(v).unwrap_or_default();
+            }
+        }
     }
     pub fn salva_conto(&mut self, indirizzo: &str, dati: &str) -> bool {
         self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes()).is_some()
     }
+}
+
+/// Un datagramma in coda per `scrivi` su un flusso UDP.
+pub fn in_coda(v: &mut alloc::vec::Vec<u8>, d: &[u8]) {
+    v.extend_from_slice(&(d.len() as u16).to_le_bytes());
+    v.extend_from_slice(d);
+}
+
+/// I datagrammi di quel che `leggi` ha dato da un flusso UDP.
+pub fn datagrammi(mut b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    core::iter::from_fn(move || {
+        let (n, r) = b.split_first_chunk::<2>()?;
+        let (uno, r) = r.split_at_checked(u16::from_le_bytes(*n) as usize)?;
+        b = r;
+        Some(uno)
+    })
 }

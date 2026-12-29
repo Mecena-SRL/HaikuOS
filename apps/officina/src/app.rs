@@ -1,6 +1,7 @@
 //! Da un pacchetto Debian e dalle sue dipendenze, un'app sola: si tengono i file che servono a farla girare,
 //! al loro posto di Linux (`usr/bin`, `usr/lib`...). Gli script d'installazione non si eseguono: quel che
 //! fanno di utile (nomi alternativi, certificati) si rifà qui.
+use crate::anteprime::{self, Anteprime};
 use crate::catalogo::{self, a_32, Catalogo, Pacchetto, I386};
 use crate::cantiere::{Cantiere, Come};
 use crate::progetto::{self, Progetto, Trovato};
@@ -65,6 +66,8 @@ export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native" DBUS_SESSION_BUS_ADDRES
 # L'app intera è già chiusa: WebKit non deve farsi una sandbox sua.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 LD_PRELOAD=/usr/lib/haiku/hgtk.so
 VECCHIE
+# Solo l'anteprima di un file: niente finestre.
+[ -z "$ANTEPRIMA" ] || { unset LD_PRELOAD DISPLAY DBUS_SESSION_BUS_ADDRESS GTK_USE_PORTAL QT_QPA_PLATFORMTHEME; export QT_QPA_PLATFORM=offscreen SAL_USE_VCLPLUGIN=svp; exec $ANTEPRIMA; }
 exec "PROGRAMMA" OPZIONI"$@"
 "#;
 
@@ -228,6 +231,7 @@ pub struct Fabbrica {
     finestre: bool,
     /// Il programma è a 32 bit, e così le sue librerie.
     piccolo: bool,
+    pub anteprime: Anteprime,
 }
 
 impl Fabbrica {
@@ -317,6 +321,9 @@ impl Fabbrica {
                 if finestre && da_scheda(&n, d) {
                     fuori.push((n.clone(), d.to_vec()));
                 }
+                if anteprime::serve(&n) {
+                    self.anteprime.nota(&n, d);
+                }
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
                     // SDL carica OpenGL quando il gioco glielo chiede: nessun pacchetto lo dice.
@@ -369,6 +376,9 @@ impl Fabbrica {
     fn progetto(&mut self, p: Progetto) -> Vec<(String, Vec<u8>)> {
         let mut fuori = Vec::new();
         for (n, b, f) in p.pezzi {
+            if anteprime::serve(&n) {
+                self.anteprime.nota(&n, &b);
+            }
             if self.finestre && da_scheda(&n, &b) {
                 fuori.push((n.clone(), b.clone()));
             }
@@ -512,6 +522,15 @@ impl Fabbrica {
                 self.file.insert("etc/ssl/certs/java/cacerts".into(), pronto(java, 0));
             }
         }
+    }
+
+    /// Le righe del manifest coi file che l'app apre, e quelli di cui sa fare l'anteprima.
+    pub fn righe_file(&self, fuori: &[(String, Vec<u8>)]) -> String {
+        let schede: Vec<_> = fuori.iter().filter(|f| f.0.ends_with(".desktop")).map(|f| String::from_utf8_lossy(&f.1)).collect();
+        self.anteprime.apre(schede.iter().map(|s| &s[..])) + &self.anteprime.riga(|c| match c.strip_prefix('/') {
+            Some(c) => self.file.contains_key(c),
+            _ => ["usr/bin", "usr/games", "app/bin"].iter().any(|d| self.file.contains_key(&format!("{d}/{c}"))),
+        })
     }
 
     /// Comandi che `k` (il numero di un pacchetto) porta.
@@ -965,7 +984,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         fab.file.insert("usr/share/glib-2.0/schemas/zz_haiku.gschema.override".into(), pronto("[org.gnome.desktop.wm.preferences]\nbutton-layout=':'\n[org.gnome.desktop.interface]\ncursor-theme='haiku'\n".into(), 0));
         schermo = "window = \"640x480\"\n";
     }
-    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{schermo}{icona}", versione(&p.versione), cmd.join(","));
+    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{schermo}{icona}", versione(&p.versione), cmd.join(",")) + &fab.righe_file(&fuori);
     haiku_pkg::Manifest::parse(&m).map_err(no("Il pacchetto ha un nome che qui non va bene."))?;
     fab.scrivi(&m)
 }

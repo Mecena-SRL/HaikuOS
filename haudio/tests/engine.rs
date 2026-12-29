@@ -86,6 +86,26 @@ fn latenza_sotto_i_tre_millisecondi() {
     assert!(at < 3 * 48 && h.xruns == 0, "{at}");
 }
 
+/// Chi tiene i conti del tempo sa per chi lavora il giro: uno solo, o il sistema se suonano in tanti.
+#[test]
+fn il_giro_e_di_chi_suona() {
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let mut voce = |app| b.e.attach(app, To::Port(OUT), Config::new(48_000, 2, Fmt::S16), Source::Pipe(Pipe::new(4096))).unwrap();
+    let (uno, due) = (voce(0), voce(0));
+    assert_eq!(b.e.whose(), 0, "nessuno ha detto di chi sono");
+    b.e.own(uno, 13);
+    b.e.own(due, 14);
+    assert_eq!(b.e.whose(), 0, "in due: è del sistema");
+    b.e.hold(due, true);
+    (0..100).for_each(|_| b.tick(1000));
+    assert_eq!(b.e.whose(), 13, "chi è in pausa non conta");
+    b.e.detach(uno);
+    (0..100).for_each(|_| b.tick(1000));
+    assert_eq!(b.e.whose(), 0);
+    b.e.attach(3, To::Port(OUT), Config::new(48_000, 2, Fmt::S16), Source::Pipe(Pipe::new(4096))).unwrap();
+    assert_eq!(b.e.whose(), 3, "un'app isolata è sé stessa");
+}
+
 /// Una pausa lunga del sistema: un buco solo, poi l'anticipo è più largo e la stessa pausa non si sente.
 #[test]
 fn dopo_una_pausa_si_allarga() {

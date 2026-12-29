@@ -16,7 +16,9 @@ pub(crate) struct Dos {
     blocks: Vec<(u16, u16)>,
     /// File aperti (dal numero 5 in su): quale e dove si è arrivati.
     open: Vec<Option<(usize, usize)>>,
+    /// Cartella corrente del disco corrente (con `D:` davanti se è il CD) e quella dell'altro disco.
     cwd: String,
+    other: String,
     psp: u16,
     dta: (u16, u16),
     /// Ricerche in corso: (quanti già visti, modello, anche le cartelle).
@@ -30,7 +32,7 @@ pub(crate) struct Dos {
 impl Dos {
     pub(crate) fn psp(&self) -> u16 { self.psp }
     pub(crate) fn new() -> Dos {
-        Dos { extended: None, blocks: Vec::new(), open: Vec::new(), cwd: String::new(), psp: LOW, dta: (LOW, 0x80), finds: Vec::new(), line: Vec::new() }
+        Dos { extended: None, blocks: Vec::new(), open: Vec::new(), cwd: String::new(), other: String::new(), psp: LOW, dta: (LOW, 0x80), finds: Vec::new(), line: Vec::new() }
     }
     /// Il primo buco di almeno `size` paragrafi, o il più grande se non c'è: (segmento, quanti).
     fn gap(&self, size: u16) -> (u16, u16) {
@@ -73,11 +75,16 @@ fn matches(pattern: &str, name: &str) -> bool {
 }
 
 impl Pc {
-    /// Il percorso pieno (senza disco) di un nome come lo scrive il programma.
-    fn path(&self, name: &str) -> String {
+    /// Il percorso pieno di un nome come lo scrive il programma: senza disco per `C:`, con `D:` davanti per il CD.
+    fn is_dir(&self, p: &str) -> bool { self.files.iter().any(|f| f.name.strip_prefix(p).is_some_and(|r| r.starts_with('\\'))) }
+    pub(crate) fn path(&self, name: &str) -> String {
         let mut name = name.to_ascii_uppercase().replace('/', "\\");
-        if name.get(1..2) == Some(":") { name.drain(..2); }
-        let mut parts: Vec<&str> = if name.starts_with('\\') { Vec::new() } else { self.dos.cwd.split('\\').filter(|p| !p.is_empty()).collect() };
+        let drive = if name.get(1..2) == Some(":") { name.drain(..2).next() } else { None };
+        let on_cd = self.dos.cwd.starts_with("D:");
+        // Gli altri dischi non ci sono: valgono come `C:`.
+        let cd = self.cd && drive.map_or(on_cd, |d| d == 'D');
+        let cwd = if cd == on_cd { &self.dos.cwd } else { &self.dos.other };
+        let mut parts: Vec<&str> = if name.starts_with('\\') { Vec::new() } else { cwd.split('\\').filter(|p| !p.is_empty() && *p != "D:").collect() };
         for p in name.split('\\') {
             match p {
                 "" | "." => {}
@@ -85,7 +92,18 @@ impl Pc {
                 p => parts.push(p),
             }
         }
-        parts.join("\\")
+        if cd { parts.insert(0, "D:"); }
+        // Come il DOS vero: i nomi lunghi si tagliano a 8+3.
+        let breve = |p: &str| {
+            let (base, ext) = p.split_once('.').map_or((p, None), |(b, e)| (b, Some(e)));
+            let mut out: String = base.chars().take(8).collect();
+            if let Some(e) = ext {
+                out.push('.');
+                out.extend(e.chars().take_while(|&c| c != '.').take(3));
+            }
+            out
+        };
+        parts.into_iter().map(breve).collect::<Vec<_>>().join("\\")
     }
     /// La stringa a DS:DX, chiusa da zero.
     fn name(&mut self, seg: usize, off: u16) -> String {
@@ -96,18 +114,22 @@ impl Pc {
         }
         self.path(&s)
     }
-    fn find_file(&self, path: &str) -> Option<usize> { self.files.iter().position(|f| f.name == path) }
+    pub(crate) fn find_file(&self, path: &str) -> Option<usize> { self.files.iter().position(|f| f.name == path) }
 
     /// Carica il programma e lo prepara a partire, con la sua riga di comando.
     pub fn start(&mut self, name: &str, args: &str) -> Result<(), &'static str> {
         let path = self.path(name);
-        let image = self.find_file(&path).map(|i| self.files[i].data.clone()).ok_or("il programma non c'è")?;
+        let i = self.find_file(&path).ok_or("il programma non c'è")?;
+        if !self.bring(i) { return Err("il programma è troppo grande"); }
+        let image = self.files[i].data.clone();
         let dir = path.rsplit_once('\\').map_or("", |p| p.0);
         self.esc.clear();
-        self.dos = Dos { cwd: dir.into(), ..Dos::new() };
+        let other = if dir.starts_with("D:") || !self.cd { "" } else { "D:" };
+        self.dos = Dos { cwd: dir.into(), other: other.into(), ..Dos::new() };
         // Ambiente: le variabili, poi il percorso del programma.
         let env = LOW;
-        let mut block = b"COMSPEC=C:\\COMMAND.COM\0PATH=C:\\\0BLASTER=A220 I7 D1 T3\0\0\x01\0C:\\".to_vec();
+        let mut block = b"COMSPEC=C:\\COMMAND.COM\0PATH=C:\\\0BLASTER=A220 I7 D1 T3\0\0\x01\0".to_vec();
+        if !path.starts_with("D:") { block.extend(b"C:\\"); }
         block.extend(path.bytes().chain([0]));
         let at = (env as usize) << 4;
         self.hw.ram[at..at + block.len()].copy_from_slice(&block);
@@ -117,7 +139,7 @@ impl Pc {
         if image.starts_with(b"MZ") {
             let ne = image.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             if ne != 0 && image.get(ne..ne.saturating_add(2)) == Some(b"NE") {
-                self.start_ne(&image, ne, name)?;
+                self.start_ne(&image, name)?;
                 return Ok(());
             }
         }
@@ -190,6 +212,54 @@ impl Pc {
         self.set(AX, code);
         self.answer(CF, true);
     }
+    /// Apre un file (creandolo o svuotandolo, se si chiede): il suo numero o il codice d'errore del DOS.
+    pub(crate) fn file_open(&mut self, p: String, create: bool, new_only: bool) -> Result<u16, u16> {
+        let i = match (create, self.find_file(&p)) {
+            (false, None) => return Err(NO_FILE),
+            (false, Some(i)) => {
+                // Un file compresso si scompatta intero; gli altri si leggono dove stanno.
+                if self.files[i].far.is_some_and(|f| f.packed != 0) && !self.bring(i) { return Err(5); }
+                i
+            }
+            (true, Some(_)) if new_only => return Err(80),
+            (true, Some(i)) => { self.files[i].far = None; self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
+            (true, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true, far: None }); self.changed = true; self.files.len() - 1 }
+        };
+        let slot = self.dos.open.iter().position(Option::is_none).unwrap_or(self.dos.open.len());
+        if slot >= 32 { return Err(4); }
+        if slot == self.dos.open.len() { self.dos.open.push(None); }
+        self.dos.open[slot] = Some((i, 0));
+        Ok(slot as u16 + 5)
+    }
+    pub(crate) fn file_close(&mut self, h: u16) { if let Some(x) = self.dos.open.get_mut((h as usize).wrapping_sub(5)) { *x = None } }
+    pub(crate) fn file_read(&mut self, h: u16, n: usize) -> Option<Vec<u8>> {
+        let (i, pos) = self.handle(h)?;
+        let mut buf = alloc::vec![0; n.min(self.size_of(i).saturating_sub(pos))];
+        let n = self.read_file(i, pos, &mut buf);
+        buf.truncate(n);
+        self.dos.open[h as usize - 5] = Some((i, pos + n));
+        Some(buf)
+    }
+    /// Scrive dove si è arrivati; scrivere zero byte taglia il file lì. Un disco più grande di 64 MB non serve.
+    pub(crate) fn file_write(&mut self, h: u16, bytes: &[u8]) -> Result<(), u16> {
+        let (i, pos) = self.handle(h).ok_or(NO_HANDLE)?;
+        if !self.bring(i) || pos + bytes.len() > 64 << 20 { return Err(5); }
+        let file = &mut self.files[i];
+        if bytes.is_empty() { file.data.resize(pos, 0); }
+        if file.data.len() < pos + bytes.len() { file.data.resize(pos + bytes.len(), 0); }
+        file.data[pos..pos + bytes.len()].copy_from_slice(bytes);
+        file.dirty = true;
+        self.changed = true;
+        self.dos.open[h as usize - 5] = Some((i, pos + bytes.len()));
+        Ok(())
+    }
+    pub(crate) fn file_seek(&mut self, h: u16, whence: u8, off: i64) -> Option<u32> {
+        let (i, pos) = self.handle(h)?;
+        let from = match whence { 0 => 0, 1 => pos as i64, _ => self.size_of(i) as i64 };
+        let to = (from + off).clamp(0, i32::MAX as i64) as usize;
+        self.dos.open[h as usize - 5] = Some((i, to));
+        Some(to as u32)
+    }
     /// Il file di un numero aperto.
     fn handle(&mut self, h: u16) -> Option<(usize, usize)> { *self.dos.open.get((h as usize).checked_sub(5)?)? }
 
@@ -254,8 +324,17 @@ impl Pc {
                 }
             }
             0x0d => {}
-            0x0e => self.set_al(3),
-            0x19 => self.set_al(2),
+            0x0e => {
+                let d = dx as u8;
+                if (d == 2 || d == 3 && self.cd) && (d == 3) != self.dos.cwd.starts_with("D:") { core::mem::swap(&mut self.dos.cwd, &mut self.dos.other); }
+                self.set_al(if self.cd { 4 } else { 3 });
+            }
+            0x19 => self.set_al(if self.dos.cwd.starts_with("D:") { 3 } else { 2 }),
+            // Spazio libero: sul CD niente, su C: circa un gigabyte.
+            0x36 => {
+                let cd = self.cd && (dx as u8 == 4 || dx as u8 == 0 && self.dos.cwd.starts_with("D:"));
+                for (r, v) in [(AX, if cd { 1 } else { 32 }), (BX, if cd { 0 } else { 0xf000 }), (CX, if cd { 2048 } else { 512 }), (DX, 0xffff)] { self.set(r, v); }
+            }
             0x1a => self.dos.dta = (self.cpu.seg[DS].sel, dx),
             0x25 => { let v = (self.cpu.seg[DS].sel as u32) << 16 | dx as u32; self.poke(al as u32 * 4, 4, v); }
             0x35 => {
@@ -276,94 +355,90 @@ impl Pc {
             }
             0x30 => { self.set(AX, 0x0005); self.set(BX, 0); }
             0x33 => self.set(DX, 0),
+            // Le cartelle stanno nei nomi dei file; una vuota è un segnaposto che finisce con `\`.
+            0x39 => {
+                let p = self.name(DS, dx);
+                if p.is_empty() || p.starts_with("D:") || self.is_dir(&p) || self.find_file(&p).is_some() { self.fail(5); }
+                else { self.files.push(File { name: p + "\\", data: Vec::new(), dirty: true, far: None }); self.changed = true; }
+            }
+            0x3a => {
+                let p = self.name(DS, dx) + "\\";
+                let inside = self.files.iter().filter(|f| f.name.starts_with(&p)).count();
+                match self.files.iter().position(|f| f.name == p) {
+                    Some(i) if inside == 1 => { let f = &mut self.files[i]; f.name.clear(); f.dirty = true; self.changed = true; }
+                    _ => self.fail(5),
+                }
+            }
             0x3b => {
                 let p = self.name(DS, dx);
-                if p.is_empty() || self.files.iter().any(|f| f.name.strip_prefix(&p).is_some_and(|r| r.starts_with('\\'))) { self.dos.cwd = p; } else { self.fail(NO_PATH); }
+                if p.is_empty() || p == "D:" || self.is_dir(&p) {
+                    // Cambiare cartella sull'altro disco non cambia disco.
+                    if p.starts_with("D:") == self.dos.cwd.starts_with("D:") { self.dos.cwd = p; } else { self.dos.other = p; }
+                } else { self.fail(NO_PATH); }
             }
             0x3c | 0x3d | 0x5b => {
                 let p = self.name(DS, dx);
-                let found = self.find_file(&p);
-                let i = match (f, found) {
-                    (0x3d, None) => { self.fail(NO_FILE); return true; }
-                    (0x5b, Some(_)) => { self.fail(80); return true; }
-                    (0x3d, Some(i)) => i,
-                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
-                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.changed = true; self.files.len() - 1 }
-                };
-                let slot = self.dos.open.iter().position(Option::is_none).unwrap_or(self.dos.open.len());
-                if slot >= 32 { self.fail(4); return true; }
-                if slot == self.dos.open.len() { self.dos.open.push(None); }
-                self.dos.open[slot] = Some((i, 0));
-                self.set(AX, slot as u16 + 5);
+                match self.file_open(p, f != 0x3d, f == 0x5b) { Ok(h) => self.set(AX, h), Err(e) => self.fail(e) }
             }
-            0x3e => if let Some(h) = self.dos.open.get_mut((bx as usize).wrapping_sub(5)) { *h = None },
+            0x3e => self.file_close(bx),
             0x3f => {
-                let n = match self.handle(bx) {
-                    Some((i, pos)) => {
-                        let n = (cx as usize).min(self.files[i].data.len().saturating_sub(pos));
-                        for k in 0..n {
-                            let a = self.at(DS, dx.wrapping_add(k as u16));
-                            self.poke(a, 1, self.files[i].data[pos + k] as u32);
-                        }
-                        self.dos.open[bx as usize - 5] = Some((i, pos + n));
-                        n
+                let n = if let Some(data) = self.file_read(bx, cx as usize) {
+                    for (k, &b) in data.iter().enumerate() {
+                        let a = self.at(DS, dx.wrapping_add(k as u16));
+                        self.poke(a, 1, b as u32);
                     }
-                    None if bx == 0 => {
-                        let Some(c) = self.typed_char() else { return false };
-                        self.teletype(c);
-                        let a = self.at(DS, dx);
-                        self.poke(a, 1, c as u32);
-                        1
-                    }
-                    None => { self.fail(NO_HANDLE); return true; }
-                };
+                    data.len()
+                } else if bx == 0 {
+                    let Some(c) = self.typed_char() else { return false };
+                    self.teletype(c);
+                    let a = self.at(DS, dx);
+                    self.poke(a, 1, c as u32);
+                    1
+                } else { self.fail(NO_HANDLE); return true };
                 self.set(AX, n as u16);
             }
             0x40 => {
                 let bytes: Vec<u8> = (0..cx).map(|k| { let a = self.at(DS, dx.wrapping_add(k)); self.peek(a, 1) as u8 }).collect();
-                match self.handle(bx) {
-                    Some((i, pos)) => {
-                        let file = &mut self.files[i];
-                        // Scrivere zero byte taglia il file lì. Un disco più grande di 64 MB non serve.
-                        if pos + bytes.len() > 64 << 20 { self.fail(5); return true; }
-                        if bytes.is_empty() { file.data.resize(pos, 0); }
-                        if file.data.len() < pos + bytes.len() { file.data.resize(pos + bytes.len(), 0); }
-                        file.data[pos..pos + bytes.len()].copy_from_slice(&bytes);
-                        file.dirty = true;
-                        self.changed = true;
-                        self.dos.open[bx as usize - 5] = Some((i, pos + bytes.len()));
-                    }
-                    None if bx == 1 || bx == 2 => for &c in &bytes { self.console(c) },
-                    None => { self.fail(NO_HANDLE); return true; }
-                }
+                if self.handle(bx).is_some() {
+                    if let Err(e) = self.file_write(bx, &bytes) { self.fail(e); return true; }
+                } else if bx == 1 || bx == 2 {
+                    for &c in &bytes { self.console(c) }
+                } else { self.fail(NO_HANDLE); return true; }
                 self.set(AX, cx);
             }
             0x41 => {
                 let p = self.name(DS, dx);
                 match self.find_file(&p) {
                     // Si svuota e perde il nome: i numeri aperti restano validi.
-                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
+                    Some(i) => { self.files[i].far = None; self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
                     None => self.fail(NO_FILE),
                 }
             }
             0x42 => {
-                let Some((i, pos)) = self.handle(bx) else { self.fail(NO_HANDLE); return true };
                 let off = ((cx as u32) << 16 | dx as u32) as i32 as i64;
-                let from = match al { 0 => 0, 1 => pos as i64, _ => self.files[i].data.len() as i64 };
-                let to = (from + off).clamp(0, 64 << 20) as usize;
-                self.dos.open[bx as usize - 5] = Some((i, to));
+                let Some(to) = self.file_seek(bx, al, off) else { self.fail(NO_HANDLE); return true };
                 self.set(AX, to as u16);
                 self.set(DX, (to >> 16) as u16);
             }
             0x43 => {
                 let p = self.name(DS, dx);
-                match self.find_file(&p) { Some(_) => self.set(CX, 0x20), None => self.fail(NO_FILE) }
+                if p.is_empty() || self.is_dir(&p) { self.set(CX, 0x10); }
+                else if self.find_file(&p).is_some() { self.set(CX, 0x20); }
+                else { self.fail(NO_FILE); }
             }
             // Informazioni sul dispositivo: la console o un file.
-            0x44 => if al == 0 { self.set(DX, if bx < 5 { 0x80d3 } else { 2 }) } else { self.set_al(0) },
+            0x44 => match al {
+                0 => self.set(DX, if bx < 5 { 0x80d3 } else { 2 }),
+                // Un CD è un disco «di rete» non rimovibile: così lo riconoscono.
+                9 => { let cd = self.cd && (bx as u8 == 4 || bx as u8 == 0 && self.dos.cwd.starts_with("D:")); self.set(DX, if cd { 0x1000 } else { 0 }) }
+                8 => self.set(AX, 1),
+                _ => self.set_al(0),
+            },
             0x47 => {
                 let s = self.cpu.seg[DS].base + self.lo(SI) as u32;
-                let cwd = self.dos.cwd.clone();
+                let drive = dx as u8;
+                let cwd = if drive == 0 || (drive == 4) == self.dos.cwd.starts_with("D:") { &self.dos.cwd } else { &self.dos.other };
+                let cwd = String::from(cwd.strip_prefix("D:").unwrap_or(cwd).trim_start_matches('\\'));
                 for (k, b) in cwd.bytes().chain([0]).enumerate() { self.poke(s + k as u32, 1, b as u32); }
             }
             0x48 => match self.dos_alloc(bx) {
@@ -379,7 +454,7 @@ impl Pc {
             }
             0x4e | 0x4f => {
                 let (seg, off) = self.dos.dta;
-                let dta = ((seg as u32) << 4) + off as u32;
+                let dta = if self.cpu.protected { self.base_of(seg) } else { (seg as u32) << 4 } + off as u32;
                 if f == 0x4e {
                     let pattern = self.name(DS, dx);
                     self.poke(dta, 1, self.dos.finds.len() as u32);
@@ -390,7 +465,7 @@ impl Pc {
                 let (dir, pat) = pattern.rsplit_once('\\').unwrap_or(("", &pattern));
                 let found = self.files.iter().enumerate().skip(seen).find_map(|(i, file)| {
                     let (d, n) = file.name.rsplit_once('\\').unwrap_or(("", &file.name));
-                    if d == dir { return (!n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), file.data.len(), 0x20)); }
+                    if d == dir { return (!n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), self.size_of(i), 0x20)); }
                     // Una cartella è il primo pezzo del percorso di chi ci sta dentro: si conta una volta.
                     let under = |name: &str| {
                         let rest = if dir.is_empty() { name } else { name.strip_prefix(dir)?.strip_prefix('\\')? };

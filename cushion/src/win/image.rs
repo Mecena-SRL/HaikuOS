@@ -81,7 +81,7 @@ impl Image {
         let mut at = 0;
         while at + 8 <= b.len() {
             let (page, size) = (le(&b, at, 4), le(&b, at + 4, 4) as usize);
-            if size < 8 || at + size > b.len() || page % PAGE != 0 || b[at + 8..at + size].chunks_exact(2).any(|e| !matches!(e[1] >> 4, 0 | 10)) {
+            if size < 8 || at + size > b.len() || page % PAGE != 0 || b[at + 8..at + size].chunks_exact(2).any(|e| !matches!(e[1] >> 4, 0 | 3 | 10)) {
                 return Err(ENOEXEC);
             }
             i.moves.push((page as u32, at as u32 + 8, size as u32 - 8));
@@ -118,11 +118,13 @@ impl Image {
         self.raw(w, at as i64 - 8, &mut b);
         let from = self.moves.partition_point(|m| m.0 as u64 + PAGE < at);
         for &(page, s, n) in self.moves[from..].iter().take_while(|m| m.0 as u64 <= at) {
-            for e in self.fixes[s as usize..(s + n) as usize].chunks_exact(2).filter(|e| e[1] >> 4 == 10) {
+            for e in self.fixes[s as usize..(s + n) as usize].chunks_exact(2).filter(|e| e[1] >> 4 != 0) {
+                // 10: un indirizzo di 8 byte; 3, di 4.
+                let l = if e[1] >> 4 == 3 { 4 } else { 8 };
                 let o = (page as u64 + (le(e, 0, 2) & 0xFFF) + 8).saturating_sub(at) as usize;
                 if o > 0 {
-                    let v = le(&b, o, 8).wrapping_add(self.by);
-                    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+                    let v = le(&b, o, l).wrapping_add(self.by);
+                    b[o..o + l].copy_from_slice(&v.to_le_bytes()[..l]);
                 }
             }
         }

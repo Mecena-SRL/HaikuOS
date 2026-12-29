@@ -1,0 +1,11 @@
+[package]
+name = "haiku-dizionario"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Lettore del Dizionario (docs/dizionario.md): file a blocchi compressi, senza alloc.
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false }
+
+[workspace]

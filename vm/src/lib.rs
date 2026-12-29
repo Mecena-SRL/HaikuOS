@@ -5,8 +5,27 @@
 pub mod abi;
 pub mod carica;
 pub mod disp;
+pub mod iso;
+pub mod virtio;
 
 use abi::*;
+
+/// L'immagine che l'ospite vede come disco.
+pub trait Disco {
+    /// Riempie `buf` da `da`; falso se esce dall'immagine.
+    fn leggi(&mut self, da: u64, buf: &mut [u8]) -> bool;
+    fn lungo(&self) -> u64;
+}
+
+impl Disco for &[u8] {
+    fn leggi(&mut self, da: u64, buf: &mut [u8]) -> bool {
+        let pezzo = usize::try_from(da).ok().and_then(|a| self.get(a..a.checked_add(buf.len())?));
+        pezzo.map(|p| buf.copy_from_slice(p)).is_some()
+    }
+    fn lungo(&self) -> u64 {
+        self.len() as u64
+    }
+}
 
 /// Ciò che il gestore chiede a chi lo ospita.
 pub trait Casa {
@@ -19,11 +38,12 @@ pub trait Casa {
 
 pub struct Macchina {
     pub d: disp::Dispositivi,
+    pub blocco: virtio::Blocco,
 }
 
 impl Macchina {
     pub const fn new() -> Self {
-        Self { d: disp::Dispositivi::new() }
+        Self { d: disp::Dispositivi::new(), blocco: virtio::Blocco::new() }
     }
 
     /// Prima di rientrare nell'ospite: consegna l'interruzione più urgente, se si può.
@@ -41,23 +61,27 @@ impl Macchina {
     }
 
     /// Serve l'uscita. `Some` = il giro finisce (`ANCORA`, `FERMO` o `SPENTO`).
-    pub fn esce(&mut self, s: &mut Stato, casa: &mut impl Casa) -> Option<u64> {
+    pub fn esce(&mut self, s: &mut Stato, casa: &mut impl Casa, ram: &mut [u8], disco: &mut dyn Disco) -> Option<u64> {
         match s.uscita {
             U_KERNEL => {}
             U_IO => {
                 let (porta, n, entra) = (s.info as u16, (s.info >> 16) as u8, s.info >> 24 & 1 != 0);
                 let maschera = u64::MAX >> (64 - 8 * u32::from(n.clamp(1, 4)));
                 if entra {
-                    let v = u64::from(self.d.leggi(porta, casa.ora_us())) & maschera;
+                    let v = self.blocco.porta_leggi(porta, disco.lungo() / 512).unwrap_or_else(|| self.d.leggi(porta, casa.ora_us()));
+                    let v = u64::from(v) & maschera;
                     // A 32 bit si azzera la metà alta, a 8 e 16 no.
                     s.r[RAX] = if n == 4 { v } else { s.r[RAX] & !maschera | v };
                 } else {
                     let v = (s.r[RAX] & maschera) as u32;
+                    if let Some(irq) = self.blocco.porta_scrivi(porta, v, ram, disco) {
+                        self.d.pic.alza(irq);
+                    }
                     if let Some(b) = self.d.scrivi(porta, v, casa.ora_us()) {
                         casa.scrive(b);
                     }
                     // Riavvio dalla tastiera (`reboot=k`).
-                    if porta == 0x64 && v == 0xFE {
+                    if porta == 0x64 && v & 0xFF == 0xFE {
                         return Some(SPENTO);
                     }
                 }

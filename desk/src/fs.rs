@@ -499,6 +499,13 @@ impl Fs {
         self.remote.insert(id, h);
     }
 
+    /// Il contenuto di `id` ora è quello in memoria, non più quello sul disco.
+    pub(crate) fn suo(&mut self, id: Id) {
+        self.remote.remove(&id);
+        self.originali.remove(&id);
+        self.mini.remove(&id);
+    }
+
     /// `id` sta ancora arrivando.
     pub(crate) fn in_arrivo(&self, id: Id) -> bool {
         self.arrivi.fila.contains(&id)
@@ -803,6 +810,21 @@ impl Fs {
                 self.add(docs, &name, kind, size, 0);
             }
         }
+    }
+
+    /// Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da `base` in su, tranne `di_tutti`) e
+    /// i documenti di esempio (`samples`) tornano com'erano: niente passa da una casa all'altra.
+    pub fn cambia_persona(&mut self, base: Id, samples: &[(Id, Node)], di_tutti: impl Fn(&Fs, Id) -> bool) {
+        self.lascia_disco();
+        for id in (base..self.len()).rev() {
+            if self.exists(id) && !di_tutti(self, id) {
+                self.remove(id);
+            }
+        }
+        for (id, n) in samples {
+            self.rimetti(*id, n.clone());
+        }
+        self.seals.clear();
     }
 
     /// Cartella `a/b` sotto `base`, creata dove manca.

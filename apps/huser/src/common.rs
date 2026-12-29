@@ -97,10 +97,12 @@ pub unsafe fn named(e: Hwnd) -> Vec<u16> {
 /// `NM_CUSTOMDRAW`: il programma può cambiare i colori di una voce, o disegnarla lui.
 pub struct Paint { pub reply: isize, pub fg: u32, pub bg: u32 }
 pub unsafe fn custom(h: Hwnd, stage: u32, d: usize, r: Rect, item: usize, state: u32, data: isize, c: (u32, u32), sub: i32) -> Paint {
-    let two = |a: i32, b: i32| a as u32 as usize | (b as u32 as usize) << 32;
-    let mut p = packet(h, -12, &[stage as usize, d, two(r.l, r.t), two(r.r, r.b), item, state as usize, data as usize, two(c.0 as i32, c.1 as i32), sub as u32 as usize, 0, 0, 0, 0]);
+    let [l, t, r, b] = [r.l, r.t, r.r, r.b].map(|x| D(x as u32));
+    let mut p = packet(h, -12, &pack(&[D(stage), Q(d), l, t, r, b, Q(item), D(state), Q(data as usize), D(c.0), D(c.1), D(sub as u32)]));
+    p.resize(40, 0);
     let reply = send(GetParent(h), 0x4E, p[1], p.as_mut_ptr() as isize);
-    Paint { reply, fg: p[10] as u32, bg: (p[10] >> 32) as u32 }
+    let [fg, bg] = *(p.as_ptr().add(off(10, 12)) as *const [u32; 2]);
+    Paint { reply, fg, bg }
 }
 
 // ---- Procedure una sull'altra ----
@@ -225,7 +227,8 @@ w! {
     }
     fn ImageList_DrawIndirect(p: *const u8) -> i32 {
         let (g, q) = (|o: usize| (p.add(o) as *const i32).read_unaligned(), |o: usize| (p.add(o) as *const usize).read_unaligned());
-        ImageList_DrawEx(q(8), g(16), q(24), g(32), g(36), g(40), g(44), g(56) as u32, g(60) as u32, g(64) as u32)
+        let at = off(32, 16);
+        ImageList_DrawEx(q(P), g(2 * P), q(3 * P), g(at), g(at + 4), g(at + 8), g(at + 12), g(at + 24) as u32, g(at + 28) as u32, g(at + 32) as u32)
     }
     fn ImageList_BeginDrag(_l: usize, _i: i32, _x: i32, _y: i32) -> i32 { 0 }
     fn ImageList_EndDrag() {}

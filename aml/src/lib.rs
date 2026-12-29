@@ -266,6 +266,75 @@ impl<H: Host> Aml<H> {
         }
     }
 
+    /// Le descrizioni in più di un dispositivo (`_DSD`, o un oggetto fatto allo stesso modo): i valori, oppure i nomi degli oggetti
+    /// che ne contengono altre.
+    fn extra(&mut self, o: Obj, names: bool) -> Vec<(String, Obj)> {
+        const UUID: [[u8; 16]; 2] = [
+            [0x14, 0xD8, 0xFF, 0xDA, 0xBA, 0x6E, 0x8C, 0x4D, 0x8A, 0x91, 0xBC, 0x9B, 0xBF, 0x4A, 0xA3, 0x01],
+            [0xE6, 0xE3, 0xB8, 0xDB, 0x86, 0x58, 0xA6, 0x4B, 0x87, 0x95, 0x13, 0x19, 0xF5, 0x2A, 0x96, 0x6B],
+        ];
+        let Obj::Pkg(all) = self.solid(o) else { return vec![] };
+        let mut out = vec![];
+        for two in all.chunks_exact(2).filter(|t| matches!(&t[0], Obj::Buf(b) if b[..] == UUID[names as usize])) {
+            let Obj::Pkg(rows) = self.solid(two[1].clone()) else { continue };
+            for row in rows {
+                if let Obj::Pkg(mut row) = self.solid(row) {
+                    if let (2, Some(v), Some(Obj::Str(k))) = (row.len(), row.pop(), row.pop()) {
+                        out.push((k, self.solid(v)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Un nome diventa ciò che contiene.
+    fn solid(&mut self, o: Obj) -> Obj {
+        match o {
+            Obj::Name(p) => self.eval(&p, vec![]).unwrap_or(Obj::None),
+            o => o,
+        }
+    }
+
+    /// I collegamenti SoundWire del controller audio Intel: il numero di ognuno, e i valori che lo descrivono. Vuoto se il computer
+    /// non ha niente di attaccato (molti dichiarano il controller e basta).
+    pub fn soundwire(&mut self) -> Vec<(u8, BTreeMap<String, u64>)> {
+        let all: Vec<Vec<u8>> = self.ns.keys().filter(|k| k.ends_with(b"_DSD")).map(|k| k[..k.len() - 4].to_vec()).collect();
+        for d in all {
+            if !matches!(self.child(&d, "_ADR", vec![]), Some(Ok(Obj::Int(0x4000_0000)))) {
+                continue;
+            }
+            // Il firmware può sistemare la descrizione all'avvio, secondo ciò che trova.
+            let up = d[..d.len() - 4].to_vec();
+            for d in [&up, &d] {
+                let _ = self.child(d, "_INI", vec![]);
+            }
+            let kids: Vec<Vec<u8>> = self.ns.range(d.clone()..).take_while(|(k, _)| k.starts_with(&d)).filter(|(k, _)| k.len() == d.len() + 8 && k.ends_with(b"_ADR")).map(|(k, _)| k[..k.len() - 4].to_vec()).collect();
+            let chip = |a: &mut Self, k: &[u8]| {
+                matches!(a.child(k, "_ADR", vec![]), Some(Ok(Obj::Int(v))) if v >> 32 != 0) && !matches!(a.child(k, "_STA", vec![]), Some(Ok(Obj::Int(v))) if v & 1 == 0)
+            };
+            let Some(Ok(o)) = self.child(&d, "_DSD", vec![]).filter(|_| kids.iter().any(|k| chip(self, k))) else { continue };
+            let own = self.extra(o.clone(), false);
+            let get = |name: &str| own.iter().find(|p| p.0 == name).and_then(|p| if let Obj::Int(v) = p.1 { Some(v) } else { None });
+            let list = get("mipi-sdw-manager-list").or_else(|| get("mipi-sdw-master-count").map(|n| (1 << n.min(4)) - 1)).unwrap_or(0);
+            let parts = self.extra(o, true);
+            let mut out = vec![];
+            for n in (0..4u8).filter(|n| list >> n & 1 == 1) {
+                let name = format!("mipi-sdw-link-{n}-subproperties");
+                let part = match parts.iter().find(|p| p.0 == name) {
+                    Some((_, Obj::Str(s))) => self.child(&d, s, vec![]),
+                    Some((_, o)) => Some(Ok(o.clone())),
+                    None => None,
+                };
+                if let Some(Ok(o)) = part {
+                    out.push((n, self.extra(o, false).into_iter().filter_map(|(k, v)| if let Obj::Int(v) = v { Some((k, v)) } else { None }).collect()));
+                }
+            }
+            return out;
+        }
+        vec![]
+    }
+
     // --- lettura del flusso ---
 
     fn byte(&mut self) -> R<u8> {
@@ -453,6 +522,15 @@ impl<H: Host> Aml<H> {
                 Obj::Ref(t) => *t,
                 o => Target::Value(o),
             },
+        })
+    }
+
+    /// Ciò che sta dietro il riferimento di un `DerefOf`.
+    fn behind(&mut self, f: &mut Frame) -> R<Target> {
+        Ok(match self.term(f)? {
+            Obj::Ref(t) => *t,
+            Obj::Str(s) => Target::Name(self.find(&(s.starts_with('\\'), 0, path(&s)), &f.scope).ok_or("DerefOf: nome assente")?),
+            o => Target::Value(o),
         })
     }
 
@@ -869,14 +947,10 @@ impl<H: Host> Aml<H> {
                 self.store(&t, r.clone(), f)?;
                 r
             }
-            0x83 => match self.term(f)? {
-                Obj::Ref(t) => self.load_t(&t, f)?,
-                Obj::Str(s) => {
-                    let p = self.find(&(s.starts_with('\\'), 0, path(&s)), &f.scope).ok_or("DerefOf: nome assente")?;
-                    self.load_t(&Target::Name(p), f)?
-                }
-                o => o,
-            },
+            0x83 => {
+                let t = self.behind(f)?;
+                self.load_t(&t, f)?
+            }
             0x86 => {
                 self.target(f)?;
                 self.term(f)?;
@@ -892,7 +966,13 @@ impl<H: Host> Aml<H> {
                 } as u64)
             }
             0x88 => {
-                let base = self.target(f)?;
+                // Un pacchetto dentro un altro si cambia dov'è, non in una copia: `DerefOf (A [1]) [3] = x`.
+                let base = if self.peek()? == 0x83 {
+                    self.pc += 1;
+                    self.behind(f)?
+                } else {
+                    self.target(f)?
+                };
                 let i = self.arg(f)? as usize;
                 let r = Obj::Ref(Box::new(Target::Index(Box::new(base), i)));
                 let t = self.target(f)?;

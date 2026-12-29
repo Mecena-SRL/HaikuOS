@@ -15,7 +15,7 @@ use web::image::{ImageCache, Photo, Pic};
 use web::layout::{part, BulletKind, Item, LayerSpec, Page, Paint, Radii, Scroller, View};
 use web::math::sqrt;
 use web::mem::{Free, Meter};
-use web::raster::{blend, lerp, over, premul, scale, Mask, Raster};
+use web::raster::{blend, lerp, over, premul, scale, Mask, Raster, Sampler};
 use web::svg::{cover, fx, Svg};
 
 /// Byte delle cose tenute da parte fra un disegno e l'altro.
@@ -504,12 +504,12 @@ impl<'p> Run<'p> {
                     sh.fill(cut, &s, &ink);
                 }
             }
-            Item::Image { rect, at, radius, src, .. } => {
+            Item::Image { rect, at, radius, src, near, .. } => {
                 if empty(meet(map.rect(rect), cut.r)) {
                     return;
                 }
                 let s = self.shape(map, rect, radius);
-                if let Some(ink) = src.as_deref().and_then(|u| self.tiled(u, map.rect(at), cut.r, (false, false))) {
+                if let Some(ink) = src.as_deref().and_then(|u| self.tiled(u, map.rect(at), cut.r, (false, false), *near)) {
                     sh.fill(cut, &s, &ink);
                 }
             }
@@ -624,11 +624,11 @@ impl<'p> Run<'p> {
         Some(match paint {
             Paint::Color(c) => Ink::Flat(premul(*c)),
             Paint::Gradient(g, tile) => Ink::Grad(Grad::new(g, r, map.z, (map.x, map.y), tile.map(|(t, rep)| (tile_of(map, &t), rep)))?),
-            Paint::Image { src, tile, repeat } => return self.tiled(src, tile_of(map, tile), seen, *repeat),
+            Paint::Image { src, tile, repeat, near } => return self.tiled(src, tile_of(map, tile), seen, *repeat, *near),
         })
     }
 
-    fn tiled(&mut self, src: &str, tile: Rect, seen: Rect, repeat: (bool, bool)) -> Option<Ink> {
+    fn tiled(&mut self, src: &str, tile: Rect, seen: Rect, repeat: (bool, bool), near: bool) -> Option<Ink> {
         let pic = self.images?.find(src)?;
         let p = if repeat == (false, false) { meet(tile, seen) } else { seen };
         if empty(tile) || empty(p) {
@@ -640,8 +640,28 @@ impl<'p> Run<'p> {
                 if i.moves() {
                     self.p.film(p);
                 }
-                let r = self.p.scaled(i, (tile.w, tile.h), p, self.m)?;
+                // a quadretti: l'immagine com'è, se da ingrandire
+                let (nat, ask) = ((i.width as i32, i.height as i32), (tile.w, tile.h));
+                let r = self.p.scaled(i, if near && nat.0 < ask.0 && nat.1 < ask.1 { nat } else { ask }, p, self.m)?;
                 Tiled { px: r.px, w: r.w, h: r.h, tile, repeat }
+            }
+            Pic::Canvas(c) => {
+                let (p, (w, h), px) = (meet(tile, seen), c.size(), c.px());
+                if empty(p) || px.is_empty() {
+                    return None;
+                }
+                self.p.film(p);
+                if near || (w, h) == (tile.w, tile.h) {
+                    return Some(Ink::Image(Tiled { px, w, h, tile, repeat: (false, false) }));
+                }
+                let n = p.w as usize * p.h as usize;
+                if !self.m.limit.room(n * 4) || !self.m.spend(n * 8) {
+                    return None;
+                }
+                let m = [tile.w as f32 / w as f32, 0.0, 0.0, tile.h as f32 / h as f32, (tile.x - p.x) as f32, (tile.y - p.y) as f32];
+                let s = Sampler::part(&px, w as usize, (w, h), &m, [2, 2], false)?;
+                let px = (0..p.h).flat_map(|y| (0..p.w).map(move |x| (x, y))).map(|(x, y)| s.at(x, y)).collect();
+                Tiled { px: Rc::new(px), w: p.w, h: p.h, tile: p, repeat: (false, false) }
             }
             Pic::Vector(v) => self.p.vector(v, tile, repeat, seen, self.m)?,
             Pic::Film(f) => {

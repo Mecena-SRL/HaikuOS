@@ -22,10 +22,14 @@ pub mod gm;
 pub mod hal;
 pub mod hda;
 pub mod midi;
+pub mod nhlt;
 pub mod pipe;
 pub mod rate;
 pub mod sbc;
+pub mod sdca;
+pub mod sdw;
 pub mod smf;
+pub mod sof;
 #[cfg(target_has_atomic = "64")]
 pub mod soft;
 pub mod speaker;

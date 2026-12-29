@@ -159,7 +159,93 @@ struct Seriale {
     n: usize,
 }
 
+/// Segna in coda i byte che vengono dal mouse (porta ausiliaria).
+const AUX: u16 = 0x100;
+
+/// Il controllore 8042 con tastiera e mouse PS/2. Traduce già in insieme 1: i codici entrano come sono.
+struct Tastiera {
+    coda: [u16; 64],
+    da: usize,
+    n: usize,
+    ctr: u8,
+    /// Comando del controllore o della tastiera che aspetta il suo dato.
+    attesa: u8,
+    /// Il mouse manda i suoi spostamenti (comando 0xF4).
+    topo: bool,
+}
+
+impl Tastiera {
+    fn metti(&mut self, b: u8) {
+        self.metti_16(u16::from(b));
+    }
+
+    fn aux(&mut self, b: &[u8]) {
+        b.iter().for_each(|&b| self.metti_16(AUX | u16::from(b)));
+    }
+
+    fn metti_16(&mut self, b: u16) {
+        if self.n < self.coda.len() {
+            self.coda[(self.da + self.n) % self.coda.len()] = b;
+            self.n += 1;
+        }
+    }
+
+    /// Un comando al mouse (o il suo dato: risponde «ricevuto» a tutto).
+    fn al_topo(&mut self, v: u8) {
+        self.aux(&[0xFA]);
+        match v {
+            0xFF => {
+                self.topo = false;
+                self.aux(&[0xAA, 0]);
+            }
+            0xF2 => self.aux(&[0]),
+            0xE9 => self.aux(&[0, 2, 100]),
+            0xEB => self.aux(&[8, 0, 0]),
+            0xF4 => self.topo = true,
+            0xF5 | 0xF6 => self.topo = false,
+            _ => {}
+        }
+    }
+
+    fn comando(&mut self, v: u8) {
+        match v {
+            0x20 => self.metti(self.ctr),
+            0xAA => self.metti(0x55),
+            0xAB | 0xA9 => self.metti(0),
+            0xA7 => self.ctr |= 0x20,
+            0xA8 => self.ctr &= !0x20,
+            0xAD => self.ctr |= 0x10,
+            0xAE => self.ctr &= !0x10,
+            0x60 | 0xD1 | 0xD2 | 0xD3 | 0xD4 => self.attesa = v,
+            _ => {}
+        }
+    }
+
+    fn dato(&mut self, v: u8) {
+        match core::mem::take(&mut self.attesa) {
+            0x60 => self.ctr = v,
+            0xD1 => {}
+            // Il giro di prova della porta ausiliaria: il byte torna come dal mouse.
+            0xD3 => self.aux(&[v]),
+            0xD4 => self.al_topo(v),
+            0xD2 => self.metti(v),
+            // Il dato di un comando della tastiera.
+            0xED | 0xF0 | 0xF3 => self.metti(0xFA),
+            _ => {
+                self.metti(0xFA);
+                match v {
+                    0xFF => self.metti(0xAA),
+                    0xF2 => [0xAB, 0x41].into_iter().for_each(|b| self.metti(b)),
+                    0xED | 0xF0 | 0xF3 => self.attesa = v,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 pub struct Dispositivi {
+    t: Tastiera,
     pub pic: Pic,
     pit: [Contatore; 3],
     /// Porta 0x61: cancello del contatore 2 e altoparlante.
@@ -171,6 +257,7 @@ pub struct Dispositivi {
 impl Dispositivi {
     pub const fn new() -> Self {
         Self {
+            t: Tastiera { coda: [0; 64], da: 0, n: 0, ctr: 0x65, attesa: 0, topo: false },
             pic: Pic { a: Chip::new(8), b: Chip::new(0x70) },
             pit: [Contatore::new(); 3],
             p61: 0,
@@ -189,6 +276,34 @@ impl Dispositivi {
         s.n += 1;
         self.irq_seriale();
         true
+    }
+
+    /// Codice di un tasto premuto o lasciato (insieme 1).
+    pub fn tasto(&mut self, b: u8) {
+        if self.t.ctr & 0x10 == 0 {
+            self.t.metti(b);
+            self.irq_tastiera();
+        }
+    }
+
+    /// Spostamento (y in giù) e pulsanti del mouse: sinistro 1, destro 2, centrale 4.
+    pub fn topo(&mut self, pulsanti: u8, dx: i8, dy: i8) {
+        let t = &mut self.t;
+        if t.topo && t.ctr & 0x20 == 0 && t.n + 3 <= t.coda.len() {
+            let (x, y) = (i16::from(dx), -i16::from(dy));
+            t.aux(&[8 | pulsanti & 7 | u8::from(x < 0) << 4 | u8::from(y < 0) << 5, x as u8, y as u8]);
+            self.irq_tastiera();
+        }
+    }
+
+    fn irq_tastiera(&mut self) {
+        let t = &self.t;
+        if t.n > 0 {
+            let (bit, irq) = if t.coda[t.da] & AUX != 0 { (2, 12) } else { (1, 1) };
+            if t.ctr & bit != 0 {
+                self.pic.alza(irq);
+            }
+        }
     }
 
     fn irq_seriale(&mut self) {
@@ -212,6 +327,20 @@ impl Dispositivi {
             0x20 | 0x21 => self.pic.a.leggi(porta & 1 != 0),
             0xA0 | 0xA1 => self.pic.b.leggi(porta & 1 != 0),
             0x40..=0x42 => self.pit[usize::from(porta - 0x40)].leggi(ora),
+            0x60 => {
+                let t = &mut self.t;
+                let b = t.coda[t.da];
+                if t.n > 0 {
+                    (t.da, t.n) = ((t.da + 1) % t.coda.len(), t.n - 1);
+                }
+                self.irq_tastiera();
+                b as u8
+            }
+            0x64 => {
+                let t = &self.t;
+                let pieno = t.n > 0;
+                0x14 | u8::from(pieno) | u8::from(pieno && t.coda[t.da] & AUX != 0) << 5
+            }
             0x61 => {
                 let c = &self.pit[2];
                 let fuori = self.p61 & 1 != 0 && c.passati(ora) >= u64::from(c.carico);
@@ -276,6 +405,14 @@ impl Dispositivi {
                     self.pit[2].da = ora;
                 }
                 self.p61 = v;
+            }
+            0x60 => {
+                self.t.dato(v);
+                self.irq_tastiera();
+            }
+            0x64 => {
+                self.t.comando(v);
+                self.irq_tastiera();
             }
             0x70 => self.cmos = v & 0x7F,
             0x3F8..=0x3FF => {

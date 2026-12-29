@@ -316,7 +316,7 @@ pub fn scrivi(film: &Film, serie: Id) -> (String, Resoconto) {
         let p = t.p;
         let ripresa = film.get::<Ripresa>(p.fonte);
         if ripresa.is_none() {
-            r.perso("pezzo senza ripresa (titolo, colore, sequenza)", &p.nome);
+            r.perso("titolo, colore o sequenza: resta un buco", &p.nome);
             continue;
         }
         let canali = match (t.specie, t.posti.as_slice()) {
@@ -347,7 +347,7 @@ pub fn scrivi(film: &Film, serie: Id) -> (String, Resoconto) {
         match passa {
             Some(q) => {
                 if q.avanti != 0 {
-                    r.vicino("passaggio a cavallo del taglio, spostato dopo", nome);
+                    r.vicino("passaggio a cavallo del taglio: comincia dal taglio", nome);
                 }
                 let tipo = match q.tipo.as_str() {
                     "dissolvenza" => "D".into(),

@@ -530,6 +530,10 @@ impl Posta {
 
     /// Il file scelto entra nel messaggio che si sta scrivendo.
     pub fn allega(&mut self, nome: &str, dati: Vec<u8>) {
+        // Un file dato da fuori («Apri con»): si comincia un messaggio.
+        if self.compose.is_none() {
+            self.key(K_CTRL | 'n' as u32);
+        }
         let Some(c) = &mut self.compose else { return };
         if c.att.iter().map(|a| a.dati.len()).sum::<usize>() + dati.len() > MAX_ALLEGATI {
             self.note = "Allegati troppo grandi: al massimo 8 MB";

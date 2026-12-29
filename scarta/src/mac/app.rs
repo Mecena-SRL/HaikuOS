@@ -24,27 +24,31 @@ pub struct Programma {
 /// Un Mach-O, letto per quello che serve qui.
 struct Mach { tipo: usize, librerie: Vec<String> }
 
-/// La parte per Intel a 64 bit di un Mach-O; se non c'è, perché. `None`: non è un Mach-O.
-fn intel(b: &[u8]) -> Option<Result<&[u8], &'static str>> {
-    const X64: usize = 0x100_0007;
-    const SILICON: &str = "È solo per i Mac con processore Apple: per queste app il traduttore non c'è ancora.";
+/// Le parti di un Mach-O che girano qui: per Intel a 64 bit, e per Apple Silicon, che si traduce. Se non ce n'è, perché.
+/// `None`: non è un Mach-O.
+fn parti(b: &[u8]) -> Option<Result<[Option<&[u8]>; 2], &'static str>> {
+    const VECCHIO: &str = "È per i Mac di una volta: a 32 bit, o con processore PowerPC.";
     let uno = |b: &[u8]| match (b.get(..4)?, l32(b, 4)?) {
-        (b"\xCF\xFA\xED\xFE", X64) => Some(Ok(())),
-        (b"\xCF\xFA\xED\xFE", _) => Some(Err(SILICON)),
-        (b"\xCE\xFA\xED\xFE" | b"\xFE\xED\xFA\xCE" | b"\xFE\xED\xFA\xCF", _) => Some(Err("È per i Mac di una volta: a 32 bit, o con processore PowerPC.")),
+        (b"\xCF\xFA\xED\xFE", 0x100_0007) => Some(Some(0)),
+        (b"\xCF\xFA\xED\xFE", 0x100_000C) => Some(Some(1)),
+        (b"\xCF\xFA\xED\xFE" | b"\xCE\xFA\xED\xFE" | b"\xFE\xED\xFA\xCE" | b"\xFE\xED\xFA\xCF", _) => Some(None),
         _ => None,
     };
-    let lungo = match b.get(..4)? { b"\xCA\xFE\xBA\xBE" => false, b"\xCA\xFE\xBA\xBF" => true, _ => return uno(b).map(|r| r.map(|_| b)) };
+    let mut r = [None; 2];
+    let lungo = match b.get(..4)? {
+        b"\xCA\xFE\xBA\xBE" => false,
+        b"\xCA\xFE\xBA\xBF" => true,
+        _ => return Some(match uno(b)? { Some(k) => { r[k] = Some(b); Ok(r) } None => Err(VECCHIO) }),
+    };
     // Anche i programmi Java cominciano così: ma lì il numero dopo è una versione, più alta.
     let n = b32(b, 4).filter(|n| (1..20).contains(n))?;
-    let mut perche = SILICON;
     for i in 0..n {
         let q = 8 + i * if lungo { 32 } else { 20 };
         let (at, k) = if lungo { (b64(b, q + 8)?, b64(b, q + 16)?) } else { (b32(b, q + 8)?, b32(b, q + 12)?) };
         let p = b.get(at..at.checked_add(k)?)?;
-        match uno(p)? { Ok(()) => return Some(Ok(p)), Err(e) => perche = if perche == SILICON { e } else { perche } }
+        if let Some(k) = uno(p)? { r[k] = r[k].or(Some(p)); }
     }
-    Some(Err(perche))
+    Some(if r == [None; 2] { Err(VECCHIO) } else { Ok(r) })
 }
 fn mach(b: &[u8]) -> Option<Mach> {
     let mut m = Mach { tipo: l32(b, 12)?, librerie: Vec::new() };
@@ -75,14 +79,18 @@ pub fn programma(a: Aperto) -> Esito<Programma> {
     let mut perche = "Non contiene nessun programma da aprire.";
     // I programmi che vanno bene: percorso, peso.
     let mut buoni: Vec<(String, usize, bool)> = Vec::new();
+    // Un processore per tutta l'app, che non può mescolarli: Intel, se il suo programma più grosso ce l'ha.
+    let quale = a.roba.iter().filter(|r| !via(&r.0)).filter_map(|r| match &r.1 { Cosa::File { byte, .. } => parti(byte)?.ok(), _ => None })
+        .filter(|p| p[0].or(p[1]).and_then(|b| l32(b, 12)) == Some(2)).max_by_key(|p| p[0].or(p[1]).map_or(0, <[u8]>::len)).map_or(0, |p| p[0].is_none() as usize);
     for (q, c) in a.roba {
         let q = q.strip_prefix("private/").map_or(q.clone(), Into::into);
         if via(&q) { continue; }
         let c = match c {
-            Cosa::File { byte, segni } => match intel(&byte) {
+            Cosa::File { byte, segni } => match parti(&byte) {
                 None => Cosa::File { byte, segni },
                 Some(Err(e)) => { if segni & EXEC != 0 { perche = e; } continue; }
                 Some(Ok(b)) => {
+                    let Some(b) = b[quale] else { continue };
                     if let Some(m) = mach(b).filter(|m| m.tipo == 2) { buoni.push((q.clone(), b.len(), grafica(&m))); }
                     // Di un programma per più processori basta la parte che gira qui.
                     let byte = if b.len() < byte.len() { b.to_vec() } else { byte };

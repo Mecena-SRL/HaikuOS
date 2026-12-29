@@ -7,7 +7,7 @@ use core::arch::{asm, x86_64::__cpuid_count};
 use core::ptr::addr_of_mut;
 
 use haiku_vm::abi::*;
-use haiku_vm::{carica, Casa, Macchina};
+use haiku_vm::{carica, iso, Casa, Macchina};
 
 fn call(nr: u64, a: u64, b: u64) -> u64 {
     let r;
@@ -68,10 +68,11 @@ unsafe fn zona<'a>(z: (u64, u64)) -> &'a mut [u8] {
 fn passo(c: &Concessione) -> u64 {
     // SAFETY: un filo solo; le zone sono della concessione.
     let (m, stato, k) = unsafe { (&mut *addr_of_mut!(MACCHINA), &mut *addr_of_mut!(STATO), &mut *addr_of_mut!(KERNEL)) };
+    // SAFETY: come sopra.
+    let (ram, mut disco): (_, &[u8]) = unsafe { (zona(c.ram), &*zona(c.disco)) };
     if c.op == 0 {
-        // SAFETY: come sopra.
-        let (ram, kernel, initrd, riga) = unsafe { (zona(c.ram), zona(c.kernel), zona(c.initrd), zona(c.riga)) };
-        return match carica::linux(ram, kernel, initrd, riga) {
+        let avvio = iso::avvio(&mut disco).ok_or("nessun Linux da avviare in questa immagine");
+        return match avvio.and_then(|a| carica::linux(ram, &mut disco, &a)) {
             Ok(s) => {
                 *stato = Some(s);
                 ANCORA
@@ -83,8 +84,13 @@ fn passo(c: &Concessione) -> u64 {
         };
     }
     let Some(s) = stato else { return SPENTO };
-    if c.tasto < 256 {
-        m.d.digita(c.tasto as u8);
+    let t = c.tasto;
+    if t < SERIALE {
+        m.d.tasto(t as u8);
+    } else if t < TOPO {
+        m.d.digita(t as u8);
+    } else if t != u64::MAX {
+        m.d.topo(t as u8, (t >> 16) as i8, (t >> 24) as i8);
     }
     let fine = k.ora_us() + GIRO_US;
     loop {
@@ -93,7 +99,7 @@ fn passo(c: &Concessione) -> u64 {
             return SPENTO;
         }
         let guasto = s.uscita == U_GUASTO;
-        if let Some(e) = m.esce(s, k) {
+        if let Some(e) = m.esce(s, k, ram, &mut disco) {
             if guasto {
                 b"[ospite fermato: guasto]\n".iter().for_each(|&b| k.scrive(b));
             }

@@ -1,4 +1,4 @@
-//! Il servizio IA: il motore `ia/` in un processo suo, che vede solo il modello e la sua memoria.
+//! Il servizio IA: il motore `ia/` in un processo suo, che vede solo i modelli, l'immagine da leggere e la sua memoria.
 //! Il kernel lo chiama e lui torna (`abi.rs`); ciò che sta nelle variabili statiche resta. A ogni passo il kernel
 //! può farlo entrare anche su altri core (`AIUTA`), che si dividono i conti.
 #![no_std]
@@ -10,6 +10,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use haiku_ia::ocr::{Immagine, Ocr, Riquadro};
 use haiku_ia::{chat::Da, gguf::Gguf, Chat, Model, Team, Tokenizer};
 use haiku_memcore::heap::Heap;
 
@@ -89,12 +90,36 @@ impl Team for Squadra {
     }
 }
 
+static mut OCCHI: Option<Ocr<'static>> = None;
+static mut RIGHE: alloc::vec::Vec<Riquadro> = alloc::vec::Vec::new();
+
+/// La memoria di lavoro, data all'allocatore la prima volta.
+fn memoria(r: &abi::Richiesta) {
+    static FATTA: AtomicBool = AtomicBool::new(false);
+    if !FATTA.swap(true, SeqCst) {
+        // SAFETY: la zona che il kernel ha mappato, prima di ogni allocazione.
+        solo_io(|h| unsafe { h.init(abi::MEMORIA as usize, r.memoria as usize) })
+    }
+}
+
+/// I pezzi della zona dell'OCR: le due reti, i caratteri, l'immagine.
+fn zona(r: &abi::Richiesta) -> ([&'static [u8]; 3], Immagine<'static>) {
+    let mut at = abi::OCR_DATI;
+    let parti = r.ocr.map(|len| {
+        // SAFETY: il kernel l'ha mappata, lunga quanto dice, e resta finché il processo vive.
+        let p = unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) };
+        at += len.next_multiple_of(4096);
+        p
+    });
+    let (w, h) = (r.larga as usize, r.alta as usize);
+    // SAFETY: come sopra; allineata alla pagina.
+    (parti, Immagine { px: unsafe { core::slice::from_raw_parts(at as *const u32, w * h) }, larga: w })
+}
+
 fn prepara(r: &abi::Richiesta) -> Option<Chat<'static, 'static>> {
-    // SAFETY: le due zone che il kernel ha mappato, una volta sola, prima di ogni allocazione.
-    let file: &'static [u8] = unsafe {
-        (*addr_of_mut!(H)).init(abi::MEMORIA as usize, r.memoria as usize);
-        core::slice::from_raw_parts(abi::MODELLO as *const u8, r.modello as usize)
-    };
+    memoria(r);
+    // SAFETY: la zona del modello, mappata dal kernel.
+    let file: &'static [u8] = unsafe { core::slice::from_raw_parts(abi::MODELLO as *const u8, r.modello as usize) };
     let g: &'static Gguf = Box::leak(Box::new(Gguf::parse(file)?));
     let model: &'static Model = Box::leak(Box::new(Model::new(g)?));
     let tok: &'static Tokenizer = Box::leak(Box::new(Tokenizer::new(g)?));
@@ -139,6 +164,45 @@ pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
             }
             None => abi::ROTTO,
         },
+        abi::OCR => {
+            memoria(r);
+            let ([trova, leggi, yml], img) = zona(r);
+            // SAFETY: come per `CHAT`.
+            let (occhi, righe) = unsafe { (&mut *addr_of_mut!(OCCHI), &mut *addr_of_mut!(RIGHE)) };
+            if occhi.is_none() {
+                *occhi = core::str::from_utf8(yml).ok().and_then(|y| Ocr::new(trova, leggi, y));
+            }
+            match occhi.as_ref().and_then(|o| o.trova(img, &Squadra(1 + r.aiutanti as usize))) {
+                Some(mut v) => {
+                    // Si leggono dalla coda.
+                    v.reverse();
+                    *righe = v;
+                    r.len = 0;
+                    if righe.is_empty() { abi::FINE } else { abi::ALTRO }
+                }
+                None => abi::ROTTO,
+            }
+        }
+        abi::OCR_RIGA => {
+            // SAFETY: come per `CHAT`.
+            let (occhi, righe) = unsafe { (&*addr_of_mut!(OCCHI), &mut *addr_of_mut!(RIGHE)) };
+            let testo = occhi.as_ref().zip(righe.pop()).and_then(|(o, q)| o.riga(zona(r).1, q, &Squadra(1 + r.aiutanti as usize)));
+            match testo {
+                Some(mut t) => {
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    let mut n = t.len().min(abi::TESTO);
+                    while !t.is_char_boundary(n) {
+                        n -= 1;
+                    }
+                    r.testo[..n].copy_from_slice(&t.as_bytes()[..n]);
+                    r.len = n as u64;
+                    if righe.is_empty() { abi::FINE } else { abi::ALTRO }
+                }
+                None => abi::ROTTO,
+            }
+        }
         _ => abi::ROTTO,
     };
     FINITO.store(r.giro, SeqCst);

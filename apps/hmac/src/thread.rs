@@ -17,6 +17,8 @@ pub struct Thread {
     pub errno: i32,
     /// Un segnale è arrivato a una funzione del programma: chi aspettava si deve fermare.
     pub called: bool,
+    /// La pila per i segnali di un programma tradotto (`sigaltstack`): sta nella sua memoria, e noi restiamo sulla nostra.
+    pub alt: [usize; 3],
     pub tid: i32,
     /// `pthread_cancel`: 1 chiesto, 2 rimandato, 4 il thread è in un'attesa che si può interrompere.
     halt: AtomicU32,
@@ -46,7 +48,12 @@ pub struct Thread {
     pub queue: usize,
     /// Il suo `NSThread`.
     pub object: usize,
+    /// Per i programmi di Apple Silicon (`arm.rs`): il processore tradotto, da dove l'abbiamo richiamato, e la sua memoria.
+    pub cpu: *mut a64::Cpu,
+    pub level: *mut arm::Level,
+    pub arm: (usize, usize),
 }
+impl Thread { pub fn room(&self) -> usize { if self.main { self.len } else { self.stack - self.map - 4096 } } }
 
 pub fn me() -> &'static mut Thread {
     // SAFETY: `gs` è il blocco del thread da prima che giri altro.
@@ -105,7 +112,7 @@ pub struct Attr { sig: u64, size: usize, detached: u64, guard: usize }
 unsafe extern "C" fn enter(t: *mut Thread) -> ! {
     raw!(158, 0x1001, t);
     raw!(14, 2, &(*t).mask as *const u64, 0, 8);
-    let f: extern "C" fn(usize) -> usize = core::mem::transmute((*t).start);
+    let f: extern "C" fn(usize) -> usize = core::mem::transmute(arm::to((*t).start));
     pthread_exit(f((*t).arg))
 }
 
@@ -130,12 +137,12 @@ unsafe fn sweep() {
 pub unsafe fn finish() {
     let t = me();
     objc::objc_autoreleasePoolPop(1);
-    while let Some((f, a)) = t.ends.pop() { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(a); }
+    while let Some((f, a)) = t.ends.pop() { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(f))(a); }
     for _ in 0..4 {
         let mut any = false;
         for k in KEYS..VARS {
             let (v, d) = (core::mem::take(&mut t.slots[k]), DTORS[k - KEYS]);
-            if v != 0 && d > 1 { any = true; core::mem::transmute::<usize, extern "C" fn(usize)>(d)(v); }
+            if v != 0 && d > 1 { any = true; core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(d))(v); }
         }
         if !any { break; }
     }
@@ -230,9 +237,10 @@ c! {
         let t = me();
         t.halt.store(2, SeqCst);
         // Funzione, argomento, la prossima.
-        while t.slots[1] != 0 { let h = *(t.slots[1] as *const [usize; 3]); t.slots[1] = h[2]; core::mem::transmute::<usize, extern "C" fn(usize)>(h[0])(h[1]); }
+        while t.slots[1] != 0 { let h = *(t.slots[1] as *const [usize; 3]); t.slots[1] = h[2]; core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(h[0]))(h[1]); }
         finish();
         me().ret = v;
+        arm::gone();
         raw!(60, 0);
         sys::quit(0)
     }
@@ -271,8 +279,8 @@ c! {
     fn pthread_mach_thread_np(t: *const Thread) -> u32 { (*t).tid as u32 }
     fn pthread_setname_np(n: *const u8) -> i32 { put(me().name.as_mut_ptr(), 64, bytes(n)); raw!(157, 15, me().name.as_ptr()); 0 }
     fn pthread_getname_np(t: *const Thread, b: *mut u8, n: usize) -> i32 { put(b, n, bytes((*t).name.as_ptr())); 0 }
-    fn pthread_get_stackaddr_np(t: *const Thread) -> usize { (*t).stack }
-    fn pthread_get_stacksize_np(t: *const Thread) -> usize { if (*t).main { (*t).len } else { (*t).stack - (*t).map - 4096 } }
+    fn pthread_get_stackaddr_np(t: *const Thread) -> usize { if arm::on() && core::ptr::eq(t, me()) { arm::cpu(); } if (*t).cpu.is_null() { (*t).stack } else { (*t).cpu as usize } }
+    fn pthread_get_stacksize_np(t: *const Thread) -> usize { (*t).room() }
     fn pthread_setschedparam(_t: usize, _p: i32, _s: usize) -> i32 { 0 }
     fn pthread_getschedparam(_t: usize, p: *mut i32, s: *mut i32) -> i32 { (*p, *s) = (1, 31); 0 }
     fn pthread_set_qos_class_self_np(_q: u32, _p: i32) -> i32 { 0 }
@@ -370,7 +378,7 @@ c! {
     fn pthread_once(o: *mut Once, f: extern "C" fn()) -> i32 {
         if (*o).n.load(Acquire) == 2 { return 0; }
         if (*o).n.compare_exchange(0, 1, Acquire, Acquire).is_ok() {
-            f();
+            arm::fun(f)();
             (*o).n.store(2, Release);
             wake(&(*o).n, i32::MAX);
         } else {
@@ -409,14 +417,14 @@ c! {
         // Il programma guarda da sé se il primo numero è tutto uno.
         let n = &*(o as *const AtomicU32);
         if n.compare_exchange(0, 1, Acquire, Acquire).is_ok() {
-            f(a);
+            arm::fun(f)(a);
             *(o as *mut i64) = -1;
             wake(n, i32::MAX);
         } else {
             while n.load(Acquire) == 1 { wait(n, 1, null()); }
         }
     }
-    fn dispatch_once(o: *mut Once, b: *const usize) { dispatch_once_f(o, b as usize, core::mem::transmute::<usize, extern "C" fn(usize)>(*b.add(2))) }
+    fn dispatch_once(o: *mut Once, b: *const usize) { dispatch_once_f(o, b as usize, core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(*b.add(2)))) }
 
 // Semafori con un nome: valgono fra i thread di questo programma, non fra programmi diversi.
     fn sem_unlink(n: *const u8) -> i32 { NAMED_LOCK.take(); let gone = (*&raw mut NAMED).remove(&text(n)).is_some(); NAMED_LOCK.leave(); if gone { 0 } else { fail(2) } }
@@ -443,20 +451,21 @@ also! { "os_unfair_lock_lock_with_options" os_unfair_lock_lock; }
 
 /// `ucontext.h`: più pile nello stesso thread. I registri stanno nel posto che la struttura del Mac lascia al processore (dal byte 56).
 #[unsafe(naked)]
-unsafe extern "C" fn getcontext() {
+pub unsafe extern "C" fn getcontext() {
     naked_asm!("mov [rdi+56], rbx", "mov [rdi+64], rbp", "mov [rdi+72], r12", "mov [rdi+80], r13", "mov [rdi+88], r14", "mov [rdi+96], r15",
         "lea rax, [rsp+8]", "mov [rdi+104], rax", "mov rax, [rsp]", "mov [rdi+112], rax", "xor eax, eax", "ret")
 }
 #[unsafe(naked)]
-unsafe extern "C" fn setcontext() {
+pub unsafe extern "C" fn setcontext() {
     naked_asm!("mov rbx, [rdi+56]", "mov rbp, [rdi+64]", "mov r12, [rdi+72]", "mov r13, [rdi+80]", "mov r14, [rdi+88]", "mov r15, [rdi+96]", "mov rsp, [rdi+104]", "xor eax, eax", "jmp qword ptr [rdi+112]")
 }
 #[unsafe(naked)]
-unsafe extern "C" fn swapcontext() { naked_asm!("call {}", "add qword ptr [rdi+104], 8", "mov rax, [rsp]", "mov [rdi+112], rax", "mov rdi, rsi", "jmp {}", sym getcontext, sym setcontext) }
+pub unsafe extern "C" fn swapcontext() { naked_asm!("call {}", "add qword ptr [rdi+104], 8", "mov rax, [rsp]", "mov [rdi+112], rax", "mov rdi, rsi", "jmp {}", sym getcontext, sym setcontext) }
 /// Dove comincia una pila nuova: gli argomenti sono lì sopra, `r12` è il contesto e `r13` la funzione.
 #[unsafe(naked)]
 unsafe extern "C" fn begin() { naked_asm!("pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop r8", "pop r9", "call r13", "mov rdi, [r12+32]", "test rdi, rdi", "jnz {}", "xor edi, edi", "call {}", sym setcontext, sym pthread_exit) }
 unsafe extern "C" fn vmakecontext(u: *mut usize, f: usize, n: i32, va: *mut fmt::List) {
+    if arm::on() { return arm::make_context(u.cast(), f, n, va); }
     let top = (*u.add(1) + *u.add(2) & !15) - 48;
     for i in 0..n.clamp(0, 6) as usize { *(top as *mut u64).add(i) = fmt::next(va); }
     (*u.add(9), *u.add(10), *u.add(13), *u.add(14)) = (u as usize, f, top, begin as *const () as usize);

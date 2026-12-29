@@ -591,7 +591,7 @@ impl<'a> Build<'a> {
         };
         let m = mul(&mul(&base, &get("gradientTransform").map_or(ID, transform)), &space);
         let spread = match get("spreadMethod") { Some("repeat") => 1, Some("reflect") => 2, _ => 0 };
-        Some(Paint::Gradient(Rc::new(Gradient { kind, m, spread, stops })))
+        Some(Paint::Gradient(Rc::new(Gradient { kind, m, spread, stops, raw: true })))
     }
 
     fn pattern(&mut self, n: NodeId, op: f32, area: Option<[f32; 4]>, cx: &Cx<'a>) -> Option<Paint> {

@@ -6,6 +6,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use haiku_sched::cores::{self, Cores, Job, Mask};
 
+use crate::misure;
+
 const BASE: usize = 0x6000; // vettore SIPI 0x06; pagina libera (mem.rs: tabelle 0x1000..0x5000)
 const MAX_AP: usize = crate::idt::CPUS - 1;
 const STACK: usize = 32 * 1024;
@@ -24,8 +26,29 @@ static AP_TICKET: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicU32 = AtomicU32::new(0);
 /// Core secondari in uso, numerati da 1 senza buchi: lo decide `sipi` quando chiude la porta.
 static ONLINE: AtomicU32 = AtomicU32::new(0);
-/// Una casella di lavoro per core (indice logico: 0 = core di avvio).
-pub static POOL: Cores<{ MAX_AP + 1 }> = Cores::new();
+/// Una casella di lavoro per core (indice logico: 0 = core di avvio). Il lavoro resta sul conto di chi lo dà.
+pub static POOL: Pool = Pool(Cores::new());
+pub struct Pool(Cores<{ MAX_AP + 1 }>);
+
+impl core::ops::Deref for Pool {
+    type Target = Cores<{ MAX_AP + 1 }>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Pool {
+    pub fn submit(&self, c: usize, job: Job, arg: usize) -> bool {
+        misure::presta(c);
+        self.0.submit(c, job, arg)
+    }
+    pub fn poll(&self, c: usize) -> bool {
+        self.0.working(c) && {
+            let _t = misure::preso();
+            self.0.poll(c)
+        }
+    }
+}
 const WAKE_VEC: usize = 48;
 /// Timer di prelazione dei core secondari (acceso solo mentre gira un thread di app).
 pub const PREEMPT_VEC: usize = 49;
@@ -174,6 +197,7 @@ extern "C" fn ap_main(id: u32) -> ! {
         if POOL.poll(me) {
             continue;
         }
+        let _t = misure::riposo();
         unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
     }
 }
@@ -192,6 +216,16 @@ pub fn slice_timer(n: u32) {
             r(0x380).write_volatile(0);
         }
     }
+}
+
+/// Il vettore di prelazione su questo core, appena gli interrupt si riaccendono: come se il tick arrivasse adesso.
+pub fn subito() -> bool {
+    // SAFETY: solo lettura; la scrive `start` prima che esistano app.
+    let apic = unsafe { APIC };
+    if apic != 0 {
+        icr(apic, 1 << 18 | 1 << 14 | PREEMPT_VEC as u32);
+    }
+    apic != 0
 }
 
 /// Chiede di fermare il thread di app sul core `c` al prossimo tick.

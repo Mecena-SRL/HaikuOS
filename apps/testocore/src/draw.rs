@@ -213,6 +213,13 @@ pub const S_RISPONDI: u8 = 48;
 pub const S_ARCHIVIO: u8 = 49;
 pub const S_ALLEGA: u8 = 50;
 pub const S_CASUALE: u8 = 51;
+pub const S_MICRO: u8 = 54;
+pub const S_CRUSCOTTO: u8 = 55;
+pub const S_STRATI: u8 = 56;
+pub const S_PROCESSORE: u8 = 57;
+pub const S_MEMORIA: u8 = 58;
+pub const S_SCHEDA: u8 = 59;
+pub const S_INGRANAGGIO: u8 = 60;
 pub const S_CHIAMA: u8 = 0;
 pub const S_SCUDO: u8 = 4;
 pub const S_BLOCCA: u8 = 8;
@@ -479,6 +486,44 @@ pub fn testata(o: &mut Vec<u8>, m: &super::Metrics, z: [i32; 3], volto: u8, nome
         }
     }
     (p.alta, p.comandi)
+}
+
+/// L'andamento di un numero nel tempo (comando 27, `ui::andamento`): i valori da 0 a 254, da sinistra a destra;
+/// `IGNOTO` = lì non si sa. Con `griglia` un filo a ogni quarto.
+pub const IGNOTO: u8 = 255;
+pub fn andamento(o: &mut Vec<u8>, r: [i32; 4], griglia: bool, c: u8, v: &[u8]) {
+    let v = &v[v.len().saturating_sub(255)..];
+    if o.len() + 12 + v.len() <= MAX_PAINT {
+        o.push(27);
+        nums(o, &r);
+        o.extend([griglia as u8, c, v.len() as u8]);
+        o.extend_from_slice(v);
+    }
+}
+
+/// Fermandosi su `r` il sistema dice `s` nel cartellino (comando 28).
+pub fn cartellino(o: &mut Vec<u8>, r: [i32; 4], s: &str) {
+    if o.len() + 10 + s.len().min(255) <= MAX_PAINT {
+        o.push(28);
+        nums(o, &r);
+        put_str(o, s);
+    }
+}
+
+/// Un testo che va a capo da solo dentro `r` (comando 5): di una persona o un nome, non si traduce.
+pub fn paragrafo(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+    if o.len() + 13 + s.len() <= MAX_PAINT {
+        o.push(5);
+        nums(o, &r);
+        o.extend([fs, c]);
+        o.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        o.extend_from_slice(s.as_bytes());
+    }
+}
+
+/// Lo stesso con una frase dell'interfaccia: il sistema la traduce.
+pub fn frase(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+    paragrafo(o, r, fs, c | 128, s);
 }
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
@@ -1026,6 +1071,11 @@ impl<S: Side> Testo<S> {
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
+        // Record 23: la parola scelta, per «Cerca nel Dizionario» del tasto destro.
+        if let Some((a, b)) = self.sel().filter(|(a, b)| a.row == b.row && b.col - a.col <= 40) {
+            o.push(23);
+            put_str(o, &self.get(a, b));
+        }
         let (sel, undo, redo) = (self.sel().is_none() as u8, self.undo.is_empty() as u8, self.redo.is_empty() as u8);
         menu(o, "Modifica");
         item(o, 1, undo, "Ctrl Z", "Annulla");

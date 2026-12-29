@@ -47,7 +47,7 @@ impl Messaggi {
     }
 
     /// Fa la mia catena e la annuncia nella cassetta di gruppo (cifrata col segreto del gruppo).
-    fn share_chain(&mut self, id: &str) {
+    pub(crate) fn share_chain(&mut self, id: &str) {
         let Some(i) = self.big_at(id) else { return };
         let Some(v) = self.vault.as_mut() else { return };
         let c = SendChain::new(v.fresh_key());

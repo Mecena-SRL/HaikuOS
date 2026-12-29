@@ -950,11 +950,6 @@ pub static IMAGE: &[Def] = &[
         Ok(p.into())
     }),
 ];
-pub static CANVAS: &[Def] = &[
-    def!(fun el "getContext" 1 |_it, _n, _a| Value::Null),
-    def!(fun el "toDataURL" 0 |_it, _n, _a| "data:,"),
-    def!(fun el "toBlob" 1 |it, _n, a| { it.set_timer(0.0, arg(a, 0).clone(), alloc::vec![Value::Null], None); }),
-];
 pub static FRAME: &[Def] = &[
     def!(get el "contentWindow" |_it, _n| Value::Null),
     def!(get el "contentDocument" |_it, _n| Value::Null),

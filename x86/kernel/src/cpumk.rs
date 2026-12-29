@@ -309,6 +309,7 @@ pub fn launch(app: u8, n: usize, entry: u64) -> bool {
 pub fn organize() {
     let now = now_ms();
     if BEAT.swap(now, Ordering::Relaxed) != now {
+        let _t = crate::misure::per(0, crate::misure::MK_CPU);
         with(Sched::step);
     }
 }
@@ -393,6 +394,16 @@ pub fn lend(c: usize, away: bool) {
 
 pub fn resume() {
     with(|s| s.org.pause(false));
+}
+
+/// Volte che il microkernel di un processore è ripartito.
+pub fn conta() -> Option<u32> {
+    with(|s| s.org.stats.restarts)
+}
+
+/// Fili vivi dell'app.
+pub fn fili(app: u8) -> usize {
+    with(|s| s.org.live(app)).unwrap_or(0)
 }
 
 /// Processori in funzione.

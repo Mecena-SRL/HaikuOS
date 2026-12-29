@@ -65,8 +65,10 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 | Traduttore | Chi lo scrive | Lo usano anche |
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
-| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
-| `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
+| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM (`apps/x86lin`) |
+| `apps/x64` (x86-64) | questo thread (kernel a 32 bit) | x86 su ARM |
+| `apps/a32` | thread del GBA | Android |
+| `apps/ppc` | thread del Mac (dal 28/12) | Mac vecchi |
 
 ## Ordine
 
@@ -75,15 +77,30 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
 4. 64 bit su computer a 32 bit: per ultimo.
 
+## x86 senza un processore x86 (`apps/x86lin`)
+
+La macchina del cuscinetto fatta in software: le istruzioni del programma le eseguono `x86cpu` (i386) e `x64` (x86-64),
+le chiamate restano quelle di `cushion`. `no_std`, si compila per ARM64. Sul banco programmi statici veri (C con glibc,
+Rust) danno la stessa uscita del processore vero (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
+
+`x64` ha registri interi, SSE2 e l'x87 di `x86cpu`. CPUID dichiara un x86-64 di base: chi vuole SSE4 o AVX a tutti i
+costi non parte. La virgola mobile x87 (`long double`) è a 64 bit invece di 80.
+
+Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), il traduttore veloce, SSE per i programmi a 32 bit.
+
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Installazione; dischi SATA (AHCI), NVMe e USB |
-| Memoria PAE con W^X, heap, eccezioni, timer | Rete, audio, USB |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Dischi NVMe e USB |
+| Memoria PAE con W^X, heap, eccezioni, timer | USB, Wi-Fi; microfono mai provato |
 | Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
+| Installazione dalla chiavetta live su disco IDE o SATA, con la stessa procedura del 64 bit | |
+| Rete via cavo (Intel e1000, Realtek, PCnet, igb) e Browser con siti cifrati | |
+| Audio Intel HDA e AC97 col motore `haudio`: Musica suona | |
 | La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
-| Documenti salvati con Kintsugi su dischi IDE, in `/carta` (dalla chiavetta live i dischi non si toccano) | |
+| Accesso con password e casa cifrata, come il 64 bit | |
+| Documenti salvati con Kintsugi su dischi IDE e SATA (AHCI), in `/carta` (dalla chiavetta live i dischi non si toccano) | |
 
-Provato con `x86/scripts/test-i686.sh` in QEMU, mai su un PC vero.
-Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`, `ata.rs`, `atadisk.rs`, `carta.rs`, `kintsugi`).
+Provato con `x86/scripts/test-i686.sh` e `test-i686-install.sh` in QEMU, mai su un PC vero.
+Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`, `ata.rs`, `atadisk.rs`, `carta.rs`, `ahci.rs`, `pci.rs`, `blkbase.rs`, `e1000.rs`, `nicpci.rs`, `netio.rs`, `tlsio.rs`, `snd.rs`, `sndpci.rs`, `sndregs.rs`, `kintsugi`).
