@@ -291,7 +291,7 @@ impl Ramp {
         for i in 0..n {
             // La prima e l'ultima voce sono i colori esatti delle fermate.
             let t = first + i as f32 / (n - 1) as f32 * len;
-            while s + 1 < stops.len() && stops[s + 1].0 <= t {
+            while i > 0 && s + 1 < stops.len() && stops[s + 1].0 <= t {
                 s += 1;
             }
             let (a, b) = (stops[s], stops[(s + 1).min(stops.len() - 1)]);
