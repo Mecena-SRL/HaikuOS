@@ -23,8 +23,11 @@ fn num(v: f32) -> String {
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
     if s == "-0" { "0".into() } else { s.into() }
 }
-fn px(v: f32) -> String {
+pub(super) fn px(v: f32) -> String {
     num(v) + "px"
+}
+pub(super) fn families(v: &[String]) -> String {
+    all(v, "serif", |f| if f.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') { f.clone() } else { format!("\"{f}\"") })
 }
 fn lp(l: Lp) -> String {
     match (l.pct == 0.0, l.px == 0.0) {
@@ -236,7 +239,7 @@ fn display(s: &ComputedStyle) -> &'static str {
 
 impl Host {
     /// Lo stile di un elemento, anche dentro una parte nascosta; con `which` quello di `::before` (1) o `::after` (2).
-    fn style_of(&mut self, n: NodeId, which: u8) -> Option<Rc<ComputedStyle>> {
+    pub(super) fn style_of(&mut self, n: NodeId, which: u8) -> Option<Rc<ComputedStyle>> {
         self.layout();
         if which > 0 {
             return self.show.pseudo.get(&(n, which == 2)).or_else(|| self.show.styles.extra.get(&(n, which - 1))).cloned();
@@ -302,7 +305,7 @@ impl Host {
         match p {
             FontSize => px(s.font_size),
             Color | TextFill => color(s.color),
-            FontFamily => all(&s.font_family, "serif", |f| if f.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') { f.clone() } else { format!("\"{f}\"") }),
+            FontFamily => families(&s.font_family),
             FontWeight => s.font_weight.to_string(),
             FontStyle => yes(s.italic, "italic", "normal"),
             FontStretch => num(s.font_stretch) + "%",
@@ -463,6 +466,7 @@ impl Host {
             BackfaceVisibility => yes(s.backface, "hidden", "visible"),
             Filter => match (&s.filter_url, &s.filter) { (Some(u), _) => format!("url(\"{u}\")"), (_, Some(f)) => filter(f), _ => "none".into() },
             BoxShadow => all(&s.shadows, "none", |x| shadow(x, false)),
+            ImageRendering => word("auto -webkit-optimize-contrast crisp-edges pixelated", s.rendering as usize),
             ObjectFit => word("fill contain cover none scale-down", s.object_fit as usize),
             ObjectPosition => format!("{} {}", lp(s.object_pos.0), lp(s.object_pos.1)),
             AnimationName => all(&s.anim.names, "none", String::clone),

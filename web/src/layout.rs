@@ -128,7 +128,8 @@ pub enum Item {
     Bullet { x: f32, y: f32, size: f32, kind: BulletKind, color: Color },
     /// Immagine: riquadro visibile, dove cade l'immagine intera (`object-fit`), sorgente risolta e
     /// testo alternativo.
-    Image { rect: Rect, at: Rect, radius: Radii, src: Option<String>, alt: String },
+    /// `near`: ingrandita si vede a quadretti.
+    Image { rect: Rect, at: Rect, radius: Radii, src: Option<String>, alt: String, near: bool },
     /// Disegno SVG scritto nella pagina, dell'elemento `node`.
     Vector { node: NodeId, rect: Rect, radius: Radii, svg: Rc<Svg> },
     /// Ritaglio (`overflow`): `Some` apre, `None` chiude l'ultimo aperto.
@@ -216,7 +217,7 @@ pub enum Paint {
     /// tutto il riquadro.
     Gradient(Gradient, Option<(Rect, (bool, bool))>),
     /// Immagine ripetuta (orizzontale, verticale) a partire dalla mattonella `tile`.
-    Image { src: String, tile: Rect, repeat: (bool, bool) },
+    Image { src: String, tile: Rect, repeat: (bool, bool), near: bool },
 }
 
 impl Item {

@@ -38,6 +38,10 @@ pub struct App {
     /// Programma che parte, e quelli che il Terminale trova per nome (percorsi, da `usr/bin`).
     pub entry: String,
     pub commands: Vec<String>,
+    /// Le anteprime che sa fare: estensioni separate da spazi, comando (`Manifest::previews`).
+    pub anteprime: Vec<(String, String)>,
+    /// Le estensioni dei file che apre, separate da spazi (`opens`).
+    pub apre: String,
     /// L'app è questo sito: chi parte lo apre, e basta.
     pub site: Option<String>,
     /// Si legge a pezzi (`SuDisco`): non sta mai tutta in memoria.
@@ -286,7 +290,7 @@ fn app_di(p: &Package, m: &Manifest) -> App {
 
 fn del_manifest(m: &Manifest, dev: [u8; 32]) -> App {
     let commands = m.commands().map(String::from).collect();
-    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, site: m.site.map(Into::into), a_pezzi: false }
+    App { id: m.id.into(), name: m.name.into(), version: m.version, origin: m.origin, caps: m.caps.bits(), window: m.window, dev, files: 0, size: 0, icon: None, entry: m.entry.into(), commands, anteprime: m.previews().map(|(e, c)| (e.into(), c.into())).collect(), apre: m.opens.into(), site: m.site.map(Into::into), a_pezzi: false }
 }
 
 /// Com'è un'app dal suo capo; l'icona, se c'è, si legge con `leggi`.
@@ -475,6 +479,17 @@ pub fn elenco(fs: &Fs) -> Vec<u8> {
     let mut v: Vec<u8> = fs.installate.iter().filter(|a| !a.cestino).map(|a| a.n).collect();
     v.sort_by_key(|&n| crate::fs::lower(nome(n)));
     v
+}
+
+/// Le app installate che aprono i file `.est`.
+pub fn che_aprono(fs: &Fs, est: &str) -> Vec<u8> {
+    let apre = |n: u8| con_stato(|s| s.voci.get(n as usize).is_some_and(|v| v.app.apre.split(' ').any(|e| e == est)));
+    if est.is_empty() { Vec::new() } else { elenco(fs).into_iter().filter(|&n| apre(n)).collect() }
+}
+
+/// L'app installata con questa `chiave`.
+pub fn con_chiave(fs: &Fs, id: &str) -> Option<u8> {
+    elenco(fs).into_iter().find(|&n| chiave(n) == id)
 }
 
 /// Il file da cui parte l'app `n`: quello installato, o quello aperto senza installarlo.

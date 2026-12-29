@@ -362,7 +362,7 @@ impl Desk {
                 g = gg;
                 metti(0, col, &mut y, 24, El::Gruppo(g));
             }
-            let nota = format!("{} · {}", app_predefinita(&n.kind, &n.name, &self.predefinite).name(), quando(t, ora));
+            let nota = format!("{} · {}", apps_di(fs, f, &self.predefinite)[0].name(), quando(t, ora));
             metti(0, col, &mut y, riga + 14, El::Riga(icona_di(fs, f), fs.display_name(f), nota, SearchHit::File(f)));
         }
         // Gli scaffali vanno interi: quello che non ci sta comincia la pagina dopo, uno più lungo di una

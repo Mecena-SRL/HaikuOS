@@ -84,6 +84,9 @@ impl Linea {
                 }
             }
         }
+        if let Some(c) = &t.cur {
+            self.sip.attesa(c.attesa);
+        }
         let mut b = [0u8; 8192];
         let n = rete.leggi(0, &mut b).unwrap_or(0);
         for m in datagrammi(&b[..n.min(b.len())]) {

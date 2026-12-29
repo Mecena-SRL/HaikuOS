@@ -1,45 +1,13 @@
 //! Impronta di un volto: SFace (MobileFaceNet, Apache 2.0, opencv_zoo), dal file ONNX a 8 bit. I pesi si aprono in
 //! virgola mobile e la rete, che è una fila di strati, gira in ordine. Due impronte si confrontano col prodotto
 //! scalare (sono lunghe 1): stessa persona sopra [`STESSA`]. Il file è il nostro, preso e controllato da `scarica.sh`.
+use crate::onnx::{fields, text, varint};
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 /// Soglia consigliata da opencv_zoo per il coseno.
 pub const STESSA: f32 = 0.363;
 pub const LUNGA: usize = 128;
 const SIDE: usize = 112;
-
-/// Campi di un messaggio protobuf: (numero, intero) o (numero, byte).
-fn varint(b: &mut &[u8]) -> Option<u64> {
-    let mut v = 0;
-    for i in 0..10 {
-        let (&c, rest) = b.split_first()?;
-        *b = rest;
-        v |= (c as u64 & 127) << (7 * i);
-        if c < 128 {
-            return Some(v);
-        }
-    }
-    None
-}
-fn fields(mut b: &[u8]) -> impl Iterator<Item = (u64, u64, &[u8])> {
-    core::iter::from_fn(move || {
-        let key = varint(&mut b)?;
-        let (mut int, mut len) = (0, 0);
-        match key & 7 {
-            0 => int = varint(&mut b)?,
-            1 => len = 8,
-            2 => len = varint(&mut b)? as usize,
-            5 => len = 4,
-            _ => return None,
-        }
-        let data = b.get(..len)?;
-        b = &b[len..];
-        Some((key >> 3, int, data))
-    })
-}
-fn text(b: &[u8]) -> &str {
-    core::str::from_utf8(b).unwrap_or("")
-}
 
 #[derive(Default)]
 struct Raw<'a> {

@@ -1412,6 +1412,57 @@ fn app_installata() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
+/// La barra spaziatrice su un file che il sistema non sa mostrare: la pagina la fa l'app installata che sa farla. Vede solo quel
+/// file, non apre finestre, e di quello che scrive non resta niente.
+#[test]
+fn anteprima_di_un_programma() {
+    use haiku_pkg::capo::{Capo, Voce};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let eco = include_bytes!("../../apps/bin/linux-eco-x86_64.elf");
+    let mut v = vec![Voce { path: "usr/bin/eco2".into(), at: 0, size: eco.len() as u64, sha256: [0; 32], flags: 1 }];
+    let (mut b, _) = Capo::build("id = \"linux.disegna\"\nname = \"Disegna\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"usr/bin/eco2\"\norigin = \"linux\"\ncommands = \"eco2\"\npreviews = \"cad dis:eco2 %o %i;rotto:eco2 /tmp/altro %i\"\nopens = \"cad rotto txt docx\"\n", &mut v).unwrap();
+    b.resize(v[0].at as usize, 0);
+    b.extend(eco);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let mut o = Banco::default();
+    o.riceve(&d.fs, &b).unwrap();
+    let app = AppKind::Pkg(o.finisce(&mut d.fs, 1).unwrap());
+    let docs = d.fs.docs;
+    let px: Vec<u32> = (0..60 * 40).map(|i| if i % 60 < 30 { 0xFF_C03A20 } else { 0xFF_1B4FD8 }).collect();
+    let png = prisma::image::encode(&prisma::Image { w: 60, h: 40, px }, prisma::image::Format::Png, 0).unwrap();
+    let n = png.len() as u64;
+    let f = d.fs.add(docs, "Casa.CAD", Kind::Office(png.clone()), n, 0);
+    let rotto = d.fs.add(docs, "x.rotto", Kind::Text("non è un disegno".into()), 9, 0);
+    // Chi dice di aprirli li apre col doppio clic, ma dove il sistema ha un'app sua resta quella, finché la persona non sceglie.
+    let nota = d.fs.add(docs, "nota.txt", Kind::Text("ciao".into()), 4, 0);
+    assert_eq!([f, rotto, nota].map(|f| d.app_per(f)), [app, app, AppKind::Editor]);
+    assert_eq!(d.apps_per(nota).last(), Some(&app));
+    d.predefinite = vec![("txt".into(), app)];
+    let tavoli = d.tables_text();
+    d.load_tables(&tavoli);
+    assert_eq!((d.predefinite.len(), d.app_per(nota)), (1, app));
+    let prima = d.fs.children(docs).len();
+    let mut t = T(d, 0, 1000);
+    // La seconda volta è già fatta: nessuno ci lavora.
+    for (f, lavora, pagina) in [(rotto, true, false), (f, true, true), (f, false, true)] {
+        t.0.quick_look(Some(f));
+        assert_eq!(t.0.ql_stato(), (lavora, !lavora));
+        for _ in 0..300 {
+            if t.0.ql_stato().0 {
+                t.wait(10);
+            }
+        }
+        assert_eq!(t.0.ql_stato(), (false, pagina));
+        t.0.quick_look(None);
+        t.wait(10);
+    }
+    assert_eq!(t.0.fs.children(docs).len(), prima, "nessun file nuovo accanto");
+    assert!(matches!(&t.0.fs.node(f).kind, Kind::Office(b) if *b == png));
+    assert!(casa("linux.disegna").is_empty());
+}
+
 /// Un'app Linux riaperta con un file mentre gira: la finestra è quella, e il file lo prende un altro avvio dentro la stessa app.
 #[test]
 fn app_riaperta() {
@@ -1566,6 +1617,23 @@ fn finestra_installa() {
         assert_eq!(passo(&mut t), fine, "{}", app(&mut t).msg);
         t.0.key(Key::Enter, Mods::NONE);
         t.wait(20);
+    }
+    // Con `RAPIDA='file file'` non si apre: si guarda che anteprima ne fa, e chi li aprirebbe col doppio clic.
+    if let Ok(v) = std::env::var("RAPIDA") {
+        for p in v.split(' ') {
+            let b = std::fs::read(p).unwrap();
+            let f = haiku_desk::importa::add_file(&mut t.0.fs, musica, p.rsplit('/').next().unwrap(), b, 0);
+            t.0.quick_look(Some(f));
+            let t1 = Instant::now();
+            while t.0.ql_stato().0 {
+                t.wait(10);
+            }
+            println!("{p}: {:?} in {} ms, si apre con {:?}", t.0.ql_stato().1, t1.elapsed().as_millis(), t.0.apps_per(f).iter().map(|a| a.name()).collect::<Vec<_>>());
+            t.wait(300);
+            foto(&mut t);
+            t.0.quick_look(None);
+        }
+        return;
     }
     // Dopo Fatto, Invio apre: la finestra è quella dell'app.
     for ms in [300, 4000, 0] {

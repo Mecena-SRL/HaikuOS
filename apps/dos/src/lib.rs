@@ -6,12 +6,14 @@
 #![no_std]
 extern crate alloc;
 
+pub mod disco;
 mod bios;
 mod dos;
 mod dpmi;
 mod sound;
 mod vga;
 mod win16;
+pub use win16::Shortcut;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -25,6 +27,8 @@ pub struct File {
     pub data: Vec<u8>,
     /// Il programma l'ha scritto: va salvato.
     pub dirty: bool,
+    /// Non ancora in memoria: dove sta sul disco di chi ospita.
+    pub far: Option<disco::Far>,
 }
 
 /// Quello che sta sul bus: memoria, scheda video, porte.
@@ -182,6 +186,11 @@ pub struct Pc {
     pub cpu: Cpu,
     pub hw: Hw,
     pub files: Vec<File>,
+    /// Un programma a 16 bit ha chiesto di far partire un programma a 32 bit (Win32), che qui non gira: percorso,
+    /// parametri e cartella di lavoro. La macchina si ferma con i file com'erano.
+    pub launched: Option<(String, String, String)>,
+    /// Le icone che un installatore ha chiesto al Program Manager.
+    pub shortcuts: Vec<win16::Shortcut>,
     /// Il programma ha scritto, creato o tolto un file da quando chi ospita l'ha rimesso a falso.
     pub changed: bool,
     /// Istruzioni per microsecondo: quanto va veloce la macchina.
@@ -191,6 +200,9 @@ pub struct Pc {
     dpmi: dpmi::Dpmi,
     win: win16::Win,
     mouse: bios::Mouse,
+    lettore: disco::Lettore,
+    /// C'è un CD nel lettore `D:`.
+    cd: bool,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
     pen: u8,
@@ -237,8 +249,8 @@ impl Pc {
         hw.ram[0x484] = 24;
         hw.ram[0x485] = 16;
         let mut pc = Pc {
-            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, launched: None, shortcuts: Vec::new(), speed: 8, state: State::Exited(0),
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(), cd: false,
         };
         pc.set_mode(3);
         pc
@@ -248,15 +260,15 @@ impl Pc {
     pub fn add(&mut self, name: &str, data: Vec<u8>) {
         let name = name.to_ascii_uppercase().replace('/', "\\");
         match self.files.iter_mut().find(|f| f.name == name) {
-            Some(f) => f.data = data,
-            None => self.files.push(File { name, data, dirty: false }),
+            Some(f) => (f.data, f.far) = (data, None),
+            None => self.files.push(File { name, data, dirty: false, far: None }),
         }
     }
 
     /// I file scritti dal programma, da conservare: per ognuno lunghezza del nome, nome, lunghezza, byte.
     pub fn saved(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for f in self.files.iter().filter(|f| f.dirty && !f.name.is_empty() && f.name.len() < 256) {
+        for f in self.files.iter().filter(|f| f.dirty && !f.name.is_empty() && !f.name.starts_with("D:") && f.name.len() < 256) {
             out.push(f.name.len() as u8);
             out.extend_from_slice(f.name.as_bytes());
             out.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
