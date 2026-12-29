@@ -151,8 +151,9 @@ Whisper base a 8 bit (codifica, scrittura, vocabolario: 76 MB, MIT, `ia/scarica.
 riconosce da solo la lingua. Finestre di 30 s; il silenzio si salta. Sull'host 7 s di voce in 8 s con 4 core, quasi
 tutto nella codifica (che costa uguale per 30 s). Le reti chiedono 768 MB in più, presi al primo ascolto e tenuti.
 Contratto per le app: `desk::ia::ascolta(campioni, hz)` (un canale), `ia::wav` per leggere un file, poi `ia::passo`.
-Mancano: la dettatura dal microfono, altri formati audio, il modello grande (Parakeet, 630 MB) nella versione
-completa. Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto` in `ia/`.
+**Dettatura:** `ia detta` apre il microfono, smette dopo due secondi di pausa (dieci senza voce, un minuto al
+massimo) e trascrive; per le app è `desk::ia::Dettatura`. `ia ascolta` legge anche i vocali di Messaggi (μ-law).
+Mancano: altri formati audio e il modello grande (Parakeet, 630 MB). Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto` in `ia/`.
 
 **I modelli** stanno anche in una release nostra, `modelli-N` (`.github/workflows/modelli.yml`, N in `ia/VERSIONE`):
 `ia/scarica.sh` li prende da lì e solo se manca dalle fonti.

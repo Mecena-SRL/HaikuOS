@@ -58,7 +58,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("help", "help"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
-    ("ia", "ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav>"),
+    ("ia", "ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav> | ia detta"),
     ("hostname", "hostname"),
     ("id", "id"),
     ("ip", "ip"),
@@ -264,6 +264,8 @@ pub struct Sh {
     pub radio: Option<Radio>,
     /// L'IA sta rispondendo: la riga di stato, e se ha già scritto qualcosa.
     pub ia: Option<(String, bool)>,
+    /// `ia detta`: il microfono aperto, prima della risposta.
+    pub detta: Option<crate::ia::Dettatura>,
     /// `apt install` in corso, e gli altri nomi da installare dopo.
     pub officina: Option<Officina>,
     pub in_fila: Vec<String>,
@@ -602,7 +604,7 @@ pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, ia: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, ia: None, detta: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
     }
 
     /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
@@ -1802,10 +1804,11 @@ impl Sh {
             }
             "ia" => {
                 if a.is_empty() {
-                    return Err("uso: ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav>".into());
+                    return Err("uso: ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav> | ia detta".into());
                 }
                 // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Senza un nome di file è una domanda.
                 match a {
+                    [verbo] if verbo == "detta" => self.detta = Some(crate::ia::Dettatura::new()?),
                     [verbo, p] if verbo == "leggi" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
                         let i = self.at(cx, p)?;
                         let Kind::Image { cap, .. } = cx.fs.node(i).kind else { return Err("non è un'immagine".into()) };
