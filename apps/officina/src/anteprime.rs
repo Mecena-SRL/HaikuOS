@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 const NOTI: &[(&str, &str, &str)] = &[
     ("ebook-meta", "epub mobi azw azw3 fb2 lit prc", "ebook-meta --get-cover=%o %i"),
     ("blender-thumbnailer", "blend", "blender-thumbnailer %i %o"),
-    ("librecad", "dxf", "librecad dxf2pdf %i"),
+    ("librecad", "dxf", "librecad dxf2pdf -a -f 8,8,8,8 %i"),
     ("vlc", "wmv asf avi flv mkv mpg mpeg vob ogv rm rmvb 3gp divx m2ts ts", "vlc -I dummy --no-audio --vout dummy --video-filter scene --scene-format png --scene-prefix a --scene-replace --scene-path /tmp --start-time 1 --stop-time 2 --play-and-exit %i"),
     ("inkscape", "ai cdr vsd wmf emf", "inkscape -w %s -o %o %i"),
     ("libreoffice", "doc dot rtf wpd xls xlsb ppt pps pptx ppsx odp odg vsd vsdx pub wmf emf", "libreoffice --headless --norestore --convert-to png --outdir /tmp %i"),
