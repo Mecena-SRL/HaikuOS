@@ -789,6 +789,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
 - 28/12: installazione sul PC a 32 bit (`x86/kernel32/src/install.rs`, loader: moduli live anche in modo protetto, `haiku_disks::install::install_live`, `atadisk::classify` comune, temi in `haiku_gui::palette`); prova `x86/scripts/test-i686-install.sh`.
 - 28/12: accesso con password sul kernel i686 (`carta::casa` e `Fs::cambia_persona` comuni ai due kernel; `rng.rs` anche a 32 bit).
+- 28/12: dischi SATA sul kernel i686: `x86/kernel/src/{ahci,pci}.rs` comuni, `blkbase.rs` (MMIO, DMA, attese), `kernel32/src/blkdev.rs`; `BlkDisk` in `atadisk.rs`.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
