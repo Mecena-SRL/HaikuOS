@@ -314,7 +314,8 @@ fn riparte_dopo_la_sospensione() {
     let (mut i, t) = on(Family::Titan, level(1));
     t.say(EVENT, &titan(U1, 1, 1, 0));
     i.poll();
-    assert!(i.approve(i.devices().next().unwrap().id));
+    let id = i.devices().next().unwrap().id;
+    assert!(i.approve(id));
     let mut i = Icm::new(i.stop(), Family::Titan);
     i.poll();
     i.poll();
