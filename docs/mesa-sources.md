@@ -26,7 +26,7 @@ Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daa
 
 - `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole di ogni generazione; `elk/tests/gen{7,7.5}/`: istruzioni di confronto per la 7ª.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`, `gen125.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
@@ -38,14 +38,20 @@ Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driv
 - `gt/intel_ring_submission.c`, `gt/gen6_engine_cs.c`, `gt/gen7_renderclear.c`, `intel_clock_gating.c`: tutto ciò che è solo della 7ª.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
+Per la 12,5 (Arc A, Core Ultra) si legge anche `xe`, l'altro driver Intel di Linux, stesso commit e stessa licenza, Copyright © 2021-2024 Intel Corporation. Da `drivers/gpu/drm/xe/`:
+
+- `xe_execlist.c`, `xe_lrc.c`, `xe_hw_engine.c`, `xe_ring_ops.c`, `xe_gt_ccs_mode.c`: coda diretta, contesto, motori di calcolo, fine lavoro.
+- `xe_wa.c`, `xe_tuning.c`, `xe_gt_mcr.c`, `xe_gt_topology.c`, `xe_mocs.c`, `xe_pat.c`, `xe_force_wake.c`, `xe_guc_pc.c`, `regs/`: correzioni, registri in più copie, unità accese, cache, sveglia, frequenza.
+- `xe_vram.c`, `xe_ggtt.c`, `xe_pt.c`: memoria della scheda e tabelle delle pagine.
+
 Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:
 
 - `intel/intel-graphics-compiler` (IGC), commit `af656b305ccb1cfaf6deedab62c815bc6b8161ba`, `visa/` (Copyright © 2017-2026): attese tra istruzioni, unità a coppie, che cosa la 12ª non ha più.
-- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/` (Copyright © 2019-2026): lancio, unità separate, cache L3.
+- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/`, `xe_hpg_core/` e `command_stream/` (Copyright © 2019-2026): lancio, unità separate, cache L3, fine di una lista.
 
 Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di Valve Corporation, Advanced Micro Devices, Red Hat e Bas Nieuwenhuizen. Da `src/amd/`:
 
-- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
+- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_assembler.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
 - `common/ac_descriptors.c`, `ac_shader_util.h`, `ac_gpu_info.c`, `registers/gfx10.json` (Copyright 2012-2017 Advanced Micro Devices, Inc.): descrittori dei buffer, registri di lancio, misure.
 - `common/amdgpu_devices.c` (Copyright 2023 Google LLC): quante unità ha ogni modello e quali sono spente su schede vere.
 

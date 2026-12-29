@@ -1,6 +1,7 @@
 //! Lavagna libera nel formato aperto JSON Canvas 1.0 (jsoncanvas.org, lo stesso di Obsidian): schede di
 //! testo, note (`file`), collegamenti web e gruppi su un piano infinito, frecce fra le schede.
-//! Si legge quello che serve e si riscrive pulito; i campi che non conosciamo si perdono.
+//! Si legge quello che serve; i campi che non conosciamo (`fromSide`, `toEnd`, `background`…) tornano
+//! com'erano quando si riscrive.
 use alloc::{format, string::String, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +24,8 @@ pub struct Node {
     pub text: String,
     /// `"1"`..`"6"` (rosso, arancio, giallo, verde, ciano, viola) o `#rrggbb`; vuoto = nessuno.
     pub color: String,
+    /// Campi che non usiamo, già in JSON (`,"subpath":"#x"`).
+    pub extra: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,12 +34,14 @@ pub struct Edge {
     pub from: String,
     pub to: String,
     pub label: String,
+    pub extra: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Canvas {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    pub extra: String,
 }
 
 /// Valore JSON quanto basta.
@@ -44,8 +49,16 @@ enum J {
     S(String),
     N(f64),
     A(Vec<J>),
-    O(Vec<(String, J)>),
+    /// Chiave, valore e il suo testo com'è scritto nel file.
+    O(Vec<Campo>),
     Other,
+}
+
+type Campo = (String, J, String);
+
+/// I campi fuori da `noti`, di nuovo in JSON.
+fn extra(o: &[Campo], noti: &[&str]) -> String {
+    o.iter().filter(|x| !noti.contains(&x.0.as_str())).map(|x| format!(",{}:{}", q(&x.0), x.2)).collect()
 }
 
 struct P<'a> {
@@ -83,7 +96,11 @@ impl P<'_> {
                             self.ws();
                             (self.b.get(self.i)? == &b':').then_some(())?;
                             self.i += 1;
-                            o.push((k, self.val(depth + 1)?));
+                            self.ws();
+                            let st = self.i;
+                            let v = self.val(depth + 1)?;
+                            let grezzo = core::str::from_utf8(&self.b[st..self.i]).ok()?;
+                            o.push((k, v, String::from(grezzo)));
                         }
                         _ => a.push(self.val(depth + 1)?),
                     }
@@ -131,16 +148,16 @@ impl P<'_> {
     }
 }
 
-fn get<'a>(o: &'a [(String, J)], k: &str) -> Option<&'a J> {
+fn get<'a>(o: &'a [Campo], k: &str) -> Option<&'a J> {
     o.iter().find(|x| x.0 == k).map(|x| &x.1)
 }
-fn s(o: &[(String, J)], k: &str) -> String {
+fn s(o: &[Campo], k: &str) -> String {
     match get(o, k) {
         Some(J::S(s)) => s.clone(),
         _ => String::new(),
     }
 }
-fn n(o: &[(String, J)], k: &str) -> i32 {
+fn n(o: &[Campo], k: &str) -> i32 {
     match get(o, k) {
         Some(J::N(v)) => *v as i32,
         _ => 0,
@@ -178,15 +195,19 @@ impl Canvas {
                     "group" => (NodeKind::Group, s(o, "label")),
                     _ => (NodeKind::Text, s(o, "text")),
                 };
-                c.nodes.push(Node { id: s(o, "id"), kind, x: n(o, "x"), y: n(o, "y"), w: n(o, "width").max(40), h: n(o, "height").max(30), text, color: s(o, "color") });
+                let testo = ["text", "file", "url", "label"][kind as usize];
+                let extra = extra(o, &["id", "type", testo, "x", "y", "width", "height", "color"]);
+                c.nodes.push(Node { id: s(o, "id"), kind, x: n(o, "x"), y: n(o, "y"), w: n(o, "width").max(40), h: n(o, "height").max(30), text, color: s(o, "color"), extra });
             }
         }
         if let Some(J::A(es)) = get(&top, "edges") {
             for x in es {
                 let J::O(o) = x else { continue };
-                c.edges.push(Edge { id: s(o, "id"), from: s(o, "fromNode"), to: s(o, "toNode"), label: s(o, "label") });
+                let extra = extra(o, &["id", "fromNode", "toNode", "label"]);
+                c.edges.push(Edge { id: s(o, "id"), from: s(o, "fromNode"), to: s(o, "toNode"), label: s(o, "label"), extra });
             }
         }
+        c.extra = extra(&top, &["nodes", "edges"]);
         c
     }
 
@@ -206,6 +227,7 @@ impl Canvas {
             if !n.color.is_empty() {
                 o.push_str(&format!(",\"color\":{}", q(&n.color)));
             }
+            o.push_str(&n.extra);
             o.push('}');
         }
         o.push_str("\n\t],\n\t\"edges\":[");
@@ -214,9 +236,12 @@ impl Canvas {
             if !e.label.is_empty() {
                 o.push_str(&format!(",\"label\":{}", q(&e.label)));
             }
+            o.push_str(&e.extra);
             o.push('}');
         }
-        o.push_str("\n\t]\n}\n");
+        o.push_str("\n\t]");
+        o.push_str(&self.extra);
+        o.push_str("\n}\n");
         o
     }
 
@@ -250,7 +275,7 @@ impl Canvas {
             return false;
         }
         let id = self.fresh_id(self.edges.len() as u64 * 7919 + a.len() as u64);
-        self.edges.push(Edge { id, from: a.into(), to: b.into(), label: String::new() });
+        self.edges.push(Edge { id, from: a.into(), to: b.into(), label: String::new(), extra: String::new() });
         true
     }
 }

@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub const IVY: Kind = Kind { name: "Ivy Bridge GT2", ver: 7, gmch: 2 << 8 | 9 << 3, fixed: &[(0xa180, 1 << 5), (0x145998, 7 << 16 | 23)], eus: 16, threads: 128, team: 64, power: 0, tick: 80000, speeds: [7 << 25, 23 << 25], apart: false };
+pub const IVY: Kind = Kind { name: "Ivy Bridge GT2", device: 0, ver: 7, gmch: 2 << 8 | 9 << 3, fixed: &[(0xa180, 1 << 5), (0x145998, 7 << 16 | 23)], eus: 16, threads: 128, team: 64, power: 0, tick: 80000, speeds: [7 << 25, 23 << 25], apart: false, window: 0 };
 pub const HAS: Kind = Kind { name: "Haswell GT3", fixed: &[(0x911c, 0), (0x145998, 4 << 16 | 22)], eus: 40, threads: 280, speeds: [4 << 24, 22 << 24], ..IVY };
 
 /// Ciò che il firmware lascia nei registri che il driver corregge, e come devono stare quando si lancia:

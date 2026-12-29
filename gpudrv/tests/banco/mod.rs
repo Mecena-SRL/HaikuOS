@@ -404,7 +404,7 @@ pub fn memorie<F: Fake>() {
             assert_eq!(g.alloc(5000, Heap::Local), Err(Error::NoSpace));
         }
         mems.into_iter().for_each(|m| g.free(m).unwrap());
-        let m = g.alloc(g.info().local.max(4), Heap::Local).unwrap();
+        let m = g.alloc(g.info().local.clamp(4, 1 << 30), Heap::Local).unwrap();
         g.free(m).unwrap();
     }
 }

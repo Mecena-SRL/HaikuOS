@@ -4,11 +4,13 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::net::{IpAddr, Ipv4Addr};
 
+use haiku_cushion::net::Net;
 use haiku_cushion::Fpu;
 
 use crate::processo::Processo;
-use crate::{console, paging, timer, unimem, user};
+use crate::{console, linuxnet, paging, timer, unimem, user};
 
 #[path = "../../../vm/src/abi.rs"]
 pub mod abi;
@@ -60,6 +62,8 @@ struct Vm {
     cpu: Cpu,
     fpu: Box<Fpu>,
     info: Concessione,
+    /// Le connessioni dell'ospite, coi permessi di rete di «Macchina virtuale».
+    rete: Box<dyn Net>,
     /// Memoria dell'ospite e file, pagine sparse, e tabelle: vivono con la macchina.
     _pagine: Vec<Box<Pagina>>,
     _tabelle: Vec<Box<paging::Table>>,
@@ -131,7 +135,8 @@ pub fn avvia(iso: &[u8], mb: usize) -> Result<(), &'static str> {
     let cpu = Cpu::Niente;
     // SAFETY: stato di partenza valido per `xrstor`.
     let fpu = Box::new(unsafe { core::mem::transmute::<[u8; 832], Fpu>(clean()) });
-    let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
+    let rete = linuxnet::new("Macchina virtuale");
+    let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), rete, _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
     // 16 MB restano agli altri.
     let quante = iso.len().div_ceil(4096);
     if crate::mem::frames_free() < quante + (mb << 8) + 4096 {
@@ -231,6 +236,25 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
                 console::puts(t);
             }
             0
+        }
+        RETE_APRI => v.rete.connect((Ipv4Addr::from(a as u32), (a >> 32) as u16).into()).map_or(NIENTE, u64::from),
+        RETE_STATO => v.rete.ready(a as u32),
+        RETE_LEGGI => {
+            let n = (a >> 32).min(4096);
+            let Some(dst) = v.p.scrivibile(b, n) else { return NIENTE };
+            // SAFETY: dentro i dati del gestore, fermo nella trappola.
+            let dst = unsafe { core::slice::from_raw_parts_mut(dst, n as usize) };
+            v.rete.recv(a as u32, dst).map_or(NIENTE, |n| n as u64)
+        }
+        RETE_SCRIVI => v.p.bytes(b, (a >> 32).min(4096)).and_then(|d| v.rete.send(a as u32, d)).unwrap_or(0) as u64,
+        RETE_CHIUDI => {
+            if b == 1 { v.rete.shut(a as u32) } else { v.rete.close(a as u32) }
+            0
+        }
+        RETE_NOME => {
+            let nome = v.p.bytes(a, b.min(255)).and_then(|t| core::str::from_utf8(t).ok());
+            let ip = nome.and_then(|n| v.rete.resolve(n, false));
+            ip.and_then(|v| v.into_iter().find_map(|ip| match ip { IpAddr::V4(a) => Some(u32::from(a).into()), _ => None })).unwrap_or(NIENTE)
         }
         _ => u64::MAX,
     }

@@ -5,3 +5,5 @@ edition = "2021"
 
 # Il gestore della macchina virtuale, senza hardware (docs/macchina-virtuale.md).
 [dependencies]
+# La pila di rete di `net/`, per il router finto dell'ospite.
+smoltcp = { version = "0.13", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }

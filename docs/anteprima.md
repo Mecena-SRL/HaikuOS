@@ -52,7 +52,7 @@ gli altri lettori). Il numero casuale lo dà il sistema (`File` op 27). Ctrl Z t
 aperta. Un PDF protetto non si modifica e la password non si toglie da qui.
 
 **Esporta in Word** (menu): il testo di tutte le pagine diventa «nome.docx» in Documenti (`File` op 28), un
-paragrafo per riga. Impaginazione, caratteri e figure non passano; le scansioni non hanno testo.
+paragrafo per riga. Impaginazione, caratteri e figure non passano; le scansioni non entrano.
 
 **Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
 Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
@@ -82,6 +82,12 @@ il programma isolato dei PDF. Le ultime otto pagine restano in memoria. Un'app i
 Nel sistema acceso in QEMU: provato con LibreCAD, meno di 20 s col processore emulato. Sul banco: Blender, LibreCAD ed Evince (fumetti, PostScript, TIFF) 2 s, Inkscape 3, Calibre e VLC 4,
 LibreOffice 21 (1,3 fuori dal banco). Il doppio clic segue la stessa strada (`opens`): apre l'app installata se il sistema
 non ne ha una apposta; la scelta della persona («Usa sempre») vale e resta.
+
+**Testo da immagini e scansioni**: l'OCR dell'IA locale ([ia-locale.md](ia-locale.md)), tutto sul computer. Nelle
+immagini «Strumenti → Copia il testo» (Ctrl C, `File` op 29); nei PDF, sulle pagine senza lettere, Ctrl C copia la
+pagina e Cerca legge le pagine una alla volta (`File` op 26). La ricerca porta alla pagina, senza evidenziare la
+parola. Mentre l'OCR fa un passo la scrivania aspetta. Provato in QEMU il 29/12/2026 col modello vero: in emulazione
+circa 2 minuti a pagina.
 
 **Immagini** (`apps/anteprima`): menu Strumenti con Ritaglia (Ctrl K) e Disegna (Ctrl D, pennarello rosso),
 Invio o Ctrl S salva; «Salva più piccola» (lato lungo 1600) ed «Esporta come JPEG / PNG». L'originale non si tocca:

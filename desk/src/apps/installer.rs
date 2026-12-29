@@ -3,6 +3,7 @@
 //! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
 //! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm`, gli AppImage e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
+use crate::exe::Modo;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -52,8 +53,8 @@ pub struct Installer {
     exe: bool,
     /// Dentro c'è tutta questa cartella, che è del programma: il nome e quanti file.
     cartella: Option<String>,
-    /// È un programma di installazione, che non si esegue: quanti file se ne prendono sta in `cartella`.
-    aperto: bool,
+    /// Un programma di installazione che non si esegue (quanti file se ne prendono sta in `cartella`), o che si può solo avviare.
+    modo: Modo,
     pub nome: ui::TextField,
     /// Il pacchetto scaricato è già nel Cestino.
     buttato: bool,
@@ -80,6 +81,8 @@ const APRI: u16 = 2;
 const BUTTA: u16 = 3;
 const MOSTRA: u16 = 4;
 const CERCA: u16 = 5;
+/// Un programma che pare di installazione, messo in Applicazioni come gli altri.
+const COMUNQUE: u16 = 6;
 const PERMESSO: u16 = 100;
 
 fn sym_of(bit: u32) -> Sym {
@@ -108,7 +111,7 @@ impl Installer {
         });
         let step = if pacco { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, cartella: None, aperto: false, nome: Default::default(),
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, cartella: None, modo: Modo::Solo, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
         if step != Step::Scheda {
@@ -116,17 +119,10 @@ impl Installer {
         }
         if let Some(f) = exe {
             s.exe = true;
-            match crate::exe::pacco(fs, f).and_then(|b| crate::exe::leggi(&b).map(|x| (b, x.1)).ok_or("Il file non si legge.".into())) {
-                Ok((b, a)) => {
-                    if let Some((f, old)) = pacchetti::installata(fs, &a.id) {
-                        // Senza una versione scritta non si sa quale è più nuova: si sostituisce.
-                        if a.version != [0; 3] && a.version <= old.version { s.gia = pacchetti::di(fs, f) } else { s.prima = Some(old.versione()) }
-                    }
-                    s.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
-                    let altri = a.files.saturating_sub(1 + a.icon.is_some() as usize);
-                    s.aperto = crate::exe::da_aprire(fs, f);
-                    s.cartella = if s.aperto { Some(format!("{} {}", crate::lang::tr("Se ne prendono solo i file:"), altri + 1)) } else { crate::exe::sua(fs, f).filter(|_| altri > 0).map(|d| format!("«{}» · {} {altri}", fs.node(d).name, crate::lang::tr("altri file:"))) };
-                    (s.bytes, s.app) = (b, Some(a));
+            match crate::exe::apri(fs, f) {
+                Ok((b, modo)) => {
+                    s.modo = modo;
+                    s.sciolto(fs, b);
                 }
                 // Qui la memoria può non bastare: l'officina ne ha di più.
                 Err(e) if crate::exe::da_aprire(fs, f) && [haiku_scarta::TROPPO, haiku_scarta::ROTTO, crate::exe::PIENA].contains(&&*e) && crate::officina::pronta() => (s.exe, s.step, s.parti) = (false, Step::Lavora, true),
@@ -136,6 +132,33 @@ impl Installer {
         }
         s.pacchetto(fs);
         s
+    }
+
+    /// La scheda dell'app che un programma di installazione ha lasciato nella sandbox (`exe::raccolta`).
+    pub fn pronto(fs: &Fs, b: Result<Vec<u8>, String>) -> Installer {
+        let mut s = Installer::new(fs, None);
+        (s.exe, s.step, s.modo) = (true, Step::Scheda, Modo::Aperto);
+        match b {
+            Ok(b) => s.sciolto(fs, b),
+            Err(e) => (s.step, s.msg) = (Step::Errore, crate::exe::dice(e)),
+        }
+        s
+    }
+
+    /// La scheda di un pacchetto fatto qui, senza firma.
+    fn sciolto(&mut self, fs: &Fs, b: Vec<u8>) {
+        let Some((_, a)) = crate::exe::leggi(&b) else {
+            (self.step, self.msg) = (Step::Errore, "Il file non si legge.".into());
+            return;
+        };
+        if let Some((f, old)) = pacchetti::installata(fs, &a.id).filter(|_| self.modo != Modo::Avvia) {
+            // Senza una versione scritta non si sa quale è più nuova: si sostituisce.
+            if a.version != [0; 3] && a.version <= old.version { self.gia = pacchetti::di(fs, f) } else { self.prima = Some(old.versione()) }
+        }
+        self.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
+        let altri = a.files.saturating_sub(1 + a.icon.is_some() as usize);
+        self.cartella = if self.modo == Modo::Aperto { Some(format!("{} {}", crate::lang::tr(if self.file.is_some() { "Se ne prendono solo i file:" } else { "I suoi file:" }), altri + 1)) } else { self.file.and_then(|f| crate::exe::sua(fs, f)).filter(|_| altri > 0).map(|d| format!("«{}» · {} {altri}", fs.node(d).name, crate::lang::tr("altri file:"))) };
+        (self.bytes, self.app) = (b, Some(a));
     }
 
     /// La scheda del pacchetto in `bytes`: chi è, cosa chiede, cosa c'è già.
@@ -246,9 +269,14 @@ impl Installer {
 
     fn press(&mut self, cx: &mut Ctx, id: u16) {
         // Ciò che fa partire o mette un'app aspetta i pulsanti armati.
-        if matches!(id, INSTALLA | APRI) && self.step == Step::Scheda && !self.armed {
+        if matches!(id, INSTALLA | APRI | COMUNQUE) && self.step == Step::Scheda && !self.armed {
             return;
         }
+        let id = match id {
+            INSTALLA if self.modo == Modo::Avvia && self.step == Step::Scheda => APRI,
+            COMUNQUE => INSTALLA,
+            id => id,
+        };
         match (self.step, id) {
             (_, CHIUDI) => cx.reqs.push(Req::CloseMe),
             (Step::Cerca, CERCA) if !self.nome.text.trim().is_empty() => (self.step, self.parti, self.msg) = (Step::Lavora, true, String::new()),
@@ -274,7 +302,7 @@ impl Installer {
             }
             (Step::Fatto, BUTTA) => {
                 if let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) {
-                    let f = self.cartella.as_ref().filter(|_| !self.aperto).and_then(|_| crate::exe::sua(cx.fs, f)).unwrap_or(f);
+                    let f = self.cartella.as_ref().filter(|_| self.modo != Modo::Aperto).and_then(|_| crate::exe::sua(cx.fs, f)).unwrap_or(f);
                     self.buttato = cx.fs.trash_it(f).is_ok();
                 }
             }
@@ -420,7 +448,7 @@ impl App for Installer {
     }
     fn size(&self) -> (i32, i32) {
         // Alta quanto serve: una riga per permesso, e quella della cartella.
-        (480, (400 + self.cartella.as_ref().map_or(0, |_| 48) + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
+        (480, (400 + if self.cartella.is_some() || self.modo == Modo::Avvia { 48 } else { 0 } + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
     }
     fn min_size(&self) -> (i32, i32) {
         (320, 380)
@@ -501,7 +529,7 @@ impl App for Installer {
             y += 10;
             // Il pacchetto scaricato non serve più.
             if self.file.is_some_and(|f| cx.fs.exists(f)) {
-                let t = tr(match (self.cartella.is_some() && !self.aperto, self.buttato) {
+                let t = tr(match (self.cartella.is_some() && self.modo != Modo::Aperto, self.buttato) {
                     (false, true) => "Il pacchetto scaricato è nel Cestino",
                     (false, false) => "Butta il pacchetto scaricato",
                     (true, true) => "La cartella scaricata è nel Cestino",
@@ -547,8 +575,11 @@ impl App for Installer {
             rows.push((Sym::User, th.seal, tr("Sviluppatore nuovo per te"), tr("Installa solo se ti fidi di chi te l'ha dato")));
         }
         if self.exe {
-            if let Some(c) = &self.cartella {
-                rows.push((Sym::Folder, th.accent, tr(if self.aperto { "Il programma di installazione non viene eseguito" } else { "Dentro c'è tutta la sua cartella" }), c.as_str()));
+            if self.modo == Modo::Avvia {
+                rows.push((Sym::Download, th.accent, tr("È un programma di installazione"), tr("Quello che installa diventa un'app")));
+            } else if let Some(c) = &self.cartella {
+                let t = if self.modo == Modo::Solo { "Dentro c'è tutta la sua cartella" } else if self.file.is_some() { "Il programma di installazione non viene eseguito" } else { "Ecco che cosa ha installato" };
+                rows.push((Sym::Folder, th.accent, tr(t), c.as_str()));
             }
             rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
         } else if a.site.is_some() {
@@ -577,13 +608,15 @@ impl App for Installer {
             }
         }
         // In fondo: a destra Installa, a sinistra Apri senza installare; armati dopo una breve pausa.
-        let main = tr(if self.gia.is_some() { "Apri" } else if self.prima.is_some() { "Aggiorna" } else { "Installa" });
+        let avvia = self.modo == Modo::Avvia;
+        let main = tr(if avvia { "Avvia" } else if self.gia.is_some() { "Apri" } else if self.prima.is_some() { "Aggiorna" } else { "Installa" });
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         self.bottone(p, th, mr, main);
         // «Senza installare» vuole un file da aprire.
         if self.gia.is_none() && self.file.is_some() {
             let w = (inner.w - 142).min(210);
-            self.hits.button(p, th, Rect::new(mr.x - 12 - w, by, w, bh), tr("Apri senza installare"), false, APRI);
+            let (t, id) = if avvia { ("Installa così com'è", COMUNQUE) } else { ("Apri senza installare", APRI) };
+            self.hits.button(p, th, Rect::new(mr.x - 12 - w, by, w, bh), tr(t), false, id);
         }
     }
     /// Invio = pulsante principale (se armato), Esc = Chiudi.

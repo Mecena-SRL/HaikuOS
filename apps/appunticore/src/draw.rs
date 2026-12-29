@@ -242,7 +242,9 @@ impl Appunti {
             self.followed = key;
             if let Some((y, h)) = self.caret_y {
                 let vh = self.t.m.h;
-                let d = if y < 8 { y - 8 } else if y + h > vh - 8 { y + h - vh + 8 } else { 0 };
+                // Con «Trova» aperto il cursore resta sopra la sua riga.
+                let low = if self.find.is_some() { self.t.m.fs * 2 + 30 } else { 8 };
+                let d = if y < 8 { y - 8 } else if y + h > vh - low { y + h - vh + low } else { 0 };
                 if d != 0 {
                     self.scroll[1] = (self.scroll[1] + d).max(0);
                     self.paint_once(o);
@@ -273,7 +275,9 @@ impl Appunti {
             if list > 0 {
                 rect(o, [x, 0, 1, h], 0, SEP);
             }
-            self.note_pane(o, [x + (list > 0) as i32, 0, w - x - (list > 0) as i32, h], fs);
+            let pane = [x + (list > 0) as i32, 0, w - x - (list > 0) as i32, h];
+            self.note_pane(o, pane, fs);
+            self.find_bar(o, pane, fs);
         }
         if let Some((_, col)) = self.posti().sopra(&m) {
             self.posti.velo(o, &m);
@@ -368,7 +372,11 @@ impl Appunti {
             haiku_testo::draw::scelta(o, [card[0], card[1] - su, card[2], card[3] + su], sel == Some(i));
             let t = e.note.title();
             let name = if t.is_empty() { e.name().trim_end_matches(".canvas") } else { &t };
-            user(o, x + 20, yy + 8, w - 40, fs + 1, TEXT, true, name);
+            let pin = self.pinned(i);
+            user(o, x + 20, yy + 8, w - 40 - if pin { 14 } else { 0 }, fs + 1, TEXT, true, name);
+            if pin {
+                circle(o, x + w - 24, yy + 8 + fs * 5 / 8, 4, ACCENT);
+            }
             let board = e.path.ends_with(".canvas");
             let src = self.notes.iter().find(|n| n.0 == e.path).map_or("", |n| n.1.as_str());
             let snip = if locked(src) {
@@ -403,6 +411,26 @@ impl Appunti {
         }
     }
 
+    /// La riga di «Trova», ferma in fondo alla nota.
+    fn find_bar(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let Some(q) = self.find.clone() else { return };
+        let h = fs * 2 + 10;
+        let w = (r[2] - 24).min(fs * 30);
+        let [x, y] = [r[0] + (r[2] - w) / 2, r[1] + r[3] - h - 8];
+        rect(o, [x, y, w, h], 12, SEP);
+        rect(o, [x + 1, y + 1, w - 2, h - 2], 11, FIELD);
+        let ty = y + (h - fs * 5 / 4) / 2;
+        line(o, x + 14, ty, fs as u8, TEXT, 0, q.chars().count() as u16, &q);
+        let v = self.found();
+        let count = match v.iter().position(|&m| m == self.here()) {
+            _ if q.is_empty() => String::from("Trova nella nota"),
+            Some(k) => format!("{} di {}", k + 1, v.len()),
+            None => String::from("Nessun risultato"),
+        };
+        label(o, x + w / 2, ty, w / 2 - 14, (fs - 1) as u8, TEXT3, 2 | 4, &count);
+        self.hits.push(([x, y, w, h], Hit::Find));
+    }
+
     fn note_pane(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
         if self.show_graph {
             return self.graph_pane(o, r, fs);
@@ -430,8 +458,15 @@ impl Appunti {
         let y0 = y;
         if self.focus {
             label(o, x, y, colw, (fs - 1) as u8, TEXT3, 0, "Focus · Esc per uscire");
+        } else if let Some(s) = &self.ren {
+            rect(o, [x, y - 4, colw, fs * 2 + 4], (fs + 2) as u8, FIELD);
+            line(o, x + 12, y + fs / 2 - 4, fs as u8, TEXT, 0, s.chars().count() as u16, s);
+            y += fs * 2 + 6;
+            let help = if self.ren_err { "Nome già usato o non valido" } else { "Invio conferma · Esc annulla · con / va in una cartella" };
+            label(o, x, y, colw, (fs - 2) as u8, if self.ren_err { SEAL } else { TEXT3 }, 0, help);
         } else {
             user(o, x, y, colw, fs - 1, TEXT3, false, &format!("{} · {}", self.notes[ci].0.replace('/', " › "), self.status()));
+            self.hits.push(([x, y - 4, colw, fs * 2], Hit::Rename));
         }
         y += fs * 2 + 4;
         // Righe del sorgente: inizio di ogni riga in byte.
@@ -450,10 +485,13 @@ impl Appunti {
                 y = self.raw_rows(o, 0..end, x, y, colw, body - 2) + 8;
             } else {
                 let rh = fs * 2 + 6;
-                let props = self.note.props.clone();
+                // `fissata` si vede nell'elenco, non nel biglietto dei campi.
+                let props: Vec<_> = self.note.props.iter().filter(|p| p.0 != "fissata").cloned().collect();
                 let card = [x, y, colw, props.len() as i32 * rh + 2];
-                rect(o, card, 10, SEP);
-                rect(o, [x + 1, y + 1, colw - 2, card[3] - 2], 9, WINDOW);
+                if !props.is_empty() {
+                    rect(o, card, 10, SEP);
+                    rect(o, [x + 1, y + 1, colw - 2, card[3] - 2], 9, WINDOW);
+                }
                 for (k, (key, v)) in props.iter().enumerate() {
                     let ry = y + 1 + k as i32 * rh;
                     if k > 0 {
@@ -476,8 +514,10 @@ impl Appunti {
                         v => user(o, vx, ty, colw - fs * 9 - 28, fs, TEXT, false, &v.show()),
                     }
                 }
-                self.hits.push((card, Hit::Row(1, -1, 0)));
-                y += card[3] + fs + 4;
+                if !props.is_empty() {
+                    self.hits.push((card, Hit::Row(1, -1, 0)));
+                    y += card[3] + fs + 4;
+                }
             }
             next = end;
         }
@@ -517,7 +557,8 @@ impl Appunti {
                 BK::P if b.spans.iter().filter(|s| !s.text.trim().is_empty() || !s.link.is_empty()).count() == 1 && b.spans.iter().any(|s| s.st & IMAGE != 0 || s.st & EMBED != 0 && s.link.contains('.') && !s.link.ends_with(".md")) => {
                     // Immagine o allegato da solo nella riga: riquadro (la scrivania ci disegna la foto) o biglietto.
                     let sp = b.spans.iter().find(|s| s.st & (IMAGE | EMBED) != 0).unwrap();
-                    let name = String::from(sp.link.rsplit('/').next().unwrap_or(&sp.link));
+                    let path = haiku_md::import::unescape(&sp.link);
+                    let name = String::from(path.rsplit('/').next().unwrap_or(&path));
                     if is_image(&name) {
                         let h = (colw * 9 / 16).min(fs * 22);
                         rect(o, [x, y, colw, h], 12, SIDEBAR);
@@ -1036,11 +1077,15 @@ impl Appunti {
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
         item(o, 23, 0, "", "Importa da Scaricati");
         item(o, 27, note | self.is_board() as u8, "", "Allega un file…");
+        item(o, 13, note, "", "Rinomina o sposta…");
+        item(o, 14, note, "", "Sposta nel Cestino");
+        item(o, 15, !self.can_pin() as u8 | (self.cur.is_some_and(|i| self.pinned(i)) as u8) << 1, "", "Fissa in cima");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         menu(o, "Vista");
         self.posti().declare(o, &self.t.m);
         item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
+        item(o, 17, (self.by_name as u8) << 1, "", "Ordina per nome");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");
         item(o, 7, note | (self.focus as u8) << 1, "Ctrl .", "Modalità Focus");
         menu(o, "Cifratura");
@@ -1053,6 +1098,7 @@ impl Appunti {
         item(o, 21, ex, "", "Come documento Word");
         item(o, 22, ex, "", "Come presentazione");
         menu(o, "Modifica");
+        item(o, 16, note | self.is_board() as u8, "Ctrl F", "Trova nella nota");
         item(o, 10, note | !self.t.can_undo() as u8, "Ctrl Z", "Annulla");
         item(o, 11, note | !self.t.can_redo() as u8, "Ctrl Maiusc Z", "Ripeti");
         item(o, 12, note, "Ctrl A", "Seleziona tutto");

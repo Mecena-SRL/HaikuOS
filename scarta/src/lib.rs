@@ -17,6 +17,8 @@ mod msi;
 mod nsis;
 mod rar;
 mod sette;
+mod setup;
+pub use setup::raccolto;
 pub mod app;
 
 use alloc::string::String;
@@ -48,6 +50,8 @@ pub struct Dentro {
     pub file: Vec<(String, Vec<u8>)>,
     /// I programmi del menu Start.
     pub menu: Vec<String>,
+    /// I percorsi partono dalla radice, e restano quelli: il programma li ha già scritti nel suo registro (`setup.rs`).
+    pub radice: bool,
     /// Il programma serve solo ad aprire questo sito, che ha la sua icona (PNG o SVG).
     pub sito: Option<(String, Vec<u8>)>,
 }

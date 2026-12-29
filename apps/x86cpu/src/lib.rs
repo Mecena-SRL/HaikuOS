@@ -108,6 +108,13 @@ impl Cpu {
         Some(core::array::from_fn(|i| b.read(table + at + i as u32)))
     }
 
+    /// Un'istruzione del coprocessore (D8-DF) per chi ha il processore suo e vuole solo quello: l'operando in memoria è
+    /// all'indirizzo 0 di `b`. Flag e AX sono quelli di questa `Cpu`.
+    pub fn x87<B: Bus>(&mut self, b: &mut B, op: u8, byte: u8) {
+        let m = if byte >= 0xc0 { ops::Rm::Reg((byte & 7) as usize) } else { ops::Rm::Mem(DS, 0) };
+        self.float(b, op, byte, (byte >> 3 & 7) as usize, m, 4);
+    }
+
     /// Entra in un'interruzione del modo reale attraverso la tabella dei vettori.
     pub fn interrupt<B: Bus>(&mut self, b: &mut B, n: u8) {
         for v in [self.flags, self.seg[CS].sel as u32, self.ip] { self.push(b, 2, v); }

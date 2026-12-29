@@ -198,7 +198,7 @@ fn eccezioni() {
 #[test]
 fn epoca() {
     let attesa = "0 ,due 7 no,due\n----- ----- 0 22\nC:|\\Giochi\\Vecchi\\|gioco.v1|.exe D:dati\\uno.txt\n3142 2 1 123 -2\n1 4 4 10\n4 ciao\n\
-        7 5-sei-7 6 8.nove 7 1 due 3 uno due\n9 e8 20ac 2 c3 a8 3 80e83f 1\n1 1\n1000000000 12345678\n1024 1 2\n32\nfiglio due\nuscito 7\nfiglio tre\n";
+        7 5-sei-7 6 8.nove 7 1 due 3 uno due\n9 e8 20ac 2 c3 a8 3 80e83f 1\n1 1\n1000000000 12345678\n909090eb\n1024 1 2\n32\nfiglio due\nuscito 7\nfiglio tre\n";
     due("epoca", attesa, 7);
 }
 

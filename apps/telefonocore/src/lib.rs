@@ -19,7 +19,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_contatti::{fold, initials, tel, MONTHS};
+pub use haiku_contatti::{fold, initials, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
 pub use haiku_phonecore::phone::{CallState, Phone, PhoneError};
 pub use haiku_phonecore::telephony::{Act, Event, Modem, SimModem};
@@ -169,8 +169,21 @@ fn coda(s: &str) -> String {
 }
 
 pub fn stesso(a: &str, b: &str) -> bool {
+    // Un nome (chiamate cifrate) non è un numero: le sue cifre non contano.
+    if scritto(a) || scritto(b) {
+        return a == b;
+    }
     let a = coda(a);
     !a.is_empty() && a == coda(b)
+}
+
+fn scritto(s: &str) -> bool {
+    s.chars().any(char::is_alphabetic)
+}
+
+/// Il numero da leggere, a gruppi; un nome resta com'è.
+pub fn tel(s: &str) -> String {
+    if scritto(s) { s.into() } else { haiku_contatti::tel(s) }
 }
 
 /// Lettera → tasto, come sui telefoni (2 abc … 9 wxyz).
@@ -444,10 +457,6 @@ impl Telefono {
 
     /// Nome da mostrare: dalla rubrica, «Sospetto spam», o il numero da leggere.
     pub fn nome(&self, num: &str) -> String {
-        // Un nome al posto del numero (chiamate cifrate): è già quello da mostrare.
-        if cifre(num).is_empty() {
-            return num.into();
-        }
         match (self.chi(num), self.spam_di(num)) {
             (Some(c), _) => c.name.clone(),
             (None, Some(_)) => "Sospetto spam".into(),
