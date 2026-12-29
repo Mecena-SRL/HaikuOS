@@ -43,6 +43,10 @@ fn main() {
                 _ => {}
             }
         }
+        // A metà chiamata, un secondo d'attesa: il centralino deve accettarla e la voce riprendere.
+        if let Some(t) = su.filter(|_| a.len() > 3) {
+            sip.attesa((t + 1000..t + 2000).contains(&ora));
+        }
         if let (Some(m), Some(t)) = (media, su) {
             while pross <= ora {
                 let f: Vec<i16> = (0..rtp::PASSO).map(|i| [0, 8000, 0, -8000][i % 4] * 1).collect();
