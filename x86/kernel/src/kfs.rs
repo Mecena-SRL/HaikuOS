@@ -2231,6 +2231,10 @@ pub fn prova_cancellati() {
     use haiku_server::vfs::Store;
     let mut s = PoolStore;
     let f = "/volumi/Prova/Persi/lettera.txt";
+    // I dati di prova si caricano due volte: alla seconda il file è già tornato.
+    if s.stat(f).is_some() {
+        return;
+    }
     let _ = s.mkdir("/volumi/Prova/Persi", None);
     let _ = s.write(f, b"cara anna", None);
     let copia = PoolStore::volume("Prova").zip(st().pool.as_mut()).is_some_and(|(ds, p)| p.snapshot(ds, "prova").is_ok());
