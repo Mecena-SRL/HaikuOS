@@ -1,0 +1,10 @@
+[package]
+name = "x86lin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "I programmi Linux a 32 bit su un processore che non è x86: il cuscinetto li fa girare con l'interprete di x86cpu."
+
+[dependencies]
+haiku-cushion = { path = "../../cushion" }
+x86cpu = { path = "../x86cpu" }
