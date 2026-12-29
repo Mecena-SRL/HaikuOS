@@ -157,6 +157,7 @@ pub fn suspend() -> bool {
         return false;
     }
     crate::pcie::sleep();
+    crate::tbolt::sleep();
     crate::usbhid::sleep();
     crate::wifi::sleep();
     crate::snd::sleep();
@@ -177,6 +178,7 @@ pub fn suspend() -> bool {
     if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
         crate::pcie::wake(false);
+        crate::tbolt::wake();
         crate::gpus::wake();
         crate::snd::wake();
         crate::wifi::wake();
@@ -199,6 +201,7 @@ pub fn suspend() -> bool {
     crate::apic::init();
     // Prima dei driver: l'IOMMU è spenta, e i loro dispositivi stanno per fare DMA.
     crate::pcie::wake(true);
+    crate::tbolt::wake();
     crate::gpus::wake();
     crate::snd::wake();
     crate::usbhid::wake();

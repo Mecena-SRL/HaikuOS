@@ -123,6 +123,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::adb::set_ganci(crate::usbadb::hooks());
+    haiku_desk::tbolt::set_ganci(crate::tbolt::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
@@ -269,8 +270,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
         for (t, b) in crate::kfs::alerts() {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
+        for (t, b) in crate::tbolt::alerts() {
+            d.notify(haiku_desk::app::AppKind::Settings, &t, &b);
+        }
         crate::nic::poll_all();
         crate::pcie::poll();
+        crate::tbolt::poll();
         crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {

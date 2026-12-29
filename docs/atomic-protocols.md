@@ -223,7 +223,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 | Telefoni Android (ADB) | comandi, file e app ([peripheral-classes.md](peripheral-classes.md) §11); mai un telefono vero |
 | Seriali USB | riconosciute, non attive nel kernel |
 | Dispositivi col protocollo segreto del produttore | non si possono usare senza documentazione |
-| USB4 e Thunderbolt 3, 4, 5 | manca il driver del controller (NHI) che apre i tunnel; pronti PCIe a caldo e blocco del DMA ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
+| USB4 e Thunderbolt 3, 4, 5 | sui PC Intel fino a Meteor Lake il firmware apre i tunnel col permesso della persona (comando `thunderbolt`), mai provato su un PC vero; AMD, Intel più recenti e Thunderbolt 5: da fare ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
 | Dispositivi esterni che leggono la memoria (DMA) | bloccati: nell'immagine normale chi arriva a caldo su PCIe non parte |
 
 QEMU non emula Thunderbolt: quella parte si prova solo su un computer vero.

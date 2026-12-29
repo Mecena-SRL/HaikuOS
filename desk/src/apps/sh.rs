@@ -98,6 +98,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("tee", "tee [-a] file..."),
     ("test", "test -f file | test a = b | test 3 -gt 2"),
     ("top", "top"),
+    ("thunderbolt", "thunderbolt [consenti [NUMERO]]"),
     ("touch", "touch file..."),
     ("tr", "tr [-cds] insieme1 [insieme2]"),
     ("tree", "tree [cartella]"),
@@ -1159,6 +1160,7 @@ impl Sh {
             None if a[0] == "wifi" => self.wifi(&a[1..], fore),
             None if a[0] == "bluetooth" => self.bluetooth(&a[1..], io, fore),
             None if a[0] == "adb" => self.adb(cx, &a[1..], io, fore),
+            None if a[0] == "thunderbolt" => thunderbolt(&a[1..], io),
             None if matches!(a[0].as_str(), "monitor" | "ps" | "top") => self.misure(a, io, fore),
             None => self.cmd(cx, &a[0], &a[1..], io),
         };
@@ -3039,4 +3041,35 @@ fn magic(fs: &Fs, i: Id) -> String {
         None if core::str::from_utf8(&b).is_ok() => "testo UTF-8".into(),
         None => "dati".into(),
     }
+}
+
+/// `thunderbolt`: che cosa è attaccato, e il permesso a un dispositivo.
+fn thunderbolt(a: &[String], io: &mut Io) -> Result<i32, String> {
+    use crate::tbolt::{ganci, Stato};
+    let tr = crate::lang::tr;
+    let g = ganci().ok_or(tr("nessun controller Thunderbolt"))?;
+    let v = (g.elenco)().map_err(tr)?;
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    let id = match a[..] {
+        [] => {
+            if v.is_empty() {
+                io.say(tr("niente di collegato"));
+            }
+            v.iter().for_each(|d| io.say(&format!("{}  {}  {}", d.id, d.nome, tr(d.stato.testo()))));
+            return Ok(0);
+        }
+        ["consenti"] => {
+            let mut w = v.iter().filter(|d| matches!(d.stato, Stato::Aspetta | Stato::Fallito));
+            match (w.next(), w.next()) {
+                (Some(d), None) => d.id,
+                (None, _) => return Err(tr("nessun dispositivo aspetta il permesso").into()),
+                _ => return Err(tr("più di un dispositivo aspetta: scrivi il numero").into()),
+            }
+        }
+        ["consenti", n] => n.parse().ok().filter(|n| v.iter().any(|d| d.id == *n)).ok_or(format!("{n}: {}", tr("non c'è")))?,
+        _ => return Err(format!("uso: {}", usage("thunderbolt"))),
+    };
+    (g.consenti)(id).map_err(tr)?;
+    io.say(tr("Permesso dato: tra poco il dispositivo compare."));
+    Ok(0)
 }
