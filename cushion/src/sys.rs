@@ -473,7 +473,7 @@ impl Session {
             Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
             Obj::Null => dev(0o20666, 0x103),
             Obj::Binder(_) => dev(0o20666, 0xA3D),
-            Obj::Log => dev(0o140666, 0),
+            Obj::Log | Obj::Props(..) => dev(0o140666, 0),
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
             Obj::Dsp(d) => dev(0o20666, 0xE00 + 3 * d.is_some() as u64),
@@ -740,6 +740,9 @@ impl Session {
                 None => return Err(wait),
             },
             Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) | Obj::Binder(_) | Obj::Log => return Err(Halt::E(EBADF)),
+            // La risposta: `PROP_SUCCESS`, una volta.
+            Obj::Props(_, done) if done.take() => alloc::vec![0; n.min(4)],
+            Obj::Props(..) => return Err(wait),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -766,6 +769,19 @@ impl Session {
                 self.changed(w, i);
             }
             // Testata di 11 byte, priorità (5: avviso), etichetta, zero, messaggio, zero.
+            Obj::Props(msg, done) => {
+                let mut msg = msg.borrow_mut();
+                if msg.len() < 1 << 17 {
+                    msg.extend(b);
+                }
+                if let Some(area) = crate::android::setprop(w.files, &msg) {
+                    msg.clear();
+                    done.set(true);
+                    if let Some((id, a)) = area {
+                        self.write_file(w, id, 0, &a)?;
+                    }
+                }
+            }
             Obj::Log => if b.len() > 12 && b[11] >= 5 && (self.err.len() < 1 << 20 || cfg!(feature = "trace")) {
                 let text = b[12..].split(|&c| c == 0).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(&b": "[..]);
                 self.err.extend(text);
@@ -1995,7 +2011,7 @@ impl Session {
                 }
                 Ok(0)
             }
-            105 | 106 | 113 | 114 | 117 | 119 => Ok(0),
+            105 | 106 | 113 | 114 | 116 | 117 | 119 => Ok(0),
             115 => Ok(0),
             // Nessun privilegio.
             125 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[0; 24]) }),
@@ -2142,8 +2158,14 @@ impl Session {
             272 => {
                 let p = self.p(t)?;
                 (p.alone, p.root) = (p.alone || a[0] & 0x4000_0000 != 0, p.root || a[0] & 0x1000_0000 != 0);
-                if a[0] & !0x5000_0000 == 0 { Ok(0) } else { Err(Halt::E(EPERM)) }
+                // L'amministratore (`zygote`) può anche il resto: i file sono già solo i suoi, non c'è niente da separare.
+                if a[0] & !0x5000_0000 == 0 || p.root { Ok(0) } else { Err(Halt::E(EPERM)) }
             }
+            // `ioprio_set`, `seccomp`.
+            251 => Ok(0),
+            317 if self.p(t)?.root => Ok(0),
+            // `mount` e `umount` dell'amministratore: si accettano, l'albero è già come deve essere.
+            165 | 166 => if self.p(t)?.root { Ok(0) } else { Err(Halt::E(EPERM)) },
             96 => {
                 let n = w.real + now;
                 zero(if a[0] == 0 { Ok(()) } else { self.m(t)?.write(a[0], &words(&[n / 1_000_000_000, n % 1_000_000_000 / 1000])) })
@@ -2234,7 +2256,12 @@ impl Session {
                     n[15] = 0;
                     zero(self.m(t)?.write(a[1], &n))
                 }
+                // Le capacità di Linux finiscono a 40: chi le lascia tutte conta finché non gli si dice che non ce ne sono più.
+                23 | 24 if a[1] > 40 => Err(Halt::E(EINVAL)),
                 1 | 3 | 4 | 23 | 38 | 39 => Ok(0),
+                // Quello che l'amministratore fa prima di diventare un'app (`zygote`): privilegi da tenere o lasciare, filtri
+                // sulle chiamate, precisione dei timer. Qui non ce ne sono da togliere.
+                8 | 22 | 24 | 29 | 47 if self.p(t)?.root => Ok(0),
                 _ => Err(Halt::E(EINVAL)),
             },
             158 => match a[0] {

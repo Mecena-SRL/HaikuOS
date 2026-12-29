@@ -820,3 +820,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
 - 28/12: programmi Windows a 32 bit: `cushion/src/win/x86.rs` (`words`, `fast`, `TOP`), `apps/hcrt/src/{x86,seh32,cxx32,cxx64,old}.rs`, DLL `apps/bin/{hcrt,huser}-i686.dll`, `Pe::coda` in `scarta/src/app.rs`; prove `apps/win/epoca.c`, `due` in `cushion/tests/win.rs`, `sette_in_coda` in `scarta/tests/prove.rs`.
+- 29/12/2026 Android (4): zygote e system_server partono sul banco; `cushion`: argv in ordine come Linux, `listen_at`, proprietà scrivibili (`android::setprop`), `vendor.img` montato.

@@ -248,7 +248,7 @@ impl Session {
     }
 
     fn pair(&mut self, t: usize, fd: u64) -> Result<bool, i64> {
-        Ok(matches!(self.open_of(t, fd)?.borrow().obj, Obj::Pipe(Some(_), Some(_))))
+        Ok(matches!(self.open_of(t, fd)?.borrow().obj, Obj::Pipe(Some(_), Some(_)) | Obj::Props(..)))
     }
 
     fn addr_at(&mut self, t: usize, a: u64, n: u64) -> Result<Option<SocketAddr>, i64> {
