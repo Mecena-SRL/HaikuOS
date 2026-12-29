@@ -1,6 +1,6 @@
 //! Fotografa Moviola: `cargo run --release --example foto -- CARTELLA-DEI-FILE USCITA [larga alta scala]`.
 //! La cartella ha i file di `prova::FILE`.
-use haiku_app_moviola::{pellicola::File, prova, Moviola};
+use haiku_app_moviola::{consegna, pellicola::File, prova, Moviola};
 use std::{cell::RefCell, io::{Read, Seek, SeekFrom}, rc::Rc, time::Instant};
 
 struct Disco(RefCell<std::fs::File>, u64);
@@ -61,5 +61,24 @@ fn main() {
         m.disegna();
         println!("{modo}: tutto da capo in {:?}", t.elapsed());
         salva(&m, &format!("{su}/{modo}.png"));
+        m.tasto("Ctrl+E");
+        m.disegna();
+        salva(&m, &format!("{su}/{modo}-esporta.png"));
+        m.tasto("Esc");
+        (m.v.modo, m.v.pagina) = (i, 0);
+    }
+    // Una consegna che esce, una che aspetta, una pronta.
+    ["web", "colore", "suono"].iter().for_each(|k| m.consegna(k));
+    for (i, modo) in ["Semplice", "Avanzata", "Pro"].iter().enumerate() {
+        m.tasto(&format!("Ctrl+Alt+{}", i + 1));
+        m.v.pagina = 1;
+        m.esportando(2, 0.0, 0.0);
+        m.esportando(2, 0.4, 6000.0);
+        if i == 1 {
+            m.esportata(1, consegna::Esito::Pronta);
+        }
+        m.giro(0.0, 0, &|| false);
+        m.disegna();
+        salva(&m, &format!("{su}/{modo}-coda.png"));
     }
 }

@@ -63,7 +63,7 @@ pub fn righe(fs: &Fs, scelte: &[(String, AppKind)], now: u32, f: Id, scheda: usi
         let e = estensione(&n.name);
         v.push(("Tipo", if e.is_empty() || n.is_dir() { tr(n.type_name()).to_string() } else { format!("{} (.{e})", tr(n.type_name())) }, 0));
         if !n.is_dir() {
-            v.push(("Si apre con", tr(app_predefinita(&n.kind, &n.name, scelte).name()).to_string(), 10));
+            v.push(("Si apre con", tr(apps_di(fs, f, scelte)[0].name()).to_string(), 10));
         }
         // La posizione coi nomi di File («Casa › Scrivania»); il percorso vero lo dà «Copia percorso».
         let mut ch = fs.chain(n.parent);
@@ -193,7 +193,7 @@ impl App for Proprieta {
                 // Una sola app per tipo di file (Ivan, 21/12/2026): la predefinita, con la sua tessera.
                 10 => {
                     let is = 16.min(rh - 4);
-                    draw_app(p, cx.icons, app_predefinita(&n.kind, &n.name, cx.predefinite).icon(), Rect::new(x, y + (rh - is) / 2, is, is));
+                    draw_app(p, cx.icons, apps_di(cx.fs, f, cx.predefinite)[0].icon(), Rect::new(x, y + (rh - is) / 2, is, is));
                     p.text_fit(x + is + 8, ty, th.fs, &val, th.text, vr - x - is - 8, Weight::Regular);
                 }
                 ETICHETTA => {

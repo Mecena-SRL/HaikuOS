@@ -113,10 +113,10 @@ impl Keep {
     /// Dai puntatori del programma: `version, retain, release, copyDescription, equal, hash`.
     unsafe fn from(p: *const usize) -> Keep { if p.is_null() { Keep::default() } else { Keep { retain: *p.add(1), release: *p.add(2), equal: *p.add(4), hash: 0 } } }
     unsafe fn hashed(p: *const usize) -> Keep { if p.is_null() { Keep::default() } else { Keep { hash: *p.add(5), ..Keep::from(p) } } }
-    unsafe fn take(&self, v: Ref) -> Ref { if self.retain == 0 { v } else { core::mem::transmute::<usize, extern "C" fn(usize, Ref) -> Ref>(self.retain)(0, v) } }
-    unsafe fn drop(&self, v: Ref) { if self.release != 0 { core::mem::transmute::<usize, extern "C" fn(usize, Ref)>(self.release)(0, v) } }
-    unsafe fn same(&self, a: Ref, b: Ref) -> bool { a == b || self.equal != 0 && core::mem::transmute::<usize, extern "C" fn(Ref, Ref) -> u8>(self.equal)(a, b) != 0 }
-    unsafe fn hash(&self, v: Ref) -> usize { if self.hash == 0 { v } else { core::mem::transmute::<usize, extern "C" fn(Ref) -> usize>(self.hash)(v) } }
+    unsafe fn take(&self, v: Ref) -> Ref { if self.retain == 0 { v } else { core::mem::transmute::<usize, extern "C" fn(usize, Ref) -> Ref>(arm::to(self.retain))(0, v) } }
+    unsafe fn drop(&self, v: Ref) { if self.release != 0 { core::mem::transmute::<usize, extern "C" fn(usize, Ref)>(arm::to(self.release))(0, v) } }
+    unsafe fn same(&self, a: Ref, b: Ref) -> bool { a == b || self.equal != 0 && core::mem::transmute::<usize, extern "C" fn(Ref, Ref) -> u8>(arm::to(self.equal))(a, b) != 0 }
+    unsafe fn hash(&self, v: Ref) -> usize { if self.hash == 0 { v } else { core::mem::transmute::<usize, extern "C" fn(Ref) -> usize>(arm::to(self.hash))(v) } }
 }
 /// Quello che fanno `kCFTypeArrayCallBacks` e gli altri.
 unsafe extern "C" fn keep(_a: usize, r: Ref) -> Ref { held(r) }
@@ -305,7 +305,7 @@ c! {
     fn CFAllocatorSetDefault(_a: usize) {}
     fn CFAllocatorAllocate(_a: usize, n: isize, _h: usize) -> *mut u8 { malloc::malloc(n.max(0) as usize) }
     fn CFAllocatorReallocate(_a: usize, p: *mut u8, n: isize, _h: usize) -> *mut u8 { malloc::realloc(p, n.max(0) as usize) }
-    fn CFAllocatorDeallocate(a: usize, p: *mut u8) { match body(a) { Alloc([1, ..]) => {} Alloc(c) if c[7] != 0 => core::mem::transmute::<usize, extern "C" fn(*mut u8, usize)>(c[7])(p, c[1]), _ => malloc::free(p) } }
+    fn CFAllocatorDeallocate(a: usize, p: *mut u8) { match body(a) { Alloc([1, ..]) => {} Alloc(c) if c[7] != 0 => core::mem::transmute::<usize, extern "C" fn(*mut u8, usize)>(arm::to(c[7]))(p, c[1]), _ => malloc::free(p) } }
 
     fn CFBooleanGetValue(r: Ref) -> u8 { matches!(body(r), Bool(true)) as u8 }
     fn CFNumberCreate(_a: usize, k: i64, p: *const u8) -> Ref {
@@ -443,14 +443,14 @@ c! {
     fn CFArrayGetValues(r: Ref, g: Range, o: *mut Ref) { for (i, &x) in list(r).0.iter().skip(g.at as usize).take(g.n as usize).enumerate() { *o.add(i) = x; } }
     fn CFArrayGetFirstIndexOfValue(r: Ref, g: Range, x: Ref) -> isize { let (v, k) = list(r); v.iter().enumerate().skip(g.at as usize).take(g.n as usize).find(|e| k.same(*e.1, x)).map_or(-1, |e| e.0 as isize) }
     fn CFArrayContainsValue(r: Ref, g: Range, x: Ref) -> u8 { (CFArrayGetFirstIndexOfValue(r, g, x) >= 0) as u8 }
-    fn CFArrayApplyFunction(r: Ref, g: Range, f: extern "C" fn(Ref, usize), c: usize) { for &x in list(r).0.clone().iter().skip(g.at as usize).take(g.n as usize) { f(x, c); } }
+    fn CFArrayApplyFunction(r: Ref, g: Range, f: extern "C" fn(Ref, usize), c: usize) { let f = arm::fun(f); for &x in list(r).0.clone().iter().skip(g.at as usize).take(g.n as usize) { f(x, c); } }
     fn CFArrayAppendValue(r: Ref, x: Ref) { let (v, k) = list(r); v.push(k.take(x)) }
     fn CFArrayAppendArray(r: Ref, o: Ref, g: Range) { let (v, k) = list(r); v.extend(list(o).0.clone().iter().skip(g.at as usize).take(g.n as usize).map(|&x| k.take(x))) }
     fn CFArrayInsertValueAtIndex(r: Ref, i: isize, x: Ref) { let (v, k) = list(r); let i = (i as usize).min(v.len()); v.insert(i, k.take(x)) }
     fn CFArraySetValueAtIndex(r: Ref, i: isize, x: Ref) { let (v, k) = list(r); if i as usize >= v.len() { return v.push(k.take(x)); } let x = k.take(x); k.drop(core::mem::replace(&mut v[i as usize], x)) }
     fn CFArrayRemoveValueAtIndex(r: Ref, i: isize) { let (v, k) = list(r); if (i as usize) < v.len() { k.drop(v.remove(i as usize)) } }
     fn CFArrayRemoveAllValues(r: Ref) { let (v, k) = list(r); for x in core::mem::take(v) { k.drop(x); } }
-    fn CFArraySortValues(r: Ref, _g: Range, f: extern "C" fn(Ref, Ref, usize) -> i64, c: usize) { list(r).0.sort_by(|&a, &b| f(a, b, c).cmp(&0)) }
+    fn CFArraySortValues(r: Ref, _g: Range, f: extern "C" fn(Ref, Ref, usize) -> i64, c: usize) { let f = arm::fun(f); list(r).0.sort_by(|&a, &b| f(a, b, c).cmp(&0)) }
 
     fn CFDictionaryCreate(_a: usize, k: *const Ref, v: *const Ref, n: isize, kc: *const usize, vc: *const usize) -> Ref { let mut m = Map::new(Keep::hashed(kc), Keep::from(vc)); for i in 0..n.max(0) as usize { m.put(*k.add(i), *v.add(i), 2); } made(Dict(m)) }
     fn CFDictionaryCreateMutable(_a: usize, _n: isize, kc: *const usize, vc: *const usize) -> Ref { made(Dict(Map::new(Keep::hashed(kc), Keep::from(vc)))) }
@@ -461,7 +461,7 @@ c! {
     fn CFDictionaryGetValueIfPresent(r: Ref, k: Ref, o: *mut Ref) -> u8 { match map(r).and_then(|m| m.get(k)) { Some(v) => { if !o.is_null() { *o = v; } 1 } None => 0 } }
     fn CFDictionaryContainsKey(r: Ref, k: Ref) -> u8 { map(r).is_some_and(|m| m.at(k).is_some()) as u8 }
     fn CFDictionaryGetKeysAndValues(r: Ref, k: *mut Ref, v: *mut Ref) { for (i, e) in map(r).map_or(Vec::new(), |m| m.in_order()).into_iter().enumerate() { if !k.is_null() { *k.add(i) = e.0; } if !v.is_null() { *v.add(i) = e.1; } } }
-    fn CFDictionaryApplyFunction(r: Ref, f: extern "C" fn(Ref, Ref, usize), c: usize) { for e in map(r).map_or(Vec::new(), |m| m.in_order()) { f(e.0, e.1, c); } }
+    fn CFDictionaryApplyFunction(r: Ref, f: extern "C" fn(Ref, Ref, usize), c: usize) { let f = arm::fun(f); for e in map(r).map_or(Vec::new(), |m| m.in_order()) { f(e.0, e.1, c); } }
     fn CFDictionaryAddValue(r: Ref, k: Ref, v: Ref) { if let Some(m) = map(r) { m.put(k, v, 0) } }
     fn CFDictionarySetValue(r: Ref, k: Ref, v: Ref) { if let Some(m) = map(r) { m.put(k, v, 2) } }
     fn CFDictionaryReplaceValue(r: Ref, k: Ref, v: Ref) { if let Some(m) = map(r) { m.put(k, v, 1) } }
@@ -473,7 +473,7 @@ c! {
     fn CFSetContainsValue(r: Ref, k: Ref) -> u8 { CFDictionaryContainsKey(r, k) }
     fn CFSetGetValue(r: Ref, k: Ref) -> Ref { map(r).and_then(|m| Some(m.all[&m.at(k)?].0)).unwrap_or(0) }
     fn CFSetGetValues(r: Ref, o: *mut Ref) { CFDictionaryGetKeysAndValues(r, o, null_mut()) }
-    fn CFSetApplyFunction(r: Ref, f: extern "C" fn(Ref, usize), c: usize) { for e in map(r).map_or(Vec::new(), |m| m.in_order()) { f(e.0, c); } }
+    fn CFSetApplyFunction(r: Ref, f: extern "C" fn(Ref, usize), c: usize) { let f = arm::fun(f); for e in map(r).map_or(Vec::new(), |m| m.in_order()) { f(e.0, c); } }
     fn CFSetAddValue(r: Ref, k: Ref) { CFDictionaryAddValue(r, k, 0) }
     fn CFSetSetValue(r: Ref, k: Ref) { CFDictionarySetValue(r, k, 0) }
     fn CFSetRemoveValue(r: Ref, k: Ref) { CFDictionaryRemoveValue(r, k) }

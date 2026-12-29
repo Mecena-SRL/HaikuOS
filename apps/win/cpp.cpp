@@ -101,17 +101,25 @@ __declspec(noinline) int con_try(volatile int *p, int d) {
 #define Rip Eip
 #define Rax Eax
 #endif
-static int visti;
+static volatile int visti;
 static LONG CALLBACK ripara(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && e->ExceptionRecord->ExceptionInformation[1] == 0x1234) {
         visti++;
+#ifdef __aarch64__
+        e->ContextRecord->Rip += 4;    // un'istruzione
+#else
         e->ContextRecord->Rip += 2;    // `mov eax, [rcx]`
+#endif
         e->ContextRecord->Rax = 77;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#ifdef __aarch64__
+__attribute__((noinline)) int storto(ULONG_PTR a) { return *(volatile int *)a; }
+#else
 __declspec(noinline) int storto(ULONG_PTR a) { int r; __asm__ volatile("mov (%1), %0" : "=a"(r) : "c"(a)); return r; }
+#endif
 
 static DWORD WINAPI filo(void *p) { *(int *)p = prendi(2) + annidate(); return 0; }
 

@@ -15,6 +15,9 @@ const STACKS: u16 = 0xc800;
 pub(crate) const BACK: u16 = 0x900;
 pub(crate) const ENTER: u16 = 0x910;
 pub(crate) const XMS: u16 = 0x920;
+/// L'indirizzo in modo reale che porta a una funzione in modo protetto (ne serve una: il mouse), e il suo ritorno.
+pub(crate) const CALLBACK: u16 = 0x940;
+pub(crate) const CALLED: u16 = 0x950;
 
 /// Lo stato da rimettere quando una chiamata in modo reale torna.
 struct Frame {
@@ -41,6 +44,8 @@ pub(crate) struct Dpmi {
     rom: u16,
     /// Blocchi XMS: la maniglia è la posizione più uno.
     handles: Vec<Option<(u32, u32)>>,
+    /// La funzione chiamabile dal modo reale: selettore, offset, struttura dei registri, selettore della pila reale.
+    callback: Option<(u16, u32, u16, u32, u16)>,
 }
 
 impl Pc {
@@ -221,7 +226,7 @@ impl Pc {
         sel
     }
     /// Rilegge i descrittori dei segmenti in uso, come fa ogni passaggio di livello.
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         for s in 0..6 {
             let sel = self.cpu.seg[s].sel;
             if self.cpu.load(&mut self.hw, s, sel).is_err() { let _ = self.cpu.load(&mut self.hw, s, 0); }
@@ -296,6 +301,21 @@ impl Pc {
             0x31 => self.int31(),
             _ => self.reflect(n),
         }
+    }
+
+    /// Entra nella funzione chiamabile dal modo reale, con questi registri (nell'ordine della struttura).
+    pub(crate) fn callback(&mut self, regs: [u32; 8]) {
+        let Some((cs, ip, es, at, stack)) = self.dpmi.callback else { return self.mouse_return() };
+        let base = self.base_of(es).wrapping_add(at);
+        for (k, v) in regs.into_iter().enumerate() { self.poke(base + 4 * k as u32, 4, v); }
+        let size = self.dpmi.bits;
+        for v in [self.cpu.flags, self.dpmi.rom as u32, CALLED as u32] { self.cpu.push(&mut self.hw, size, v); }
+        self.cpu.flags &= !(IF | TF);
+        let _ = self.cpu.load(&mut self.hw, DS, stack);
+        let _ = self.cpu.load(&mut self.hw, ES, es);
+        (self.cpu.r[SI], self.cpu.r[DI]) = (0x100, at);
+        let _ = self.cpu.load(&mut self.hw, CS, cs);
+        self.cpu.ip = ip;
     }
 
     /// Passa al modo reale con la pila di servizio; il ritorno è sul tappo `BACK`.
@@ -472,6 +492,18 @@ impl Pc {
                     self.cpu.flags &= !CF;
                     return self.simulate(f);
                 }
+                0x0303 => match self.alloc_desc(1) {
+                    Some(stack) => {
+                        self.set_base(stack, (STACKS as u32) << 4);
+                        self.set_limit(stack, 0xffff);
+                        let (es, di) = (self.cpu.seg[ES].sel, self.offset(DI));
+                        // DS:(E)SI è la funzione: si leggono i registri, DS è un selettore.
+                        self.dpmi.callback = Some((self.cpu.seg[DS].sel, self.offset(SI), es, di, stack));
+                        self.set_pair(CX, DX, (ROM as u32) << 16 | CALLBACK as u32);
+                    }
+                    None => error = 0x8015,
+                },
+                0x0304 => {}
                 0x0305 => {
                     self.set(AX, 0);
                     self.set_pair(BX, CX, (ROM as u32) << 16 | 0x930);

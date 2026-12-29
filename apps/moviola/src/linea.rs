@@ -284,6 +284,7 @@ impl Moviola {
         }
         d.p.restore(col_corpo);
         d.p.restore(vecchio);
+        self.disegna_avviso(d, r);
     }
 
     fn attrezzi(&mut self, d: &mut Penna, r: Rect) {

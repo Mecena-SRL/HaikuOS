@@ -21,6 +21,8 @@ pub struct Linea {
     /// Campioni del microfono non ancora un pacchetto intero.
     mic: Vec<i16>,
     toni: usize,
+    /// La suoneria mentre squilla, e a che campione è arrivata.
+    suoneria: Option<(Suono, usize)>,
 }
 
 /// `server[:porta]`.
@@ -43,7 +45,7 @@ impl Linea {
         let conto = Conto { server: server.0.clone(), ..conto };
         let mut sip = Sip::new(conto, a, b.1, seme);
         sip.registra();
-        Ok(Linea { sip, server, rtp: rtp::Rtp::new(seme as u32 ^ 0x5A5A_A5A5), voce: None, mic: Vec::new(), toni: 0 })
+        Ok(Linea { sip, server, rtp: rtp::Rtp::new(seme as u32 ^ 0x5A5A_A5A5), voce: None, mic: Vec::new(), toni: 0, suoneria: None })
     }
 
     fn zitta(&mut self, rete: &mut Rete) {
@@ -104,6 +106,7 @@ impl Linea {
                 }
             }
         }
+        self.squillo(t.squilla(), dati);
         self.suona(t, rete, dati, &mut b);
         let mut via = Vec::new();
         for m in core::mem::take(&mut self.sip.fuori) {
@@ -113,6 +116,24 @@ impl Linea {
             rete.scrivi(0, &via);
         }
         cambiato
+    }
+
+    /// Due squilli a 800 Hz ogni tre secondi, finché il Telefono squilla.
+    fn squillo(&mut self, si: bool, dati: *mut u8) {
+        if !si {
+            self.suoneria = None;
+            return;
+        }
+        if self.suoneria.is_none() {
+            self.suoneria = Suono::apri(CASSE, HZ, 1, S16, CASSE_MS).map(|s| (s, 0));
+        }
+        let Some((casse, fatti)) = &mut self.suoneria else { return };
+        // SAFETY: la pagina dati è nostra e lunga 16 KB.
+        let b = unsafe { core::slice::from_raw_parts_mut(dati, 4096) };
+        for (i, c) in b.chunks_exact_mut(2).enumerate() {
+            c.copy_from_slice(&campione(*fatti + i).to_le_bytes());
+        }
+        *fatti += casse.dati(4096).map_or(0, |r| r.0) / 2;
     }
 
     fn suona(&mut self, t: &Telefono, rete: &mut Rete, dati: *mut u8, b: &mut [u8; 8192]) {
@@ -150,6 +171,13 @@ impl Linea {
             casse.dati(s.len().min(4096));
         }
     }
+}
+
+/// Il campione `i` della suoneria: un'onda a triangolo con dieci campioni a periodo (800 Hz).
+fn campione(i: usize) -> i16 {
+    let t = i % (3 * HZ as usize);
+    let squilla = t < 3200 || (4800..8000).contains(&t);
+    if squilla { (((i % 10) as i16 - 5).abs() * 2 - 5) * 1600 } else { 0 }
 }
 
 /// Millisecondi dall'avvio (`Call::Time`, i primi quattro byte della risposta dopo il codice).
