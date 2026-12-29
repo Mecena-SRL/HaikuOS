@@ -231,6 +231,17 @@ pub fn parse(src: &str) -> Note {
             }
             close(&mut out, &mut open);
         }
+        // Commento di Obsidian su più righe: non si legge (col cursore dentro si vede com'è scritto).
+        if t.starts_with("%%") && !t[2..].contains("%%") {
+            close(&mut out, &mut open);
+            while i < ls.len() {
+                i += 1;
+                if ls[i - 1].s.contains("%%") {
+                    break;
+                }
+            }
+            continue;
+        }
         // Codice recintato.
         let fence = t.bytes().take_while(|&c| c == b'`' || c == b'~').count();
         if fence >= 3 && (t.starts_with("```") || t.starts_with("~~~")) {

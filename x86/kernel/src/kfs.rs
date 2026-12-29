@@ -1318,7 +1318,7 @@ impl haiku_desk::custodia::Disco for CasaDisco {
             }
             for nome in nomi {
                 let rel = if dir.is_empty() { nome.clone() } else { format!("{dir}/{nome}") };
-                if nome.starts_with('.') && rel != ".Trash" && rel != ".Shared" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
+                if nome.starts_with('.') && nome != ".obsidian" && rel != ".Trash" && rel != ".Shared" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
                     continue;
                 }
                 let path = in_casa(&rel);
