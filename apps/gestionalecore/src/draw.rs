@@ -30,7 +30,9 @@ pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: 
 /// Una scelta fra tante, col suo numero a destra.
 fn pulsante(o: &mut Vec<u8>, b: [i32; 4], n: &str, k: usize) {
     button(o, b, false, n);
-    label(o, b[0] + 12, b[1] + (b[3] - 14) / 2, b[2] - 24, 11, TEXT3, 2 | 4, &format!("{}", (k + 1) % 10));
+    if k < 10 {
+        label(o, b[0] + 12, b[1] + (b[3] - 14) / 2, b[2] - 24, 11, TEXT3, 2 | 4, &format!("{}", (k + 1) % 10));
+    }
 }
 
 impl Gestionale {
@@ -38,6 +40,7 @@ impl Gestionale {
         o.clear();
         self.hits.clear();
         let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
+        self.panel_x = i32::MAX;
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.officina {
             self.paint_officina(o, h, fs);
@@ -56,6 +59,7 @@ impl Gestionale {
             self.main(o, [side, 0, w - side - panel, h], fs);
             // La scheda sopra la griglia che esce a destra (e i clic sul suo fondo non vanno sotto).
             if panel > 0 {
+                self.panel_x = w - panel;
                 rect(o, [w - panel, 0, panel, h], 0, WINDOW);
                 self.hits.push(([w - panel, 0, panel, h], Hit::Head(self.col)));
                 let r = aspetto(o, [w - panel, 0, panel, h]);
@@ -155,7 +159,7 @@ impl Gestionale {
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
             let fd = &tb.fields[f];
-            let num = matches!(fd.kind, Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_));
+            let num = matches!(fd.kind, Kind::Num | Kind::Money | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_));
             let kind = match fd.kind {
                 Kind::Text => "",
                 Kind::Num => "123",
@@ -167,6 +171,8 @@ impl Gestionale {
                 Kind::Rollup(_) => "Σ",
                 Kind::Serial => "N.",
                 Kind::Long => "¶",
+                Kind::Money => "€",
+                Kind::File => "file",
             };
             let st = (self.col == f) as u8;
             let hint = !kind.is_empty() && !num && ws[k] >= fs * 9;
@@ -184,6 +190,7 @@ impl Gestionale {
         label(o, x, top + (rh - fs * 5 / 4) / 2, add, fs + 2, ACCENT, 4, " +");
         self.hits.push(([x, top, add, rh], Hit::NewField));
         // Righe.
+        let many = if self.anchor.is_some() { Some(self.chosen()) } else { None };
         let zona = [x0, top + rh, gw, bottom - top - rh];
         let n = self.hits.len();
         scorre(o, zona, self.scroll);
@@ -196,6 +203,9 @@ impl Gestionale {
                 }
                 let mut x = x0;
                 for (k, &f) in cols.iter().enumerate() {
+                    if many.as_ref().is_some_and(|m| m.0.contains(&ri) && m.1.contains(&f)) {
+                        rect(o, [x, y, ws[k], rh], 0, PICK);
+                    }
                     self.cell(o, [x, y, ws[k], rh], fs, ri, f, on && self.col == f);
                     self.hits.push(([x, y, ws[k], rh], Hit::Cell(ri, f)));
                     x += ws[k];
@@ -214,12 +224,13 @@ impl Gestionale {
         user(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, ws[0] - 20, fs - 1, TEXT2, 0, &format!("Totali · {n} {}", if n == 1 { "riga" } else { "righe" }));
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
-            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_) | Kind::Rollup(_)) {
+            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Money | Kind::Formula(_) | Kind::Rollup(_)) {
                 let s: f64 = rows.iter().filter_map(|&ri| match self.base.value(self.t, ri, f) {
                     Some(Val::Num(v)) => Some(v),
                     _ => None,
                 }).sum();
-                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, ws[k] - 20, fs, TEXT, 1 | 2, &numero(s));
+                let s = if self.base.is_money(self.t, f) { euro(s) } else { numero(s) };
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, ws[k] - 20, fs, TEXT, 1 | 2, &s);
             }
             x += ws[k];
         }
@@ -262,8 +273,8 @@ impl Gestionale {
                 rect(o, [r[0] + 8, ty - 2, tw, fs * 5 / 4 + 4], 8, PICK);
                 user(o, r[0] + 16, ty, tw - 14, fs - 1, ACCENT, 1, &s);
             }
-            (Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
-            (Kind::Link(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
+            (Kind::Num | Kind::Money | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_), Some(_)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &self.text(self.t, ri, f)),
+            (Kind::Link(_) | Kind::File, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
             (Kind::Long, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT2, 0, show(&v).lines().next().unwrap_or("")),
             (_, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, (f == 0) as u8, &show(&v)),
             _ => {}
@@ -294,8 +305,9 @@ impl Gestionale {
                 user(o, x + 20, y + 10, cw - 40, fs, TEXT, 1, self.base.tables[self.t].title(ri));
                 let mut ly = y + fs * 2 + 6;
                 for &f in cols.iter().filter(|&&f| f != 0 && self.base.tables[self.t].fields[f].name != v.group).take(3) {
-                    if let Some(val) = self.base.value(self.t, ri, f) {
-                        let s = format!("{}: {}", self.base.tables[self.t].fields[f].name, show(&val));
+                    let val = self.text(self.t, ri, f);
+                    if !val.is_empty() {
+                        let s = format!("{}: {val}", self.base.tables[self.t].fields[f].name);
                         user(o, x + 20, ly, cw - 40, fs - 1, TEXT2, 0, &s);
                     }
                     ly += fs + 8;
@@ -326,7 +338,8 @@ impl Gestionale {
             rect(o, [r[0] + lw, y + 4, bw, rh - 8], 6, SOFT);
             let len = ((val / max) * bw as f64) as i32;
             rect(o, [r[0] + lw, y + 4, len.max(4), rh - 8], 6, ACCENT);
-            user(o, r[0] + lw + bw + 10, y + (rh - fs * 5 / 4) / 2, vw, fs, TEXT, 1 | 2, &numero(*val));
+            let money = v.calc.first().is_some_and(|c| c.0 != "count" && self.base.tables[self.t].field(&c.1).is_some_and(|f| self.base.is_money(self.t, f)));
+            user(o, r[0] + lw + bw + 10, y + (rh - fs * 5 / 4) / 2, vw, fs, TEXT, 1 | 2, &if money { euro(*val) } else { numero(*val) });
             if let Some(&first) = g[k].1.first() {
                 self.hits.push(([r[0], y, r[2], rh], Hit::Cell(first, 0)));
             }
@@ -427,9 +440,9 @@ impl Gestionale {
                     let tb = &self.base.tables[self.t];
                     user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
                     // Calendario sul telefono: sotto il nome c'è la data.
-                    let first = self.calendar().into_iter().chain(cols.iter().skip(1).copied()).find_map(|f| self.base.value(self.t, ri, f));
+                    let first = self.calendar().into_iter().chain(cols.iter().skip(1).copied()).map(|f| self.text(self.t, ri, f)).find(|v| !v.is_empty());
                     if let Some(v) = first {
-                        user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &show(&v));
+                        user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &v);
                     }
                     rect(o, [16, y + rh - 1, r[2] - 32, 1], 0, SEP);
                     self.hits.push(([0, y, r[2], rh], Hit::Cell(ri, 0)));
@@ -466,20 +479,27 @@ impl Gestionale {
         let tb = &self.base.tables[self.t];
         user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
         y += fs * 3;
+        // I campi scorrono sotto il nome.
+        if self.card_of != (self.t, ri) {
+            (self.card_of, self.card_scroll) = ((self.t, ri), 0);
+        }
+        let zona = [r[0], y - 6, r[2], (r[1] + r[3] - y + 6).max(0)];
+        let (n, giu) = (self.hits.len(), self.card_scroll);
+        scorre(o, zona, giu);
         // Prima dei campi, le righe figlie per tabella (le righe della fattura): cifra e «+ Nuova riga» collegata.
         let back = self.base.links_to(self.t, ri);
         let name = self.base.tables[self.t].name.clone();
         let kids: Vec<usize> = (0..self.base.tables.len()).filter(|&t| self.base.tables[t].fields.iter().any(|f| f.kind == Kind::Link(name.clone()))).collect();
         for ct in kids {
             let tb = &self.base.tables[ct];
-            let num = tb.fields.iter().rposition(|f| matches!(f.kind, Kind::Formula(_) | Kind::Num));
+            let num = tb.fields.iter().rposition(|f| matches!(f.kind, Kind::Formula(_) | Kind::Num | Kind::Money));
             y += 8;
             label(o, x, y, w, fs - 2, ACCENT, 1 | 4, &tb.name.to_uppercase());
             y += fs * 2;
             for &(_, r2) in back.iter().filter(|b| b.0 == ct) {
                 user(o, x, y, w - fs * 6, fs, ACCENT, 0, &self.base.tables[ct].title(r2));
-                if let Some(v) = num.and_then(|k| self.base.value(ct, r2, k)) {
-                    user(o, x, y, w, fs, TEXT2, 2, &show(&v));
+                if let Some(k) = num {
+                    user(o, x, y, w, fs, TEXT2, 2, &self.text(ct, r2, k));
                 }
                 self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(ct, r2)));
                 y += fs * 2;
@@ -494,6 +514,21 @@ impl Gestionale {
         for f in 0..tb.fields.len() {
             user(o, x, y, w, fs - 2, TEXT3, 0, &tb.fields[f].name);
             y += fs + 6;
+            if tb.fields[f].kind == Kind::File {
+                for p in tb.rows[ri].cells[f].split('|').filter(|p| !p.is_empty()) {
+                    user(o, x, y, w - fs * 3, fs, ACCENT, 0, p.rsplit('/').next().unwrap_or(p));
+                    label(o, x + w - fs, y, fs, fs, TEXT3, 4, "×");
+                    self.hits.push(([x, y - 4, w - fs * 2, fs * 2], Hit::OpenFile(p.into())));
+                    self.hits.push(([x + w - fs * 2, y - 4, fs * 2, fs * 2], Hit::Cell(ri, f)));
+                    self.hits.push(([x + w - fs * 2, y - 4, fs * 2, fs * 2], Hit::Detach(p.into())));
+                    y += fs * 2;
+                }
+                label(o, x, y, w, fs, ACCENT, 0, "+ Allega un file…");
+                self.hits.push(([x, y - 4, w, fs * 2], Hit::Cell(ri, f)));
+                self.hits.push(([x, y - 4, w, fs * 2], Hit::AttachFile));
+                y += fs * 2 + 6;
+                continue;
+            }
             self.cell(o, [x - 10, y - 4, w + 20, rh], fs, ri, f, self.col == f && (self.edit.is_some() || page));
             self.hits.push(([x - 10, y - 4, w + 20, rh], Hit::Cell(ri, f)));
             y += rh;
@@ -501,7 +536,11 @@ impl Gestionale {
         self.in_card = false;
         if page {
             label(o, x, y + 16, w, fs, SEAL, 0, &self.msg);
+            y += fs * 3;
         }
+        let alta = y + 8 - zona[1];
+        scorsa(o, zona, giu, alta, &mut self.hits[n..]);
+        self.card_scroll = giu.min((alta - zona[3]).max(0));
     }
 
     /// Domanda in mezzo alla finestra: nome, tipo del campo, tabella da collegare, regole della vista.
@@ -516,6 +555,7 @@ impl Gestionale {
             Ask::Formula(_) => ("Formula", "Con i nomi dei campi: Prezzo * Quantità, Budget - Speso."),
             Ask::Rollup(_) => ("Somma da quale tabella collegata?", "Tabella.Campo (Righe.Importo) o Tabella.count per contare."),
             Ask::Retype(_) => ("Che tipo diventa?", "I valori si rileggono. Ctrl+Z torna indietro."),
+            Ask::Attach(..) => ("Allega un file", "Tocca per mettere o togliere; scrivi per cercare. Invio chiude."),
             Ask::DropTable => ("Togliere la tabella?", "Se ne vanno righe e viste. Ctrl+Z torna indietro."),
             Ask::RenameField(_) => ("Nuovo nome del campo", ""),
             Ask::ViewName => ("Nome della vista", "Per esempio Da pagare, Per stato."),
@@ -536,6 +576,7 @@ impl Gestionale {
         let verbo = match &a {
             Ask::FieldKind(_) | Ask::Model | Ask::Retype(_) => "",
             Ask::DropTable => "Togli",
+            Ask::Attach(..) => "Fatto",
             Ask::NewTable | Ask::ViewName | Ask::NewScreen => "Crea",
             Ask::RenameTable | Ask::RenameField(_) => "Rinomina",
             Ask::ViewRules(_) => "Salva",
@@ -550,6 +591,7 @@ impl Gestionale {
             Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (rh + 6) - 6,
             Ask::Retype(_) => (RETYPE.len() as i32 + 1) / 2 * (rh + 6) - 6,
             Ask::DropTable => rh,
+            Ask::Attach(..) => rh + self.found(&s).len().max(1) as i32 * (rh + 2),
             Ask::Model => haiku_archivio::MODELLI.len() as i32 * (rh + nota * 2) - 6,
             Ask::LinkTable(_) => self.base.tables.len() as i32 * (rh + 2) + 8 + rh,
             Ask::Confirm => self.plan.len() as i32 * (rh + 2),
@@ -578,6 +620,26 @@ impl Gestionale {
             self.hits.push((si, Hit::Yes));
         }
         match &a {
+            &Ask::Attach(r, f) => {
+                campo(o, [ix, yy, iw, rh], true, false, &s, "Cerca…");
+                yy += rh + 6;
+                let have = &self.base.tables[self.t].rows[r].cells[f];
+                let list = self.found(&s);
+                if list.is_empty() {
+                    label(o, ix, yy + (rh - fs * 5 / 4) / 2, iw, fs, TEXT2, 0, "Nessun file in Documenti, Scaricati o Immagini.");
+                }
+                for p in list {
+                    let b = [ix - 8, yy, iw + 16, rh];
+                    let on = have.split('|').any(|x| x == p);
+                    scelta(o, b, on);
+                    if on {
+                        segno(o, ix + 4, yy + (rh - fs) / 2, fs, S_SPUNTA, ACCENT);
+                    }
+                    user(o, ix + fs + 12, yy + (rh - fs * 5 / 4) / 2, iw - fs - 14, fs, TEXT, 0, &p);
+                    self.hits.push((b, Hit::Toggle(p)));
+                    yy += rh + 2;
+                }
+            }
             Ask::DropTable => {
                 let tb = &self.base.tables[self.t];
                 user(o, ix, yy + (rh - fs * 5 / 4) / 2, iw, fs, TEXT, 1, &format!("{} · {}", tb.name, quanti(tb.rows.len(), "riga", "righe")));
@@ -636,6 +698,13 @@ impl Gestionale {
         }
     }
 
+    /// I file da proporre che contengono le parole scritte (quanti ne stanno nella scheda).
+    pub(crate) fn found(&self, s: &str) -> Vec<String> {
+        let q = s.to_lowercase();
+        let max = ((self.m.h - 260) / (self.m.riga() + 2)).clamp(3, 10) as usize;
+        self.files.iter().filter(|p| p.to_lowercase().contains(&q)).take(max).cloned().collect()
+    }
+
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -672,6 +741,10 @@ impl Gestionale {
         item(o, 1, 0, "Ctrl N", "Nuova riga");
         item(o, 19, row, "Ctrl D", "Duplica la riga");
         item(o, 5, row, "", "Togli la riga");
+        item(o, 57, row, "Ctrl C", "Copia");
+        item(o, 58, row, "Ctrl X", "Taglia");
+        item(o, 59, 0, "Ctrl V", "Incolla");
+        item(o, 60, 0, "Ctrl A", "Scegli tutto");
         item(o, 12, 0, "Ctrl F", "Cerca nelle righe");
         item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
         menu(o, "Campi");

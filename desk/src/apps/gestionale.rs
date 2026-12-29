@@ -57,6 +57,44 @@ impl Gestionale {
 
     /// Scrive l'archivio nel suo file (lo crea in Documenti se manca); prima importa ed esporta se chiesto.
     fn save(&mut self, cx: &mut Ctx) {
+        match self.c.want_clip.take() {
+            Some(2) => {
+                let clip = cx.clip.clone();
+                self.c.paste(&clip);
+                self.sync();
+            }
+            Some(k) => {
+                let text = self.c.edit.clone().unwrap_or_else(|| self.c.copy_text());
+                *cx.clip = text;
+                if k == 1 && self.c.edit.is_none() {
+                    self.c.clear_chosen();
+                    self.sync();
+                }
+            }
+            None => {}
+        }
+        if core::mem::take(&mut self.c.want_files) {
+            let mut v = Vec::new();
+            for d in [cx.fs.docs, cx.fs.downloads, cx.fs.pictures] {
+                for f in cx.fs.children(d) {
+                    if !cx.fs.node(f).is_dir() && !cx.fs.node(f).name.ends_with(".hbase") {
+                        v.extend(cx.fs.rel(cx.fs.home, f));
+                    }
+                }
+            }
+            self.c.files = v;
+            self.sync();
+        }
+        if let Some(path) = self.c.want_open.take() {
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            // Spostato dopo l'allegato: si cerca per nome.
+            let all = [cx.fs.docs, cx.fs.downloads, cx.fs.pictures];
+            let found = all.into_iter().flat_map(|d| cx.fs.children(d)).find(|&f| cx.fs.rel(cx.fs.home, f).as_deref() == Some(path.as_str()));
+            match found.or_else(|| all.into_iter().flat_map(|d| cx.fs.children(d)).find(|&f| cx.fs.node(f).name == name)) {
+                Some(f) => cx.reqs.push(Req::Open(f)),
+                None => super::office_files::notify(cx, AppKind::Base, &alloc::format!("Non trovo «{name}» tra i file.")),
+            }
+        }
         if core::mem::take(&mut self.c.want_import) {
             let mut ts = Vec::new();
             for f in cx.fs.children(cx.fs.downloads) {
@@ -249,8 +287,9 @@ impl App for Gestionale {
     fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
         let k = self.pos(x, y);
+        self.c.extend = m.shift;
         self.send(K_CLICK | k);
         self.save(cx);
     }

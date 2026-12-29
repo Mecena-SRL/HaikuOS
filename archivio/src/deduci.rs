@@ -143,6 +143,8 @@ fn nome_tipo(k: &Kind) -> &'static str {
     match k {
         Kind::Text => "testo",
         Kind::Num => "numero",
+        Kind::Money => "importo",
+        Kind::File => "allegato",
         Kind::Date => "data",
         Kind::Bool => "sì/no",
         Kind::Choice(_) => "scelta",

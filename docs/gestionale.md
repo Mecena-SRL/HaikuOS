@@ -8,7 +8,7 @@ archivio. Confine con Appunti: docs/appunti.md §4.
 ## 1. Cosa si fa
 
 - **Tabelle** con un nome (Clienti, Ordini, Libri…). Il primo campo è il nome della riga.
-- **Campi a tipo**: testo, numero (si scrive all'italiana, `1.234,5`), data (`20/12/2026` o `2026-12-20`),
+- **Campi a tipo**: testo, numero (si scrive all'italiana, `1.234,5`), importo in euro (`1.234,50 €`), allegato, data (`20/12/2026` o `2026-12-20`),
   sì/no, scelta (l'elenco cresce scrivendo un valore nuovo), **collegamento** a un'altra tabella (si scrivono
   i nomi; quelli che mancano diventano righe nuove, come in Airtable), **formula** (`Prezzo * Quantità`).
 - **Controlli**: un numero o una data sbagliati non entrano, e il campo lo dice. Le formule non si scrivono.
@@ -77,6 +77,10 @@ Documenti o crea «Archivio.hbase» al primo cambio; ogni cambio va nel file e s
 - **Senza scrivere regole**: un clic sull'intestazione ordina (su, giù, niente); ☰ Campi: ordina, «Solo le
   righe con questo valore», togli ordine e filtro. ☰ Viste: mostra a tabella, lavagna, calendario o grafico,
   raggruppa per il campo scelto, salva l'ordine come vista.
+- **Copia e incolla** (Ctrl+C, X, V, A; Maiusc con le frecce o col tocco sceglie più celle): a schede e righe,
+  quindi va e viene da Griglia ed Excel; quel che non ci sta fa righe nuove.
+- **Allegati**: un campo tiene file di Documenti, Scaricati e Immagini (il percorso in casa, separati da `|`);
+  nella scheda si aprono e si staccano. Il file non si copia: se si sposta lo si ritrova per nome.
 - **Calendario**: il mese con le righe nel loro giorno; due tocchi su un giorno vuoto fanno una riga con quella
   data. Sul telefono è l'elenco in ordine di data.
 - **Campi e tabelle**: cambiare tipo (i valori si rileggono), spostare, nascondere; rinominare aggiorna formule,
@@ -94,12 +98,13 @@ Confronto con Airtable, NocoDB, Baserow e le basi di Notion.
 | Modulo per inserire i dati | c'è la scheda della riga; manca un modulo da dare ad altri |
 | Ordina, filtra, raggruppa senza scrivere regole | c'è (un filtro al volo per volta) |
 | Importa CSV ed Excel, esporta PDF, CSV, Excel | c'è (un foglio o una vista per volta) |
-| Allegati e immagini nelle righe | manca |
-| Valuta, percentuale, scelta multipla, valutazione | manca |
-| Copia e incolla di celle, più righe scelte insieme | manca |
+| Allegati nelle righe | c'è (il file resta dov'è; niente miniature) |
+| Valuta | solo euro |
+| Percentuale, scelta multipla, valutazione | manca |
+| Copia e incolla di celle, anche con Griglia ed Excel | c'è |
 | Storico dei cambi e commenti per riga | manca (Annulla: 20 passi, finché l'app è aperta) |
 | Permessi, lavoro a più mani, collegamento ad altri programmi | manca |
 | Regole automatiche | in parte (avvisi e «metti campo = valore») |
 | Oltre qualche decina di migliaia di righe (file fino a 4 MB) | manca: serve un archivio con indici |
 
-Prossimi, in ordine: allegati, valuta, copia e incolla, storico.
+Prossimi: storico dei cambi, miniature degli allegati, percentuale.
