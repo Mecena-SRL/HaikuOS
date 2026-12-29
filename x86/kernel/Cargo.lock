@@ -571,6 +571,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cmac",
+ "haiku-gamepad",
  "haiku-hid",
  "haiku-usb",
  "p256",

@@ -40,6 +40,8 @@ pub struct Layout {
     /// Pulsanti nell'ordine del loro numero: primo bit e quanti, dal numero.
     buttons: [Option<Bits>; 16],
     names: [u32; 16],
+    /// Indietro, scritto fra i tasti multimediali: certi Xbox via Bluetooth.
+    back: Option<Bits>,
     axes: [Option<Bits>; 4],
     triggers: [Option<Bits>; 2],
     hat: Option<Bits>,
@@ -59,7 +61,7 @@ impl Layout {
         let ours = |f: &&Field| f.input && !f.constant && f.variable && matches!(f.app, JOYSTICK | GAMEPAD);
         let first = fields.iter().filter(ours).find(|f| f.usage_page == 9)?;
         let id = first.report_id;
-        let mut l = Layout { id, buttons: [None; 16], names: if first.app == GAMEPAD { PAD } else { STICK }, axes: [None; 4], triggers: [None; 2], hat: None, dpad: [None; 4] };
+        let mut l = Layout { id, buttons: [None; 16], names: if first.app == GAMEPAD { PAD } else { STICK }, back: None, axes: [None; 4], triggers: [None; 2], hat: None, dpad: [None; 4] };
         // X Y Z Rx Ry Rz.
         let mut six = [None; 6];
         for f in fields.iter().filter(ours).filter(|f| f.report_id == id) {
@@ -73,6 +75,7 @@ impl Layout {
                     _ if b.max <= b.min || b.size == 0 => {}
                     (1, n @ 0x30..=0x35) => six[n as usize - 0x30] = Some(b),
                     (1, 0x39) => l.hat = Some(b),
+                    (0x0C, 0x224) => l.back = Some(b),
                     // Simulazione: acceleratore e freno.
                     (2, 0xC4) => l.triggers[1] = Some(b),
                     (2, 0xC5) => l.triggers[0] = Some(b),
@@ -97,6 +100,14 @@ impl Layout {
         Some(l)
     }
 
+    /// Gli Xbox via Bluetooth col firmware vecchio hanno dieci pulsanti e li contano senza saltare.
+    pub fn xbox(mut self) -> Layout {
+        if self.buttons[10..].iter().all(|b| b.is_none()) {
+            self.names[..10].copy_from_slice(&[A, B, X, Y, LB, RB, BACK, START, LS, RS]);
+        }
+        self
+    }
+
     pub fn decode(&self, r: &[u8]) -> Option<Pad> {
         if self.id != 0 && r.first() != Some(&self.id) {
             return None;
@@ -105,6 +116,9 @@ impl Layout {
         let on = |b: &Option<Bits>| b.and_then(|b| b.raw(r, skip)).is_some_and(|v| v != 0);
         let mut b = self.buttons.iter().zip(self.names).filter(|(b, _)| on(b)).fold(0, |a, (_, n)| a | n);
         b |= self.dpad.iter().zip([UP, DOWN, RIGHT, LEFT]).filter(|(b, _)| on(b)).fold(0, |a, (_, n)| a | n);
+        if on(&self.back) {
+            b |= BACK;
+        }
         if let Some(v) = self.hat.and_then(|h| h.raw(r, skip).map(|v| v - h.min)) {
             b |= hat(u8::try_from(v).unwrap_or(255));
         }

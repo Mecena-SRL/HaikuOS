@@ -210,6 +210,8 @@ Prove: `desk/tests/shell.rs` (`comando_adb`); `x86/scripts/test-adb.sh` in QEMU 
 - Un errore si riprova dieci volte, a un decimo di secondo l'una dall'altra.
 - Un controller staccato con un tasto giù lo lascia.
 
-Prove: `gamepad/tests/pads.rs`, `cushion/tests/pad.rs`, `controller_windows` in `desk/tests/linux.rs`; `x86/scripts/test-controller.sh` in QEMU coi controller finti `usb-pad-finto.py`.
+Quelli Bluetooth li accende e li numera `btusb.rs`, e stanno nello stesso elenco (`usbpad::pads`).
+
+Prove: `gamepad/tests/pads.rs`, `bt/tests/{ingressi,host}.rs`, `cushion/tests/pad.rs`, `controller_windows` in `desk/tests/linux.rs`; `x86/scripts/test-controller.sh` in QEMU coi controller finti `usb-pad-finto.py`.
 
 **Da verificare**: mai provato un controller vero.

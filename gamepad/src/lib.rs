@@ -1,9 +1,9 @@
-//! Controller di gioco USB, sans-io: chi legge gli endpoint passa i rapporti a [`Dev::report`] e spedisce
+//! Controller di gioco USB e Bluetooth, sans-io: chi legge gli endpoint (o i canali) passa i rapporti a [`Dev::report`] e spedisce
 //! ciò che [`Dev::next`] gli dà; ne esce sempre lo stesso [`Pad`], qualunque sia il controller.
 //!
 //! I protocolli sono riscritti dai fatti letti in Linux 7.4 (`xpad.c`, `hid-playstation.c`,
-//! `hid-nintendo.c`, `hid-steam.c`), senza copiarne il codice. Provati solo contro dispositivi finti.
-//! Mancano sensori di movimento, batteria, audio dei controller e tutti quelli Bluetooth.
+//! `hid-nintendo.c`, `hid-steam.c`, `hid-microsoft.c`), senza copiarne il codice. Provati solo contro dispositivi finti.
+//! Mancano sensori di movimento, batteria, audio dei controller e i Joy-Con.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
@@ -70,6 +70,8 @@ pub enum Kind {
     /// Un posto del ricevitore senza fili dell'Xbox 360: il controller può non esserci.
     Xbox360Radio,
     XboxOne,
+    /// Xbox via Bluetooth: si descrive da sé, ma vibra a modo suo.
+    XboxAir,
     DualShock4,
     DualSense,
     SwitchPro,
@@ -86,7 +88,7 @@ impl Kind {
         match self {
             Kind::Xbox360 => "Xbox 360",
             Kind::Xbox360Radio => "Xbox 360 senza fili",
-            Kind::XboxOne => "Xbox",
+            Kind::XboxOne | Kind::XboxAir => "Xbox",
             Kind::DualShock4 => "DualShock 4",
             Kind::DualSense => "DualSense",
             Kind::SwitchPro => "Switch Pro",
@@ -212,6 +214,8 @@ pub struct Dev {
     pub here: bool,
     iface: u8,
     id: (u16, u16),
+    /// Via Bluetooth: rapporti più lunghi, con la loro somma di controllo.
+    air: bool,
     out: VecDeque<Out>,
     seq: u8,
     /// Vibrazione voluta e mandata: motore grande e piccolo.
@@ -237,6 +241,7 @@ impl Dev {
             here,
             iface: f.iface,
             id,
+            air: false,
             out: VecDeque::new(),
             seq: 0,
             want: (0, 0),
@@ -248,16 +253,42 @@ impl Dev {
             v2: false,
             tries: 0,
         };
-        match f.kind {
-            Kind::Xbox360 | Kind::Xbox360Radio => xbox::start_360(&mut d),
-            Kind::XboxOne => xbox::start_one(&mut d, id),
-            Kind::DualShock4 | Kind::DualSense => sony::start(&mut d),
-            Kind::SwitchPro => nintendo::start(&mut d),
-            Kind::SteamDeck | Kind::SteamController => steam::start(&mut d),
-            Kind::SteamRadio => steam::ask(&mut d),
-            Kind::Generic => {}
-        }
+        d.start();
         d
+    }
+
+    fn start(&mut self) {
+        let (id, d) = (self.id, self);
+        match d.kind {
+            Kind::Xbox360 | Kind::Xbox360Radio => xbox::start_360(d),
+            Kind::XboxOne => xbox::start_one(d, id),
+            Kind::DualShock4 | Kind::DualSense => sony::start(d),
+            Kind::SwitchPro => nintendo::start(d),
+            Kind::SteamDeck | Kind::SteamController => steam::start(d),
+            Kind::SteamRadio => steam::ask(d),
+            Kind::Generic | Kind::XboxAir => {}
+        }
+    }
+
+    /// Un controller Bluetooth, dal suo numero e dal descrittore. I rapporti hanno sempre il loro numero
+    /// davanti (se ce l'hanno); [`Out::Send`] va sul canale dei rapporti, [`Out::Get`] su quello dei comandi.
+    pub fn radio(id: (u16, u16), fields: &[Field], player: u8) -> Option<Dev> {
+        let kind = match id {
+            (0x054C, 0x05C4 | 0x09CC) => Kind::DualShock4,
+            (0x054C, 0x0CE6 | 0x0DF2) => Kind::DualSense,
+            (0x057E, 0x2009) => Kind::SwitchPro,
+            (0x045E, 0x02E0 | 0x02FD | 0x0B05 | 0x0B13 | 0x0B20 | 0x0B22) => Kind::XboxAir,
+            _ => Kind::Generic,
+        };
+        let layout = generic::Layout::new(fields).map(|l| if kind == Kind::XboxAir { l.xbox() } else { l });
+        if layout.is_none() && matches!(kind, Kind::Generic | Kind::XboxAir) {
+            return None;
+        }
+        let none = End { addr: 0, mps: 64, interval: 0 };
+        let mut d = Dev::new(&Found { kind: Kind::Generic, iface: 0, input: none, output: None, desc: 0 }, id, player);
+        (d.kind, d.air, d.layout) = (kind, true, layout);
+        d.start();
+        Some(d)
     }
 
     /// Un controller HID che si descrive da sé: `None` se il descrittore non è di un controller di gioco.
@@ -276,7 +307,7 @@ impl Dev {
             Kind::DualShock4 | Kind::DualSense => sony::report(self, r),
             Kind::SwitchPro => nintendo::report(self, r),
             Kind::SteamDeck | Kind::SteamController | Kind::SteamRadio => steam::report(self, r),
-            Kind::Generic => {
+            Kind::Generic | Kind::XboxAir => {
                 if let Some(p) = self.layout.as_ref().and_then(|l| l.decode(r)) {
                     self.pad = p;
                 }
@@ -322,6 +353,7 @@ impl Dev {
         (self.sent, self.at) = (self.want, now + RUMBLE);
         match self.kind {
             Kind::Xbox360 | Kind::Xbox360Radio | Kind::XboxOne => xbox::rumble(self),
+            Kind::XboxAir => xbox::rumble_air(self),
             Kind::DualShock4 | Kind::DualSense => sony::rumble(self),
             Kind::SwitchPro => nintendo::rumble(self),
             Kind::SteamDeck => steam::rumble(self),

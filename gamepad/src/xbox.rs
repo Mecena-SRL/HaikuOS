@@ -184,3 +184,9 @@ pub fn rumble(d: &mut Dev) {
         _ => gip(d, MOTORS, 0, &[0, 0x0F, 0, 0, hs / 2, hw / 2, 0xFF, 0, 0xFF]),
     }
 }
+
+/// Via Bluetooth: grilletti, motore grande e piccolo in centesimi, per 2,55 s, da ripetere finché si può.
+pub fn rumble_air(d: &mut Dev) {
+    let part = |v: u16| (v as u32 * 100 / 65535) as u8;
+    d.out.push_back(Out::Send(Vec::from([3, 3, 0, 0, part(d.sent.0), part(d.sent.1), 255, 0, 255])));
+}

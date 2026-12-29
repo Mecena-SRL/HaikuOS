@@ -446,7 +446,7 @@ impl State {
         host.seen.insert(p);
         // Al primo giro qualche dispositivo non risponde.
         let Some(d) = host.open(p).or_else(|| host.open(p)) else { return };
-        let player = host.pads.iter().map(|p| p.count()).sum::<usize>() as u8;
+        let player = host.pads.iter().map(|p| p.count()).sum::<usize>() as u8 + crate::btusb::players();
         let mut sound = |host: &mut Host, d, c| {
             let here = Arc::new(AtomicBool::new(true));
             host.sounds.push((p, here.clone()));
@@ -930,6 +930,11 @@ pub fn feed(mouse: bool, r: &[u8]) {
             s.keyboard(k, true);
         }
     }
+}
+
+/// Un controller di gioco Bluetooth usato come tastiera e mouse.
+pub fn feed_nav(n: Nav) {
+    always().nav(n);
 }
 
 /// Vale anche per chi arriva dopo: lo stato può nascere più tardi, da `feed`.

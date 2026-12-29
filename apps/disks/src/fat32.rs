@@ -272,9 +272,14 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
     }
     for ((_, b), cl) in files.iter().zip(&file_cl) {
         if !b.is_empty() {
-            let mut buf = b.to_vec();
-            buf.resize(buf.len().div_ceil(csz as usize) * csz as usize, 0);
-            io(sector::write(d, at(*cl), &buf))?;
+            // I cluster pieni come sono, l'ultimo completato con zeri.
+            let (full, tail) = b.split_at(b.len() / csz as usize * csz as usize);
+            io(sector::write(d, at(*cl), full))?;
+            if !tail.is_empty() {
+                let mut buf = tail.to_vec();
+                buf.resize(csz as usize, 0);
+                io(sector::write(d, at(*cl) + full.len() as u64 / SECTOR, &buf))?;
+            }
         }
     }
     let mut raw: Vec<u8> = fat.iter().flat_map(|e| e.to_le_bytes()).collect();
@@ -360,6 +365,18 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
         return Some((at(first), size));
     }
     None
+}
+
+/// Il file contiguo `path` è uguale a `data`? Riletto a pezzi, senza tenerlo tutto in memoria.
+pub fn same(d: &Dev, p: &Part, path: &str, data: &[u8]) -> bool {
+    let Some((lba, size)) = find(d, p, path).filter(|f| f.1 as usize == data.len()) else { return false };
+    let mut lba = lba;
+    size == 0 || data.chunks(sector::PIECE).all(|c| {
+        let n = (c.len() as u64).div_ceil(SECTOR);
+        let ok = sector::read(d, lba, n).is_ok_and(|v| v[..c.len()] == *c);
+        lba += n;
+        ok
+    })
 }
 
 /// Legge per intero un file contiguo (vedi `find`).

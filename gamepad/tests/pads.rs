@@ -406,3 +406,130 @@ fn come_su_linux() {
     assert_eq!(evdev::bits(2), None);
     assert_eq!(evdev::pressed(&new)[0x130 / 8], 1);
 }
+
+/// Il CRC-32 di un messaggio HID via Bluetooth, tipo compreso, scritto in fondo.
+fn signed(kind: u8, mut r: Vec<u8>) -> Vec<u8> {
+    let n = r.len() - 4;
+    let c = crc32(&[&[kind][..], &r[..n]].concat());
+    r[n..].copy_from_slice(&c.to_le_bytes());
+    r
+}
+/// A tabella: un'altra strada da quella del crate.
+fn crc32(b: &[u8]) -> u32 {
+    let t: Vec<u32> = (0..256u32).map(|i| (0..8).fold(i, |c, _| if c & 1 != 0 { 0xEDB8_8320 ^ c >> 1 } else { c >> 1 })).collect();
+    !b.iter().fold(!0, |c, x| t[(c as u8 ^ x) as usize] ^ c >> 8)
+}
+
+#[test]
+fn sony_senza_fili() {
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    // Prima la taratura, che li sveglia, poi luci e motori: come Linux.
+    let mut d = Dev::radio((0x054C, 0x09CC), &[], 1).unwrap();
+    let v = all(&mut d, 0);
+    assert_eq!(v[0], Out::Get([0xA1, 1], 0x305, 0, 41));
+    let Out::Send(o) = &v[1] else { panic!() };
+    assert_eq!((o.len(), &o[..12]), (78, &[0x11, 0xC0, 0, 3, 0, 0, 0, 0, 64, 0, 0, 0][..]));
+    assert_eq!(*o, signed(0xA2, o.clone()));
+    // Quello corto.
+    assert!(d.report(&[1, 0, 128, 255, 128, 0x21, 0x12, 1, 255, 0]));
+    assert_eq!((d.pad.buttons, d.pad.lx, d.pad.rx, d.pad.lt), (UP | RIGHT | A | RB | BACK | GUIDE, -32767, 32767, 65535));
+    // Quello intero: gli stessi byte del cavo, due più in là.
+    let mut r = vec![0u8; 78];
+    r[0] = 0x11;
+    r[3..12].copy_from_slice(&[128, 128, 128, 128, 0x48, 0, 0, 0, 255]);
+    (r[35], r[37], r[38], r[39], r[40]) = (1, 5, 0x7F, 0x7 | 0xD0, 0x3A);
+    r[41] = 0x80;
+    let r = signed(0xA1, r);
+    assert!(d.report(&r));
+    assert_eq!((d.pad.buttons, d.pad.lt, d.pad.rt, d.pad.touch[1]), (B, 0, 65535, Some((32767, 32767))));
+    // Un bit sbagliato in aria, o il rapporto dell'altro.
+    let mut bad = r.clone();
+    bad[7] ^= 1;
+    assert!(!d.report(&bad));
+    let was = d.pad;
+    d.report(&signed(0xA1, [&[0x31], &r[1..]].concat()));
+    assert_eq!(d.pad, was);
+
+    let mut d = Dev::radio((0x054C, 0x0CE6), &[], 1).unwrap();
+    let v = all(&mut d, 0);
+    assert_eq!(v[..2], [Out::Get([0xA1, 1], 0x305, 0, 41), Out::Get([0xA1, 1], 0x320, 0, 64)]);
+    let Out::Send(o) = &v[2] else { panic!() };
+    assert_eq!((o.len(), &o[..5], &o[47..50]), (78, &[0x31, 0, 0x10, 0, 0x14][..], &[64, 0, 0][..]));
+    d.rumble(0x1200, 0x3400);
+    let Out::Send(o) = all(&mut d, 0).remove(0) else { panic!() };
+    assert_eq!(o[..7], [0x31, 0x10, 0x10, 3, 0, 0x34, 0x12]);
+    assert_eq!(o, signed(0xA2, o.clone()));
+    let mut r = vec![0u8; 78];
+    r[..12].copy_from_slice(&[0x31, 0, 128, 128, 128, 128, 0, 255, 0, 0x88, 0x20, 6]);
+    (r[34], r[38]) = (0x80, 0x80);
+    assert!(d.report(&signed(0xA1, r)));
+    assert_eq!((d.pad.buttons, d.pad.rt, d.pad.touch), (Y | START | RPAD | SHARE, 65535, [None; 2]));
+}
+
+#[test]
+fn switch_pro_senza_fili() {
+    let mut d = Dev::radio((0x057E, 0x2009), &[], 1).unwrap();
+    let (log, _) = switch(&mut d, false, 0);
+    // Niente stretta di mano: subito i comandi.
+    assert_eq!(log.len(), 7);
+    assert!(log.iter().all(|o| o[0] == 1));
+    assert_eq!((&log[4][10..], &log[6][10..]), (&[3, 0x30][..], &[0x30, 2][..]));
+}
+
+/// Come [`plain`], ma con quanti pulsanti si vuole.
+fn buttons(n: u8) -> Vec<u8> {
+    let mut v = plain(5);
+    let at = v.windows(2).position(|w| w == [0x29, 13]).unwrap();
+    v[at + 1] = n;
+    let at = v.windows(2).position(|w| w == [0x95, 13]).unwrap();
+    v[at + 1] = n;
+    let at = v.windows(4).position(|w| w == [0x75, 7, 0x95, 1]).unwrap();
+    v[at + 1] = 20 - n;
+    v
+}
+
+#[test]
+fn xbox_senza_fili() {
+    let mut fields = [haiku_hid::Field::default(); 64];
+    let mut one = |n: u8, id| {
+        let k = haiku_hid::parse(&buttons(n), &mut fields).unwrap();
+        Dev::radio(id, &fields[..k], 0)
+    };
+    // Dieci pulsanti in fila, o quindici coi buchi: il settimo e l'undicesimo sono lo stesso.
+    for (n, bit) in [(10, 6), (15, 10)] {
+        let mut d = one(n, (0x045E, 0x0B13)).unwrap();
+        assert_eq!((d.kind, d.rumbles()), (Kind::XboxAir, true));
+        let b = 1u32 << bit << 4 | 15;
+        assert!(d.report(&[3, 128, 128, 128, 128, b as u8, (b >> 8) as u8, (b >> 16) as u8]));
+        assert_eq!(d.pad.buttons, BACK, "{n}");
+        d.rumble(65535, 32768);
+        assert_eq!(sent(&mut d, 0), [[3, 3, 0, 0, 100, 50, 255, 0, 255]]);
+    }
+    // Uno qualunque non si rinumera e non vibra.
+    let mut d = one(10, (1, 2)).unwrap();
+    d.report(&[3, 128, 128, 128, 128, 0x0F, 1 << 2, 0]);
+    assert_eq!((d.pad.buttons, d.rumbles()), (LB, false));
+    assert!(Dev::radio((0x045E, 0x0B13), &[], 0).is_none());
+}
+
+#[test]
+fn a_caso_senza_fili() {
+    let mut x = 7u32;
+    let mut rnd = || {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        (x >> 16) as u8
+    };
+    for id in [(0x054C, 0x09CC), (0x054C, 0x0CE6), (0x057E, 0x2009)] {
+        let mut d = Dev::radio(id, &[], 3).unwrap();
+        for n in 0..20_000u64 {
+            let len = [78, 10, 49, rnd() as usize % 90][n as usize % 4];
+            let mut r: Vec<u8> = (0..len).map(|_| rnd()).collect();
+            if len >= 10 {
+                r[0] = [0x11, 0x31, 1, 0x21, 0x30, 0x3F][rnd() as usize % 6];
+            }
+            d.report(&if len == 78 { signed(0xA1, r.clone()) } else { r.clone() });
+            d.answer(&r);
+            all(&mut d, n * 7_000);
+        }
+    }
+}

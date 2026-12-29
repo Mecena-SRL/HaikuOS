@@ -1,4 +1,4 @@
-//! Switch Pro col cavo: una stretta di mano, poi i comandi veri, uno alla volta, e la taratura delle
+//! Switch Pro. Col cavo una stretta di mano, poi (e via Bluetooth subito) i comandi veri, uno alla volta, e la taratura delle
 //! leve letta dalla sua memoria.
 use crate::{btn::*, map, Dev, Out, Pad};
 use alloc::collections::VecDeque;
@@ -53,7 +53,9 @@ fn read(at: u16, n: u8) -> Cmd {
 
 pub fn start(d: &mut Dev) {
     let one = |c, v| Cmd::Sub(c, [v, 0, 0, 0, 0], 1);
-    d.switch.todo.extend([Cmd::Usb(HANDSHAKE), Cmd::Usb(FASTER), Cmd::Usb(HANDSHAKE), Cmd::Usb(NO_TIMEOUT)]);
+    if !d.air {
+        d.switch.todo.extend([Cmd::Usb(HANDSHAKE), Cmd::Usb(FASTER), Cmd::Usb(HANDSHAKE), Cmd::Usb(NO_TIMEOUT)]);
+    }
     d.switch.todo.extend(USER.map(|u| read(u.0, 2)));
     d.switch.todo.extend([one(REPORT_MODE, 0x30), one(VIBRATION, 1), one(LIGHTS, 1 << d.player)]);
 }

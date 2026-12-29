@@ -193,6 +193,7 @@ dependencies = [
  "aes",
  "blake2",
  "cmac",
+ "haiku-gamepad",
  "haiku-hid",
  "haiku-scarta",
  "haiku-usb",

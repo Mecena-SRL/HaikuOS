@@ -1,4 +1,4 @@
-//! Controller di gioco USB sul kernel x86-64. I protocolli stanno nel crate `haiku-gamepad`; qui ci sono
+//! Controller di gioco sul kernel x86-64: quelli USB, e l'elenco comune con quelli Bluetooth (`btusb.rs`). I protocolli stanno nel crate `haiku-gamepad`; qui ci sono
 //! gli endpoint e chi li usa: i programmi Linux e Windows che li aprono (`pads`), e per tutto il resto
 //! tasti e mouse (`haiku_gamepad::nav`), così si usano la scrivania e i nostri giochi. Le periferiche le
 //! trova `usbhid.rs`.
@@ -48,6 +48,26 @@ static NEXT: AtomicU32 = AtomicU32::new(1);
 /// Fin quando i controller sono di un programma, e non fanno da tastiera.
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 
+/// Un numero per un controller nuovo.
+pub fn number() -> u32 {
+    NEXT.fetch_add(1, Relaxed)
+}
+
+/// Se il controller non è di un programma ne fa tasti e mouse.
+pub fn drive(s: &mut nav::State, pad: &Pad, now: u64, out: &mut dyn FnMut(Nav)) {
+    if now < TAKEN.load(Relaxed) {
+        // Il pulsante centrale resta del sistema: da un gioco si esce sempre.
+        s.feed(&Pad { buttons: pad.buttons & GUIDE, ..Pad::default() }, now, out);
+    } else {
+        s.feed(pad, now, out);
+    }
+}
+
+/// Come lo vede un programma: senza il pulsante centrale.
+pub fn seen(p: &Pad) -> Pad {
+    Pad { buttons: p.buttons & !GUIDE, ..*p }
+}
+
 /// Accende i controller `found` del dispositivo; se non sono controller lo ridà.
 pub fn open(hc: &mut Hc, mut d: Dev, config: u8, id: (u16, u16), found: &[Found], player: u8) -> Result<Pads, Dev> {
     let mut slots = Vec::new();
@@ -63,7 +83,7 @@ pub fn open(hc: &mut Hc, mut d: Dev, config: u8, id: (u16, u16), found: &[Found]
         };
         let (Some(game), Some(mem)) = (game, hc.pool.alloc(2)) else { continue };
         slots.push(Slot {
-            id: NEXT.fetch_add(1, Relaxed),
+            id: number(),
             game,
             nav: nav::State::default(),
             iface: f.iface,
@@ -172,12 +192,7 @@ impl Pads {
                     s.send(hc, &mut self.d, o, now);
                 }
             }
-            if now < TAKEN.load(Relaxed) {
-                // Il pulsante centrale resta del sistema: da un gioco si esce sempre.
-                s.nav.feed(&Pad { buttons: s.game.pad.buttons & GUIDE, ..Pad::default() }, now, out);
-            } else {
-                s.nav.feed(&s.game.pad, now, out);
-            }
+            drive(&mut s.nav, &s.game.pad, now, out);
         }
     }
 
@@ -191,7 +206,7 @@ impl Pads {
     }
 
     fn list(&self) -> impl Iterator<Item = (u32, Pad)> + '_ {
-        self.slots.iter().filter(|s| s.game.here).map(|s| (s.id, Pad { buttons: s.game.pad.buttons & !GUIDE, ..s.game.pad }))
+        self.slots.iter().filter(|s| s.game.here).map(|s| (s.id, seen(&s.game.pad)))
     }
 }
 
@@ -203,11 +218,13 @@ pub fn pads(take: bool) -> Vec<(u32, Pad)> {
     }
     let mut v = Vec::new();
     crate::usbhid::pads(|p| v.extend(p.list()));
+    crate::btusb::pads(|id, g| v.push((id, seen(&g.pad))));
     v
 }
 
 /// Motore grande e piccolo del controller `id`.
 pub fn rumble(id: u32, strong: u16, weak: u16) {
     crate::usbhid::pads(|p| p.slots.iter_mut().filter(|s| s.id == id).for_each(|s| s.game.rumble(strong, weak)));
+    crate::btusb::pads(|n, g| if n == id { g.rumble(strong, weak) });
 }
 
