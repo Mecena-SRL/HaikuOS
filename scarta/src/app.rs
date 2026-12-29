@@ -1,7 +1,7 @@
 //! Da un programma Windows, coi suoi file, a un'app in un file solo (`.hwin`): che cosa vuole, come si chiama, la sua icona, il
 //! pacchetto; e da un pacchetto del Mac un `.hmac`. Lavora solo su byte: lo usano la scrivania (`desk/src/exe.rs`) e l'officina, che ha più memoria (`apps/officina`).
 use crate::mac::{self, Cosa};
-use crate::{n16, n32, Dentro};
+use crate::{a_64, n16, n32, Dentro};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
@@ -32,6 +32,10 @@ impl<'a> Pe<'a> {
     fn posto(&self, rva: usize) -> Option<usize> {
         let s = self.sezioni.iter().find(|s| rva >= s[1] && rva - s[1] < s[2])?;
         (rva - s[1]).checked_add(s[3]).filter(|&p| p < self.b.len())
+    }
+    /// Quello che viene dopo l'ultima parte del programma.
+    pub fn coda(&self) -> &'a [u8] {
+        self.sezioni.iter().map(|s| s[2].saturating_add(s[3])).max().and_then(|p| self.b.get(p..)).unwrap_or(&[])
     }
     fn cartella(&self, i: usize) -> Option<usize> {
         // Nei programmi a 32 bit comincia prima.
@@ -180,8 +184,7 @@ pub fn parte(pe: &Pe) -> Result<bool, &'static str> {
         return Err("È fatto con .NET, che HaikuOS non ha ancora.");
     }
     match (tipo, n16(pe.b, pe.opt - 20)) {
-        (Some(0x10B), _) => return Err("È un programma a 32 bit: per ora partono solo quelli a 64 bit."),
-        (Some(0x20B), Some(0x8664)) => {}
+        (Some(0x10B), Some(0x14C)) | (Some(0x20B), Some(0x8664)) => {}
         _ => return Err("È fatto per un altro processore."),
     }
     // Con le finestre (2) o da terminale (3).
@@ -227,22 +230,22 @@ pub fn da_installare(d: &Dentro) -> Result<Pacco<'_>, String> {
     for (i, (p, b)) in dati.iter().enumerate().filter(|x| est(&x.1 .0) == "exe") {
         let menu = d.menu.iter().position(|m| m.eq_ignore_ascii_case(p));
         match Pe::apri(b).map(|pe| parte(&pe)) {
-            // Prima quelli del menu Start, poi quelli con le finestre, poi il più grosso.
-            Some(Ok(finestre)) => buoni.push((menu.unwrap_or(usize::MAX), !finestre, usize::MAX - b.len(), i)),
+            // Prima quelli del menu Start, poi quelli con le finestre, quelli a 64 bit, il più grosso.
+            Some(Ok(finestre)) => buoni.push((menu.unwrap_or(usize::MAX), !finestre, !a_64(b), usize::MAX - b.len(), i)),
             Some(Err(e)) if menu.is_some() || !perche.0 => perche = (menu.is_some(), e),
             _ => {}
         }
     }
     let perche = perche.1;
     buoni.sort();
-    let (prog, b) = &dati[buoni.first().ok_or(perche)?.3];
+    let (prog, b) = &dati[buoni.first().ok_or(perche)?.4];
     let pe = Pe::apri(b).ok_or(perche)?;
     let dove = |p: &str| p.rsplit_once('/').map_or(String::new(), |x| x.0.to_lowercase());
     let vicini: Vec<(String, &[u8])> = dati.iter().filter(|x| dove(&x.0) == dove(prog)).map(|(p, b)| (p.rsplit('/').next().unwrap_or(p).to_lowercase(), *b)).collect();
     let finestre = finestre(&pe, &vicini)?;
     let (nome, ver) = presenta(&pe);
     let nome = Some(senza_numeri(&d.nome)).filter(|n| !n.is_empty() && n.len() <= 64).or(nome).unwrap_or_else(|| dal_nome(prog.rsplit('/').next().unwrap_or(prog)).0);
-    let comandi: Vec<&str> = buoni.iter().take(if d.sito.is_some() { 0 } else { 16 }).map(|b| &*dati[b.3].0).collect();
+    let comandi: Vec<&str> = buoni.iter().take(if d.sito.is_some() { 0 } else { 16 }).map(|b| &*dati[b.4].0).collect();
     let (sito, icona) = d.sito.as_ref().map_or_else(|| ("", icona(&pe)), |s| (&s.0, Some(s.1.clone())));
     impacca("windows", &nome, &nome, Some(tre(&d.versione)).filter(|v| *v != [0; 3]).or(ver).unwrap_or_default(), dati.clone(), prog, &comandi, finestre, icona, sito)
 }

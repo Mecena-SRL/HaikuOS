@@ -2,6 +2,7 @@
 use crate::*;
 use alloc::boxed::Box;
 use core::sync::atomic::AtomicU32;
+use com::{mute, Table};
 use mix::Shape;
 
 type Guid = [u8; 16];
@@ -17,11 +18,6 @@ const SHAPE: u32 = 0x8878_0064;
 
 const STATE: u32 = 0x8878_0032;
 
-/// Una tabella di funzioni di COM.
-struct Table<const N: usize>([*const (); N]);
-// SAFETY: solo indirizzi di funzioni.
-unsafe impl<const N: usize> Sync for Table<N> {}
-
 #[repr(C)]
 struct Device { table: &'static Table<12>, refs: AtomicU32 }
 #[repr(C)]
@@ -30,10 +26,11 @@ struct Buffer { table: &'static Table<24>, note: &'static Table<4>, refs: Atomic
 unsafe fn first(g: *const Guid) -> u32 { (g as *const u32).read_unaligned() }
 unsafe fn set<T>(p: *mut T, v: T) { if !p.is_null() { p.write_unaligned(v); } }
 
-
-static DEVICE_TABLE: Table<12> = table!(dev_ask dev_add dev_release dev_buffer dev_caps dev_twin dev_level fine fine_out dev_say fine_out dev_true);
-static BUFFER_TABLE: Table<24> = table!(buf_ask buf_add buf_release buf_caps buf_where buf_form buf_volume buf_pan buf_rate buf_state fine_3 buf_lock buf_play buf_go
-    buf_shape buf_set_volume buf_set_pan buf_set_rate buf_stop buf_unlock fine none_4 fine_3 none_5);
+const fn fine(n: usize) -> *const () { mute::<0>(n) }
+const fn none(n: usize) -> *const () { mute::<NO_FACE>(n) }
+static DEVICE_TABLE: Table<12> = table!(dev_ask dev_add dev_release dev_buffer dev_caps dev_twin dev_level fine(1) fine(2) dev_say fine(2) dev_true);
+static BUFFER_TABLE: Table<24> = table!(buf_ask buf_add buf_release buf_caps buf_where buf_form buf_volume buf_pan buf_rate buf_state fine(3) buf_lock buf_play buf_go
+    buf_shape buf_set_volume buf_set_pan buf_set_rate buf_stop buf_unlock fine(1) none(4) fine(4) none(5));
 static NOTE_TABLE: Table<4> = table!(note_ask note_add note_release note_set);
 
 /// Il formato di `form`, o quello di sempre se non c'è.
@@ -62,12 +59,6 @@ unsafe fn device(out: *mut *mut Device, from: usize) -> u32 {
 }
 
 com! {
-    fn fine(_t: usize) -> u32 { 0 }
-    fn fine_3(_t: usize, _a: usize, _b: usize) -> u32 { 0 }
-    fn fine_out(_t: usize, _a: usize) -> u32 { 0 }
-    fn none_4(_t: usize, _a: usize, _b: usize, _c: usize) -> u32 { NO_FACE }
-    fn none_5(_t: usize, _a: usize, _b: usize, _c: usize, _d: usize) -> u32 { NO_FACE }
-
     fn dev_ask(t: *mut Device, g: *const Guid, out: *mut usize) -> u32 {
         let ok = first(g) == UNKNOWN || DEVICE.contains(&first(g));
         *out = if ok { dev_add(t); t as usize } else { 0 };
@@ -203,10 +194,10 @@ com! {
     fn note_add(t: *mut u8) -> u32 { buf_add(owner(t)) }
     fn note_release(t: *mut u8) -> u32 { buf_release(owner(t)) }
     /// `DSBPOSITIONNOTIFY`: a che byte, che evento.
-    fn note_set(t: *mut u8, n: u32, p: *const (u64, usize)) -> u32 {
+    fn note_set(t: *mut u8, n: u32, p: *const [usize; 2]) -> u32 {
         let b = owner(t);
         let size = (*b).shape.frame();
-        let v: Vec<(u32, usize)> = (0..n as usize).map(|i| *p.add(i)).map(|(o, e)| (if o as u32 == u32::MAX { u32::MAX } else { o as u32 / size }, e)).collect();
+        let v: Vec<(u32, usize)> = (0..n as usize).map(|i| *p.add(i)).map(|[o, e]| (if o as u32 == u32::MAX { u32::MAX } else { o as u32 / size }, e)).collect();
         mix::with((*b).voice, |x| x.marks = v);
         0
     }
