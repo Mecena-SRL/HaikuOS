@@ -1,6 +1,7 @@
 //! APIC locale: timer periodico a 1000 Hz, così il ciclo della scrivania può fermare la CPU
 //! con `hlt` invece di girare a vuoto (docs/kernel-audit.md, passo 7). Il PIC 8259 resta
-//! mascherato: tastiera e mouse sono ancora in polling, letti a ogni risveglio (≤ 1 ms).
+//! mascherato: tastiera e mouse sono ancora in polling, letti a ogni risveglio (1 ms; a computer fermo
+//! il ciclo della scrivania dorme di più, `riposo.rs`).
 //! Il gestore fa EOI, conta i tick e chiama `apic_tick_rust` con tutti i registri salvati.
 use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::io::outb;
@@ -22,7 +23,7 @@ const DIVIDE: usize = 0x3E0;
 /// Indirizzo del registro EOI, letto dal gestore in assembly.
 #[no_mangle]
 static mut APIC_EOI_ADDR: u64 = 0;
-/// Tick del timer dall'attivazione: uno per millisecondo.
+/// Tick del timer dall'attivazione: uno per millisecondo, mentre il core di avvio lavora.
 #[no_mangle]
 pub static APIC_TICKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
@@ -157,11 +158,22 @@ pub fn init() -> bool {
     true
 }
 
+/// Il timer c'è: il core di avvio può fermarsi, qualcuno lo sveglia.
+pub fn acceso() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Il prossimo tick del core di avvio fra `ms` millesimi, e da lì uno ogni tanti così.
+pub fn fra(ms: u32) {
+    // SAFETY: APIC locale di questo core, acceso da `init`.
+    unsafe { reg(base(), INIT_COUNT).write_volatile(per_tick().saturating_mul(ms)) };
+}
+
 /// Niente da fare: ferma la CPU fino al prossimo interrupt (≤ 1 ms). Senza APIC gira a vuoto.
 #[inline]
 pub fn idle() {
     if ON.load(Ordering::Relaxed) {
-        let _t = crate::misure::riposo();
+        let _t = crate::misure::riposo(false);
         // SAFETY: interrupt abilitati in `init`; il timer periodico sveglia sempre la CPU.
         unsafe { asm!("hlt", options(nomem, nostack)) };
     } else {

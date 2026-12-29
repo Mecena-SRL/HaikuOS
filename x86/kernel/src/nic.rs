@@ -168,7 +168,12 @@ pub fn firewall(on: bool, open: &[(u8, u16)]) {
 pub struct Iface {
     pub name: &'static str,
     pub link: Link<PortNic>,
+    /// Il core a cui la scheda manda gli interrupt di ricezione, e se li sa mandare.
+    irq: (usize, bool),
 }
+
+/// Da indirizzare al prossimo giro.
+const NESSUNO: (usize, bool) = (usize::MAX, false);
 
 static mut IFACES: Vec<Iface> = Vec::new();
 
@@ -203,7 +208,7 @@ pub fn add_tunnel(name: &'static str, port: Box<dyn Port>, ip: [u8; 4], prefix: 
     let idx = ifaces().len();
     let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
     link.set_static(haiku_net::Lease { ip, prefix, router: None, dns: None });
-    ifaces().push(Iface { name, link });
+    ifaces().push(Iface { name, link, irq: NESSUNO });
     if esce {
         fuse().add(idx, Medium::Tunnel);
     }
@@ -243,10 +248,8 @@ pub fn add(p: Box<dyn Port>) -> usize {
     // Seme per ISN e porte (RFC 6528/6056).
     let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
     link.start_dhcp();
-    ifaces().push(Iface { name, link });
+    ifaces().push(Iface { name, link, irq: NESSUNO });
     fuse().add(idx, medium(name));
-    // Può non avere interrupt suoi: il core di rete torna a svegliarsi col timer.
-    ALL_IRQ.store(false, Ordering::Relaxed);
     idx
 }
 
@@ -255,6 +258,7 @@ pub fn replace(n: usize, p: Box<dyn Port>) {
     let port = channel(p);
     with(n, |i| {
         i.link.nic.port = port;
+        i.irq = NESSUNO;
         i.link.restart();
     });
 }
@@ -333,6 +337,7 @@ pub fn init() -> usize {
 /// Da qui la rete gira anche dall'interrupt del timer. Dopo l'avvio di hotspot e prove, che
 /// toccano lo stato di rete senza guardie. Anche senza schede: USB e Wi-Fi arrivano dopo.
 pub fn start_background() {
+    crate::idt::set_irq(NET_VEC, net_irq_isr as usize as u64);
     BACKGROUND.store(true, Ordering::Relaxed);
 }
 
@@ -449,11 +454,14 @@ pub fn fusion() -> Vec<FuseInfo> {
         .collect()
 }
 
-/// Esegue `f` sulla scheda `n`.
+/// Esegue `f` sulla scheda `n`. Quello che scrive parte subito, senza aspettare il prossimo giro.
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
     let _t = misure::qui(misure::RETE);
     let _g = NET.enter();
-    ifaces().get_mut(n).map(f)
+    let i = ifaces().get_mut(n)?;
+    let r = f(i);
+    i.link.manda(now_ms());
+    Some(r)
 }
 
 /// Esegue `f` col lock della rete preso.
@@ -487,8 +495,19 @@ const NET_VEC: usize = 50;
 /// Interrupt arrivati dalle schede (conta il gestore in assembly).
 #[no_mangle]
 static NET_IRQS: AtomicU64 = AtomicU64::new(0);
-/// Tutte le schede svegliano il core da sole: il timer serve solo per i tempi di TCP, DHCP, ARP.
+/// Quelli arrivati prima dell'ultimo giro.
+static LETTI: AtomicU64 = AtomicU64::new(0);
+/// Tutte le schede con un indirizzo svegliano il core da sole: il timer serve solo per i tempi di TCP, DHCP, ARP.
 static ALL_IRQ: AtomicBool = AtomicBool::new(false);
+
+pub fn da_sole() -> bool {
+    ALL_IRQ.load(Ordering::Relaxed)
+}
+
+/// La rete gira nel ciclo principale, e un interrupt è arrivato dopo l'ultimo giro.
+pub fn da_leggere() -> bool {
+    NET_CORE.load(Ordering::Relaxed) == 0 && NET_IRQS.load(Ordering::Relaxed) != LETTI.load(Ordering::Relaxed)
+}
 
 core::arch::global_asm!(
     ".global net_irq_isr",
@@ -508,6 +527,10 @@ extern "C" {
 
 /// Frame ricevuti da tutte le schede: dice al core di rete se c'è traffico.
 static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Quanti ne sono arrivati finora.
+pub fn ricevuti() -> u32 {
+    FRAMES.load(Ordering::Relaxed)
+}
 /// Tempo del core di rete a riposo e in totale (µs), per la misura del consumo.
 static IDLE_US: AtomicI64 = AtomicI64::new(0);
 /// Giro dall'interrupt attivo (dopo `init`).
@@ -550,8 +573,9 @@ pub fn start_core(cores: u32) {
         return;
     }
     let sys = haiku_sched::governor::split(cores as usize).0.mask;
+    // Dopo S3 le schede hanno perso l'indirizzo degli interrupt.
+    locked(|| ifaces().iter_mut().for_each(|i| i.irq = NESSUNO));
     let Some(c) = haiku_sched::cores::each(sys & !1).last() else { return };
-    crate::idt::set_irq(NET_VEC, net_irq_isr as usize as u64);
     HALT.store(false, Ordering::Release);
     ON.store(c as u32, Ordering::Release);
     if crate::smp::POOL.submit(c, net_loop, 0) {
@@ -601,20 +625,14 @@ pub fn core_alive() -> bool {
     true
 }
 
-/// Il lavoro del core di rete. Con traffico gira senza sosta; senza traffico dorme (`hlt`) fino
-/// al prossimo IPI: il core di avvio ne manda uno a ogni tick del timer (1 ms), quindi a riposo la
-/// rete risponde entro 1 ms. Sveglia dagli interrupt delle schede (MSI): da fare.
+/// Il lavoro del core di rete. Con traffico gira senza sosta; senza traffico dorme (`hlt`) fino al prossimo
+/// interrupt: di una scheda, o del core di avvio per quelle che non ne mandano (`kick_core`).
 fn net_loop(_: usize) -> usize {
-    let me = core_id();
-    // Gli interrupt di ricezione arrivano qui, dove la rete gira.
-    let routed = {
-        let _g = NET.enter();
-        let ifs = ifaces();
-        let n = ifs.iter_mut().map(|i| i.link.nic.port.route_irq(me, NET_VEC as u8)).filter(|&ok| ok).count();
-        ALL_IRQ.store(n == ifs.len(), Ordering::Relaxed);
-        n
-    };
     NET_CORE.store(crate::idt::cpu() as u32 + 1, Ordering::Release);
+    let routed = locked(|| {
+        poll_locked();
+        ifaces().iter().filter(|i| i.irq.1 && !i.link.nic.port.ip_only()).count()
+    });
     puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
@@ -624,13 +642,16 @@ fn net_loop(_: usize) -> usize {
             let _g = NET.enter();
             poll_locked()
         };
+        if changed {
+            crate::riposo::chiama();
+        }
         if changed || FRAMES.load(Ordering::Relaxed) != before {
             continue;
         }
         let t = timer::now_us();
-        let _t = misure::riposo();
+        crate::riposo::ferma();
         // SAFETY: interrupt abilitati solo per l'attesa: l'IPI di risveglio fa solo EOI.
-        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
         IDLE_US.fetch_add((timer::now_us() - t) as i64, Ordering::Relaxed);
         if !reported && timer::now_us() - start >= 30_000_000 {
             reported = true;
@@ -644,12 +665,10 @@ fn net_loop(_: usize) -> usize {
 }
 
 /// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
-/// Se tutte le schede svegliano il core da sole, basta un colpo ogni 10 ms per i tempi dei protocolli.
+/// Se tutte le schede svegliano il core da sole, basta un colpo dopo 10 ms senza giri, per i tempi dei protocolli.
 pub fn kick_core() {
     let nc = NET_CORE.load(Ordering::Relaxed);
-    static TICK: AtomicU32 = AtomicU32::new(0);
-    let t = TICK.fetch_add(1, Ordering::Relaxed);
-    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
+    if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || now_ms() - LAST_POLL.load(Ordering::Relaxed) >= 10) {
         // Numero logico, non `nc - 1`: l'ID APIC è un altro numero.
         crate::smp::wake_one(ON.load(Ordering::Relaxed));
     }
@@ -677,11 +696,21 @@ fn poll_locked() -> bool {
     let _t = misure::per(0, misure::RETE);
     let now = now_ms();
     LAST_POLL.store(now, Ordering::Relaxed);
-    let mut changed = false;
+    LETTI.store(NET_IRQS.load(Ordering::SeqCst), Ordering::SeqCst);
+    // Gli interrupt di ricezione vanno al core dove la rete gira.
+    let casa = NET_CORE.load(Ordering::Relaxed).saturating_sub(1) as usize;
+    let qui = BACKGROUND.load(Ordering::Relaxed) && crate::idt::cpu() == casa;
+    let (mut changed, mut sole) = (false, true);
     for i in ifaces().iter_mut() {
+        if qui && i.irq.0 != casa {
+            let p = &mut i.link.nic.port;
+            i.irq = (casa, p.ip_only() || p.route_irq(core_id(), NET_VEC as u8));
+        }
+        sole &= i.irq.1 || i.link.lease.is_none();
         changed |= i.link.poll(now);
         probe(i, now);
     }
+    ALL_IRQ.store(sole, Ordering::Relaxed);
     fuse_sync(now);
     crate::hotspot::flush(ifaces());
     changed

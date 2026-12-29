@@ -27,9 +27,11 @@ struct Core {
     lavoro: AtomicU64,
     /// Il conto di chi gli ha dato l'ultimo lavoro.
     presta: AtomicU16,
+    /// Quante volte si è addormentato, e quindi svegliato: tutte, e dal sonno profondo.
+    sonni: [AtomicU64; 2],
 }
 
-static CORI: [Core; CPUS] = [const { Core { da: AtomicU64::new(0), conto: AtomicU16::new(FERMO), lavoro: AtomicU64::new(0), presta: AtomicU16::new(KERNEL as u16) } }; CPUS];
+static CORI: [Core; CPUS] = [const { Core { da: AtomicU64::new(0), conto: AtomicU16::new(FERMO), lavoro: AtomicU64::new(0), presta: AtomicU16::new(KERNEL as u16), sonni: [const { AtomicU64::new(0) }; 2] } }; CPUS];
 /// Cicli e volte, chi × luogo. `VIA`: di chi non c'è più, perché i totali non tornino indietro.
 static TEMPO: [[AtomicU64; LUOGHI]; CHI] = [const { [const { AtomicU64::new(0) }; LUOGHI] }; CHI];
 /// `TEMPO` all'ultima lettura: scrivere le righe dura, e intanto i conti corrono.
@@ -102,8 +104,11 @@ pub fn per(chi: u8, luogo: usize) -> Conto {
 }
 
 /// Il core dorme.
-pub fn riposo() -> Conto {
-    Conto(cambia(&CORI[cpu()], FERMO))
+pub fn riposo(a_fondo: bool) -> Conto {
+    let k = &CORI[cpu()];
+    k.sonni[0].fetch_add(1, Relaxed);
+    k.sonni[1].fetch_add(a_fondo as u64, Relaxed);
+    Conto(cambia(k, FERMO))
 }
 
 /// Il core comincia a contare, dal lavoro del sistema.
@@ -210,7 +215,8 @@ fn righe(o: &mut String) {
     riga(o, "ora", "", "", "", &[timer::now_us()]);
     for (c, &l) in lavoro.iter().enumerate().take_while(|&(c, _)| c == 0 || smp::online(c)) {
         let ruolo = if c == 0 { 0 } else if nic::core() == Some(c) { 2 } else { 1 };
-        riga(o, "core", &format!("{c}"), "", "", &[us(l), ruolo]);
+        let [sonni, fondi] = [0, 1].map(|i: usize| CORI[c].sonni[i].load(Relaxed));
+        riga(o, "core", &format!("{c}"), "", "", &[us(l), ruolo, sonni, fondi]);
     }
     for (l, &(tipo, sigla)) in LUOGO.iter().enumerate() {
         let t = |i: usize| VIA[l][i].load(Relaxed);

@@ -38,7 +38,7 @@ pub fn testa(p: &Passo) -> String {
     let cpu = f.di(Tipo::Cpu).next();
     let mut r = Vec::new();
     r.push(["Acceso da".into(), acceso(f.ora)].into());
-    r.push(["Processore".into(), c(p.cpu(), per), format!("{} core", p.quanti_core()), cpu.map_or(String::new(), |c| c.nome.clone())].into());
+    r.push(["Processore".into(), c(p.cpu(), per), format!("{} core, {}", p.quanti_core(), p.risvegli()), cpu.map_or(String::new(), |c| c.nome.clone())].into());
     r.push(["Memoria".into(), c(p.memoria(), per), format!("{} liberi", c(f.ram(RAM_LIBERA), kb)), PRESSIONE[p.pressione() as usize].into()].into());
     r.push(["Grafica".into(), c(p.gpu(), per), String::new(), f.di(Tipo::Gpu).next().map_or("disegna il processore".into(), |g| g.nome.clone())].into());
     for (t, n) in [(Tipo::Disco, "Dischi"), (Tipo::Rete, "Rete")] {

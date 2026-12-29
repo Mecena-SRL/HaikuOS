@@ -308,6 +308,13 @@ impl<N: Nic> Link<N> {
         self.iface.poll(self.now, &mut dev, &mut self.sockets) == PollResult::SocketStateChanged
     }
 
+    /// Fa partire subito quello che i socket hanno da mandare, senza leggere niente.
+    pub fn manda(&mut self, now_ms: i64) {
+        self.now = Instant::from_millis(now_ms);
+        let mut dev = Dev { nic: &mut self.nic, rx: [0; MTU] };
+        self.iface.poll_egress(self.now, &mut dev, &mut self.sockets);
+    }
+
     /// Un giro: frame in ingresso e in uscita, timer, DHCP. `true` se qualcosa è cambiato.
     pub fn poll(&mut self, now_ms: i64) -> bool {
         self.now = Instant::from_millis(now_ms);
@@ -616,6 +623,11 @@ mod tests {
             assert_eq!((e[0], &e[4..8]), (8, &[0, 7, 0, 1][..]));
             // Profilo minimo: nessuna risposta automatica ai ping.
             assert_eq!(pong, None);
+            // Con `manda` parte senza aspettare il giro, e quello che è arrivato resta da leggere.
+            a.nic.inp.borrow_mut().push_back(vec![0; 60]);
+            a.udp_send(ua, [10, 0, 0, 2], 6000, b"subito").unwrap();
+            a.manda(3000);
+            assert_eq!((a.nic.out.borrow().len(), a.nic.inp.borrow().len()), (1, 1));
         }
     }
 

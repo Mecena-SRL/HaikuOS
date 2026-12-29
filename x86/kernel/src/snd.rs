@@ -241,6 +241,12 @@ pub fn ready() -> bool {
     unsafe { (*core::ptr::addr_of!(ENGINE)).is_some() }
 }
 
+/// Qualcuno suona o registra: i giri servono a ogni millesimo.
+#[allow(dead_code)] // su ARM64
+pub fn al_lavoro() -> bool {
+    LAST.load(Relaxed) != 0 || LIVE.load(Relaxed) > 0
+}
+
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
     let _t = conto(0, luogo::SUONO);

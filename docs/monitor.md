@@ -13,8 +13,8 @@ da guscio in `desk/src/apps/monitor.rs` dove le app isolate non ci sono). Studio
 - **Chiudi** (come la ×: chiede se salvare) e **Ferma subito** (chiede conferma: non salva). I pezzi del sistema non si chiudono.
 - **Modalità avanzata:** Storia (ultimi 10 minuti), Tempi (chi × dove, costo di una volta), Richieste per tipo. «Esporta»
   scrive tutto in un file di testo nei Documenti.
-- **Terminale:** `monitor [app | dove | parti | richieste | tutto] [-s]`, `ps`, `top`, `kill finestra`. `-s` scrive anche sulla
-  porta seriale, per le prove in emulatore.
+- **Terminale:** `monitor [app | dove | parti | richieste | tutto] [-n secondi] [-s]`, `ps`, `top`, `kill finestra`. `-s`
+  scrive anche sulla porta seriale, per le prove in emulatore.
 - **Ctrl+Maiusc+Esc** lo apre da ovunque; c'è anche nella schermata di Ctrl+Alt+Canc.
 - Scrivania, telefono e schermi piccoli; frecce ovunque; chiaro e sera.
 
@@ -44,8 +44,11 @@ quale luogo, «parti» quanto costa una volta e quante volte al secondo, «richi
 Trovato così e sistemato (28/12/2026): un'app isolata ferma chiedeva 17.000 cose al secondo e pesava l'8,6% di un core, perché
 `Idle` lasciava il core solo al tic dopo. Ora lo lascia subito (`smp::subito`): 250 richieste, 1,3%.
 
-Da guardare, a computer fermo: il ciclo principale si sveglia mille volte al secondo col timer e ogni volta interroga tutti i
-servizi (rete, file, VPN); la scrivania copia la finestra di ogni app isolata a ogni fotogramma anche se non è cambiata.
+Il 29/12/2026: a computer fermo il ciclo principale si svegliava mille volte al secondo, ora dorme l'1% del tempo passato
+dall'ultima cosa successa ([power.md](power.md), «A computer fermo»). I risvegli stanno nella riga `core` (tutti, poi quelli dal
+sonno profondo). Per misurare il riposo: `monitor tutto -s -n 12`, che fra la prima lettura e l'ultima non legge.
+
+Da guardare: la scrivania copia la finestra di ogni app isolata a ogni giro anche se non è cambiata.
 
 ## Manca
 - La memoria delle app dentro il sistema e quella sulla scheda grafica di ogni app; i byte su disco e in rete per app.

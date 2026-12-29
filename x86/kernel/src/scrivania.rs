@@ -358,6 +358,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             (y as u64) << 40 | (mo as u64) << 32 | (d as u64) << 24 | (h as u64) << 16 | (mi as u64) << 8 | s as u64
         }
         0x103 => {
+            crate::riposo::qualcosa();
             let v = |n: u32| (a >> n & 0xffff) as i32;
             // SAFETY: scritto prima della partenza.
             if let Some(f) = unsafe { *core::ptr::addr_of!(SCHERMO) } {
@@ -368,7 +369,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             }
             0
         }
-        // Niente da fare: il lavoro periodico del kernel, poi CPU ferma fino al prossimo tick.
+        // Niente da fare: il lavoro periodico del kernel, poi CPU ferma per un po'.
         0x104 => {
             crate::snd::poll();
             crate::nic::poll_all();
@@ -376,8 +377,9 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             su_pila(crate::cpumk::organize);
             user::arma_scrivania();
             crate::unimem::idle();
-            // SAFETY: il timer è attivo; l'interrupt in ring 0 torna qui.
-            unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+            crate::riposo::dormi();
+            // SAFETY: `dormi` li lascia accesi, chi torna in ring 3 li vuole spenti.
+            unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
             0
         }
         0x105 => {

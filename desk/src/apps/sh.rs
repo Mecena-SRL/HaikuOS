@@ -68,7 +68,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("lscpu", "lscpu"),
     ("man", "man comando"),
     ("mkdir", "mkdir [-p] cartella..."),
-    ("monitor", "monitor [app | dove | parti | richieste | tutto] [-s] (-s: anche sulla porta seriale)"),
+    ("monitor", "monitor [app | dove | parti | richieste | tutto] [-n secondi] [-s] (-s: anche sulla porta seriale)"),
     ("more", "more [file...]"),
     ("mv", "mv da... a"),
     ("nl", "nl [file...]"),
@@ -222,13 +222,15 @@ pub struct Radio {
     resto: Option<Resto>,
 }
 
-/// Due letture fresche, a un secondo l'una dall'altra: le differenze dicono adesso.
+/// Due letture fresche, a uno o più secondi l'una dall'altra: le differenze dicono adesso.
 struct Misure {
     cosa: String,
     seriale: bool,
-    /// Quella che c'era già, e la prima fresca.
+    secondi: u32,
+    /// Quella che c'era già, e la prima fresca con la sua ora.
     vecchia: Option<Arc<str>>,
     prima: Option<Arc<str>>,
+    da: u32,
 }
 
 /// Dopo un lavoro di `adb`.
@@ -706,7 +708,8 @@ impl Sh {
 
     /// Le misure del sistema (docs/monitor.md), le stesse del Monitor attività.
     fn misure(&mut self, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
-        let o = opts(&a[1..], "s", "")?;
+        let o = opts(&a[1..], "s", "n")?;
+        let secondi = o.num('n', 1)?.clamp(1, 60) as u32;
         let cosa = match (a[0].as_str(), o.rest.first().map(String::as_str)) {
             ("monitor", c @ (None | Some("app" | "dove" | "parti" | "richieste" | "tutto"))) => c.unwrap_or("top"),
             (c @ ("ps" | "top"), None) => c,
@@ -716,20 +719,28 @@ impl Sh {
         if !fore || io.input.is_some() {
             return Err("si usa all'inizio di una riga di comando: misura per un secondo".into());
         }
-        let m = Misure { cosa: cosa.into(), seriale: o.has('s'), vecchia: crate::misure::testo(), prima: None };
-        self.radio = Some(Radio { testo: crate::lang::tr("Misuro per un secondo…").into(), misure: Some(m), ..Radio::default() });
+        let m = Misure { cosa: cosa.into(), seriale: o.has('s'), secondi, vecchia: crate::misure::testo(), prima: None, da: 0 };
+        let testo = if secondi == 1 { "Misuro per un secondo…" } else { "Misuro…" };
+        self.radio = Some(Radio { testo: crate::lang::tr(testo).into(), misure: Some(m), ..Radio::default() });
         Ok(0)
     }
 
     fn misure_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
         use haiku_monitor::{foto::{Foto, Passo}, rapporto as r};
-        let t = crate::misure::testo()?;
         let m = self.radio.as_mut()?.misure.as_mut()?;
+        // In mezzo non si legge: anche leggere è lavoro, e sveglia il computer. Alla fine quella rimasta lì è vecchia.
+        if m.prima.is_some() && m.secondi > 1 {
+            if cx.now_ms.wrapping_sub(m.da) >= m.secondi * 1000 {
+                (m.secondi, m.vecchia) = (1, crate::misure::testo());
+            }
+            return None;
+        }
+        let t = crate::misure::testo()?;
         if [&m.vecchia, &m.prima].into_iter().flatten().any(|v| Arc::ptr_eq(v, &t)) {
             return None;
         }
         let Some(prima) = m.prima.take() else {
-            m.prima = Some(t);
+            (m.prima, m.da) = (Some(t), cx.now_ms);
             return None;
         };
         let p = &Passo { ora: &Foto::leggi(&t), prima: &Foto::leggi(&prima) };

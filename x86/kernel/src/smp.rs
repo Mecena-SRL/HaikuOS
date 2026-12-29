@@ -192,13 +192,11 @@ extern "C" fn ap_main(id: u32) -> ! {
     APIC_IDS[me].store(unsafe { ((APIC + 0x20) as *const u32).read_volatile() } >> 24, Ordering::SeqCst);
     READY.fetch_add(1, Ordering::SeqCst);
     loop {
-        // cli → controllo → sti; hlt: l'IPI arrivato dopo il controllo sveglia comunque `hlt`.
+        // A interrupt spenti: l'IPI arrivato dopo il controllo sveglia comunque `ferma`.
         unsafe { asm!("cli", options(nomem, nostack)) };
-        if POOL.poll(me) {
-            continue;
+        if !POOL.poll(me) {
+            crate::riposo::ferma();
         }
-        let _t = misure::riposo();
-        unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
     }
 }
 

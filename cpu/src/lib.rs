@@ -7,6 +7,7 @@
 //! - `topo`: pacchetti (socket), die, cluster, core, thread, classe P/E, nodi NUMA (ACPI SRAT/SLIT).
 //! - `pkg`: un microkernel per pacchetto: tiene i suoi core e parla col monolite dal canale `mk`.
 //! - `fed`: la federazione nel monolite: unisce i pacchetti e decide dove va il lavoro.
+//! - `riposo`: quanto e quanto a fondo dormire quando non c'è niente da fare.
 //!
 //! Nessun I/O qui: il kernel legge CPUID, MIDR, MPIDR, tabelle ACPI e passa i valori. Tutto è
 //! testabile sull'host. Ciò che non è provato su hardware vero è **da verificare**.
@@ -24,6 +25,7 @@ pub mod feat;
 pub mod ident;
 pub mod numa;
 pub mod pkg;
+pub mod riposo;
 pub mod run;
 pub mod topo;
 pub mod ucode;

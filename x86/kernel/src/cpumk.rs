@@ -5,7 +5,7 @@
 //! core migliori e girano davvero su quei core (`smp::POOL`).
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use haiku_cpu::apps::{AppCores, Cores};
 use haiku_cpu::fed::Federation;
@@ -23,7 +23,7 @@ use crate::console::{put_dec, puts};
 type Link = Chan<CpuMk, { haiku_cpu::pkg::MSG }, 2>;
 const N: usize = crate::idt::CPUS;
 
-fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
     // CPUID c'è su ogni CPU a 64 bit.
     let r = core::arch::x86_64::__cpuid_count(leaf, sub);
     [r.eax, r.ebx, r.ecx, r.edx]
@@ -210,8 +210,9 @@ static CLOSED: AtomicU32 = AtomicU32::new(0);
 static WAKE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo posto del primo thread di ogni app: processore << 16 | core, più uno (0 = mai partito).
 static PLACE: [AtomicU32; MAX_APPS] = [const { AtomicU32::new(0) }; MAX_APPS];
-/// Millisecondo dell'ultimo passo.
+/// Millisecondo dell'ultimo passo, e se c'era un thread con qualcosa da fare.
 static BEAT: AtomicU64 = AtomicU64::new(0);
+static LAVORA: AtomicBool = AtomicBool::new(false);
 
 fn thread_job(arg: usize) -> usize {
     let (app, t) = (arg >> 8, arg & 0xFF);
@@ -310,8 +311,13 @@ pub fn organize() {
     let now = now_ms();
     if BEAT.swap(now, Ordering::Relaxed) != now {
         let _t = crate::misure::per(0, crate::misure::MK_CPU);
-        with(Sched::step);
+        LAVORA.store(with(Sched::step) == Some(true), Ordering::Relaxed);
     }
+}
+
+/// Un'app lavora, o deve cominciare: il battito serve a ogni millesimo.
+pub fn al_lavoro() -> bool {
+    LAVORA.load(Ordering::Relaxed) || WAKE.load(Ordering::Relaxed) != 0
 }
 
 /// L'app si è chiusa. Si chiama anche da una trappola su un altro core: niente lock.

@@ -92,6 +92,7 @@ mod netio;
 mod flussi;
 mod paging;
 mod apic;
+mod riposo;
 mod fpu;
 mod smp;
 mod snd;
@@ -234,6 +235,7 @@ pub extern "C" fn kmain() -> ! {
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
+        console::puts(if riposo::init() { "[ok] a computer fermo: sonno profondo\n" } else { "[ok] a computer fermo: sonno leggero\n" });
         console::puts(match (fpu::keep(3), fpu::avx()) {
             (false, _) => "[ERRORE] registri vettoriali persi nelle interruzioni\n",
             (_, true) => "[ok] registri vettoriali AVX: salvi attraverso eccezioni e timer\n",
