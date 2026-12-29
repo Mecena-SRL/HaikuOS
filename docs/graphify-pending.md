@@ -816,3 +816,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Casa su disco: ora anche `Library/Segni` (etichette, stelle, note), `Condivisa` (`/Users/Shared`) e le registrazioni in AVI Motion JPEG (`custodia::filmato`).
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- Ramo claude/project-thread-5iiywd: `sip/` (nuovo crate), `apps/telefono/src/linea.rs`, `apps/rete.rs` (UDP), `x86/kernel/src/flussi.rs` (`Udp`), `x86/scripts/test-telefono.sh`, `docs/telefono-app.md`.
