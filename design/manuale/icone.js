@@ -213,6 +213,12 @@ const SEGNI = [
   ['tablet', 'Tablet', 9, '<rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M7 12.5h2"/>'],
   ['tastierino', 'Telefono a tasti', 9, '<rect x="4" y="1.5" width="8" height="13" rx="1.5"/><rect x="5.5" y="3" width="5" height="4" rx=".5"/><circle class="p" cx="6" cy="9.3" r=".6"/><circle class="p" cx="8" cy="9.3" r=".6"/><circle class="p" cx="10" cy="9.3" r=".6"/><circle class="p" cx="6" cy="11.8" r=".6"/><circle class="p" cx="8" cy="11.8" r=".6"/><circle class="p" cx="10" cy="11.8" r=".6"/>'],
   ['cuffie', 'Cuffie', 9, '<path d="M2.5 10.5V8a5.5 5.5 0 0 1 11 0v2.5"/><path d="M2.5 10h2v4h-1a1 1 0 0 1-1-1zm11 0h-2v4h1a1 1 0 0 0 1-1z"/>'],
+  // Il computer da dentro (Monitor attività)
+  ['cruscotto', 'Cruscotto, misure', 9, '<path d="M2.8 12a6 6 0 1 1 10.4 0M8 9l2.6-3.1M8 3v1.2M2.9 7.6l1.2.4M13.1 7.6l-1.2.4"/><circle class="p" cx="8" cy="9" r="1"/>'],
+  ['strati', 'Strati del sistema', 9, '<path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="m1.8 8.2 6.2 3.2 6.2-3.2M1.8 11.2l6.2 3.2 6.2-3.2"/>'],
+  ['processore', 'Processore', 9, '<rect x="4" y="4" width="8" height="8" rx="1"/><rect x="6.5" y="6.5" width="3" height="3" rx=".5"/><path d="M6 4V1.8M10 4V1.8M6 14.2V12M10 14.2V12M4 6H1.8M4 10H1.8M14.2 6H12M14.2 10H12"/>'],
+  ['memoria', 'Memoria', 9, '<rect x="1.5" y="4" width="13" height="6.5" rx="1"/><path d="M4 10.5v2M6.7 10.5v2M9.3 10.5v2M12 10.5v2M4.5 6v2.5M8 6v2.5M11.5 6v2.5"/>'],
+  ['scheda-grafica', 'Scheda grafica', 9, '<path d="M1.5 2.5v11"/><rect x="3" y="4" width="11.5" height="7" rx="1"/><circle cx="8.8" cy="7.5" r="2"/><path d="M5 11v2h4.5v-2"/>'],
   // Musica (Diapason)
   ['tamburo', 'Batteria che si suona', 10, '<ellipse cx="8" cy="7" rx="5.5" ry="2"/><path d="M2.5 7v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V7M3.5 2l3 3.2M12.5 2l-3 3.2"/>'],
   ['chitarra', 'Chitarra', 10, '<path d="M13.5 2.5 8.9 7.1M9.3 6.7C8 5.6 6.4 5.9 5.8 7c-.6 1-1.4.9-2.2 1.7-1.3 1.2-1.1 3-.1 4 1 1 2.8 1.2 4-.1.8-.8.7-1.6 1.7-2.2 1.1-.6 1.4-2.3.1-3.7z"/><circle cx="6.3" cy="9.7" r=".9"/>'],

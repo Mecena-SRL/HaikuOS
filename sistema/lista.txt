@@ -30,6 +30,7 @@ apps/bin/citta-x86_64.elf
 apps/bin/dos-x86_64.elf
 apps/bin/console-x86_64.elf
 apps/bin/proiettore-x86_64.elf
+apps/bin/monitor-x86_64.elf
 voce/dati/voce.bin
 fonts/CJK/Cjk.woff2
 fonts/Twemoji/Twemoji.ttf
