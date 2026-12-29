@@ -10,6 +10,7 @@ pub mod psg;
 pub mod m68k;
 pub mod md;
 pub mod sms;
+pub mod snes;
 mod sn76489;
 mod ym2612;
 pub mod z80;
@@ -31,6 +32,9 @@ pub const UP: u16 = 64;
 pub const DOWN: u16 = 128;
 pub const R: u16 = 256;
 pub const L: u16 = 512;
+/// Solo SNES.
+pub const X: u16 = 1024;
+pub const Y: u16 = 2048;
 
 pub trait Console: Send {
     fn name(&self) -> &'static str;
@@ -48,7 +52,7 @@ pub trait Console: Send {
 }
 
 /// Le estensioni delle cartucce che conosciamo.
-pub const ESTENSIONI: [&str; 9] = ["gba", "agb", "gb", "gbc", "nes", "sms", "gg", "gen", "bin"];
+pub const ESTENSIONI: [&str; 11] = ["gba", "agb", "gb", "gbc", "nes", "sms", "gg", "gen", "bin", "sfc", "smc"];
 
 /// La console giusta per la cartuccia.
 pub fn open(name: &str, rom: Vec<u8>) -> Result<Box<dyn Console>, &'static str> {
@@ -59,6 +63,7 @@ pub fn open(name: &str, rom: Vec<u8>) -> Result<Box<dyn Console>, &'static str> 
         "gen" | "bin" if rom.len() <= 4 << 20 && rom.get(0x100..0x110).is_some_and(|h| h.windows(4).any(|w| w == b"SEGA")) => {
             Ok(Box::new(md::MegaDrive::new(rom)))
         }
+        "sfc" | "smc" if (0x8000..=8 << 20).contains(&rom.len()) => Ok(Box::new(snes::Snes::new(rom)?)),
         "nes" if rom.len() <= 4 << 20 => Ok(Box::new(nes::Nes::new(rom)?)),
         "sms" | "gg" if (0x2000..=4 << 20).contains(&rom.len()) => Ok(Box::new(sms::Sms::new(rom, e == "gg"))),
         _ if ESTENSIONI.contains(&e.as_str()) => Err("Il file non è una cartuccia intera."),

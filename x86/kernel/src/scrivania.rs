@@ -2,6 +2,7 @@
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
 use alloc::boxed::Box;
 use core::arch::asm;
+use haiku_desk::custodia::Disco;
 use haiku_desk::servizio::Modo;
 use web::http::Stream;
 use haiku_desk::suono::{Cosa, Voce};
@@ -38,6 +39,10 @@ pub fn run(f: &'static fb::Fb, wheel: bool) {
 
 /// Byte del processo in `[va, va+len)`, visti dal kernel.
 fn bytes(va: u64, len: u64) -> Option<&'static [u8]> {
+    // Un testo vuoto ha un indirizzo qualsiasi.
+    if len == 0 {
+        return Some(&[]);
+    }
     // SAFETY: scritto prima della partenza.
     unsafe { (*core::ptr::addr_of!(PROC)).as_ref()?.bytes(va, len) }
 }
@@ -308,6 +313,40 @@ fn alimenta(cosa: u64) -> u64 {
     }
 }
 
+/// 0x13E `[cosa, p1, byte1, p2, byte2]`: la casa di chi usa il computer per `haiku_desk::custodia`. 0 di chi è,
+/// 1 elenco, 2 leggi i primi `byte2`, 3 scrivi, 4 cartella, 5 sposta, 6 togli, 7 numero, 8 file intero `byte2`.
+/// Testi e byte si ritirano con la 0x157, e la chiamata ne torna la misura.
+fn casa(a: u64) -> Option<u64> {
+    let [cosa, p1, l1, p2, l2] = numeri(a)?;
+    let uno = core::str::from_utf8(bytes(p1, l1.min(1024))?).ok()?;
+    let mut d = crate::kfs::CasaDisco;
+    let t = match cosa {
+        0 => d.casa().into_bytes(),
+        1 => {
+            let mut t = alloc::vec::Vec::new();
+            for v in d.lista() {
+                t.extend_from_slice(&v.size.to_le_bytes());
+                t.extend_from_slice(&v.mtime.to_le_bytes());
+                t.push(v.cartella as u8);
+                t.extend_from_slice(&(v.rel.len() as u16).to_le_bytes());
+                t.extend_from_slice(v.rel.as_bytes());
+            }
+            t
+        }
+        2 => d.leggi(uno, l2 as usize)?,
+        3 => return d.scrivi(uno, bytes(p2, l2)?).then_some(0),
+        4 => return d.cartella(uno).then_some(0),
+        5 => return d.sposta(uno, core::str::from_utf8(bytes(p2, l2.min(1024))?).ok()?).then_some(0),
+        6 => return d.togli(uno).then_some(0),
+        7 => return Some(d.numero(uno)),
+        _ => crate::kfs::casa_leggi(l2).ok()?,
+    };
+    let n = t.len() as u64;
+    // SAFETY: un thread solo.
+    unsafe { *core::ptr::addr_of_mut!(RICHIESTA) = t };
+    Some(n)
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -363,6 +402,11 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         }
         0x134 => porte(a, b),
         0x13D => stato_rete(a, b),
+        0x13E => {
+            let mut r = None;
+            su_pila(|| r = casa(a));
+            r.unwrap_or(u64::MAX)
+        }
         0x150..=0x159 => {
             let mut r = None;
             su_pila(|| r = app(nr, a, b));

@@ -8,6 +8,7 @@ use haiku_net::MTU as FRAME_MAX;
 
 use crate::blkdev::{window, Dma};
 use crate::console::puts;
+use crate::nic::Port;
 use crate::{pci, timer};
 
 /// ID PCI supportati (vendor Intel 0x8086).
@@ -223,4 +224,19 @@ pub fn probe() -> Option<E1000> {
         puts("[e1000] avvio fallito\n");
     }
     e
+}
+
+impl Port for E1000 {
+    fn name(&self) -> &'static str {
+        "e1000"
+    }
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn tx(&mut self, frame: &[u8]) -> bool {
+        self.send(frame)
+    }
+    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
+        self.recv(out, us)
+    }
 }

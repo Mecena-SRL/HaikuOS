@@ -3,6 +3,7 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md): gira in ring 3, disegna nel buffer di
 //! schermo che il kernel le mappa e chiede il resto con `int 0x80` (`x86/kernel/src/scrivania.rs`).
 extern crate alloc;
+mod casa;
 mod iso;
 mod rete;
 mod suono;
@@ -41,7 +42,8 @@ fn log(s: &str) {
     call(LOG, s.as_ptr() as u64, s.len() as u64);
 }
 
-const ARENA_LEN: usize = 80 << 20;
+// Il kernel tiene insieme la copia del programma e il processo nei suoi 160 MB di heap: di più non ci sta.
+const ARENA_LEN: usize = 64 << 20;
 static mut ARENA: [u8; ARENA_LEN] = [0; ARENA_LEN];
 static mut H: Heap = Heap::new();
 
@@ -167,6 +169,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
     rete::collega();
     haiku_desk::apps::iso::set_hooks(iso::HOOKS);
     docs(&mut d);
+    casa::carica(&mut d.fs);
     if let Some(t) = leggi(TAVOLI) {
         d.load_tables(&t);
     }

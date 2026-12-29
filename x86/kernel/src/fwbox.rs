@@ -1,7 +1,7 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
-//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli di GPU e
-//! Bluetooth in archivi compressi, con la loro licenza accanto), copiato dal loader a 72 MB e tenuto fuori
+//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli di GPU,
+//! Bluetooth e DSP audio in archivi compressi, con la loro licenza accanto), copiato dal loader a 72 MB e tenuto fuori
 //! dall'allocatore. Sul Nexus 7, il cui kernel usa questo stesso file, il tar sta dopo il kernel
 //! (`armv7/scripts/mkboot.py`).
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
@@ -17,9 +17,10 @@ pub const AMD: &str = "gpu-amd";
 pub const ADRENO: &str = "gpu-adreno";
 pub const AR: &str = "wifi-ar9271";
 pub const BLUETOOTH: &str = "bluetooth";
+pub const SOF: &str = "audio-sof";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 24] = [
+const LIST: [(&str, &str, usize, &str); 28] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -49,6 +50,11 @@ const LIST: [(&str, &str, usize, &str); 24] = [
     (NVIDIA, "gm.tar.lzma", 22756, "7d8e0e5263612619477734da558078b90452f6f81fd610b2e231e0fc51b5fe21"),
     (NVIDIA, "gp.tar.lzma", 57519, "650e13a509559f22594d322daf55a7e1d2184c36717b2092e825c75a5e1ce961"),
     (NVIDIA, "tu.tar.lzma", 99156, "f5a6e47f52511ba23744348db335e70ed4652ff90639824dd2849d0f39607a60"),
+    // Il processore audio dei portatili Intel, una generazione per archivio (firmware/sof/SOURCE.md).
+    (SOF, "ace1.tar.lzma", 521548, "40c5093595b95a8e4e25298f07e6a68cb8979552956db311282bcc17bdc6dd29"),
+    (SOF, "ace2.tar.lzma", 496749, "f55b859ea18a190d27ea41c00964fedf1a1e40bc4513f87b49872620ce1a2568"),
+    (SOF, "ace3.tar.lzma", 270724, "df6adbc4e5c5f00c32d4bc273bc6814522512c2f7969ecbf6e9f9e52bd6c50aa"),
+    (SOF, "cavs25.tar.lzma", 313902, "bba71c35f20a3e79600bfe4ee70ed80cd73d4839dcf55b3fd5395f5e39a68fca"),
 ];
 
 /// Contenuto del file `name` nel tar (ustar, solo il campo nome da 100 byte, file regolari).
@@ -77,6 +83,7 @@ fn dir(driver: &str, path: &str) -> (&'static str, &'static str) {
         NVIDIA => ("nvidia", "LICENCE.nvidia"),
         AMD => ("amdgpu", "LICENSE.amdgpu"),
         ADRENO => ("qcom", "LICENSE.qcom"),
+        SOF => ("sof", "LICENCE.sof"),
         _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
     }
 }

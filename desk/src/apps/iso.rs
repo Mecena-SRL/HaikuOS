@@ -754,7 +754,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE) {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE | DOS) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -881,6 +881,17 @@ impl Iso {
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000, self.info().kind == AppKind::Phone).then(alloc::vec::Vec::new);
+        }
+        if op == 63 {
+            // Chiamate cifrate chieste da Messaggi (`voce_dati`): 0 il prossimo ordine, 1 come va.
+            if self.info().kind != AppKind::Phone || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if off == 0 {
+                return Some(crate::voce_dati::prendi().into_bytes());
+            }
+            crate::voce_dati::dice(core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?);
+            return Some(alloc::vec::Vec::new());
         }
         if op == 42 {
             // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
@@ -1152,6 +1163,9 @@ impl Drop for Iso {
         }
         if let Some(h) = hooks() {
             (h.close)(self.prog);
+        }
+        if self.info().kind == AppKind::Phone {
+            crate::voce_dati::caduta();
         }
     }
 }

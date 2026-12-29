@@ -15,6 +15,9 @@ haiku-virtio = { path = "../virtio" }
 # I codec, e gli strumenti dei 128 suoni General MIDI (`gm`).
 prisma = { path = "../prisma" }
 
+[dev-dependencies]
+blake2 = { version = "0.10", default-features = false }
+
 # Le prove misurano decibel su migliaia di campioni: ottimizzate, durano un attimo.
 [profile.test]
 opt-level = 2

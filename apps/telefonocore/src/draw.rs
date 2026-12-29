@@ -429,7 +429,7 @@ impl Telefono {
         let ts = fs * 7 / 4;
         label(o, x + 12, y, w - 24, ts as u8, TEXT, 1 | 4, &self.nome(&c.num));
         y += ts * 5 / 4 + 4;
-        let sotto = if noto.is_some() || spam.is_some() { tel(&c.num) } else { "numero sconosciuto".into() };
+        let sotto = if noto.is_some() || spam.is_some() { tel(&c.num) } else if c.cifrata { "chiamata cifrata".into() } else { "numero sconosciuto".into() };
         label(o, x + 12, y, w - 24, sm as u8, TEXT2, 4, &sotto);
         y += sm * 5 / 4 + 6;
         let (stato, bs) = match (ring, c.su) {

@@ -240,6 +240,7 @@ impl Pc {
     }
 
     pub(crate) fn user(&mut self, n: u16, a: &Args, stub: u16) -> Out {
+        if let Some(out) = self.dde(n, a) { return out; }
         let h = a.w(0);
         Out::Ret(match n {
             1 => { let (text, title) = (self.string(a.l(1)), self.string(a.l(2))); return self.message_box(h, &text, &title, a.w(3), stub); }

@@ -791,6 +791,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12: installazione sul PC a 32 bit (`x86/kernel32/src/install.rs`, loader: moduli live anche in modo protetto, `haiku_disks::install::install_live`, `atadisk::classify` comune, temi in `haiku_gui::palette`); prova `x86/scripts/test-i686-install.sh`.
 - 28/12: accesso con password sul kernel i686 (`carta::casa` e `Fs::cambia_persona` comuni ai due kernel; `rng.rs` anche a 32 bit).
 - 28/12: dischi SATA sul kernel i686: `x86/kernel/src/{ahci,pci}.rs` comuni, `blkbase.rs` (MMIO, DMA, attese), `kernel32/src/blkdev.rs`; `BlkDisk` in `atadisk.rs`.
+- 29/12: rete sul kernel i686: `kernel32/src/{nic,libc}.rs`; comuni `e1000.rs`, `nicpci.rs`, `porta.rs` (nuovo), `netio.rs`, `tlsio.rs` (identità del NAS passata in `nasd.rs`); `rng::stir`.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
@@ -816,6 +817,8 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
+- 29/12, Browser: `<canvas>` 2D. Nuovi `web/src/canvas.rs` (foglio e modi di mescolare), `web/src/host/canvas.{rs,js}` (contesto, `Path2D`, `ImageData`, `ImageBitmap`, `OffscreenCanvas`); tratti riscritti in `svg/path.rs` (`Knot`: punto e direzioni vere), usati anche da SVG; `raster.rs`: motivi, coni, ridimensionamento; `image-rendering`; pixel di altri siti chiusi agli script (`Load::is_clean`).
+- 28/12, audio: nuovi `haudio/src/sof.rs` (`card`, `Kit`, `Gen`, `chip`, `Sof`, `Image`) e `haudio/src/nhlt.rs` (`Mics`), prova `haudio/tests/sof.rs`; `Hda::{bare, add, prime, go, kept}`, `Card::raw_mic`, `Clean` in `engine.rs`; nel kernel `sndhw::hda` (uno per kernel), `sndpci::registers`, `fwbox::SOF`; firmware e licenza in `firmware/sof`.
 - Alimentazione fuori dal kernel: chiamate 0x106 (batteria, coperchio) e 0x107 (spegni, riavvia, sospendi); tavoli in `casa:/Library/Tables`.
 - Casa su disco: ora anche `Library/Segni` (etichette, stelle, note), `Condivisa` (`/Users/Shared`) e le registrazioni in AVI Motion JPEG (`custodia::filmato`).
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
@@ -823,11 +826,17 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- Casa su disco fuori dal kernel: `apps/scrivania/src/casa.rs` (`Disco` di `custodia`) ↔ `kfs::CasaDisco` via 0x13E.
 - DOS: mouse nella finestra (INT 33h con funzione a eventi, DPMI 0303), registro delle interruzioni in servizio, 32 MB estesi, file fino a 8 MB; si gioca il campo minato FreeBASIC a 1024x768 (apps/dos, apps/dos-finestra).
 - 29/12 console: apps/retro sms.rs (Master System, Game Gear), z80.rs e sn76489.rs comuni (riusabili dal Mega Drive)
 - 29/12 console: apps/retro md.rs (Mega Drive), m68k.rs (68000, riusabile) e ym2612.rs
 - Ramo claude/project-thread-5iiywd: `sip/` (nuovo crate), `apps/telefono/src/linea.rs`, `apps/rete.rs` (UDP), `x86/kernel/src/flussi.rs` (`Udp`), `x86/scripts/test-telefono.sh`, `docs/telefono-app.md`.
 - 28/12: programmi Windows a 32 bit: `cushion/src/win/x86.rs` (`words`, `fast`, `TOP`), `apps/hcrt/src/{x86,seh32,cxx32,cxx64,old}.rs`, DLL `apps/bin/{hcrt,huser}-i686.dll`, `Pe::coda` in `scarta/src/app.rs`; prove `apps/win/epoca.c`, `due` in `cushion/tests/win.rs`, `sette_in_coda` in `scarta/tests/prove.rs`.
+- 29/12/2026 Android (4): zygote e system_server partono sul banco; `cushion`: argv in ordine come Linux, `listen_at`, proprietà scrivibili (`android::setprop`), `vendor.img` montato.
 - Moviola esporta: `apps/moviola/src/{consegna,esporta}.rs` (sette consegne, richiesta = testo, secondo filo nella pagina), `prisma`: `mp4::head`, `mxf::{samples, frame, ends}`, `wav::{broadcast_head, bytes24}`, `zlib::crc32_join`, `DnxEncoder::size`.
 - 28/12 App del Mac solo Apple Silicon: `apps/a64` (nuovo crate: `step` interprete, `jit` traduttore verso x86-64, `cover`/`gone`/`forget` per il codice scritto mentre gira; prove in `apps/a64/confronto`), `apps/hmac/src/arm.rs` (passaggio fra app tradotta e librerie: `call`, `meet`, `What`, `bridge`, `context`/`resume` per i segnali), `parti` in `scarta/src/mac/app.rs`, registri vettoriali nei segnali (`deliver` in `cushion/src/sys.rs`); prove `cushion/tests/mac.rs` (per i due processori) e `finestra_mac_arm` in `desk/tests/linux.rs`. `cushion/tests/host/mod.rs::together` fa girare i thread insieme davvero; `view::kids`/`Held` in `apps/hmac/src/view.rs` tengono vive le viste. Studio: `docs/mac-vecchi.md`.
 - 29/12: mouse PS/2 nella finestra «Macchina virtuale» (`vm/src/disp.rs`, `abi::TOPO`).
+- 29/12 console: apps/retro/snes (65816, SPC700, DSP, PPU)
+- DOS: zip e immagini di CD (ISO 9660) di qualunque grandezza, letti a pezzi (apps/dos/src/disco.rs, op 22 anche per il DOS, gioco::intervallo); prima il limite era 8 MB.
+- DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).
+- DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
