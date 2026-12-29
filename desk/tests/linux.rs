@@ -1361,6 +1361,54 @@ fn exe_in_un_file_solo() {
     assert_eq!(t.run("cd Documents; ./win-registro.exe scrivi > /dev/null; ./win-registro.exe"), "non c'e'");
 }
 
+/// Un programma di installazione che non si sa leggere (`apps/win/installa.c`, a 32 bit): si avvia nella sandbox, e quello che ha messo
+/// al suo posto diventa un'app, coi suoi percorsi, il registro e una libreria in `System32`.
+#[test]
+fn installazione_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let (docs, b) = (d.fs.docs, include_bytes!("../../apps/bin/win-installa-i686.exe"));
+    let f = d.fs.add(docs, "prova-setup.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let mut t = T(d, 0, 1000);
+    // La prima volta si chiude senza installare: non resta niente, e non lo si chiede.
+    for tasto in [Key::Esc, Key::Char('i')] {
+        t.1 = t.0.open(AppKind::Installer, Some(f));
+        schermo(&mut t);
+        t.wait(1000);
+        t.0.key(Key::Enter, Mods::NONE);
+        titolo(&mut t, "Installa Prova uno");
+        schermo(&mut t);
+        t.0.key(tasto, Mods::NONE);
+        for _ in 0..200 {
+            t.wait(20);
+            if titoli(&mut t) != ["Installa Prova uno"] { break; }
+        }
+        assert!(pacchetti::elenco(&t.0.fs).is_empty());
+    }
+    titolo(&mut t, "Prova uno");
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    let a = pacchetti::app(pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert_eq!((&a.id[..], a.version, &a.entry[..], a.files), ("windows.prova-uno", [3, 4, 5], "Program Files/Prova uno/Prova uno.exe", 4));
+    // Dalla scheda si apre; poi di nuovo, coi file che ha cambiato.
+    t.0.key(Key::Enter, Mods::NONE);
+    for volta in 1..=2 {
+        titolo(&mut t, &format!("C:\\Program Files\\Prova uno, libreria, volta {volta}"));
+        schermo(&mut t);
+        t.0.key(Key::Esc, Mods::NONE);
+        for _ in 0..200 {
+            t.wait(20);
+            if titoli(&mut t).is_empty() { break; }
+        }
+        let n = pacchetti::elenco(&t.0.fs)[0];
+        if volta == 1 { t.1 = t.0.open(AppKind::Pkg(n), None); }
+    }
+}
+
 /// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.
 #[test]
 fn app_installata() {

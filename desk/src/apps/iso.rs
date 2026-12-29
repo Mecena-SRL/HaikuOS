@@ -1043,8 +1043,8 @@ impl Iso {
             }
             return Some(alloc::vec::Vec::new());
         }
-        if op == 53 && self.prog == DIZIONARIO {
-            // Il file del Dizionario, 4 KB per volta.
+        if op == 53 {
+            // Il file del Dizionario (dati del sistema, in sola lettura: anche il correttore), 4 KB per volta.
             return Some(crate::dizionario::leggi(off));
         }
         if op == 7 {

@@ -430,8 +430,15 @@ impl Appunti {
         let y0 = y;
         if self.focus {
             label(o, x, y, colw, (fs - 1) as u8, TEXT3, 0, "Focus · Esc per uscire");
+        } else if let Some(s) = &self.ren {
+            rect(o, [x, y - 4, colw, fs * 2 + 4], (fs + 2) as u8, FIELD);
+            line(o, x + 12, y + fs / 2 - 4, fs as u8, TEXT, 0, s.chars().count() as u16, s);
+            y += fs * 2 + 6;
+            let help = if self.ren_err { "Nome già usato o non valido" } else { "Invio conferma · Esc annulla · con / va in una cartella" };
+            label(o, x, y, colw, (fs - 2) as u8, if self.ren_err { SEAL } else { TEXT3 }, 0, help);
         } else {
             user(o, x, y, colw, fs - 1, TEXT3, false, &format!("{} · {}", self.notes[ci].0.replace('/', " › "), self.status()));
+            self.hits.push(([x, y - 4, colw, fs * 2], Hit::Rename));
         }
         y += fs * 2 + 4;
         // Righe del sorgente: inizio di ogni riga in byte.
@@ -517,7 +524,8 @@ impl Appunti {
                 BK::P if b.spans.iter().filter(|s| !s.text.trim().is_empty() || !s.link.is_empty()).count() == 1 && b.spans.iter().any(|s| s.st & IMAGE != 0 || s.st & EMBED != 0 && s.link.contains('.') && !s.link.ends_with(".md")) => {
                     // Immagine o allegato da solo nella riga: riquadro (la scrivania ci disegna la foto) o biglietto.
                     let sp = b.spans.iter().find(|s| s.st & (IMAGE | EMBED) != 0).unwrap();
-                    let name = String::from(sp.link.rsplit('/').next().unwrap_or(&sp.link));
+                    let path = haiku_md::import::unescape(&sp.link);
+                    let name = String::from(path.rsplit('/').next().unwrap_or(&path));
                     if is_image(&name) {
                         let h = (colw * 9 / 16).min(fs * 22);
                         rect(o, [x, y, colw, h], 12, SIDEBAR);
@@ -1036,6 +1044,8 @@ impl Appunti {
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
         item(o, 23, 0, "", "Importa da Scaricati");
         item(o, 27, note | self.is_board() as u8, "", "Allega un file…");
+        item(o, 13, note, "", "Rinomina o sposta…");
+        item(o, 14, note, "", "Sposta nel Cestino");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
         menu(o, "Vista");

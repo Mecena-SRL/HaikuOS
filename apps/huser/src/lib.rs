@@ -32,6 +32,7 @@ macro_rules! com {
 }
 
 mod ansi;
+mod arrays;
 mod board;
 mod chars;
 mod clip;
@@ -57,6 +58,7 @@ mod font;
 mod glyph;
 mod header;
 mod hook;
+mod link;
 mod list;
 mod look;
 mod mdi;
@@ -64,6 +66,8 @@ mod mix;
 mod menu;
 mod msg;
 mod paint;
+mod pal;
+mod path;
 mod region;
 mod res;
 mod rich;
@@ -76,6 +80,7 @@ mod plus;
 mod print;
 mod shell;
 mod tabs;
+mod task;
 mod theme;
 mod text;
 mod tips;
@@ -84,6 +89,7 @@ mod tree;
 mod view;
 mod wave;
 mod wnd;
+mod xp;
 #[path = "../../../hdraw/src/geom.rs"]
 #[allow(dead_code)]
 mod geom;
@@ -114,6 +120,7 @@ extern "system" {
     pub fn SetLastError(e: u32);
     pub fn GetCurrentThreadId() -> u32;
     pub fn GetCurrentProcessId() -> u32;
+    pub fn GetEnvironmentVariableW(n: *const u16, to: *mut u16, len: u32) -> u32;
     pub fn GetModuleHandleW(n: *const u16) -> usize;
     pub fn CreateEventW(sa: usize, manual: i32, on: i32, name: usize) -> usize;
     pub fn SetEvent(h: usize) -> i32;

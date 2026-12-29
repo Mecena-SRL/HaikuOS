@@ -65,6 +65,8 @@ pub const RIP: usize = 15;
 pub const CS: usize = 16;
 pub const CODE32: u64 = 0x23;
 pub const RFLAGS: usize = 17;
+/// In `RFLAGS`: un'istruzione sola, poi `Trap::Signal(5)`.
+const TF: u64 = 0x100;
 pub const RSP: usize = 18;
 const R11: usize = 4;
 
@@ -353,6 +355,8 @@ pub(crate) struct Task {
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
+    /// Sta facendo da un'altra parte un passo solo (`Session::aside`): l'istruzione vera e la sua copia.
+    step: Option<(u64, u64)>,
     /// L'elenco dei lucchetti che il thread tiene (`set_robust_list`): se muore, chi li aspetta lo viene a sapere.
     robust: u64,
     /// L'ultima chiamata, col numero che ha a 64 bit.
@@ -371,7 +375,7 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, nr: 0, pending: 0, sent: (0, 0), mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, step: None, robust: 0, nr: 0, pending: 0, sent: (0, 0), mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
     }
 
     /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.
@@ -684,6 +688,9 @@ impl Session {
                     return true;
                 }
                 let trap = self.drive(m, w, t);
+                if self.tasks[t].cpu.regs[CS] == CODE32 && self.aside(t, trap) {
+                    continue;
+                }
                 let Some(p) = self.procs.get_mut(&pid) else { return true };
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
@@ -708,6 +715,10 @@ impl Session {
                     }
                 };
                 if sig != 0 {
+                    let x = &mut self.tasks[t];
+                    if let Some((real, _)) = x.step.take() {
+                        (x.cpu.regs[RIP], x.cpu.regs[RFLAGS]) = (real, x.cpu.regs[RFLAGS] & !TF);
+                    }
                     if self.win_fault(t, sig, at, need).unwrap_or_else(|| self.fault(t, sig, at)) {
                         return true;
                     }
@@ -798,6 +809,29 @@ impl Session {
             p.mem.dirty = d;
         }
         ok
+    }
+
+    /// A 32 bit, chi si scioglie il codice da sé (i programmi compressi) scrive anche nella pagina in cui sta girando, e una pagina o si
+    /// scrive o si esegue. Quell'istruzione si copia in una pagina nostra e lì se ne fa una sola (`TF`). Vero se non resta altro da fare.
+    fn aside(&mut self, t: usize, trap: Trap) -> bool {
+        let x = &mut self.tasks[t];
+        let r = &mut x.cpu.regs;
+        match (x.step, trap) {
+            (None, Trap::Page(a, W)) if a / PAGE == r[RIP] / PAGE && r[RFLAGS] & TF == 0 => {
+                let Some(copy) = self.procs.get_mut(&x.pid).and_then(|p| p.mem.aside(r[RIP], x.tid as u64)) else { return false };
+                x.step = Some((r[RIP], copy));
+                (r[RIP], r[RFLAGS]) = (copy, r[RFLAGS] | TF);
+            }
+            // `rep` fa un giro alla volta, e resta lì.
+            (Some((_, copy)), Trap::Signal(5)) if r[RIP] == copy => {}
+            (Some((real, copy)), Trap::Signal(5)) => {
+                x.step = None;
+                let next = r[RIP].wrapping_sub(copy);
+                (r[RIP], r[RFLAGS]) = (if next < 16 { real + next } else { r[RIP] }, r[RFLAGS] & !TF);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Fa girare il thread `t` finché si ferma. Se è uno che calcola, sugli altri core girano insieme a lui quelli come lui: chi

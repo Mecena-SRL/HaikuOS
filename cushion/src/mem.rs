@@ -123,6 +123,8 @@ pub struct Mem {
     /// Il tavolo di un programma a 32 bit (`compat.rs`), da `HIGH` in su: pagine nostre, che lui non può nominare. E quanto è pieno.
     desk: Vec<Rc<Page>>,
     laid: u64,
+    /// La pagina delle istruzioni fatte da un'altra parte (`Session::aside`), se c'è.
+    aside: u64,
     /// Quello che si può leggere si può eseguire: così era per i programmi che non dicono niente della loro pila.
     pub loose: bool,
 }
@@ -380,6 +382,20 @@ impl Mem {
         if let Some(p) = self.pages.get(&at).filter(|p| Rc::strong_count(p) == 1 && o + b.len() <= PAGE as usize) {
             p.write(o, b);
         }
+    }
+
+    /// Una copia dell'istruzione a `at`, nel posto del thread `tid`, se sta in una pagina che si può scrivere ed eseguire.
+    pub fn aside(&mut self, at: u64, tid: u64) -> Option<u64> {
+        self.area(at).filter(|x| x.prot & (W | X) == W | X && !x.shared)?;
+        let code = self.get(at, 15).or_else(|_| self.get(at, PAGE - at % PAGE)).ok()?;
+        if self.area(self.aside).is_none_or(|x| x.prot != R | X) {
+            self.aside = self.free(PAGE, self.top).ok()?;
+            self.map(self.aside, PAGE, R | X).ok()?;
+        }
+        let to = self.aside + tid % (PAGE / 16) * 16;
+        self.poke(to, &code);
+        self.dirty.push(self.aside);
+        Some(to)
     }
 
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.

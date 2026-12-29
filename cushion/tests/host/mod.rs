@@ -91,6 +91,7 @@ impl Space {
             std::ptr::copy_nonoverlapping(v[da..].as_ptr(), self.tavola, n);
             let mut r = regs(self.pid);
             (r[2], r[3], r[15], r[16], r[17]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64, 0x33);
+            r[18] &= !0x100; // Mai un passo alla volta (`TF`), qui.
             libc::ptrace(libc::PTRACE_SETREGS, self.pid, 0, r.as_ptr());
             loop {
                 libc::ptrace(libc::PTRACE_CONT, self.pid, 0, 0);
