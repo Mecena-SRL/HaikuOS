@@ -649,7 +649,7 @@ pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> 
                     fan(c, r, 0.0, TAU, step, &mut add);
                 }
                 2 => [(-r, -r), (r, -r), (r, r), (-r, r)].into_iter().for_each(|(x, y)| add((c.0 + d.0 * x - d.1 * y, c.1 + d.1 * x + d.0 * y))),
-                _ => return true,
+                _ => {}
             }
             return out(None);
         }
@@ -668,7 +668,16 @@ pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> 
         true
     };
     let dashed = pen.dash.iter().any(|d| *d > 0.0) && pen.dash.iter().all(|d| *d >= 0.0);
-    path.lines(k, r, &mut |v, closed| if dashed { dashes(v, closed, pen, k, &mut one) } else { one(v, closed) });
+    let mut cuts = 0;
+    path.lines(k, r, &mut |v, closed| {
+        if !dashed {
+            return one(v, closed);
+        }
+        dashes(v, closed, pen, k, &mut |v, closed| {
+            cuts += 1;
+            cuts < 1 << 20 && one(v, closed)
+        })
+    });
 }
 
 /// Lo stesso punto, a meno degli arrotondamenti.
@@ -757,13 +766,13 @@ fn dashes(mut v: Vec<Knot>, closed: bool, pen: &Pen, k: f32, out: &mut dyn FnMut
     // Lunghezza dell'arco: la corda, più quanto dicono le direzioni ai capi.
     let long = |a: &Knot, b: &Knot| hypot(b.0.0 - a.0.0, b.0.1 - a.0.1) * (13.0 - a.2.0 * b.1.0 - a.2.1 * b.1.1) / 12.0;
     let (m, total) = (pen.dash.len(), pen.dash.iter().sum::<f32>() * if pen.dash.len() % 2 == 1 { 2.0 } else { 1.0 });
-    let whole: f32 = v.windows(2).map(|w| long(&w[0], &w[1])).sum();
+    let (a, b) = (v[0].0, v[v.len() - 1].0);
+    let whole = v.windows(2).map(|w| long(&w[0], &w[1])).sum::<f32>() + if closed { hypot(a.0 - b.0, a.1 - b.1) } else { 0.0 };
     // Tratti più fitti del pixel (o migliaia): la linea si vede intera.
     if total * k < 0.3 || !(whole / total * m as f32 <= 40_000.0) {
         return out(v, closed);
     }
     if closed {
-        let (a, b) = (v[0].0, v[v.len() - 1].0);
         go_on(&mut v, a, dir(b, a), dir(b, a));
     }
     let mut at = pen.dash_at - crate::math::floor(pen.dash_at / total) * total;
