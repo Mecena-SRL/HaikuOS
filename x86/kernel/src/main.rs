@@ -10,6 +10,7 @@ mod studiomode;
 mod diskmode;
 mod installmode;
 mod pacco;
+mod dizionario;
 mod grandi;
 mod update;
 mod ata;
@@ -28,7 +29,7 @@ mod e820;
 mod mem;
 mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -43,6 +44,7 @@ mod desk;
 mod scrivania;
 mod driver;
 mod ia;
+mod hv;
 mod processo;
 mod kfs;
 mod idt;
@@ -107,6 +109,7 @@ mod kpti;
 mod spectre;
 mod linux;
 mod linuxnet;
+mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -254,6 +257,7 @@ pub extern "C" fn kmain() -> ! {
     }
     snd::init();
     let cores = smp::start();
+    misure::parti();
     microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -499,6 +503,8 @@ pub extern "C" fn kmain() -> ! {
     });
     // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
     pcie::init();
+    #[cfg(feature = "android-test")]
+    linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
@@ -591,6 +597,8 @@ pub extern "C" fn kmain() -> ! {
                 driver::prova();
                 #[cfg(feature = "wl-prova")]
                 driver::prova_wl();
+                #[cfg(feature = "vm-prova")]
+                hv::prova();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));

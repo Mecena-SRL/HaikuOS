@@ -20,6 +20,8 @@ pub(crate) struct Name {
     pass: bool,
     /// Ascolta su una porta di rete, che da fuori non si vede (`net.rs`): se è IPv6, e quale.
     port: Option<(bool, u16)>,
+    /// Il nome dato con `bind`, per `getsockname`.
+    path: Vec<u8>,
 }
 
 impl Name {
@@ -64,6 +66,28 @@ impl Session {
         };
         let r = end(&mut p.readers, r, read);
         Ok(Some(Obj::Pipe(r, end(&mut p.writers, x, flags & 3 != 0))))
+    }
+
+    /// Un socket già in ascolto su `path`, messo al descrittore `fd` del primo processo: i figli lo ereditano. Come fa `init`
+    /// di Android per i suoi servizi, che lo trovano in `ANDROID_SOCKET_<nome>`.
+    pub fn listen_at(&mut self, w: &mut World, path: &str, fd: u64) -> Result<(), i64> {
+        let (dir, f) = path.rsplit_once('/').ok_or(EINVAL)?;
+        let root = w.files.root();
+        let d = dir.split('/').filter(|p| !p.is_empty()).try_fold(root, |d, p| match w.files.child(d, p) {
+            Some(i) => Ok(i),
+            None => w.files.create(d, p, What::Dir),
+        })?;
+        let id = match w.files.child(d, f) {
+            Some(i) => i,
+            None => w.files.create(d, f, What::File)?,
+        };
+        let n = Rc::new(RefCell::new(Name { calls: Some(VecDeque::new()), path: [path.as_bytes(), &[0]].concat(), ..Default::default() }));
+        self.names.push((format!("{id}"), Rc::downgrade(&n)));
+        let open = Rc::new(RefCell::new(Open { obj: Obj::Unix(n), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
+        let fds = &mut self.p(0)?.fds;
+        fds.resize_with(fds.len().max(fd as usize + 1), || None);
+        fds[fd as usize] = Some(Fd { open, cloexec: false });
+        Ok(())
     }
 
     fn name(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Name>>, i64> {
@@ -116,6 +140,7 @@ impl Session {
     pub(crate) fn addr_of(o: &Obj, other: bool) -> Vec<u8> {
         match o {
             Obj::Pipe(Some(End(p, _)), _) => p.borrow().ports.map(|p| (p.0, if other { p.2 } else { p.1 })),
+            Obj::Unix(n) if n.borrow().port.is_none() => return [&[1, 0][..], &n.borrow().path].concat(),
             Obj::Unix(n) => n.borrow().port,
             _ => None,
         }
@@ -131,6 +156,7 @@ impl Session {
             49 => {
                 let (n, s) = (self.name(t, a[0])?, self.sun(t, a[1], a[2])?);
                 self.names.retain(|n| n.1.strong_count() > 0);
+                n.borrow_mut().path = if s.starts_with('\0') { s.clone().into_bytes() } else { [s.as_bytes(), &[0]].concat() };
                 let key = if s.starts_with('\0') {
                     if self.names.iter().any(|n| n.0 == s) {
                         return Err(Halt::E(EADDRINUSE));
@@ -168,6 +194,12 @@ impl Session {
                     self.way.enter(pid, s2, x);
                 } else if s == dbus::PATH && self.screen.size.0 > 0 {
                     self.bus.enter(self.tasks[t].pid, s2, x);
+                } else if s == "/dev/socket/logdw" {
+                    self.open_of(t, a[0])?.borrow_mut().obj = Obj::Log;
+                    return Ok(0);
+                } else if s == "/dev/socket/property_service" {
+                    self.open_of(t, a[0])?.borrow_mut().obj = Obj::Props(Default::default(), Default::default());
+                    return Ok(0);
                 } else if s == pulse::PATH {
                     self.pulse.enter(s2, x);
                 } else {

@@ -123,6 +123,8 @@ pub struct Mem {
     /// Il tavolo di un programma a 32 bit (`compat.rs`), da `HIGH` in su: pagine nostre, che lui non può nominare. E quanto è pieno.
     desk: Vec<Rc<Page>>,
     laid: u64,
+    /// La pagina delle istruzioni fatte da un'altra parte (`Session::aside`), se c'è.
+    aside: u64,
     /// Quello che si può leggere si può eseguire: così era per i programmi che non dicono niente della loro pila.
     pub loose: bool,
 }
@@ -149,6 +151,11 @@ impl Mem {
     pub fn nums(&mut self, a: u64, n: u64) -> Result<Vec<u64>, i64> {
         let l = self.long() as usize;
         Ok(self.get(a, n * l as u64)?.chunks(l).map(|c| crate::sys::le(c, 0, l)).collect())
+    }
+
+    /// Un puntatore scritto ad `a`.
+    pub fn ptr(&mut self, a: u64) -> Result<u64, i64> {
+        Ok(self.nums(a, 1)?[0])
     }
 
     /// Sul tavolo, dopo quello che c'è già: a che indirizzo. `clear` lo libera, a ogni chiamata.
@@ -349,6 +356,23 @@ impl Mem {
         Ok(p)
     }
 
+    /// Come `write`, ma anche dove il programma può solo leggere (la zona di arrivo di binder).
+    pub fn force(&mut self, mut a: u64, mut b: &[u8]) -> Result<(), i64> {
+        while !b.is_empty() {
+            let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
+            let n = b.len().min(PAGE as usize - o);
+            self.page(at, R)?;
+            let p = self.pages.get_mut(&at).ok_or(EFAULT)?;
+            if Rc::strong_count(p) > 1 {
+                *p = Rc::new((**p).clone());
+                self.dirty.push(at);
+            }
+            p.write(o, &b[..n]);
+            (a, b) = (a + n as u64, &b[n..]);
+        }
+        Ok(())
+    }
+
     /// Scrive in una pagina che il programma può solo leggere: la tiene aggiornata il sistema.
     pub fn poke(&mut self, a: u64, b: &[u8]) {
         let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
@@ -358,6 +382,20 @@ impl Mem {
         if let Some(p) = self.pages.get(&at).filter(|p| Rc::strong_count(p) == 1 && o + b.len() <= PAGE as usize) {
             p.write(o, b);
         }
+    }
+
+    /// Una copia dell'istruzione a `at`, nel posto del thread `tid`, se sta in una pagina che si può scrivere ed eseguire.
+    pub fn aside(&mut self, at: u64, tid: u64) -> Option<u64> {
+        self.area(at).filter(|x| x.prot & (W | X) == W | X && !x.shared)?;
+        let code = self.get(at, 15).or_else(|_| self.get(at, PAGE - at % PAGE)).ok()?;
+        if self.area(self.aside).is_none_or(|x| x.prot != R | X) {
+            self.aside = self.free(PAGE, self.top).ok()?;
+            self.map(self.aside, PAGE, R | X).ok()?;
+        }
+        let to = self.aside + tid % (PAGE / 16) * 16;
+        self.poke(to, &code);
+        self.dirty.push(self.aside);
+        Some(to)
     }
 
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.

@@ -9,6 +9,8 @@ pub mod aspetto;
 pub mod banco;
 pub mod comandi;
 pub mod componi;
+pub mod consegna;
+pub mod esporta;
 mod linea;
 mod mano;
 pub mod materiale;
@@ -17,6 +19,7 @@ pub mod pellicola;
 pub mod prova;
 #[cfg(test)]
 mod prove;
+mod ricorda;
 mod sala;
 mod sopra;
 mod visore;
@@ -25,7 +28,7 @@ use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec, vec:
 use banco::*;
 use desk::{
     geom::{rgb, Rect},
-    icons::{Icons, Sym},
+    icons::{AppIcon, Icons, Sym},
     paint::{Bitmap, Mano, Painter},
     text::Fonts,
 };
@@ -33,7 +36,7 @@ use haiku_moviola::{
     diario::{self, Carta, Diario},
     film::{Film, Id, Passaggio, Pezzo, Ripresa, Serie},
     taglio::Lato,
-    tempo::{Tempo, SECONDO},
+    tempo::Tempo,
 };
 pub use mano::Modi;
 use mano::Presa;
@@ -51,6 +54,17 @@ pub enum Uscita {
     Salva(String, Vec<u8>),
     /// Buttare il suono già dato e non ancora sentito.
     Zitto,
+    /// Chiudere questo film e aprirne un altro: 0 uno nuovo, poi quelli di [`Moviola::altri`].
+    Film(usize),
+    /// Mettere in coda una consegna: il suo numero, come si chiama tutta insieme, e la richiesta per [`esporta::Consegna`].
+    /// Il guscio dice a che punto è con [`Moviola::esportando`] e [`Moviola::esportata`].
+    Esporta(u32, String, String),
+    /// Quella consegna non serve più.
+    Basta(u32),
+    /// Salvare una consegna che è pronta.
+    Prendi(u32),
+    /// Ciò che dice [`Moviola::app`].
+    App,
 }
 
 /// Come si guarda il film: è di chi monta, non sta nel film.
@@ -90,6 +104,12 @@ pub struct Vista {
     pub verbo: u8,
     /// Sotto l'immagine il tempo passato invece del timecode.
     pub scheda_tempo: bool,
+    /// La pagina, in Avanzata e in Pro: 0 il montaggio, 1 esportare.
+    pub pagina: u8,
+    /// La consegna che si guarda, quelle che escono insieme (un bit per una), e la misura scelta per ognuna: 0 la sua.
+    pub consegna: usize,
+    pub escono: u32,
+    pub misure: [usize; consegna::CONSEGNE.len()],
 }
 
 /// Il film che va: da dove è partito, quanto veloce (−8…8) e quanti campioni si sono già dati al guscio.
@@ -115,6 +135,13 @@ pub struct Moviola {
     pub mac: bool,
     /// L'ultima cosa da dire, nella riga in fondo.
     pub dice: String,
+    /// Gli altri film di questa persona: li dice il guscio, che apre quello scelto.
+    pub altri: Vec<String>,
+    /// Quanti punti il titolo lascia a sinistra, ai pallini della finestra di chi ci ospita.
+    pub pallini: i32,
+    /// Due righe del menu Moviola, che dice il guscio: installarla come app, e dov'è salvato il film. Vuote non ci sono.
+    pub app: String,
+    pub salvato: String,
 
     pub px: Vec<u32>,
     pub largo: i32,
@@ -132,11 +159,14 @@ pub struct Moviola {
     /// Dov'è disegnata la testina, e che cosa copre.
     coperto: Option<(Rect, Vec<u32>)>,
     pub(crate) mat_lungo: i32,
+    /// Al prossimo disegno il Materiale scorre fino alla ripresa scelta.
+    pub(crate) mostra: bool,
     pub(crate) asp_lungo: i32,
 
     pub(crate) spia: Option<Spia>,
     quadro: Bitmap,
-    fatta: Option<(u64, Id, Tempo, i32, i32)>,
+    /// Di che cosa è l'immagine nel visore; e se non è ancora quella giusta, quanti fotogrammi erano usciti quando si è fatta.
+    pub(crate) fatta: Option<((u64, Id, Tempo, i32, i32), Option<u32>)>,
     mescola: Mescola,
     pub(crate) suona: Option<Suona>,
     pub(crate) livelli: [f32; 2],
@@ -157,6 +187,20 @@ pub struct Moviola {
     pub(crate) lazo: Option<((i32, i32), (i32, i32))>,
     /// Mentre si tira un bordo si guarda il suo fotogramma, non la testina.
     pub(crate) sbircia: Option<Tempo>,
+
+    /// Le consegne chieste e non ancora pronte, quante se ne sono chieste, ciò che è già uscito, e l'avviso di quella pronta.
+    pub(crate) coda: Vec<consegna::InCoda>,
+    pub(crate) chieste: u32,
+    pub(crate) usciti: Option<Vec<consegna::Uscito>>,
+    /// Che cosa non passa agli altri programmi, file per file; e com'erano il film e la consegna quando si è guardato.
+    pub(crate) perde: ((u32, usize, usize), Vec<(String, haiku_scambio::Resoconto)>),
+    pub(crate) pillola: String,
+    pub(crate) ora: f64,
+}
+
+/// L'icona, per chi ci ospita: `lato` pixel per `lato`.
+pub fn icona(lato: i32) -> Bitmap {
+    Icons::new().app(AppIcon::Moviola, lato).clone()
 }
 
 impl Moviola {
@@ -195,6 +239,10 @@ impl Moviola {
             chiusi: 1 << 1,
             verbo: 0,
             scheda_tempo: false,
+            pagina: 0,
+            consegna: 2,
+            escono: 1 << 2,
+            misure: Default::default(),
         };
         let mut m = Moviola {
             film,
@@ -207,6 +255,10 @@ impl Moviola {
             titolo: true,
             mac: false,
             dice: String::new(),
+            altri: vec![],
+            pallini: 0,
+            app: String::new(),
+            salvato: String::new(),
             px: vec![],
             largo: 0,
             alto: 0,
@@ -220,6 +272,7 @@ impl Moviola {
             rifai: TUTTE,
             coperto: None,
             mat_lungo: 0,
+            mostra: false,
             asp_lungo: 0,
             spia: None,
             quadro: Bitmap { w: 0, h: 0, px: vec![].into() },
@@ -240,6 +293,12 @@ impl Moviola {
             guida: None,
             lazo: None,
             sbircia: None,
+            coda: vec![],
+            chieste: 0,
+            usciti: None,
+            perde: Default::default(),
+            pillola: String::new(),
+            ora: 0.0,
         };
         if nuovo {
             m.segna("Film nuovo");
@@ -256,7 +315,7 @@ impl Moviola {
         }
         self.dopo_un_gesto();
     }
-    fn pareggia(&mut self) {
+    pub(crate) fn pareggia(&mut self) {
         let (a, b) = self.carte.split_at_mut(1);
         for c in b {
             if !diario::allinea(&mut *a[0], &mut **c) {
@@ -280,6 +339,10 @@ impl Moviola {
 
     // ---- la finestra
 
+    /// Chi può decodificare al posto nostro: va detto prima di dare i file.
+    pub fn schede(&mut self, s: pellicola::Schede) {
+        self.sala.schede = Some(s);
+    }
     /// La finestra è larga e alta così, in pixel; `s` = quanti pixel è un punto, su 256.
     pub fn misura(&mut self, w: i32, h: i32, s: i32) {
         if (w, h, s) != (self.largo, self.alto, self.s) && w > 0 && h > 0 {
@@ -291,6 +354,25 @@ impl Moviola {
                 self.tutto_in_vista();
             }
         }
+    }
+    /// Quanti byte ha il diario del film.
+    pub fn lungo(&mut self) -> u64 {
+        self.carte[0].lunga()
+    }
+    /// In pixel, la barra del titolo e poi ciò che dentro si tocca: altrove, chi ci ospita può spostare la finestra.
+    /// Niente finché c'è un menu, che si chiude toccando ovunque.
+    pub fn appigli(&self) -> Vec<Rect> {
+        let t = self.posto(Quale::Titolo).filter(|_| self.menu.is_none());
+        let zone = self.zone.iter().filter(|z| z.0 == Quale::Titolo).map(|z| z.1);
+        let d = |v: i32| v * self.s / 256;
+        t.into_iter().flat_map(|t| core::iter::once(t).chain(zone.clone())).map(|r| Rect::new(d(r.x), d(r.y), d(r.w), d(r.h))).collect()
+    }
+    /// Tutto da capo, al prossimo [`Moviola::disegna`].
+    pub fn ridisegna(&mut self) {
+        self.rifai = TUTTE;
+    }
+    pub fn in_moto(&self) -> bool {
+        self.suona.is_some()
     }
     pub(crate) fn posto(&self, q: Quale) -> Option<Rect> {
         self.posti.iter().find(|p| p.0 == q).map(|p| p.1)
@@ -313,17 +395,21 @@ impl Moviola {
         self.rifai = TUTTE;
     }
 
-    /// Ridisegna ciò che è cambiato. Torna i pixel da portare sullo schermo.
-    pub fn disegna(&mut self) -> Option<Rect> {
+    /// Ridisegna ciò che è cambiato. Torna i rettangoli di pixel da portare sullo schermo.
+    pub fn disegna(&mut self) -> Vec<Rect> {
         let mut rifai = core::mem::take(&mut self.rifai);
         if (self.menu.is_some() || self.portata().is_some()) && rifai != 0 {
             rifai = TUTTE;
         }
         let (w, h) = (self.largo, self.alto);
-        let (Some(mut fonts), Some(mut icone), true) = (self.fonts.take(), self.icone.take(), w > 0) else { return None };
+        let (Some(mut fonts), Some(mut icone), true) = (self.fonts.take(), self.icone.take(), w > 0) else { return vec![] };
         let mut px = core::mem::take(&mut self.px);
-        let mut sporco: Option<Rect> = None;
-        let mut unisci = |r: Rect| sporco = Some(sporco.map_or(r, |s: Rect| s.union(&r)));
+        let mut sporchi: Vec<Rect> = vec![];
+        // Quelli che si toccano fanno uno solo; gli altri no, perché portarli costa quanto sono grandi.
+        let mut unisci = |r: Rect| match sporchi.iter_mut().find(|s| !s.intersect(&r).is_empty()) {
+            Some(s) => *s = s.union(&r),
+            None => sporchi.push(r),
+        };
         let mano: Mano = self.dove.map(|m| (m, self.premuto)).filter(|_| self.menu.is_none() && !self.in_mano());
         let (s, mac, modo) = (self.s, self.mac, self.v.modo);
         // Ciò che la testina copriva torna al suo posto prima di toccare altro.
@@ -358,6 +444,8 @@ impl Moviola {
             }
             match q {
                 Quale::Titolo => self.disegna_titolo(&mut d, r),
+                Quale::Materiale if modo > 0 && self.v.pagina == 1 => self.disegna_consegne(&mut d, r),
+                Quale::Aspetto if self.v.pagina == 1 => self.disegna_dettagli(&mut d, r),
                 Quale::Materiale => self.disegna_materiale(&mut d, r),
                 Quale::Visore => self.disegna_visore(&mut d, r),
                 Quale::Aspetto => self.disegna_aspetto(&mut d, r),
@@ -398,7 +486,10 @@ impl Moviola {
             self.disegna_portata(&mut penna!(Quale::Sopra), id, p);
         }
         (self.px, self.fonts, self.icone) = (px, Some(fonts), Some(icone));
-        sporco.map(|r| r.intersect(&Rect::new(0, 0, w, h))).filter(|r| !r.is_empty())
+        if rifai == TUTTE {
+            return vec![Rect::new(0, 0, w, h)];
+        }
+        sporchi.iter().map(|r| r.intersect(&Rect::new(0, 0, w, h))).filter(|r| !r.is_empty()).collect()
     }
 
     // ---- il tempo che passa
@@ -424,7 +515,7 @@ impl Moviola {
         }
         self.scorri_da_se(passati);
         let mut nuova = self.componi_ora();
-        if self.fatta.is_none() && self.sala.raggiungi(fine) {
+        if self.fatta.is_none_or(|f| f.1.is_some()) && self.sala.raggiungi(fine) {
             nuova |= self.componi_ora();
         }
         if nuova {
@@ -449,15 +540,7 @@ impl Moviola {
         let velo = s.velo;
         let (film, serie) = self.spia.as_ref().map_or((&self.film, self.film.titolo().serie), |s| (&s.film, s.film.titolo().serie));
         let sala = &mut self.sala;
-        let mut leggi = |ripresa: Id, pezzo: Id, quali: &mut dyn FnMut(u32, usize) -> (i64, usize), v: &mut Vec<f32>| {
-            let r = film.get::<Ripresa>(ripresa)?;
-            let (id, piu) = if r.madre != 0 { (r.madre, r.da) } else { (ripresa, 0) };
-            let (hz, canali) = sala.filmato(id)?.suono.as_ref().map(|s| (s.hz, s.canali))?;
-            let (da, n) = quali(hz, canali);
-            sala.lettore(pezzo, id)?.leggi(da + piu / (SECONDO / hz as Tempo), n, v);
-            Some((hz, canali))
-        };
-        self.mescola.somma(film, serie, 0, t, PASSO * velo, out, &mut leggi, &mut |_, _| {});
+        self.mescola.somma(film, serie, 0, t, PASSO * velo, out, &mut |r, p, q, v| sala.suono_di(film, r, p, q, v), &mut |_, _| {});
         for (i, l) in self.livelli.iter_mut().enumerate() {
             *l = out.iter().skip(i).step_by(2).fold(*l * 0.8, |m, x| m.max(x.abs()));
         }
@@ -529,12 +612,13 @@ impl Moviola {
         d.p.fill(r, if self.v.modo == 0 { FONDO } else { CARTA });
         d.p.fill(Rect::new(r.x, r.b() - 1, r.w, 1), LINEA);
         let y = r.y + 8;
-        let q = Rect::new(r.x + 10, y, 66, 28);
+        let q = Rect::new(r.x + 10 + self.pallini, y, 66, 28);
         d.p.rrect(q, if self.v.modo == 0 { 14 } else { 7 }, if self.v.modo == 0 { VIVA } else { rgb(0x242424) });
         let carta = &mut *self.carte[0];
         let (ann, rip) = (self.diario.prima(carta).is_some(), self.diario.dopo(carta).is_some());
         d.tasto(Rect::new(q.x + 2, y, 31, 28), Sym::Undo, Cosa::Cmd("annulla", 0), false, ann);
         d.tasto(Rect::new(q.x + 33, y, 31, 28), Sym::Redo, Cosa::Cmd("ripeti", 0), false, rip);
+        self.anello(d, Rect::new(q.r() + 10, y, 84, 28));
         // A destra la modalità, poi il nome del film.
         let q = d.tendina(Rect::new(r.x, y, r.w - 12, 28), "Moviola", NOMI_MODI[self.v.modo], Cosa::Cmd("menu", 0));
         let nome = self.film.titolo().nome;
@@ -546,6 +630,15 @@ impl Moviola {
             }
             d.centro(q, 13, &nome, INK, true);
             d.zona(q, Cosa::Numero(aspetto::Che::Film));
+        }
+        if self.v.modo > 0 {
+            let l = |d: &mut Penna, s| d.p.width_raw(12, s, desk::text::Face::Ui, desk::text::Weight::Bold) + 24;
+            let nomi = ["Montaggio", ["", "Esporta", "Finitura"][self.v.modo]];
+            let x = r.cx() - (l(d, nomi[0]) + l(d, nomi[1])) / 2;
+            let voci = [0, 1].map(|i| (None, nomi[i], Cosa::Cmd("pagina", i as i64)));
+            d.segmenti(Rect::new(x, y, 0, 28), &voci, self.v.pagina as usize, (rgb(0x242424), ALZATA));
+        } else if self.film.lunga(self.serie()) > 0 {
+            d.bottone(Rect::new(q.x - 88, y, 78, 28), "Esporta", Cosa::Cmd("esporta", 0), true);
         }
     }
 

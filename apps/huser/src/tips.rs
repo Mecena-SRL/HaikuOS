@@ -62,11 +62,11 @@ unsafe fn show(t: Hwnd) {
         Some(s) => s,
         None => {
             // `NMTTDISPINFOW`: testo, 80 lettere di posto, da dove viene.
-            let mut b = [0usize; 40];
+            let mut b = [0usize; 64];
             (b[0], b[1], b[2]) = (t, id, -530i32 as u32 as usize);
-            let own = b.as_ptr() as usize + 32;
+            let own = b.as_ptr() as usize + 4 * P;
             b[3] = own;
-            *((own + 168) as *mut u32) = flags;
+            *((own + 160 + P) as *mut u32) = flags;
             send(h, 0x4E, id, b.as_mut_ptr() as isize);
             let s = units(b[3] as *const u16).to_vec();
             if !s.is_empty() { s } else {

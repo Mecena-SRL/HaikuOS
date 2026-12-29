@@ -143,15 +143,15 @@ impl Kernel {
             (1075, 13, size),                  // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
         ]);
         // Quanta memoria del blocco dà un'unità, in KB: il codice è la misura / 4 + 1.
-        let (version, bars, bits, sizes): (_, _, _, &[u32]) = match self.arch {
-            Arch::Turing => ([2, 2], 955, 7, &[32, 64]),
-            Arch::Ampere => ([0, 3], 763, 6, &[0, 8, 16, 32, 64, 100]),
+        let (version, bars, sizes): (_, _, &[u32]) = match self.arch {
+            Arch::Turing => ([2, 2], 955, &[32, 64]),
+            Arch::Ampere => ([0, 3], 763, &[0, 8, 16, 32, 64, 100]),
             _ => {
                 put(&[
                     (984, 8, self.regs),       // REGISTER_COUNT
                     (992, 24, STACK),          // SHADER_LOCAL_MEMORY_CRS_SIZE
                 ]);
-                ([1, 2], 955, 0, &[])
+                ([1, 2], 955, &[])
             }
         };
         put(&[
@@ -165,9 +165,9 @@ impl Kernel {
             let room = (most << 10) / self.shared.max(1);
             let fit = |n: u32| sizes.iter().find(|k| **k << 10 >= n.min(room) * self.shared).unwrap_or(most) / 4 + 1;
             put(&[
-                (562, bits, fit(1)),           // MIN_, MAX_ e TARGET_SM_CONFIG_SHARED_MEM_SIZE
-                (569, bits, most / 4 + 1),
-                (657, bits, fit(warps / self.width.div_ceil(32))),
+                (562, 6, fit(1)),              // MIN_, MAX_ e TARGET_SM_CONFIG_SHARED_MEM_SIZE
+                (569, 6, most / 4 + 1),
+                (657, 6, fit(warps / self.width.div_ceil(32))),
             ]);
         }
         q

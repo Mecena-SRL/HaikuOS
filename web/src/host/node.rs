@@ -4,7 +4,7 @@ use super::lists::{List, Pick};
 use super::*;
 use crate::css::selector::{parse_selectors, Matcher};
 use crate::css::syntax::weight;
-use crate::dom::{Element, Namespace};
+use crate::dom::{Element, Namespace, Steps};
 use crate::html::tokenizer::Attribute;
 use crate::mem::EACH;
 use crate::url::Url;
@@ -443,7 +443,8 @@ impl Interp {
     /// Un albero entra nel documento: segni, nomi, avvisi. Torna gli script da far partire.
     pub fn join(&mut self, root: NodeId) -> Vec<NodeId> {
         let mut run = Vec::new();
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             self.host.set_mark(n, LIVE, true);
             self.host.index_all(n, true);
             let Some(e) = self.host.doc.element(n) else { continue };
@@ -474,7 +475,8 @@ impl Interp {
         }
     }
     fn leave(&mut self, root: NodeId) {
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             self.pause_media(n);
             self.host.index_all(n, false);
             self.host.set_mark(n, LIVE, false);
@@ -623,6 +625,10 @@ impl Interp {
                 self.reset_handler(n, t);
             }
             self.attr_changed(n, k);
+        }
+        // la misura di un foglio, anche se è la stessa, lo fa ricominciare
+        if matches!(k, "width" | "height") {
+            self.renew_sheet(n);
         }
         if self.host.mark_of(n) & CUSTOM != 0 {
             self.host.todo.push(React::Attr(n, k.into(), old.clone(), v.map(|v| v.into())));
@@ -1166,7 +1172,8 @@ impl Interp {
         if self.host.custom.is_empty() {
             return;
         }
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             if self.host.doc.element(n).is_some_and(|e| self.host.own_name(e).is_some()) {
                 self.host.todo.push(React::Make(n));
             }
@@ -1533,6 +1540,11 @@ pub static HTML: &[Def] = &[
     def!(set el "tabIndex" |it, n, v| { let i = to_i32(it.to_num(v)?); it.set_attr(n, "tabindex", Some(&i.to_string())) }),
     def!(get el "draggable" |it, n| it.host.doc.element(n).is_some_and(|e| match e.attr("draggable") { Some(v) => v == "true", None => e.is_html("img") || e.is_html("a") && e.attr("href").is_some() })),
     def!(set el "draggable" |it, n, v| it.set_attr(n, "draggable", Some(if truthy(v) { "true" } else { "false" }))),
+    def!(get el "hidden" |it, n| match it.host.attr(n, "hidden") { Some(v) if v.eq_ignore_ascii_case("until-found") => Value::from("until-found"), v => v.is_some().into() }),
+    def!(set el "hidden" |it, n, v| {
+        let found = matches!(v, Value::Str(s) if s.as_str().eq_ignore_ascii_case("until-found"));
+        it.set_attr(n, "hidden", truthy(v).then_some(if found { "until-found" } else { "" }))
+    }),
     def!(get el "spellcheck" |it, n| it.host.attr(n, "spellcheck") != Some("false")),
     def!(set el "spellcheck" |it, n, v| it.set_attr(n, "spellcheck", Some(if truthy(v) { "true" } else { "false" }))),
     def!(get el "translate" |it, n| it.host.attr(n, "translate") != Some("no")),
@@ -1665,7 +1677,7 @@ pub static SVG_ROOT: &[Def] = &[
     def!(fun el "getElementById" 1 |it, n, a| {
         let id = it.arg_str(a, 0)?;
         let d = &it.host.doc;
-        let k = d.descendants(n).into_iter().find(|k| *k != n && d.element(*k).is_some_and(|e| e.id() == Some(id.as_str())));
+        let k = d.descendants(n).find(|k| *k != n && d.element(*k).is_some_and(|e| e.id() == Some(id.as_str())));
         it.node_val(k)
     }),
 ];
@@ -1722,17 +1734,13 @@ pub static DOCUMENT: &[Def] = &[
     def!(get node "title" |it, n| { let k = it.host.doc.walk(n).find(|k| it.host.is_html(*k, "title")); k.map_or(String::new(), |k| it.host.text(k).split_ascii_whitespace().collect::<Vec<_>>().join(" ")) }),
     def!(set node "title" |it, n, v| {
         let s = it.to_str(v)?;
-        let k = match it.host.doc.walk(n).find(|k| it.host.is_html(*k, "title")) {
-            Some(k) => Some(k),
-            None => match it.host.doc.walk(n).find(|k| it.host.is_html(*k, "head")) {
-                Some(h) => { let k = it.new_el("title", Namespace::Html); it.attach(h, &[k], None); Some(k) }
-                None => None,
-            },
-        };
+        let [title, head] = ["title", "head"].map(|t| it.host.doc.walk(n).find(|k| it.host.is_html(*k, t)));
+        let k = title.or_else(|| head.map(|h| { let k = it.new_el("title", Namespace::Html); it.attach(h, &[k], None); k }));
         if let Some(k) = k {
             it.set_text(k, s.as_str())
         }
     }),
+    Def("get all", 0, lists::all),
     Def("get images", 0, |it, t, _| listed(it, t, "images", named("img"))),
     Def("get forms", 0, |it, t, _| listed(it, t, "forms", named("form"))),
     Def("get scripts", 0, |it, t, _| listed(it, t, "scripts", named("script"))),

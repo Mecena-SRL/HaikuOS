@@ -2,7 +2,7 @@
 //! uguali per tutti, e manda i lanci a una scheda. Un registro non sa niente della scheda: si può mandare più volte.
 use crate::immagini::blocchi;
 use crate::miscela::Uscita;
-use crate::programmi::{self as pr, Fase, Fila, Forma, Linea, Modo, Stampo, Tipo, SALVATE};
+use crate::programmi::{self as pr, Fase, Fila, Forma, Geometria, Linea, Modo, Salvati, Stampo, Tipo, SALVATE};
 use alloc::{vec, vec::Vec};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Mem, Pipe, Point, Span, Work};
 use haiku_gpu::typed::Shader;
@@ -10,7 +10,10 @@ use haiku_gpu::typed::Shader;
 /// Ciò che di un programma conta per chi divide i disegni.
 #[derive(Clone, Copy)]
 struct Tratti {
-    valori: u32,
+    /// Quante parole ha un angolo, e quante ne servono per una figura che entra.
+    passo: u32,
+    angoli: u32,
+    crea: Option<Geometria>,
     uscite: usize,
     /// Quali valori scrive di ogni uscita, quattro bit l'una.
     maschere: u32,
@@ -19,30 +22,54 @@ struct Tratti {
     modo: Modo,
     /// Scrive in memoria: un pixel fuori dalla tela si noterebbe.
     scrive: bool,
-    /// Quante parole di un vertice si salvano in ogni memoria, se si salva.
-    salva: [u32; SALVATE],
+    /// Quante parole di un vertice si salvano in ogni memoria, se si salva, e di che fila.
+    salva: [[u32; SALVATE]; 2],
+    /// Quale parola di una figura dice su che strato va, e quale in che riquadro (0 = nessuna).
+    sceglie: [u32; 2],
 }
 /// Un programma dell'app, scritto nella nostra lingua.
 pub struct Scritto {
     vertici: Shader,
     colori: Option<Shader>,
+    /// Salva i vertici che ha creato un programma di geometria.
+    copia: Option<Shader>,
     tratti: Tratti,
 }
 impl Scritto {
+    /// Con un programma di geometria la forma di ciò che si disegna la dice lui.
     pub fn nuovo(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Scritto {
+        let crea = app.geometria();
+        let modo = crea.map_or(modo, |e| Modo { forma: e.forma, vicini: false, ..modo });
         let ordine = uscite.iter().any(|u| u.miscela.is_some()) || app.scarta() || app.tardi() || modo.alfa || modo.esclusi != 0 || modo.linea.misurata() || modo.interi() && modo.lisci > 0;
         let maschere = uscite.iter().rev().fold(0, |m, u| m << 4 | u.maschera as u32 & 15);
         let colori = if ordine { Some(pr::mescola(app, uscite, modo)) } else { (maschere != 0).then(|| pr::colori(app, uscite, modo)) };
-        Scritto { vertici: pr::vertici(app, modo), colori, tratti: Tratti { valori: app.valori(), uscite: uscite.len(), maschere, ordine, modo, scrive: app.scrive(), salva: app.salvati().passi } }
+        let vertici = crea.map_or_else(|| pr::vertici(app, modo), |e| pr::geometria(app, modo, e));
+        let copia = crea.filter(|_| modo.salva).map(|e| pr::copia(app, modo, e));
+        let passo = pr::passo(app, modo);
+        let sceglie = app.sceglie().map(|v| v.map_or(0, |v| 4 + v + if modo.ultimo && modo.forma == Forma::Linee { passo } else { 0 }));
+        let Salvati { passi, file, .. } = app.salvati();
+        let angoli = passo * modo.forma as u32 * crea.map_or(1, |e| e.posti() * e.file);
+        let tratti = Tratti { passo, angoli, crea, uscite: uscite.len(), maschere, ordine, modo, scrive: app.scrive(), salva: [passi, file], sceglie };
+        Scritto { vertici, colori, copia, tratti }
     }
     /// Colora in ordine: guarda lo stampo e conta i pixel da sé, e ne vuole una versione che lo sappia fare.
     pub fn ordine(&self) -> bool {
         self.tratti.ordine
     }
     pub fn traduci(&self, gpu: &mut dyn Gpu) -> Result<Programma, Error> {
-        let vertici = pipeline(gpu, &self.vertici)?;
-        let colori = self.colori.as_ref().map(|c| pipeline(gpu, c)).transpose().inspect_err(|_| _ = gpu.drop_pipeline(vertici))?;
-        Ok(Programma { vertici, colori, tratti: self.tratti })
+        let mut p = Programma { vertici: pipeline(gpu, &self.vertici)?, colori: None, copia: None, tratti: self.tratti };
+        let mut altri = || {
+            p.colori = self.colori.as_ref().map(|c| pipeline(gpu, c)).transpose()?;
+            p.copia = self.copia.as_ref().map(|c| pipeline(gpu, c)).transpose()?;
+            Ok(())
+        };
+        match altri() {
+            Ok(()) => Ok(p),
+            Err(e) => {
+                p.libera(gpu);
+                Err(e)
+            }
+        }
     }
 }
 /// Lo stesso, tradotto per una scheda.
@@ -50,11 +77,16 @@ pub struct Programma {
     vertici: Pipe,
     /// Nessuno: scrive solo la profondità.
     colori: Option<Pipe>,
+    copia: Option<Pipe>,
     tratti: Tratti,
 }
 impl Programma {
     pub fn nuovo(gpu: &mut dyn Gpu, app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Result<Programma, Error> {
         Scritto::nuovo(app, uscite, modo).traduci(gpu)
+    }
+    /// Vuole anche gli altri riquadri ([`Disegno::altri`])?
+    pub fn riquadri(&self) -> bool {
+        self.tratti.sceglie[1] != 0
     }
     /// Quanti campioni ha ogni pixel di ciò su cui sa disegnare, come in [`Tela::lisci`].
     pub fn lisci(&self) -> u8 {
@@ -62,7 +94,7 @@ impl Programma {
     }
     /// Da chiamare quando la scheda ha finito di usarlo.
     pub fn libera(self, gpu: &mut dyn Gpu) {
-        [Some(self.vertici), self.colori].into_iter().flatten().for_each(|p| _ = gpu.drop_pipeline(p));
+        [Some(self.vertici), self.colori, self.copia].into_iter().flatten().for_each(|p| _ = gpu.drop_pipeline(p));
     }
 }
 fn pipeline(gpu: &mut dyn Gpu, s: &Shader) -> Result<Pipe, Error> {
@@ -84,13 +116,29 @@ pub struct Tela {
     pub stampo: Option<u32>,
     /// Quanto sono grandi le immagini su cui si disegna ([`pr::FOGLI`]), se non quanto la tela.
     pub lati: [Option<[u32; 2]>; pr::FOGLI],
+    /// Se sono tante, una sopra l'altra, quante: un programma può scegliere dove va ogni figura ([`Fase::sceglie`]), gli altri disegnano
+    /// sulla prima. E quante parole dopo comincia la prossima di ogni colore, della profondità, dello stampo.
+    pub strati: u32,
+    pub passi_strati: [u32; 10],
+}
+/// Dove finisce ciò che si disegna.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Riquadro {
+    /// Il rettangolo su cui finisce lo spazio dell'app (`x`, `y`, `larga`, `alta`, anche girato), fuori dal quale non si disegna, e le
+    /// profondità del vicino e del lontano.
+    pub dove: [f32; 4],
+    pub limiti: [f32; 2],
+    /// I pixel in cui si può disegnare: `x`, `y`, `larga`, `alta`.
+    pub forbici: [u32; 4],
 }
 
+/// Quanti riquadri può avere un disegno.
+pub const RIQUADRI: usize = 16;
 /// Un disegno.
 #[derive(Clone, Debug, Default)]
 pub struct Disegno {
-    /// Triangoli, linee o punti di un'istanza ([`Fila::figure`]), e come si fanno dai vertici.
-    pub figure: u32,
+    /// Quanti vertici ha un'istanza, e come se ne fanno triangoli, linee o punti.
+    pub vertici: u32,
     pub fila: Fila,
     /// Come si disegna un triangolo: pieno, solo coi lati (`Linee`) o solo cogli angoli (`Punti`).
     pub riempi: Forma,
@@ -106,12 +154,9 @@ pub struct Disegno {
     pub riparte: bool,
     /// Da che parola della memoria dell'app cominciano le costanti.
     pub costanti: u32,
-    /// Il rettangolo su cui finisce lo spazio dell'app (`x`, `y`, `larga`, `alta`, anche girato), fuori dal quale non si disegna, e le
-    /// profondità del vicino e del lontano.
-    pub vista: [f32; 4],
-    pub limiti: [f32; 2],
-    /// I pixel in cui si può disegnare: `x`, `y`, `larga`, `alta`.
-    pub forbici: [u32; 4],
+    pub riquadro: Riquadro,
+    /// Gli altri, per i programmi che scelgono quale ([`Programma::riquadri`]): al più [`RIQUADRI`] in tutto.
+    pub altri: Vec<Riquadro>,
     /// [`pr::facce`].
     pub facce: u32,
     /// Passa se la profondità è minore (1), uguale (2), maggiore (4), o più casi insieme; e se la scrive.
@@ -132,12 +177,24 @@ pub struct Disegno {
     pub numero: u32,
 }
 
-/// Dove si salvano i vertici ([`Modo::salva`]) e si contano le figure: parole della memoria dell'app, come le vuole [`pr::figure`].
+/// Dove si salvano i vertici ([`Modo::salva`]) e si contano le figure di ogni fila ([`Geometria::file`]): parole della memoria dell'app,
+/// come le vuole [`pr::figure`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Salva {
     pub memorie: Option<u32>,
-    pub salvate: Option<u32>,
-    pub uscite: Option<u32>,
+    pub salvate: [Option<u32>; SALVATE],
+    pub uscite: [Option<u32>; SALVATE],
+}
+
+impl Salva {
+    /// I parametri di [`pr::figure`], da quelli che cambiano: quante figure al più ha un'istanza, le istanze, dove sono i segni, l'ultimo
+    /// indice, quanti ne servono prima, dove si lascia ciò che serve a chi salva.
+    fn parametri(self, p: &Programma, fila: u32, [figure, istanze, segni, ultimo, servono, dove]: [u32; 6]) -> [u32; 14] {
+        let [memorie, salvate, uscite] = [self.memorie, self.salvate[fila as usize], self.uscite[fila as usize]].map(|d| d.unwrap_or(!0));
+        let [passi, file] = p.tratti.salva;
+        let [a, b, c, d] = [0, 1, 2, 3].map(|k| if file[k] == fila { passi[k] } else { 0 });
+        [figure, istanze, p.tratti.modo.forma as u32, segni, ultimo, servono, dove, memorie, salvate, uscite, a, b, c, d]
+    }
 }
 
 /// Le memorie di un lancio.
@@ -158,8 +215,8 @@ const ZONE: usize = 6;
 enum Quale {
     Riparte,
     Riprese,
-    Figure,
-    Prepara { sottili: Option<Linea>, lisci: bool },
+    Figure { create: bool },
+    Prepara { sottili: Option<Linea>, lisci: bool, sceglie: bool },
     Strada { gradini: bool },
     Vede(Modo),
     Suo(Pipe),
@@ -169,8 +226,8 @@ impl Quale {
         Some(match self {
             Quale::Riparte => pr::riparte(),
             Quale::Riprese => pr::riprese(),
-            Quale::Figure => pr::figure(),
-            Quale::Prepara { sottili, lisci } => pr::triangoli(sottili, lisci),
+            Quale::Figure { create } => pr::figure(create),
+            Quale::Prepara { sottili, lisci, sceglie } => pr::triangoli(sottili, lisci, sceglie),
             Quale::Strada { gradini } => pr::strada(gradini),
             Quale::Vede(m) => pr::visibile(m),
             Quale::Suo(_) => return None,
@@ -198,16 +255,22 @@ impl Default for Misure {
     }
 }
 
-/// Un pezzo di disegno: il programma dei vertici, dove sono le sue parole, quanti angoli e quanti triangoli.
+/// Un pezzo di disegno: il programma dei vertici, dove sono le sue parole, quanti fili ha, quante figure e quanti triangoli.
 struct Pezzo {
     vertici: Pipe,
     dove: u32,
-    angoli: u32,
+    fili: u32,
+    figure: u32,
     triangoli: u32,
-    /// Niente, se dove si disegna non c'è nemmeno un pixel.
+    /// Niente, se dove si disegna non c'è nemmeno un pixel. E se dice lui su quale strato: gli altri vanno sul primo.
     prepara: Option<Quale>,
-    /// Una striscia a tratti: quante linee ha un'istanza, e dove si lascia la strada fatta al pezzo dopo.
+    strati: bool,
+    /// Una striscia a tratti: quante linee ha un'istanza, e dove si lascia la strada fatta al pezzo dopo ([`pr::strada`]).
     strada: Option<[u32; 2]>,
+    /// Dopo un programma di geometria: i parametri di [`pr::figure`] per ogni fila, se serve sapere quante figure sono uscite, e chi le
+    /// salva.
+    create: Vec<[u32; 14]>,
+    copia: Option<Pipe>,
 }
 /// I disegni di un tratto ancora aperto.
 #[derive(Default)]
@@ -236,7 +299,7 @@ pub struct Registro {
     /// Le strisce che ripartono, da guardare prima dei vertici: i parametri di [`pr::riparte`], e dall'ultimo quelli di [`pr::riprese`].
     riprese: Vec<[u32; 7]>,
     /// I parametri di [`pr::figure`], un disegno dopo l'altro.
-    figure: Vec<[u32; 12]>,
+    figure: Vec<[u32; 14]>,
 }
 
 impl Registro {
@@ -265,60 +328,104 @@ impl Registro {
         self.salva = salva;
     }
 
+    /// Parole nuove nella memoria dei segni, che restano fino in fondo.
+    fn segni(&mut self, quante: u32) -> u32 {
+        let segni = &mut self.parole[Zona::Riprese as usize - 1];
+        *segni += quante;
+        *segni - quante
+    }
+
     pub fn disegna(&mut self, p: &Programma, d: &Disegno) {
-        let (mut fatte, tutte) = (0u64, d.figure as u64 * d.istanze as u64);
-        let (passo, forma) = (4 + p.tratti.valori, p.tratti.modo.forma);
-        debug_assert_eq!(forma, d.fila.forma());
+        let riparte = d.indici.filter(|_| d.riparte && d.fila.lega());
+        let figure = d.fila.figure(d.vertici, riparte.is_some());
+        let (mut fatte, tutte) = (0u64, figure as u64 * d.istanze as u64);
+        let (forma, crea, servono) = (p.tratti.modo.forma, p.tratti.crea, d.fila.vertici() - 1);
+        debug_assert!(crea.is_some() || (forma, p.tratti.modo.vicini) == (d.fila.forma(), d.fila.vertici() > 3));
+        if tutte == 0 {
+            return;
+        }
         // Di quanti triangoli è fatta una figura.
-        let triangoli = match (forma, d.riempi) {
+        let triangoli = crea.map_or(1, |e| e.posti()) * match (forma, d.riempi) {
             (Forma::Triangoli, Forma::Triangoli) => 1,
             (Forma::Triangoli, _) => 6,
             _ => 2,
         };
         let mut riprese = !0;
-        if let (Some([da, larghi, quanti]), true) = (d.indici, d.riparte && d.fila.lega() && tutte > 0) {
-            let (servono, segni) = (forma as u32 - 1, &mut self.parole[Zona::Riprese as usize - 1]);
-            let (indici, gruppi) = (d.figure + servono, (d.figure + servono).div_ceil(64));
-            riprese = *segni;
-            *segni += gruppi * 4;
-            self.riprese.push([da, larghi, quanti, indici, riprese, gruppi, servono]);
+        if let Some([da, larghi, quanti]) = riparte {
+            let gruppi = d.vertici.div_ceil(64);
+            riprese = self.segni(gruppi * 4);
+            self.riprese.push([da, larghi, quanti, d.vertici, riprese, gruppi, servono]);
         }
         let mut salva = !0;
-        if self.salva != Salva::default() && tutte > 0 {
-            salva = self.parole[Zona::Riprese as usize - 1];
-            self.parole[Zona::Riprese as usize - 1] += 2 + SALVATE as u32;
-            let [memorie, salvate, uscite] = [self.salva.memorie, self.salva.salvate, self.salva.uscite].map(|d| d.unwrap_or(!0));
-            let [a, b, c, e] = p.tratti.salva;
-            self.figure.push([d.figure, d.istanze, forma as u32, riprese, salva, memorie, salvate, uscite, a, b, c, e]);
+        if self.salva != Salva::default() && crea.is_none() {
+            salva = self.segni(pr::LASCIATE);
+            self.figure.push(self.salva.parametri(p, 0, [figure, d.istanze, riprese, d.vertici - 1, servono, salva]));
         }
         debug_assert!(!p.tratti.modo.salva || self.salva.memorie.is_some());
         // Le linee di una striscia a tratti continuano il tratteggio di quella prima, anche se si disegna un pezzo per volta.
-        let strada = (p.tratti.modo.linea.tratti && d.fila == Fila::Spezzata).then_some([d.figure, self.parole[Zona::Riprese as usize - 1]]);
-        self.parole[Zona::Riprese as usize - 1] += strada.is_some() as u32;
+        let strada = (p.tratti.modo.linea.tratti && forma == Forma::Linee && (crea.is_some() || d.fila.lega())).then(|| [if crea.is_some() { 0 } else { figure }, self.segni(1)]);
         while fatte < tutte {
             let t = &self.tratto;
             // Dove si colora solo chi si vede alla fine, tutti devono scrivere gli stessi valori: gli altri resterebbero di chi c'era prima.
             let diverso = || if p.tratti.ordine { t.programmi[0] != p.colori || t.fisso != d.fisso } else { t.maschere != p.tratti.maschere };
             let nuovo = !t.pezzi.is_empty() && (t.ordine != p.tratti.ordine || diverso());
-            let posto = (self.misure.triangoli.saturating_sub(t.triangoli) / triangoli).min(self.misure.angoli.saturating_sub(t.angoli) / (forma as u32 * passo));
+            let posto = (self.misure.triangoli.saturating_sub(t.triangoli) / triangoli).min(self.misure.angoli.saturating_sub(t.angoli) / p.tratti.angoli);
             // In un tratto vuoto almeno una ci sta sempre.
             let posto = if t.pezzi.is_empty() { posto.max(1) } else { posto };
-            if nuovo || posto == 0 || t.pezzi.len() == 1 << 15 {
+            // Il numero di un disegno sta in 16 bit.
+            let pieno = t.pezzi.first().is_some_and(|q| self.disegni.len() - q.dove as usize > ((1 << 16) - RIQUADRI) * pr::DISEGNO as usize);
+            if nuovo || posto == 0 || pieno {
                 self.chiudi();
                 continue;
             }
             // L'angolo da cui si comincia sta in una parola: di istanze ne salta quante bastano.
-            let salta = fatte / d.figure as u64;
-            let da = (fatte - salta * d.figure as u64) as u32;
+            let salta = fatte / figure as u64;
+            let da = (fatte - salta * figure as u64) as u32;
             let quante = (tutte - fatte).min(posto as u64).min((u32::MAX / 3 - da) as u64) as u32;
-            self.aggiungi(p, d, [salta as u32, da, quante, triangoli, riprese, salva], strada);
+            self.aggiungi(p, d, [figure, salta as u32, da, quante, triangoli, riprese, salva], strada);
             fatte += quante as u64;
         }
     }
 
-    fn aggiungi(&mut self, p: &Programma, d: &Disegno, [salta, da, quante, triangoli, riprese, salva]: [u32; 6], strada: Option<[u32; 2]>) {
-        let (t, passo, forma) = (&mut self.tratto, 4 + p.tratti.valori, p.tratti.modo.forma);
-        let (angoli, triangoli, sottile) = (quante * forma as u32, quante * triangoli, triangoli > 1);
+    /// Le parole di un riquadro, da [`pr::VISTA`] e da [`pr::FORBICI`], [`pr::TAGLIO`] se il suo rettangolo finisce a metà di un blocco, e
+    /// se non ha nemmeno un pixel.
+    fn riquadro(&self, v: &Riquadro, preciso: bool) -> ([u32; 8], [u32; 2], u32, bool) {
+        let ([x, y, w, h], [a, b]) = (v.dove, v.limiti);
+        let vista = [w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits);
+        // Se le immagini finiscono con la tela si può colorare fin dove arrivano i loro blocchi: lì il bordo non si guarda pixel per pixel,
+        // se nessuno se ne accorge.
+        let lato = |k: usize, tutta: u32| {
+            // Fuori da lì non si disegna: il primo pixel col centro dentro, e il primo che è già oltre.
+            let pixel = |v: f32| ((v.clamp(0.0, 32767.0) * 256.0 + 0.5) as u32 + 127) >> 8;
+            let (a, b) = (v.dove[k], v.dove[k] + v.dove[k + 2]);
+            let da = v.forbici[k].max(pixel(a.min(b)));
+            let fine = v.forbici[k].saturating_add(v.forbici[k + 2]).min(pixel(a.max(b))).min(tutta);
+            (da.min(0x7FFF), if fine == tutta && !preciso && self.tela.lati.iter().flatten().all(|l| l[k] == tutta) { tutta.next_multiple_of(8) } else { fine })
+        };
+        let ((x0, x1), (y0, y1)) = (lato(0, self.tela.larga), lato(1, self.tela.alta));
+        // Vuoto: un rettangolo che finisce prima di cominciare.
+        let (ultimo_x, ultimo_y) = (x1.saturating_sub(1), y1.saturating_sub(1));
+        let vuoto = x0 >= x1 || y0 >= y1;
+        let taglio = if (x0 | x1 | y0 | y1) % 8 != 0 { pr::TAGLIO } else { 0 };
+        (vista, [if vuoto { 0x7FFF_7FFF } else { x0 | y0 << 16 }, ultimo_x | ultimo_y << 16 | pr::G], taglio, vuoto)
+    }
+
+    fn aggiungi(&mut self, p: &Programma, d: &Disegno, [figure, salta, da, quante, triangoli, riprese, salva]: [u32; 7], strada: Option<[u32; 2]>) {
+        let (passo, forma, crea) = (p.tratti.passo, p.tratti.modo.forma, p.tratti.crea);
+        // Un filo per angolo, o per figura che entra in un programma di geometria.
+        let (per, escono, triangoli) = (if crea.is_some() { 1 } else { forma as u32 }, quante * crea.map_or(1, |e| e.posti()), quante * triangoli);
+        let riempi = if forma == Forma::Triangoli { d.riempi } else { forma };
+        let suoi = strada.map_or(!0, |_| self.segni(escono));
+        let (mut create, mut conti, mut salva) = (Vec::new(), !0, salva);
+        if let Some(e) = crea.filter(|_| self.salva != Salva::default()) {
+            (conti, salva) = (self.segni((quante + 1) * e.file), self.segni(pr::LASCIATE * e.file));
+            create.extend((0..e.file).map(|k| self.salva.parametri(p, e.fila(k), [quante, 1, conti + (quante + 1) * k, 0, 0, salva + pr::LASCIATE * k])));
+        }
+        let preciso = p.tratti.scrive || self.conta.is_some();
+        let (vista, forbici, taglio, mut vuoti) = self.riquadro(&d.riquadro, preciso);
+        let altri = if p.riquadri() { &d.altri[..] } else { &[] };
+        debug_assert!(altri.len() < RIQUADRI);
+        let t = &mut self.tratto;
         let numero = t.programmi.iter().position(|c| *c == p.colori).unwrap_or(t.programmi.len());
         if numero == t.programmi.len() {
             t.programmi.push(p.colori);
@@ -330,30 +437,11 @@ impl Registro {
         let parole = &mut self.disegni[dove..];
         let mut metti = |k: u32, v: &[u32]| parole[k as usize..][..v.len()].copy_from_slice(v);
         metti(pr::TRIANGOLI, &[triangoli, passo, t.angoli, t.triangoli]);
-        let tira = if forma == Forma::Linee || forma == Forma::Triangoli && d.riempi == Forma::Linee { pr::TIRA } else { 0 };
-        metti(pr::VERTICI, &[angoli, forma as u32 | tira, d.largo.to_bits(), riprese]);
-        let segni = &mut self.parole[Zona::Riprese as usize - 1];
-        metti(pr::TRATTI, &[d.tratti, strada.map_or(!0, |_| *segni)]);
-        *segni += strada.map_or(0, |_| quante);
-        let ([x, y, w, h], [a, b]) = (d.vista, d.limiti);
-        metti(pr::VISTA, &[w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits));
-        // Se le immagini finiscono con la tela si può colorare fin dove arrivano i loro blocchi: lì il bordo non si guarda pixel per pixel,
-        // se nessuno se ne accorge.
-        let preciso = p.tratti.scrive || self.conta.is_some();
-        let lato = |k: usize, tutta: u32| {
-            // Fuori dalla vista non si disegna: il primo pixel col centro dentro, e il primo che è già oltre.
-            let pixel = |v: f32| ((v.clamp(0.0, 32767.0) * 256.0 + 0.5) as u32 + 127) >> 8;
-            let (a, b) = (d.vista[k], d.vista[k] + d.vista[k + 2]);
-            let da = d.forbici[k].max(pixel(a.min(b)));
-            let fine = d.forbici[k].saturating_add(d.forbici[k + 2]).min(pixel(a.max(b))).min(tutta);
-            (da.min(0x7FFF), if fine == tutta && !preciso && self.tela.lati.iter().flatten().all(|l| l[k] == tutta) { tutta.next_multiple_of(8) } else { fine })
-        };
-        let ((x0, x1), (y0, y1)) = (lato(0, self.tela.larga), lato(1, self.tela.alta));
-        // Vuote: un rettangolo che finisce prima di cominciare.
-        let (ultimo_x, ultimo_y) = (x1.saturating_sub(1), y1.saturating_sub(1));
-        let vuote = x0 >= x1 || y0 >= y1;
-        metti(pr::FORBICI, &[if vuote { 0x7FFF_7FFF } else { x0 | y0 << 16 }, ultimo_x | ultimo_y << 16 | pr::G]);
-        let taglio = if (x0 | x1 | y0 | y1) % 8 != 0 { pr::TAGLIO } else { 0 };
+        let tira = if riempi == Forma::Linee { pr::TIRA } else { 0 };
+        metti(pr::VERTICI, &[quante * per, forma as u32 | tira, d.largo.to_bits(), riprese]);
+        metti(pr::TRATTI, &[d.tratti, suoi]);
+        metti(pr::VISTA, &vista);
+        metti(pr::FORBICI, &forbici);
         let passa = if self.tela.fondo.is_some() { d.passa << pr::PASSA | if d.scrive { pr::SCRIVE } else { 0 } } else { 7 << pr::PASSA };
         let ([passi, inclinato, tetto], se) = (d.spinta, |c: bool, segno: u32| if c { segno } else { 0 });
         let stampo = d.stampo.filter(|_| self.tela.stampo.is_some());
@@ -365,16 +453,31 @@ impl Registro {
         let (meno, piu) = (if tetto < 0.0 { tetto } else { f32::NEG_INFINITY }, if tetto > 0.0 { tetto } else { f32::INFINITY });
         metti(pr::SPINTA, &[passi[0], passi[1], inclinato, meno, piu].map(f32::to_bits));
         let [indici, larghi, quanti] = d.indici.unwrap_or_default();
-        metti(pr::ISTANZA, &[d.figure * forma as u32, d.prima_istanza + salta, d.vertice as u32, indici, larghi, da * forma as u32, d.fila as u32, d.numero]);
-        metti(pr::QUANTI, &[quanti, salva, salta]);
+        metti(pr::ISTANZA, &[figure * per, d.prima_istanza + salta, d.vertice as u32, indici, larghi, da * per, d.fila as u32, d.numero]);
+        metti(pr::QUANTI, &[quanti, salva, salta, conti]);
+        let [strato, quale] = p.tratti.sceglie;
+        // Se lo strato è uno solo vanno tutte lì.
+        metti(pr::STRATO, &[if self.tela.strati > 1 { strato } else { 0 }, quale]);
+        metti(pr::RIQUADRI, &[1 + altri.len() as u32]);
+        for (k, v) in (1..).zip(altri) {
+            let (vista, forbici, taglio, vuoto) = self.riquadro(v, preciso);
+            self.disegni.extend_from_within(dove..dove + pr::DISEGNO as usize);
+            let sue = &mut self.disegni[dove + k * pr::DISEGNO as usize..];
+            sue[pr::VISTA as usize..][..8].copy_from_slice(&vista);
+            sue[pr::FORBICI as usize..][..2].copy_from_slice(&forbici);
+            sue[pr::SEGNI as usize] = (sue[pr::SEGNI as usize] & !pr::TAGLIO | taglio) + k as u32;
+            vuoti &= vuoto;
+        }
         debug_assert!(!p.tratti.ordine || p.tratti.modo.stampo >= stampo.is_some() && p.tratti.modo.conta == self.conta.is_some());
         debug_assert_eq!(p.tratti.modo.lisci, self.tela.lisci);
         let t = &mut self.tratto;
         t.stampo |= stampo.is_some();
-        let prepara = (!vuote).then_some(Quale::Prepara { sottili: sottile.then_some(p.tratti.modo.linea), lisci: self.tela.lisci > 0 });
-        t.pezzi.push(Pezzo { vertici: p.vertici, dove: dove as u32, angoli, triangoli, prepara, strada });
+        let sottili = (riempi != Forma::Triangoli).then_some(p.tratti.modo.linea);
+        let prepara = (!vuoti).then_some(Quale::Prepara { sottili, lisci: self.tela.lisci > 0, sceglie: p.tratti.sceglie != [0; 2] });
+        let strati = p.tratti.sceglie[0] != 0;
+        t.pezzi.push(Pezzo { vertici: p.vertici, dove: dove as u32, fili: quante * per, figure: escono, triangoli, prepara, strati, strada, create, copia: p.copia });
         t.triangoli += triangoli;
-        t.angoli += angoli * passo;
+        t.angoli += quante * p.tratti.angoli;
         debug_assert!(p.tratti.uscite <= self.tela.colori.len());
     }
     /// Chiude il tratto: da qui in poi chi disegna vede ciò che è stato disegnato prima.
@@ -399,48 +502,61 @@ impl Registro {
             self.passi.push(Passo::Aspetta);
         }
         for f in core::mem::take(&mut self.figure) {
-            self.passi.extend([Passo::Lancia { quale: Quale::Figure, params: f.to_vec(), zone: &[App, Riprese], fili: 1 }, Passo::Aspetta]);
+            self.passi.extend([Passo::Lancia { quale: Quale::Figure { create: false }, params: f.to_vec(), zone: &[App, Riprese], fili: 1 }, Passo::Aspetta]);
         }
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
         for p in &t.pezzi {
-            lancia(Quale::Suo(p.vertici), vec![p.dove], &[App, Disegni, Angoli, App, Riprese], p.angoli);
+            lancia(Quale::Suo(p.vertici), vec![p.dove], &[App, Disegni, Angoli, App, Riprese], p.fili);
+        }
+        if t.pezzi.iter().any(|p| !p.create.is_empty()) {
+            self.passi.push(Passo::Aspetta);
+            for conta in t.pezzi.iter().flat_map(|p| &p.create) {
+                self.passi.extend([Passo::Lancia { quale: Quale::Figure { create: true }, params: conta.to_vec(), zone: &[App, Riprese], fili: 1 }, Passo::Aspetta]);
+            }
+            let copia = |p: &Pezzo| Some(Passo::Lancia { quale: Quale::Suo(p.copia?), params: vec![p.dove], zone: &[Disegni, Angoli, App, Riprese], fili: p.figure * p.create.len() as u32 });
+            self.passi.extend(t.pezzi.iter().filter_map(copia));
         }
         if t.pezzi.iter().all(|p| p.prepara.is_none()) {
             return self.passi.push(Passo::Aspetta);
         }
-        self.passi.extend([Passo::Azzera(maschere), Passo::Aspetta]);
-        let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
-        for (p, suoi) in t.pezzi.iter().filter_map(|p| Some((p, p.strada?))) {
-            let gradini = matches!(p.prepara, Some(Quale::Prepara { sottili: Some(Linea { tipo: Tipo::Gradini, .. }), .. }));
-            lancia(Quale::Strada { gradini }, vec![p.dove, suoi[0], suoi[1]], &[Disegni, Angoli, Riprese], 1);
-        }
         if t.pezzi.iter().any(|p| p.strada.is_some()) {
             self.passi.push(Passo::Aspetta);
         }
-        let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
-        for (p, prepara) in t.pezzi.iter().filter_map(|p| Some((p, p.prepara?))) {
-            lancia(prepara, vec![p.dove, riga, passo], &[Disegni, Angoli, Pronti, Maschere, Riprese], p.triangoli);
+        for (p, suoi) in t.pezzi.iter().filter_map(|p| Some((p, p.strada?))) {
+            let gradini = matches!(p.prepara, Some(Quale::Prepara { sottili: Some(Linea { tipo: Tipo::Gradini, .. }), .. }));
+            let params = vec![p.dove, p.figure, suoi[0], suoi[1]];
+            self.passi.push(Passo::Lancia { quale: Quale::Strada { gradini }, params, zone: &[Disegni, Angoli, Riprese], fili: 1 });
         }
-        self.passi.push(Passo::Aspetta);
-        let [m, s] = pr::inverso(largo);
-        let [fondo, stampo, conta] = [self.tela.fondo, self.tela.stampo, self.conta].map(|d| d.unwrap_or(!0));
-        let mut params = vec![largo, m, s, riga, passo, fondo];
-        if !t.ordine {
-            let modo = Modo { stampo: t.stampo, passi: self.tela.passi, conta: self.conta.is_some(), lisci: self.tela.lisci, ..Modo::default() };
-            let params = [&params[..], &[stampo, conta, pixel, t.pezzi[0].dove]].concat();
-            self.passi.push(Passo::Lancia { quale: Quale::Vede(modo), params, zone: &[Pronti, Maschere, Chi, App, Disegni], fili: pixel });
+        // Uno strato per volta: tutti guardano le figure, e tengono le loro.
+        let strati = if t.pezzi.iter().any(|p| p.strati) { self.tela.strati.max(1) } else { 1 };
+        for strato in 0..strati {
+            self.passi.extend([Passo::Azzera(maschere), Passo::Aspetta]);
+            let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
+            for (p, prepara) in t.pezzi.iter().filter(|p| p.strati || strato == 0).filter_map(|p| Some((p, p.prepara?))) {
+                lancia(prepara, vec![p.dove, riga, passo, strato], &[Disegni, Angoli, Pronti, Maschere, Riprese], p.triangoli);
+            }
+            self.passi.push(Passo::Aspetta);
+            let [m, s] = pr::inverso(largo);
+            let qui = |k: usize, da: u32| da + strato * self.tela.passi_strati[k];
+            let [fondo, stampo, conta] = [self.tela.fondo.map(|d| qui(8, d)), self.tela.stampo.map(|d| qui(9, d)), self.conta].map(|d| d.unwrap_or(!0));
+            let mut params = vec![largo, m, s, riga, passo, fondo];
+            if !t.ordine {
+                let modo = Modo { stampo: t.stampo, passi: self.tela.passi, conta: self.conta.is_some(), lisci: self.tela.lisci, ..Modo::default() };
+                let params = [&params[..], &[stampo, conta, pixel, t.pezzi[0].dove]].concat();
+                self.passi.push(Passo::Lancia { quale: Quale::Vede(modo), params, zone: &[Pronti, Maschere, Chi, App, Disegni], fili: pixel });
+                self.passi.push(Passo::Aspetta);
+            }
+            params.insert(3, 0);
+            params.extend((0..8).map(|k| self.tela.colori.get(k).map_or(0, |d| qui(k, *d))));
+            params.extend(t.fisso.map(f32::to_bits));
+            params.extend([t.pezzi[0].dove, stampo, conta, pixel]);
+            let zone: &'static [Zona] = if t.ordine { &[App, Disegni, Pronti, Angoli, Maschere, App] } else { &[App, Disegni, Pronti, Angoli, Chi, App] };
+            for (k, p) in t.programmi.iter().enumerate().filter_map(|(k, p)| p.map(|p| (k, p))) {
+                params[3] = k as u32 + 1;
+                self.passi.push(Passo::Lancia { quale: Quale::Suo(p), params: params.clone(), zone, fili: pixel });
+            }
             self.passi.push(Passo::Aspetta);
         }
-        params.insert(3, 0);
-        params.extend((0..8).map(|k| self.tela.colori.get(k).copied().unwrap_or(0)));
-        params.extend(t.fisso.map(f32::to_bits));
-        params.extend([t.pezzi[0].dove, stampo, conta, pixel]);
-        let zone: &'static [Zona] = if t.ordine { &[App, Disegni, Pronti, Angoli, Maschere, App] } else { &[App, Disegni, Pronti, Angoli, Chi, App] };
-        for (k, p) in t.programmi.iter().enumerate().filter_map(|(k, p)| p.map(|p| (k, p))) {
-            params[3] = k as u32 + 1;
-            self.passi.push(Passo::Lancia { quale: Quale::Suo(p), params: params.clone(), zone, fili: pixel });
-        }
-        self.passi.push(Passo::Aspetta);
     }
 }
 

@@ -4,12 +4,33 @@
 #![no_std]
 #![no_main]
 
+#[macro_use]
+mod console {
+    macro_rules! kprintln {
+        ($s:expr) => {{
+            $crate::console::puts($s);
+            $crate::console::puts("\n");
+        }};
+    }
+    pub fn puts(s: &str) {
+        for part in s.split_inclusive('\n') {
+            crate::serial(part.strip_suffix('\n').unwrap_or(part));
+            if part.ends_with('\n') {
+                crate::serial("\r\n");
+            }
+        }
+    }
+    pub fn put_dec(n: u32) {
+        crate::serial(crate::dec(n, &mut [0; 10]));
+    }
+}
 mod idt;
 mod mem;
 mod paging;
 mod user;
 mod desk;
 mod disco;
+mod install;
 #[path = "../../kernel/src/ata.rs"]
 #[allow(dead_code)]
 mod ata;
@@ -17,6 +38,96 @@ mod ata;
 mod atadisk;
 #[path = "../../kernel/src/carta.rs"]
 mod carta;
+#[path = "../../kernel/src/ahci.rs"]
+#[allow(dead_code)]
+mod ahci;
+#[path = "../../kernel/src/pci.rs"]
+#[allow(dead_code)]
+mod pci;
+mod blkdev;
+mod nic;
+#[path = "../../kernel/src/snd.rs"]
+#[allow(dead_code)]
+mod snd;
+#[path = "../../kernel/src/sndpci.rs"]
+mod sndpci;
+mod sndhw;
+#[path = "../../kernel/src/synth.rs"]
+#[allow(dead_code)]
+mod synth;
+// Il suono chiede i core in più: a 32 bit ce n'è uno, e il lavoro lo fa chi chiama.
+mod smp {
+    pub struct Pool;
+    pub static POOL: Pool = Pool;
+    impl Pool {
+        pub fn submit(&self, _: usize, _: fn(usize) -> usize, _: usize) -> bool {
+            false
+        }
+        pub fn take(&self, _: usize) -> Option<usize> {
+            None
+        }
+        pub fn busy(&self, _: usize) -> bool {
+            false
+        }
+    }
+    pub fn online(_: usize) -> bool {
+        false
+    }
+    pub fn wake_one(_: u32) {}
+    pub fn slice_timer(_: u32) {}
+}
+mod cpumk {
+    pub fn lend(_: usize, _: bool) {}
+}
+mod libc;
+#[path = "../../kernel/src/e1000.rs"]
+#[allow(dead_code)]
+mod e1000;
+#[path = "../../kernel/src/nicpci.rs"]
+#[allow(dead_code)]
+mod nicpci;
+#[path = "../../kernel/src/netio.rs"]
+#[allow(dead_code)]
+mod netio;
+#[path = "../../kernel/src/tlsio.rs"]
+mod tlsio;
+// Ciò che `netio` chiede e a 32 bit non c'è ancora: Wi-Fi, VPN, misure.
+mod ar9271 {
+    pub fn settle(_: usize) {}
+}
+mod vpn {
+    use haiku_router::fuse::Prefer;
+    pub fn dns() -> Option<usize> {
+        None
+    }
+    pub fn porta(_: [u8; 4]) -> bool {
+        false
+    }
+    pub fn via(_: Prefer, _: [u8; 4]) -> Option<usize> {
+        None
+    }
+}
+mod misure {
+    pub const RETE: usize = 0;
+    pub fn qui(_: usize) {}
+}
+#[path = "../../kernel/src/rng.rs"]
+mod rng;
+mod timer {
+    /// Contatore dei cicli, per `rng`.
+    pub fn cycles() -> u64 {
+        // SAFETY: ogni CPU con SSE2 ha RDTSC.
+        unsafe { core::arch::x86::_rdtsc() }
+    }
+
+    /// Microsecondi dall'avvio, a passi di 10 ms: basta per le scadenze dei dischi.
+    pub fn now_us() -> u64 {
+        crate::idt::ticks() as u64 * 10_000
+    }
+    pub fn now_ns() -> u64 {
+        now_us() * 1000
+    }
+}
 #[path = "../../kernel/src/io.rs"]
 #[allow(dead_code)]
 mod io;
@@ -161,9 +272,12 @@ extern "C" fn kmain() -> ! {
     serial("HaikuOS 0.1 - kernel i686 avviato in modo protetto\r\n");
     idt::init();
     let fb = Fb::from_loader(); // info a 0x600 e mappa memoria a 0x0A00: pagina 0, assente dopo il paging
-    // SAFETY: come sopra; il loader scrive "INST" a 0x680 se c'è l'archivio d'installazione.
-    let live = unsafe { core::ptr::read_volatile(0x680 as *const u32) } == u32::from_le_bytes(*b"INST");
-    let mb = mem::init();
+    // SAFETY: come sopra, ciò che il loader ha lasciato in memoria bassa.
+    let inst = unsafe { install::Live::read() };
+    let live = inst.is_some();
+    // Sulla chiavetta i moduli stanno sotto i 160 MB: il heap sta sopra, se la RAM c'è.
+    let (mb, kept) = mem::init(if live { 160 << 20 } else { 0 });
+    let inst = inst.filter(|_| kept);
     paging::init();
     serial("[ok] paging PAE con NX: testo RX, dati RW+NX, pagina 0 assente\r\n");
     let mut n = [0u8; 10];
@@ -208,7 +322,7 @@ extern "C" fn kmain() -> ! {
     let salva = disco::init(live);
     serial("pronto\r\n");
     match screen {
-        Some(fb) => desk::run(fb, salva),
+        Some(fb) => desk::run(fb, salva, inst),
         None => loop {
             unsafe { asm!("hlt") };
         },

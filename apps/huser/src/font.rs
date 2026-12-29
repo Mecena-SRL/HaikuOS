@@ -307,6 +307,24 @@ impl Fonts {
         v
     }
 
+    /// I giri di una lettera, come punti, con l'origine in (`x`, `y`).
+    pub fn lines(&mut self, f: &Face, c: u32, x: i32, y: i32) -> Vec<Vec<(i32, i32)>> {
+        let Some((t, _, tilt)) = self.font(f) else { return Vec::new() };
+        let g = if c & crate::glyph::GID != 0 { c as u16 } else { t.glyph_id(c) };
+        let (sc, slant) = (f.px as f32 / t.upem as f32, if f.italic && !tilt { 0.2 } else { 0.0 });
+        let (mut v, Some(o)) = (Vec::<Vec<_>>::new(), t.glyph(g)) else { return Vec::new() };
+        walk(&o, |a, b| (x as f32 + a as f32 * sc + b as f32 * sc * slant, y as f32 - b as f32 * sc), |new, a, c, b| {
+            let r = |p: P| (libm::roundf(p.0) as i32, libm::roundf(p.1) as i32);
+            if new { v.push(Vec::from([r(a)])); }
+            let Some(w) = v.last_mut() else { return };
+            if let Some(c) = c {
+                (1..6).map(|i| i as f32 / 6.0).for_each(|t| { let f = |a, c, b| (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * c + t * t * b; w.push(r((f(a.0, c.0, b.0), f(a.1, c.1, b.1)))) });
+            }
+            w.push(r(b));
+        });
+        v
+    }
+
     /// Media delle larghezze delle lettere: la misura delle finestre di dialogo.
     pub fn average(&mut self, f: &Face) -> i32 {
         let s: i32 = (b'A'..=b'Z').chain(b'a'..=b'z').map(|c| self.adv(f, c as u32)).sum();

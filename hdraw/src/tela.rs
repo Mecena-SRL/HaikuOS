@@ -419,6 +419,7 @@ impl Tela<'_> {
     #[allow(clippy::too_many_arguments)]
     fn immagine(&mut self, q: &Angolo, b: &Bitmap, r: Rect, come: Come, opaca: bool, op: u32, cl: &Rect) {
         let fila = |b: &Bitmap, y: i32| (y * b.w) as usize..((y + 1) * b.w) as usize;
+        let come = if (b.w, b.h) == (r.w, r.h) { Come::Da(r.x, r.y) } else { come };
         if let Come::Da(x0, y0) = come {
             return self.forma(q, &r, cl, |t, z, k| for y in z.y..z.b() {
                 let s = &b.px[fila(b, y - y0)][(z.x - x0) as usize..][..z.w as usize];

@@ -6,20 +6,20 @@ use super::*;
 
 /// La libreria C di Windows, scritta da noi: gira nel programma, non nel sistema.
 #[cfg(target_arch = "x86_64")]
-fn hcrt() -> &'static [u8] {
-    haiku_sistema::grande!("../../../apps/bin/hcrt-x86_64.dll")
+fn hcrt(small: bool) -> &'static [u8] {
+    if small { haiku_sistema::grande!("../../../apps/bin/hcrt-i686.dll") } else { haiku_sistema::grande!("../../../apps/bin/hcrt-x86_64.dll") }
 }
 /// Finestre e disegno, anche questi nostri (`apps/huser`).
 #[cfg(target_arch = "x86_64")]
-fn huser() -> &'static [u8] {
-    haiku_sistema::grande!("../../../apps/bin/huser-x86_64.dll")
+fn huser(small: bool) -> &'static [u8] {
+    if small { haiku_sistema::grande!("../../../apps/bin/huser-i686.dll") } else { haiku_sistema::grande!("../../../apps/bin/huser-x86_64.dll") }
 }
 #[cfg(not(target_arch = "x86_64"))]
-fn hcrt() -> &'static [u8] {
+fn hcrt(_: bool) -> &'static [u8] {
     &[]
 }
 #[cfg(not(target_arch = "x86_64"))]
-fn huser() -> &'static [u8] {
+fn huser(_: bool) -> &'static [u8] {
     &[]
 }
 /// Tetti: librerie che un programma può portarsi dietro, quante una dentro l'altra, funzioni collegate in tutto, sezioni
@@ -30,6 +30,8 @@ const TLS: usize = 512;
 const DEPTH: usize = 12;
 const LINKS: usize = 1 << 17;
 const SECTIONS: u64 = 96;
+/// Macchina e forma di un programma a 32 bit.
+const SMALL: (u64, u64) = (0x14C, 0x10B);
 
 #[derive(Clone, Default)]
 pub(crate) struct Module {
@@ -74,27 +76,32 @@ fn is_gui(dll: &str) -> bool {
     matches!(dll.split('.').next(), Some("user32" | "dwmapi" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc" | "dwrite" | "riched32" | "riched20" | "msftedit"))
 }
 
-/// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
-fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
-    if is_crt(dll) { Some(("hcrt.dll", hcrt())) } else if is_gui(dll) { Some(("huser.dll", huser())) } else { None }
+/// Il nome del nostro file che fa la libreria `dll`.
+fn ours(dll: &str) -> Option<&'static str> {
+    if is_crt(dll) { Some("hcrt.dll") } else if is_gui(dll) { Some("huser.dll") } else { None }
+}
+
+/// `Nome@8` → `Nome`: a 32 bit chi collega scrive anche quanti byte di argomenti ci sono.
+fn plain(n: &str) -> &str {
+    n.rsplit_once('@').filter(|(a, b)| !a.is_empty() && !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit())).map_or(n, |x| x.0)
 }
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 62] = [
+    const S: [&str; 73] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
         "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
-        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
+        "ndfapi", "pdh", "tbs", "shcore", "shfolder", "mpr", "lz32", "sfc", "sfc_os", "sensapi", "imagehlp", "sspicli", "olepro32", "cryptbase", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
     ];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
 /// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
 fn con_finestre(dll: &str) -> bool {
-    ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32", "winspool", "d2d1"].iter().any(|d| dll.starts_with(d))
+    ["shell32", "shcore", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32", "winspool", "d2d1"].iter().any(|d| dll.starts_with(d))
 }
 
 /// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.
@@ -162,23 +169,64 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("comctl32", 17) => "InitCommonControls",
         // Questo è di `uxtheme`, che da noi sta nella stessa libreria.
         ("comctl32" | "uxtheme", 47) => "DrawThemeBackgroundEx",
+        ("comctl32", 320..=340) => ["DSA_Create", "DSA_Destroy", "DSA_GetItem", "DSA_GetItemPtr", "DSA_InsertItem", "DSA_SetItem", "DSA_DeleteItem", "DSA_DeleteAllItems", "DPA_Create",
+            "DPA_Destroy", "DPA_Grow", "DPA_Clone", "DPA_GetPtr", "DPA_GetPtrIndex", "DPA_InsertPtr", "DPA_SetPtr", "DPA_DeletePtr", "DPA_DeleteAllPtrs", "DPA_Sort", "DPA_Search", "DPA_CreateEx"][ord as usize - 320],
+        ("comctl32", 385..=388) => ["DPA_EnumCallback", "DPA_DestroyCallback", "DSA_EnumCallback", "DSA_DestroyCallback"][ord as usize - 385],
         ("comctl32", 380) => "LoadIconMetric",
         ("comctl32", 381) => "LoadIconWithScaleDown",
         ("comctl32", 410) => "SetWindowSubclass",
         ("comctl32", 411) => "GetWindowSubclass",
         ("comctl32", 412) => "RemoveWindowSubclass",
         ("comctl32", 413) => "DefSubclassProc",
-        ("shell32", 16) => "ILFindLastID",
-        ("shell32", 17) => "ILRemoveLastID",
-        ("shell32", 18) => "ILClone",
-        ("shell32", 21) => "ILIsEqual",
-        ("shell32", 25) => "ILCombine",
-        ("shell32", 100) => "SHRestricted",
-        ("shell32", 152) => "ILGetSize",
-        ("shell32", 153) => "ILGetNext",
-        ("shell32", 155) => "ILFree",
-        ("shell32", 165) => "SHCreateDirectory",
-        ("shell32", 680) => "IsUserAnAdmin",
+        ("shell32", 16..=57) => match ord {
+            16 => "ILFindLastID",
+            17 => "ILRemoveLastID",
+            18 => "ILClone",
+            21 => "ILIsEqual",
+            25 => "ILCombine",
+            28 => "SHILCreateFromPath",
+            29 => "PathIsRootW",
+            30 => "PathBuildRootW",
+            31 => "PathFindExtensionW",
+            32 => "PathAddBackslashW",
+            33 => "PathRemoveBlanksW",
+            34 => "PathFindFileNameW",
+            35 => "PathRemoveFileSpecW",
+            36 => "PathAppendW",
+            37 => "PathCombineW",
+            38 => "PathStripPathW",
+            39 => "PathIsUNCW",
+            40 => "PathIsRelativeW",
+            45 => "PathFileExistsW",
+            46 => "PathMatchSpecW",
+            50 => "PathStripToRootW",
+            52 => "PathGetArgsW",
+            55 => "PathQuoteSpacesW",
+            56 => "PathUnquoteSpacesW",
+            57 => "PathGetDriveNumberW",
+            _ => return None,
+        },
+        ("shell32", _) => match ord {
+            62 => "PickIconDlg",
+            71 => "Shell_GetImageLists",
+            89 => "SHCloneSpecialIDList",
+            100 => "SHRestricted",
+            152 => "ILGetSize",
+            153 => "ILGetNext",
+            154 => "ILAppendID",
+            155 => "ILFree",
+            157 => "ILCreateFromPathW",
+            162 => "SHSimpleIDListFromPath",
+            165 => "SHCreateDirectory",
+            175 => "SHGetSpecialFolderPathW",
+            182 => "ShellMessageBoxW",
+            183 => "ShellMessageBoxA",
+            195 => "SHFree",
+            196 => "SHAlloc",
+            680 => "IsUserAnAdmin",
+            727 => "SHGetImageList",
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -214,7 +262,7 @@ fn version() -> Vec<u8> {
 impl Win {
     pub(crate) fn module(&self, name: &str) -> Option<&Module> {
         let n = dll_name(name);
-        let n = ours(&n).map_or(&n[..], |o| o.0);
+        let n = ours(&n).unwrap_or(&n);
         self.modules.iter().find(|m| m.name == n)
     }
 
@@ -233,7 +281,7 @@ impl Win {
             return Ok(d.1);
         }
         let mut h = see(w, mem, |m| m.get(self.base, 0x400))?;
-        let dirs = le(&h, 60, 4) as usize + 24 + 112;
+        let dirs = le(&h, 60, 4) as usize + 24 + 80 + 4 * self.ptr as usize;
         h.get_mut(dirs..dirs + 128).ok_or(ENOEXEC)?.fill(0);
         // C'è una risorsa sola, la versione: qualcuno guarda lì che Windows è.
         let (v, mut r) = (version(), Vec::new());
@@ -315,7 +363,7 @@ impl Win {
 
     /// Base e avvio (`DllMain`, 0 se non c'è) di ognuna, per `apps/hcrt`.
     pub(crate) fn starts(&self, order: &[usize]) -> Vec<u8> {
-        order.iter().map(|&i| &self.modules[i]).flat_map(|m| pack(&[(m.base, 8), (if m.entry != 0 { m.base + m.entry } else { 0 }, 8)])).collect()
+        order.iter().map(|&i| &self.modules[i]).flat_map(|m| pack(&[(m.base, self.ptr as usize), (if m.entry != 0 { m.base + m.entry } else { 0 }, self.ptr as usize)])).collect()
     }
 
     /// Il file `n` (minuscolo) nelle cartelle del programma.
@@ -330,16 +378,17 @@ impl Win {
         let get = |o: usize, n: usize| h.get(o..o + n).map(|b| le(b, 0, n)).ok_or(ENOEXEC);
         let pe = get(0x3C, 4)? as usize;
         let opt = pe + 24;
-        // PE32+, AMD64.
-        if get(pe, 4)? != 0x4550 || get(pe + 4, 2)? != 0x8664 || get(opt, 2)? != 0x20B || self.modules.len() >= MODULES {
+        // PE32, 386; o PE32+, AMD64. Le librerie sono come il programma.
+        let p = self.ptr as usize;
+        if get(pe, 4)? != 0x4550 || (get(pe + 4, 2)?, get(opt, 2)?) != if p == 4 { SMALL } else { (0x8664, 0x20B) } || self.modules.len() >= MODULES {
             return Err(ENOEXEC);
         }
         // Finestre (2) o console (3).
         if exe && !matches!(get(opt + 68, 2)?, 2 | 3) {
             return Err(ENOSYS);
         }
-        let (entry, want, len, heads) = (get(opt + 16, 4)?, get(opt + 24, 8)?, get(opt + 56, 4)?, get(opt + 60, 4)?);
-        let dir = |i: usize| Ok::<_, i64>((get(opt + 112 + 8 * i, 4)?, get(opt + 116 + 8 * i, 4)?));
+        let (entry, want, len, heads) = (get(opt + 16, 4)?, if p == 4 { get(opt + 28, 4)? } else { get(opt + 24, 8)? }, get(opt + 56, 4)?, get(opt + 60, 4)?);
+        let dir = |i: usize| Ok::<_, i64>((get(opt + 80 + 4 * p + 8 * i, 4)?, get(opt + 84 + 4 * p + 8 * i, 4)?));
         let (exports, imports, relocs, tls) = (dir(0)?, dir(1)?.0, dir(5)?, dir(9)?.0);
         if len == 0 || len > 1 << 30 {
             return Err(ENOEXEC);
@@ -351,6 +400,8 @@ impl Win {
             let s = sections + i * 40;
             let c = get(s + 36, 4)?;
             let (vlen, va, raw, off) = (get(s + 8, 4)?, get(s + 12, 4)?, get(s + 16, 4)?, get(s + 20, 4)?);
+            // I collegatori più vecchi scrivono solo quanto è lunga nel file.
+            let vlen = if vlen == 0 { raw } else { vlen };
             if vlen == 0 {
                 continue;
             }
@@ -364,9 +415,10 @@ impl Win {
         let image = match Image::found(&self.images, src, mem) {
             Some(i) => i,
             None => {
-                let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= 1 << 39) && mem.is_free(want, len);
+                let top = mem.top.min(1 << 39);
+                let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= top) && mem.is_free(want, len);
                 // Senza elenco dei punti da correggere si sposta lo stesso, se non dice di averlo tolto (`RELOCS_STRIPPED`).
-                let base = if fits { want } else if get(pe + 22, 2)? & 1 == 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
+                let base = if fits { want } else if get(pe + 22, 2)? & 1 == 0 { mem.free(len, top)? } else { return Err(ENOEXEC) };
                 let i = Rc::new(Image::new(w, src, (base, len, want), parts, relocs)?);
                 self.images.borrow_mut().push(Rc::downgrade(&i));
                 i
@@ -381,8 +433,8 @@ impl Win {
                 return Err(ENOEXEC);
             }
             Image::touch(w, mem, base + tls, 40);
-            let t = mem.get(base + tls, 40)?;
-            let (start, end, index, zeros) = (le(&t, 0, 8), le(&t, 8, 8), le(&t, 16, 8), le(&t, 32, 4));
+            let t = mem.nums(base + tls, 5)?;
+            let (start, end, index, zeros) = (t[0], t[1], t[2], t[4] & 0xFFFF_FFFF);
             let n = end.checked_sub(start).filter(|&n| n < 1 << 24).ok_or(ENOEXEC)?;
             // Chi fa nascere un thread li trova già qui.
             Image::touch(w, mem, index, 4);
@@ -395,7 +447,7 @@ impl Win {
             Src::Own(_) => format!("C:\\Windows\\System32\\{name}"),
         };
         self.modules.push(Module { name, path, data, base, len, entry, segs, exports, imports });
-        Ok((self.modules.len() - 1, get(opt + 72, 8)?))
+        Ok((self.modules.len() - 1, get(opt + 72, p)?))
     }
 
     /// Indirizzo della funzione `name` (o del numero `ord`) che il modulo `m` offre.
@@ -404,6 +456,11 @@ impl Win {
         if dir == 0 || depth > 4 {
             return Ok(None);
         }
+        // I nomi del C++ nella nostra libreria a 32 bit hanno un trattino in più, e niente dall'ultima «@»: chi la collega non li accetta interi.
+        let name = &*match name.rsplit_once('@') {
+            Some((n, _)) if self.ptr == 4 && name.starts_with('?') && self.modules[m].name == "hcrt.dll" => format!("_{n}"),
+            _ => name.into(),
+        };
         // Di solito nomi e indirizzi stanno tutti qui; per gli altri ci pensa `see`.
         Image::touch(w, mem, base + dir, size.min(1 << 20));
         let d = mem.get(base + dir, 40)?;
@@ -451,13 +508,14 @@ impl Win {
         let mut n = dll_name(dll);
         let own = ours(&n);
         if let Some(o) = own {
-            n = o.0.into();
+            n = o.into();
         }
         if let Some(i) = self.modules.iter().position(|m| m.name == n) {
             return Ok(Some(i));
         }
         let src = match own {
-            Some(o) => Src::Own(o.1),
+            Some("hcrt.dll") => Src::Own(hcrt(self.ptr == 4)),
+            Some(_) => Src::Own(huser(self.ptr == 4)),
             None if is_system(&n) => return Ok(None),
             None => match self.search(w, &n) {
                 Some(f) => Src::File(f),
@@ -483,7 +541,7 @@ impl Win {
         if depth > DEPTH {
             return Err(ENOEXEC);
         }
-        let (base, mut d) = (self.modules[i].base, self.modules[i].imports);
+        let (base, mut d, p) = (self.modules[i].base, self.modules[i].imports, self.ptr);
         while d != 0 {
             let e = see(w, mem, |m| m.get(base + d, 20))?;
             let (names, first) = (le(&e, 0, 4), le(&e, 16, 4));
@@ -504,13 +562,15 @@ impl Win {
                     return Err(ENOEXEC);
                 }
                 self.links += 1;
-                let t = see(w, mem, |m| m.u64(base + if names != 0 { names } else { first } + k * 8))?;
+                let t = see(w, mem, |m| m.ptr(base + if names != 0 { names } else { first } + k * p))?;
+                let number = t >> (8 * p - 1) != 0;
                 if t == 0 {
                     break;
                 }
                 // Il numero di una libreria nostra non è quello di Windows: si passa dal nome.
-                let known = if t >> 63 != 0 { by_number(&dll.to_lowercase(), t & 0xFFFF) } else { None };
-                let (name, ord) = if let Some(n) = known { (n.into(), 0) } else if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + (t & 0x7FFF_FFFF) + 2, 512))?).into_owned(), 0) };
+                let known = if number { by_number(&dll.to_lowercase(), t & 0xFFFF) } else { None };
+                let (name, ord) = if let Some(n) = known { (n.into(), 0) } else if number { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + (t & 0x7FFF_FFFF) + 2, 512))?).into_owned(), 0) };
+                let name = if p == 4 && (own || from.is_none()) { plain(&name).into() } else { name };
                 // Di sistema, ma non la fa il kernel: forse la fa la nostra libreria C, come `k_Nome`.
                 let ours = from.is_none() && !name.is_empty() && NAMES.binary_search(&&*name).is_err();
                 let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
@@ -538,8 +598,8 @@ impl Win {
                     None if name.is_empty() => self.stub(mem, &format!("{dll} n. {ord}"))?,
                     None => self.stub(mem, &name)?,
                 };
-                Image::touch(w, mem, base + first + k * 8, 8);
-                mem.write(base + first + k * 8, &to.to_le_bytes())?;
+                Image::touch(w, mem, base + first + k * p, p);
+                mem.write(base + first + k * p, &to.to_le_bytes()[..p as usize])?;
             }
             d += 20;
         }
@@ -558,16 +618,29 @@ impl Session {
     pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cmd: Option<&str>) -> Result<Loaded, i64> {
         let mut mem = Mem::default();
         (mem.stack, mem.top, mem.max) = (mem::TOP - PAGE, mem::TOP - (1 << 30), self.max_pages);
+        let mut h = [0; PAGE as usize];
+        w.files.read(exe, 0, &mut h);
+        let pe = le(&h, 0x3C, 4) as usize;
+        let small = h.get(pe..pe + 26).is_some_and(|h| (le(h, 4, 2), le(h, 24, 2)) == SMALL);
+        if small {
+            mem.shrink();
+            (mem.stack, mem.top) = (x86::TOP, x86::TOP);
+        }
+        let ptr = mem.long();
         // Su Windows ogni zona comincia a un multiplo di 64 KB, e c'è chi ci conta (V8).
         mem.grain = 1 << 16;
-        let mut win = Win { exe: to_win(&Self::full(w, exe)), images: self.images.clone(), ..Win::default() };
+        let mut win = Win { ptr, exe: to_win(&Self::full(w, exe)), images: self.images.clone(), ..Win::default() };
         win.stubs = mem.free(STUBS, mem.top)?;
         mem.map(win.stubs, STUBS, R | W)?;
-        win.stub(&mut mem, "ExitThread")?;
+        win.stub(&mut mem, "HaikuEnd")?;
         win.stub(&mut mem, "HaikuHold")?;
         let (_, stack) = win.place(w, &mut mem, Src::File(exe), dll_name(&win.exe.clone()), true, false)?;
         win.base = win.modules[0].base;
         win.dirs.push(w.files.parent(exe));
+        // Molti programmi di installazione mettono lì le librerie in comune.
+        for d in ["/Windows/SysWOW64", "/Windows/System32"] {
+            win.dirs.extend(Session::walk(w, 0, d, true, 0).ok());
+        }
         let mut order = Vec::new();
         win.link(w, &mut mem, 0, &mut order, 0)?;
         mem.map(SHARED, PAGE, R)?;
@@ -576,8 +649,12 @@ impl Session {
         win.env = env.iter().filter_map(|e| core::str::from_utf8(e).ok()?.split_once('=')).map(|(k, v)| (k.into(), if v.starts_with('/') && k != "PATH" { to_win(v) } else { v.into() })).collect();
         let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
         let (roaming, local) = (format!("{home}\\AppData\\Roaming"), format!("{home}\\AppData\\Local"));
-        let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", "AMD64"), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
-        // Chi nasce da un altro programma ha già le sue.
+        let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", if small { "x86" } else { "AMD64" }), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
+        // Chi nasce da un altro programma ha già le sue, tranne quella che dice com'è fatto lui.
+        win.env.retain(|e| !e.0.starts_with("PROCESSOR_ARCHITE"));
+        if small {
+            win.env.push(("PROCESSOR_ARCHITEW6432".into(), "AMD64".into()));
+        }
         for (k, v) in mie {
             if !win.env.iter().any(|e| e.0.eq_ignore_ascii_case(k)) {
                 win.env.push((k.into(), v.into()));
@@ -601,19 +678,23 @@ impl Session {
         mem.write(win.envs, &envs)?;
         mem.write(img, &image)?;
         // A 0x110 il lucchetto di chi carica le librerie (`RTL_CRITICAL_SECTION`): libero, chi lo guarda da sé lo vede così.
-        for (o, v) in [(0x10, win.base), (0x20, params), (0x30, 0x1000_0000), (0x110, at + 0x800), (0x118, 10), (0x120, BUILD | 2 << 32), (0x808, 0xFFFF_FFFF)] {
-            mem.write(at + o, &v.to_le_bytes())?;
-        }
         let text = |b: &[u8]| (b.len() as u64 - 2) | (b.len().min(0xFFFF) as u64) << 16;
-        for (o, v) in [(0x20, 4u64), (0x28, 8), (0x30, 12), (0x60, text(&image)), (0x68, img), (0x70, text(&cmd)), (0x78, win.cmd), (0x80, win.envs)] {
-            mem.write(params + o, &v.to_le_bytes())?;
+        let (a, b) = if small {
+            ([(8, win.base), (0x10, params), (0x18, 0x1000_0000), (0xA0, at + 0x800), (0xA4, 10), (0xAC, BUILD | 2 << 32), (0x804, 0xFFFF_FFFF)],
+             [(0x18, 4), (0x1C, 8), (0x20, 12), (0x38, text(&image)), (0x3C, img), (0x40, text(&cmd)), (0x44, win.cmd), (0x48, win.envs)])
+        } else {
+            ([(0x10, win.base), (0x20, params), (0x30, 0x1000_0000), (0x110, at + 0x800), (0x118, 10), (0x120, BUILD | 2 << 32), (0x808, 0xFFFF_FFFF)],
+             [(0x20, 4), (0x28, 8), (0x30, 12), (0x60, text(&image)), (0x68, img), (0x70, text(&cmd)), (0x78, win.cmd), (0x80, win.envs)])
+        };
+        for (to, v) in a.map(|(o, v)| (at + o, v)).into_iter().chain(b.map(|(o, v)| (params + o, v))) {
+            mem.write(to, &v.to_le_bytes())?;
         }
         let mut entry = win.modules[0].base + win.modules[0].entry;
         // Con delle librerie si parte da `haiku_start` (`apps/hcrt`), che le prepara in ordine e poi va all'ingresso.
         if order.len() > 1 {
             let crt = win.need(w, &mut mem, "msvcrt.dll", &mut order, 0)?.ok_or(ENOEXEC)?;
             order.retain(|&i| i != 0);
-            let mut b = pack(&[(entry, 8), (order.len() as u64, 8)]);
+            let mut b = pack(&[(entry, ptr as usize), (order.len() as u64, ptr as usize)]);
             b.extend(win.starts(&order));
             mem.write(list, &b)?;
             entry = win.export(w, &mut mem, crt, "haiku_start", 0, 0)?.ok_or(ENOEXEC)?;
@@ -621,7 +702,11 @@ impl Session {
         mem.protect(win.stubs, STUBS, R | X)?;
         let pid = self.next;
         let mut cpu = win.thread(&mut mem, pid, pid, entry, at, stack)?;
+        // Il secondo argomento di `haiku_start`.
         cpu.regs[RDX] = list;
+        if small {
+            mem.write(cpu.regs[RSP] + 8, &list.to_le_bytes()[..4])?;
+        }
         let name = path.rsplit('/').next().unwrap_or(path).into();
         Ok(Loaded { mem, cpu, exe, name, args, win: Some(Box::new(win)) })
     }

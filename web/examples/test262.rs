@@ -12,7 +12,7 @@ const SKIP: &[&str] = &[
     "SharedArrayBuffer", "Temporal", "decorators", "tail-call-optimization", "ShadowRealm", "source-phase-imports", "source-phase-imports-module-source", "cross-realm",
     "resizable-arraybuffer", "explicit-resource-management", "json-parse-with-source", "legacy-regexp", "Math.sumPrecise", "joint-iteration", "immutable-arraybuffer",
     "nonextensible-applies-to-private", "import-defer", "export-defer", "import-text", "import-bytes", "await-dictionary", "error-stack-accessor", "Iterator.prototype.join",
-    "regexp-buffer-boundaries", "iterator-chunking", "iterator-includes", "IsHTMLDDA", "host-gc-required", "canonical-tz", "Intl.DurationFormat", "Intl.Era-monthcode", "Intl.Locale-info",
+    "regexp-buffer-boundaries", "iterator-chunking", "iterator-includes", "host-gc-required", "canonical-tz", "Intl.DurationFormat", "Intl.Era-monthcode", "Intl.Locale-info",
 ];
 
 #[derive(Default)]
@@ -79,7 +79,7 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static A: Counted = Counted;
 
-const PRE: &str = "var print=s=>console.log(s);var $262={global:globalThis,gc:__gc,evalScript:__script,detachArrayBuffer:b=>{b.detached||b.transfer()},agent:{}};delete globalThis.__gc;delete globalThis.__script;";
+const PRE: &str = "var print=s=>console.log(s);var $262={global:globalThis,gc:__gc,evalScript:__script,detachArrayBuffer:b=>{b.detached||b.transfer()},agent:{},IsHTMLDDA:__all()};for(let k of ['__gc','__script','__all'])delete globalThis[k];";
 
 fn n_gc(it: &mut Interp, _: &Value, _: &[Value]) -> Res { it.gc(); Ok(Value::Undef) }
 fn n_script(it: &mut Interp, _: &Value, a: &[Value]) -> Res { let s = it.to_str(&a[0])?; it.run_source(s.as_str(), "script", true) }
@@ -105,7 +105,7 @@ fn run(root: &Path, path: &Path, src: &str, m: &Meta, strict: bool, gc: bool) ->
     it.free.store(MEM, Ordering::Relaxed);
     it.set_clock(1.7e12);
     let g = it.global;
-    for (n, f) in [("__gc", n_gc as Native), ("__script", n_script)] {
+    for (n, f) in [("__gc", n_gc as Native), ("__script", n_script), ("__all", |_, _, _| Ok(web::js::value::ALL.into()))] {
         let f = it.new_clos(n, 0, f, vec![]);
         it.set_raw(g, n, f.into(), WC);
     }

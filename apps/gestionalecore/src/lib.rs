@@ -23,7 +23,10 @@ pub use haiku_testo::{Metrics, Posti, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, S
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
 
 /// Tipi dei campi come si chiamano a schermo, nell'ordine della scelta.
-pub const KINDS: [&str; 7] = ["Testo", "Numero", "Data", "Sì o no", "Scelta", "Collegamento", "Formula"];
+pub const KINDS: [&str; 10] = ["Testo", "Numero", "Data", "Sì o no", "Scelta", "Collegamento", "Formula", "Testo lungo", "Numero progressivo", "Somma dai collegati"];
+/// I tipi (indici di `KINDS`) che un campo può diventare rileggendo i suoi valori.
+pub(crate) const RETYPE: [usize; 7] = [0, 1, 2, 3, 4, 7, 8];
+pub const MESI: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 
 /// Cosa si sta scrivendo in basso o in mezzo (oltre alle celle).
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +38,12 @@ pub enum Ask {
     FieldKind(String),
     LinkTable(String),
     Formula(String),
+    Rollup(String),
     RenameField(usize),
+    /// Tipo nuovo per un campo che c'è già.
+    Retype(usize),
+    /// Conferma: togliere la tabella aperta.
+    DropTable,
     ViewName,
     /// Regole della vista `k` (più righe; Ctrl+Invio salva).
     ViewRules(usize),
@@ -76,6 +84,10 @@ pub(crate) enum Hit {
     Answer(usize),
     /// Officina: un elemento posato sulla schermata (si sceglie, si trascina).
     Piece(usize),
+    /// Calendario: mese prima, dopo, o di oggi.
+    Month(i32),
+    /// Calendario: un giorno (`AAAAMMGG`) del campo data; scelto due volte, riga nuova.
+    Date(u32),
     /// Officina: apre o chiude la mappa del programma.
     Map,
     /// Cruscotto: un gruppo toccato (tabella, campo, valore) filtra tutti i pezzi di quella tabella.
@@ -139,6 +151,12 @@ pub struct Gestionale {
     pub want_import: bool,
     pub export: Option<u8>,
     undo: Vec<Base>,
+    /// Ordine e filtro al volo (un clic sull'intestazione, ☰): non si salvano finché non diventano una vista.
+    pub order: Option<(usize, bool)>,
+    pub only: Option<(usize, String)>,
+    /// Calendario: mesi avanti o indietro da oggi, e giorno scelto.
+    pub month: i32,
+    pub day: u32,
     /// Pezzi proposti dal Costruttore, in attesa del sì.
     pub plan: Vec<haiku_archivio::piano::Pezzo>,
     pub(crate) scroll: i32,
@@ -186,7 +204,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), order: None, only: None, month: 0, day: 0, plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -212,7 +230,21 @@ impl Gestionale {
 
     /// Gruppi di righe della vista aperta, già filtrati dalla ricerca.
     pub fn groups(&self) -> (haiku_md::vault::View, Vec<(String, Vec<usize>)>) {
-        let (v, mut g) = self.base.view(self.t, self.src());
+        let tb = &self.base.tables[self.t];
+        let mut src = String::from(self.src());
+        if let Some((f, desc)) = self.order.filter(|o| o.0 < tb.fields.len()) {
+            src.push_str(&format!("\nsort: {}{}", if desc { "-" } else { "" }, tb.fields[f].name));
+        }
+        // Il calendario sul telefono è un elenco: in ordine di data.
+        if let Some(f) = self.calendar().filter(|_| self.narrow() && self.order.is_none()) {
+            src.push_str(&format!("\nsort: {}", tb.fields[f].name));
+        }
+        let (v, mut g) = self.base.view(self.t, &src);
+        if let Some((f, want)) = self.only.as_ref().filter(|o| o.0 < tb.fields.len()) {
+            for x in &mut g {
+                x.1.retain(|&r| self.base.value(self.t, r, *f).map(|v| show(&v)).unwrap_or_default() == *want);
+            }
+        }
         if !self.find.is_empty() {
             let q = self.find.to_lowercase();
             let tb = &self.base.tables[self.t];
@@ -268,6 +300,64 @@ impl Gestionale {
         v.layout == Layout::Board && !self.narrow()
     }
 
+    /// La vista aperta a calendario: il campo data che la regola (il gruppo, o il primo).
+    pub fn calendar(&self) -> Option<usize> {
+        let (v, _) = self.base.view(self.t, self.src());
+        let tb = &self.base.tables[self.t];
+        let date = |f: &usize| tb.fields[*f].kind == Kind::Date;
+        (v.layout == Layout::Calendar).then(|| tb.field(&v.group).filter(date).or_else(|| (0..tb.fields.len()).find(date)))?
+    }
+
+    /// Scrive la riga `key: value` nella vista aperta; se non c'è una vista, ne fa una che si chiama `name`.
+    fn view_line(&mut self, name: &str, key: &str, value: &str) {
+        self.snap();
+        let tb = &mut self.base.tables[self.t];
+        let k = match self.view.filter(|&k| k < tb.views.len()) {
+            Some(k) => k,
+            None => {
+                tb.views.push((String::from(name), String::new()));
+                tb.views.len() - 1
+            }
+        };
+        let src = &mut tb.views[k].1;
+        let mut lines: Vec<String> = src.lines().filter(|l| l.split(':').next().map(str::trim) != Some(key)).map(String::from).collect();
+        lines.push(format!("{key}: {value}"));
+        *src = lines.join("\n");
+        self.view = Some(k);
+    }
+
+    /// Mostra la vista come tabella, lavagna, calendario o grafico, scegliendo da sé il campo che serve.
+    fn show_as(&mut self, k: usize) {
+        let tb = &self.base.tables[self.t];
+        let pick = |want: fn(&Kind) -> bool| (want(&tb.fields[self.col].kind).then_some(self.col)).or_else(|| tb.fields.iter().position(|f| want(&f.kind))).map(|f| tb.fields[f].name.clone());
+        let (name, layout, group) = match k {
+            1 => ("Lavagna", "board", pick(|k| matches!(k, Kind::Choice(_))).or_else(|| pick(|k| matches!(k, Kind::Link(_) | Kind::Bool)))),
+            2 => ("Calendario", "calendar", pick(|k| *k == Kind::Date)),
+            3 => ("Grafico", "chart", pick(|k| matches!(k, Kind::Choice(_) | Kind::Link(_) | Kind::Bool))),
+            _ => return if self.view.is_some() { self.view_line("", "as", "table") },
+        };
+        let Some(group) = group else {
+            self.msg = String::from(if k == 2 { "Per il calendario serve un campo data." } else { "Serve un campo scelta o collegamento." });
+            return;
+        };
+        self.view_line(name, "group", &group);
+        self.view_line(name, "as", layout);
+    }
+
+    /// Via ordine e filtro al volo (dopo un cambio ai campi gli indici non valgono più).
+    fn unfilter(&mut self) {
+        (self.order, self.only) = (None, None);
+    }
+
+    /// Ordine al volo sul campo `f`: su, giù, niente.
+    fn sort_by(&mut self, f: usize) {
+        self.order = match self.order {
+            Some((g, false)) if g == f => Some((f, true)),
+            Some((g, true)) if g == f => None,
+            _ => Some((f, false)),
+        };
+    }
+
     /// Testo da modificare per la cella (come la si scrive, non come si mostra).
     pub fn edit_text(&self, r: usize, f: usize) -> String {
         let tb = &self.base.tables[self.t];
@@ -280,6 +370,8 @@ impl Gestionale {
     pub fn open_table(&mut self, t: usize) {
         if t < self.base.tables.len() {
             (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page, self.screen) = (t, None, None, 0, None, 0, false, None);
+            (self.month, self.day) = (0, 0);
+            self.unfilter();
         }
     }
 
@@ -375,7 +467,7 @@ impl Gestionale {
     /// Fine di una domanda: fa quel che chiedeva.
     fn answer(&mut self, a: Ask, s: String) {
         let s = String::from(s.trim());
-        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_) | Ask::Confirm) {
+        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_) | Ask::Confirm | Ask::DropTable) {
             return;
         }
         let t = self.t;
@@ -387,17 +479,16 @@ impl Gestionale {
             }
             Ask::RenameTable => {
                 self.snap();
-                let old = core::mem::replace(&mut self.base.tables[t].name, s.clone());
-                for tb in &mut self.base.tables {
-                    for f in &mut tb.fields {
-                        if f.kind == Kind::Link(old.clone()) {
-                            f.kind = Kind::Link(s.clone());
-                        }
-                    }
-                }
+                self.base.rename_table(t, &s);
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
-            Ask::FieldKind(_) | Ask::Model => {}
+            Ask::FieldKind(_) | Ask::Model | Ask::Retype(_) => {}
+            Ask::DropTable => {
+                self.snap();
+                if self.base.remove_table(t, &show) {
+                    self.open_table(t.min(self.base.tables.len() - 1));
+                }
+            }
             Ask::NewScreen => self.new_screen(&s),
             Ask::Element(k) => self.add_element(k, &s),
             Ask::Note => self.note(format!("nota: {s}")),
@@ -417,9 +508,10 @@ impl Gestionale {
             }
             Ask::LinkTable(n) => self.add_field(&n, Kind::Link(s)),
             Ask::Formula(n) => self.add_field(&n, Kind::Formula(s)),
+            Ask::Rollup(n) => self.add_field(&n, Kind::Rollup(s)),
             Ask::RenameField(f) => {
                 self.snap();
-                self.base.tables[t].fields[f].name = s;
+                self.base.rename_field(t, f, &s);
             }
             Ask::ViewName => {
                 self.snap();
@@ -450,10 +542,37 @@ impl Gestionale {
             4 => Kind::Choice(Vec::new()),
             5 => return self.ask = Some((Ask::LinkTable(n), String::new())),
             6 => return self.ask = Some((Ask::Formula(n), String::new())),
+            7 => Kind::Long,
+            8 => Kind::Serial,
+            9 => return self.ask = Some((Ask::Rollup(n), String::new())),
             _ => Kind::Text,
         };
         self.ask = None;
         self.add_field(&n, kind);
+    }
+
+    /// Tipo nuovo per il campo `f` (le celle si rileggono; quelle che non vanno si svuotano, Ctrl+Z torna).
+    fn retype(&mut self, f: usize, k: usize) {
+        let kind = match k {
+            0 => Kind::Text,
+            1 => Kind::Num,
+            2 => Kind::Date,
+            3 => Kind::Bool,
+            4 => Kind::Choice(Vec::new()),
+            7 => Kind::Long,
+            8 => Kind::Serial,
+            _ => {
+                self.msg = "Per questo tipo fai un campo nuovo.".into();
+                return;
+            }
+        };
+        self.ask = None;
+        self.snap();
+        self.unfilter();
+        let lost = self.base.set_kind(self.t, f, kind, &show);
+        if lost > 0 {
+            self.msg = format!("{lost} valori non andavano bene e sono vuoti: Ctrl Z per tornare.");
+        }
     }
 
     /// Un messaggio della scrivania: se l'ha usato.
@@ -489,11 +608,10 @@ impl Gestionale {
                 }
                 8 | K_PAROLA | K_TUTTO => canc(&mut s, b),
                 _ => match (ch, &a) {
-                    (Some(c), Ask::FieldKind(n)) => {
-                        if let Some(d) = c.to_digit(10).filter(|d| (1..=7).contains(d)) {
-                            let n = n.clone();
-                            self.pick_kind(n, d as usize - 1);
-                            return true;
+                    (Some(c), Ask::FieldKind(_) | Ask::Retype(_)) => {
+                        if let Some(d) = c.to_digit(10) {
+                            self.ask = Some((a, s));
+                            return self.click_hit(Hit::Kind((d as usize + 9) % 10));
                         }
                     }
                     (Some(c), Ask::Model) => {
@@ -515,6 +633,7 @@ impl Gestionale {
         if ctrl {
             match ch.map(|c| c.to_ascii_lowercase()) {
                 Some('n') => self.new_row(),
+                Some('d') => return self.menu(19),
                 Some('z') => return self.menu(10),
                 Some('f') => self.ask = Some((Ask::Find, self.find.clone())),
                 Some('b') => self.ask = Some((Ask::Build, String::new())),
@@ -589,6 +708,7 @@ impl Gestionale {
                 self.snap();
                 self.base.remove_field(t, self.col);
                 self.col = 0;
+                self.unfilter();
             }
             7 => self.ask = Some((Ask::RenameField(self.col), self.base.tables[t].fields[self.col].name.clone())),
             8 => self.ask = Some((Ask::RenameTable, self.base.tables[t].name.clone())),
@@ -600,6 +720,7 @@ impl Gestionale {
                 Some(b) => {
                     self.base = b;
                     self.changed = true;
+                    self.unfilter();
                     self.t = self.t.min(self.base.tables.len() - 1);
                     self.view = self.view.filter(|&v| v < self.base.tables[self.t].views.len());
                     self.sel = self.sel.filter(|&r| r < self.base.tables[self.t].rows.len());
@@ -614,6 +735,50 @@ impl Gestionale {
             }
             12 => self.ask = Some((Ask::Find, self.find.clone())),
             13 => self.ask = Some((Ask::Model, String::new())),
+            19 => {
+                let Some(r) = self.sel else { return false };
+                self.snap();
+                self.sel = Some(self.base.copy_row(t, r));
+                self.segui = true;
+            }
+            20 if self.base.tables.len() > 1 => self.ask = Some((Ask::DropTable, String::new())),
+            21 if self.col > 0 => self.ask = Some((Ask::Retype(self.col), String::new())),
+            22 | 23 => {
+                let g = if id == 22 { self.col.wrapping_sub(1) } else { self.col + 1 };
+                if self.col > 0 && g > 0 && g < self.base.tables[t].fields.len() {
+                    self.snap();
+                    self.unfilter();
+                    self.base.swap_fields(t, self.col, g);
+                    self.col = g;
+                }
+            }
+            24 if self.col > 0 => {
+                let names: Vec<String> = self.cols().into_iter().filter(|&f| f != self.col).map(|f| self.base.tables[t].fields[f].name.clone()).collect();
+                self.view_line("Campi scelti", "show", &names.join(", "));
+                self.col = 0;
+            }
+            25 if self.view.is_some() => self.view_line("", "show", ""),
+            26 => self.order = Some((self.col, false)),
+            27 => self.order = Some((self.col, true)),
+            28 => {
+                let Some(r) = self.sel else { return false };
+                self.only = Some((self.col, self.base.value(t, r, self.col).map(|v| show(&v)).unwrap_or_default()));
+                self.scroll = 0;
+            }
+            29 => {
+                self.unfilter();
+                self.find.clear();
+            }
+            50 if self.order.is_some() => {
+                let (f, desc) = self.order.take().unwrap();
+                let name = self.base.tables[t].fields[f].name.clone();
+                self.view_line(&format!("Per {name}"), "sort", &format!("{}{name}", if desc { "-" } else { "" }));
+            }
+            51..=54 => self.show_as(id as usize - 51),
+            55 => {
+                let name = self.base.tables[t].fields[self.col].name.clone();
+                self.view_line(&format!("Per {name}"), "group", &name);
+            }
             14 => self.want_import = true,
             17 => self.ask = Some((Ask::Build, String::new())),
             30 => self.ask = Some((Ask::NewScreen, String::new())),
@@ -622,10 +787,17 @@ impl Gestionale {
             33 => self.ask = Some((Ask::Note, String::new())),
             40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
+            56 => self.export = Some(3),
             18 if self.sel.is_some() => self.export = Some(2),
             100..=199 => self.open_table(id as usize - 100),
-            200 => self.view = None,
-            201..=299 if (id as usize - 201) < self.base.tables[t].views.len() => self.view = Some(id as usize - 201),
+            200 => {
+                self.view = None;
+                self.unfilter();
+            }
+            201..=299 if (id as usize - 201) < self.base.tables[t].views.len() => {
+                self.view = Some(id as usize - 201);
+                self.unfilter();
+            }
             _ => return false,
         }
         true
@@ -663,12 +835,31 @@ impl Gestionale {
             Hit::Unfilter => self.filtro = None,
             Hit::Strip(t, r) => self.drag = Some((t, r)),
             Hit::Day(_) => {}
-            Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
+            Hit::View(v) => {
+                (self.view, self.sel, self.scroll, self.month, self.day) = (v, None, 0, 0, 0);
+                self.unfilter();
+            }
+            Hit::Month(d) => self.month = if d == 0 { 0 } else { self.month + d },
+            Hit::Date(d) => {
+                if self.day == d {
+                    if let Some(f) = self.calendar() {
+                        self.new_row();
+                        let r = self.sel.unwrap_or(0);
+                        self.base.tables[self.t].rows[r].cells[f] = format!("{:04}-{:02}-{:02}", d / 10000, d / 100 % 100, d % 100);
+                        self.col = 0;
+                    }
+                } else {
+                    (self.day, self.sel, self.edit) = (d, None, None);
+                }
+            }
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
             Hit::NewField => return self.menu(2),
             Hit::NewRow => self.new_row(),
-            Hit::Head(f) => self.col = f,
+            Hit::Head(f) => {
+                self.col = f;
+                self.sort_by(f);
+            }
             Hit::Cell(r, f) => {
                 if self.edit.is_some() && (self.sel, self.col) != (Some(r), f) && !self.commit() {
                     return true;
@@ -682,8 +873,10 @@ impl Gestionale {
                 }
             }
             Hit::Kind(k) => {
-                if let Some((Ask::FieldKind(n), _)) = self.ask.clone() {
-                    self.pick_kind(n, k);
+                match self.ask.clone() {
+                    Some((Ask::FieldKind(n), _)) => self.pick_kind(n, k),
+                    Some((Ask::Retype(f), _)) => self.retype(f, k),
+                    _ => {}
                 }
             }
             Hit::Pick(t) => {
@@ -808,6 +1001,9 @@ impl Gestionale {
         let mut s = format!("{} · {} {} · {} campi", tb.name, n, if n == 1 { "riga" } else { "righe" }, tb.fields.len());
         if !self.find.is_empty() {
             s.push_str(&format!(" · cerca «{}»", self.find));
+        }
+        if let Some((f, v)) = self.only.as_ref().filter(|o| o.0 < tb.fields.len()) {
+            s.push_str(&format!(" · solo {} = {}", tb.fields[*f].name, if v.is_empty() { "vuoto" } else { v }));
         }
         s
     }

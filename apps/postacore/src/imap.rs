@@ -183,6 +183,8 @@ pub enum Lavoro {
     Cerca { cartella: String, parola: String },
     /// Le testate di messaggi precisi (quelli trovati dalla ricerca).
     Testate { cartella: String, uids: Vec<u32> },
+    /// Via dalla cartella i messaggi con questo Message-ID (la copia di prima di una bozza).
+    Scarta { cartella: String, mid: String },
 }
 
 #[derive(Debug)]
@@ -225,6 +227,12 @@ pub struct Imap {
     totale: u32,
     validita: u32,
     ha_move: bool,
+    ha_idle: bool,
+    /// IDLE: 0 no, 1 chiesto, 2 il server ha detto avanti, 3 mandato DONE. `basta`: chiudere appena si può.
+    idle: u8,
+    basta: bool,
+    /// Il server ha detto, durante IDLE, che la cartella è cambiata.
+    pub novita: bool,
     cartelle: Vec<Cartella>,
     testate: Vec<Testata>,
     trovati: Vec<u32>,
@@ -233,7 +241,7 @@ pub struct Imap {
 
 impl Imap {
     pub fn new(utente: &str, segreto: &str, oauth: bool, tz: i32) -> Imap {
-        Imap { fase: Fase::Saluto, utente: utente.into(), segreto: segreto.into(), oauth, tz, ent: Vec::new(), n: 0, coda: VecDeque::new(), ora: None, scelta: String::new(), totale: 0, validita: 0, ha_move: false, cartelle: Vec::new(), testate: Vec::new(), trovati: Vec::new(), eventi: Vec::new() }
+        Imap { fase: Fase::Saluto, utente: utente.into(), segreto: segreto.into(), oauth, tz, ent: Vec::new(), n: 0, coda: VecDeque::new(), ora: None, scelta: String::new(), totale: 0, validita: 0, ha_move: false, ha_idle: false, idle: 0, basta: false, novita: false, cartelle: Vec::new(), testate: Vec::new(), trovati: Vec::new(), eventi: Vec::new() }
     }
 
     pub fn morta(&self) -> bool {
@@ -247,7 +255,24 @@ impl Imap {
 
     pub fn chiedi(&mut self, l: Lavoro, out: &mut Vec<u8>) {
         self.coda.push_back(l);
+        self.smetti(out);
         self.avanti(out);
+    }
+
+    /// Se la cartella scelta è `c` e il server sa farlo, si resta in ascolto: la posta nuova arriva subito.
+    pub fn attendi(&mut self, c: &str, out: &mut Vec<u8>) {
+        if self.ha_idle && self.idle == 0 && self.scelta == c && self.fermo() {
+            self.idle = 1;
+            self.cmd(out, "IDLE");
+        }
+    }
+
+    fn smetti(&mut self, out: &mut Vec<u8>) {
+        self.basta |= self.idle > 0;
+        if self.basta && self.idle == 2 {
+            out.extend_from_slice(b"DONE\r\n");
+            self.idle = 3;
+        }
     }
 
     fn cmd(&mut self, out: &mut Vec<u8>, c: &str) {
@@ -256,7 +281,7 @@ impl Imap {
     }
 
     fn avanti(&mut self, out: &mut Vec<u8>) {
-        if self.fase != Fase::Pronta || self.ora.is_some() {
+        if self.fase != Fase::Pronta || self.ora.is_some() || self.idle > 0 {
             return;
         }
         let Some(l) = self.coda.pop_front() else { return };
@@ -264,7 +289,7 @@ impl Imap {
             Lavoro::Cartelle | Lavoro::Aggiungi { .. } => None,
             // Sempre di nuovo: dice quanti messaggi ci sono adesso.
             Lavoro::Elenco { cartella, .. } => Some(cartella.clone()),
-            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } | Lavoro::Testate { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
+            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } | Lavoro::Testate { cartella, .. } | Lavoro::Scarta { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
         };
         self.ora = Some((l, 0));
         match c {
@@ -298,6 +323,12 @@ impl Imap {
                 self.testate.clear();
                 format!("UID FETCH {} {TESTATE}", lista(uids))
             }
+            (Lavoro::Scarta { mid, .. }, 0) => {
+                self.trovati.clear();
+                format!("UID SEARCH HEADER Message-ID {}", q(mid))
+            }
+            (Lavoro::Scarta { .. }, 1) => format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", lista(&self.trovati)),
+            (Lavoro::Scarta { .. }, _) => String::from("EXPUNGE"),
             (Lavoro::Corpo { uid, max, .. }, _) => format!("UID FETCH {uid} (BODY.PEEK[]<0.{max}>)"),
             (Lavoro::Segni { uids, segno, metti, .. }, _) => format!("UID STORE {} {}FLAGS.SILENT ({segno})", lista(uids), if *metti { '+' } else { '-' }),
             (Lavoro::Sposta { uids, in_, .. }, 0) if self.ha_move => format!("UID MOVE {} {}", lista(uids), q(in_)),
@@ -333,6 +364,7 @@ impl Imap {
         let ancora = match &l {
             Lavoro::Sposta { .. } => !self.ha_move && p < 2,
             Lavoro::Elimina { .. } => p < 1,
+            Lavoro::Scarta { .. } => p < 2 && !self.trovati.is_empty(),
             _ => false,
         };
         if ancora {
@@ -373,6 +405,13 @@ impl Imap {
         let Some(tag) = v.first().map(V::testo) else { return };
         let resto = |k: usize| v.iter().skip(k).map(V::testo).collect::<Vec<_>>().join(" ");
         if tag == "+" {
+            if self.idle > 0 {
+                self.idle = 2;
+                if self.basta {
+                    self.smetti(out);
+                }
+                return;
+            }
             // Il server aspetta il letterale (o, con OAuth, ci dice perché rifiuta).
             match &self.ora {
                 Some((Lavoro::Aggiungi { dati, .. }, _)) => {
@@ -401,8 +440,14 @@ impl Imap {
                 Fase::Saluto if a.e("PREAUTH") => self.fase = Fase::Pronta,
                 _ => {}
             }
+            if self.idle > 0 && v.get(2).is_some_and(|x| x.e("EXISTS") || x.e("EXPUNGE") || x.e("FETCH")) {
+                self.novita = true;
+                self.smetti(out);
+                return;
+            }
             if a.e("CAPABILITY") {
                 self.ha_move |= v.iter().any(|x| x.e("MOVE"));
+                self.ha_idle |= v.iter().any(|x| x.e("IDLE"));
             } else if a.e("LIST") {
                 let segni: Vec<String> = v.get(2).map_or(&[][..], V::lista).iter().map(|x| x.testo().to_ascii_lowercase()).collect();
                 let server = v.get(4).map(V::testo).unwrap_or_default();
@@ -438,6 +483,12 @@ impl Imap {
                 }
             }
             return;
+        }
+        if self.idle > 0 {
+            (self.idle, self.basta) = (0, false);
+            // Un server che rifiuta IDLE non lo si richiede.
+            self.ha_idle &= ok;
+            return self.avanti(out);
         }
         match self.fase {
             Fase::Capacita => {

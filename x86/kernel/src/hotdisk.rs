@@ -111,7 +111,7 @@ pub fn start(bar: u64, len: u64, d: pci::Dev, window: u64, mem: Mem, name: Strin
     if info.sectors > MAX_SECTORS || info.sector_size as usize > HALF {
         return Err(Error::Controller);
     }
-    let slot: Slot = Rc::new(RefCell::new(Some(blkdev::channel(Box::new(nv)))));
+    let slot: Slot = Rc::new(RefCell::new(Some(blkdev::channel(Box::new(nv), &name))));
     let front = Front { slot: slot.clone(), info, tuned: info.clamp(Tuning::BASE), bounce: window + HALF as u64 };
     crate::console::puts(&format!("[ok] disco esterno {}: {} ({} MB), dati solo dalla sua finestra\n", name, info.model.as_str(), info.bytes() >> 20));
     let disk = Disk { slot, name };

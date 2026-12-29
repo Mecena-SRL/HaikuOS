@@ -1,6 +1,6 @@
 //! Il suono arrivato alle cuffie finte di `test-usb-radio.sh`, musica o voce: una nota a 1 kHz, che deve essere intera.
 //! Dice quanto dura e quanti campioni non somigliano a quelli di dieci giri prima (salti, vuoti, blocchi persi).
-//!     cargo run --release --example cuffie -- suono.sbc|suono.pcm [ms]
+//!     cargo run --release --example cuffie -- suono.sbc|suono.aac|suono.pcm [ms]
 //! Coi ms si guarda solo la prima nota, lunga così: dietro può esserci già l'inizio di un'altra.
 //! E la nota che esce dal loro microfono, a 800 Hz: `-- microfono CARTELLA` scrive `microfono.sbc` e `microfono.pcm`.
 
@@ -9,6 +9,7 @@
 mod cuffia;
 
 use haudio::sbc::{Conf, Sbc, VOICE_FRAMES};
+use prisma::audio::aac::AacDecoder;
 
 fn mic(to: &str) {
     let note = |i: usize, rate: f64| (i as f64 * 800.0 / rate * std::f64::consts::TAU).sin() * 0.5;
@@ -49,6 +50,18 @@ fn main() {
     if arg(1).ends_with(".pcm") {
         let pcm: Vec<f64> = b.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]]) as f64 / 32768.0).collect();
         return println!("8000 Hz: {}", note(&pcm, 8000));
+    }
+    if arg(1).ends_with(".aac") {
+        let (mut at, mut out, mut dec) = (0, Vec::new(), None);
+        while at < b.len() {
+            let n = u16::from_be_bytes([b[at], b[at + 1]]) as usize;
+            let (asc, data) = cuffia::latm(&b[at + 2..][..n]).unwrap_or_else(|| panic!("messaggio rovinato al byte {at}"));
+            dec.get_or_insert_with(|| AacDecoder::new(&asc).unwrap()).decode(&data, &mut out).expect("blocco rovinato");
+            at += 2 + n;
+        }
+        let d = dec.expect("nessun suono");
+        let pcm: Vec<f64> = out.iter().step_by(d.channels as usize).map(|v| *v as f64 / 2f64.powi(31)).collect();
+        return println!("{} Hz AAC, {} kbit/s: {}", d.rate, b.len() * 8 / (pcm.len() * 1000 / d.rate as usize), note(&pcm, d.rate as usize));
     }
     let (mut r, mut at, mut pcm, mut how) = (cuffia::Reader::new(), 0, Vec::new(), None);
     while at < b.len() {

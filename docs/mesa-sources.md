@@ -14,19 +14,19 @@ Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA si legg
 
 Per accendere la scheda (`gpudrv/src/nvidia.rs`, `nvidia/`) si legge nouveau, il driver di Linux, allo stesso commit di i915 (più sotto): ogni file porta la licenza MIT, Copyright © 2012-2022 Red Hat Inc. e 2016-2017 NVIDIA CORPORATION. Da `drivers/gpu/drm/nouveau/`:
 
-- `nvkm/falcon/{base,gm200,gp102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
-- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
+- `nvkm/falcon/{base,gm200,gp102,ga100,ga102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
+- `nvkm/subdev/acr/{base,gm200,gp102,gv100,tu102,ga100,ga102,lsfw}.c`, `nvkm/engine/sec2/{gp102,tu102,ga102}.c`, `nvkm/subdev/gsp/{ga100,ga102}.c`, `nvkm/engine/nvdec/ga102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,tu102,ga100,ga102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
 - `nvkm/subdev/bios/{image,pcir,npde,bit,pmu,P0260}.c`, `nvkm/subdev/devinit/gm200.c`, `nvkm/engine/gr/gm107.c`: la ROM della scheda, il programma della ventola, gli sbalzi di corrente.
-- `nvkm/subdev/mmu/vmm{gf100,gp100}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
-- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
+- `nvkm/subdev/mmu/vmm{gf100,gp100,gv100,tu102}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
+- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100,gv100,tu102,ga100,ga102}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108,tu102,ga102}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
 
-Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
+Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`; per le Ampere il commit `8a0a5345705e069e398a79dbcba96c5db54a37f1`), le intestazioni e `kernel_falcon_ga102.c` di `NVIDIA/open-gpu-kernel-modules` (commit `f6913565e860631c94879f463d0f3e0a7e7da9e2`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
 
 Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad` (21/12/2026), tutto MIT e Copyright © 2006-2026 Intel Corporation:
 
 - `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole di ogni generazione; `elk/tests/gen{7,7.5}/`: istruzioni di confronto per la 7ª.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`, `gen125.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
@@ -38,14 +38,20 @@ Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driv
 - `gt/intel_ring_submission.c`, `gt/gen6_engine_cs.c`, `gt/gen7_renderclear.c`, `intel_clock_gating.c`: tutto ciò che è solo della 7ª.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
+Per la 12,5 (Arc A, Core Ultra) si legge anche `xe`, l'altro driver Intel di Linux, stesso commit e stessa licenza, Copyright © 2021-2024 Intel Corporation. Da `drivers/gpu/drm/xe/`:
+
+- `xe_execlist.c`, `xe_lrc.c`, `xe_hw_engine.c`, `xe_ring_ops.c`, `xe_gt_ccs_mode.c`: coda diretta, contesto, motori di calcolo, fine lavoro.
+- `xe_wa.c`, `xe_tuning.c`, `xe_gt_mcr.c`, `xe_gt_topology.c`, `xe_mocs.c`, `xe_pat.c`, `xe_force_wake.c`, `xe_guc_pc.c`, `regs/`: correzioni, registri in più copie, unità accese, cache, sveglia, frequenza.
+- `xe_vram.c`, `xe_ggtt.c`, `xe_pt.c`: memoria della scheda e tabelle delle pagine.
+
 Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:
 
 - `intel/intel-graphics-compiler` (IGC), commit `af656b305ccb1cfaf6deedab62c815bc6b8161ba`, `visa/` (Copyright © 2017-2026): attese tra istruzioni, unità a coppie, che cosa la 12ª non ha più.
-- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/` (Copyright © 2019-2026): lancio, unità separate, cache L3.
+- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/`, `xe_hpg_core/` e `command_stream/` (Copyright © 2019-2026): lancio, unità separate, cache L3, fine di una lista.
 
 Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di Valve Corporation, Advanced Micro Devices, Red Hat e Bas Nieuwenhuizen. Da `src/amd/`:
 
-- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
+- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_assembler.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
 - `common/ac_descriptors.c`, `ac_shader_util.h`, `ac_gpu_info.c`, `registers/gfx10.json` (Copyright 2012-2017 Advanced Micro Devices, Inc.): descrittori dei buffer, registri di lancio, misure.
 - `common/amdgpu_devices.c` (Copyright 2023 Google LLC): quante unità ha ogni modello e quali sono spente su schede vere.
 

@@ -300,7 +300,7 @@ class! { NSBundle: NSObject, 1;
     - "bundleURL"(o) -> Ref { auto(file_url(pack(o).path.as_bytes(), true)) }
     - "resourcePath"(o) -> Ref { words(&inner(&pack(o).path, "Resources")) }
     - "resourceURL"(o) -> Ref { auto(file_url(inner(&pack(o).path, "Resources").as_bytes(), true)) }
-    - "executableArchitectures"(_o) -> Ref { listing([number(0x0100_0007)]) } - "executablePath"(o) -> Ref { words(&pack(o).exe) }
+    - "executableArchitectures"(_o) -> Ref { listing([number(if arm::on() { 0x0100_000C } else { 0x0100_0007 })]) } - "executablePath"(o) -> Ref { words(&pack(o).exe) }
     - "executableURL"(o) -> Ref { auto(file_url(pack(o).exe.as_bytes(), false)) }
     - "privateFrameworksPath"(o) -> Ref { words(&inner(&pack(o).path, "Frameworks")) }
     - "sharedSupportPath"(o) -> Ref { words(&inner(&pack(o).path, "SharedSupport")) }

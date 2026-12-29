@@ -22,7 +22,7 @@ use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, fwbox, igpu, mem, nvgpu, pci, timer, unimem};
+use crate::{blkdev, fb, fwbox, igpu, mem, misure, nvgpu, pci, timer, unimem};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -79,6 +79,14 @@ impl Host for Kern {
 
     fn now_us(&self) -> u64 {
         timer::now_us()
+    }
+
+    fn who(&self) -> u8 {
+        misure::chi()
+    }
+
+    fn worked(&mut self, k: usize, who: u8, us: u64) {
+        misure::grafica(k, who, us);
     }
 
     fn clean(&self, at: usize, len: usize) {
@@ -242,6 +250,7 @@ pub fn painters() -> Vec<(usize, &'static str)> {
 
 /// `f` con la scheda `k` e nessun'altra.
 pub fn on<R>(k: usize, f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
+    let _t = misure::qui(misure::MK_GPU);
     let g = gpus();
     g.team.grant(only(k));
     let r = f(&mut g.team);
@@ -258,7 +267,16 @@ pub fn alive() -> bool {
 
 /// Tutte le schede che calcolano bene, come una sola.
 pub fn all<R>(f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
+    let _t = misure::qui(misure::MK_GPU);
     f(&mut gpus().team)
+}
+
+/// Per il Monitor attività: ogni scheda (il processore no: il suo tempo è già contato), se è viva, e milioni di
+/// operazioni al secondo.
+pub fn conta(mut f: impl FnMut(usize, &Info, bool, u64)) {
+    for (k, (i, s, viva, _)) in gpus().team.cards().enumerate().filter(|c| c.1 .0.class != Class::Cpu) {
+        f(k, i, viva, s.ops_us);
+    }
 }
 
 /// La scheda con più memoria propria tra quelle che calcolano bene, e quanta ne ha.
@@ -420,6 +438,7 @@ pub fn other() -> Option<(i32, i32)> {
 
 /// Ci mostra ciò che `draw` disegna; se `draw` dice falso non cambia niente. Falso = la scheda non ce la fa.
 pub fn show_other(draw: impl FnOnce(&mut Vec<u32>) -> bool) -> bool {
+    let _t = misure::qui(misure::MK_GPU);
     let (g, Some((w, h))) = (gpus(), other()) else { return false };
     if !draw(&mut g.other.0) {
         return true;
@@ -478,12 +497,14 @@ fn call(code: u8, arg: u64) -> bool {
 
 /// Porta un rettangolo sullo schermo, passando dal canale mk. Falso = nessuna scheda lo fa.
 pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
+    let _t = misure::qui(misure::MK_GPU);
     call(FLUSH, [x, y, w, h].iter().rev().fold(0, |a, &v| a << 16 | v as i16 as u16 as u64))
 }
 
 /// Aspetta che la scheda abbia letto l'ultimo flush: prima di ridisegnare il buffer di lavoro (lo
 /// fa `Fb::back_px`). Senza flush in volo non costa nulla.
 pub fn sync() {
+    let _t = misure::qui(misure::MK_GPU);
     call(SYNC, 0);
 }
 
@@ -571,6 +592,7 @@ pub fn bench(f: &fb::Fb) {
 /// Generatore dello sfondo per la scrivania (`haiku_desk::desk::WallGen`): le schede, se sanno farlo,
 /// altrimenti la versione in Rust. Scrive nel log chi l'ha fatto, quanto ognuno e in quanto tempo.
 pub fn wallpaper(w: i32, h: i32, hour16: i32, px: &mut [u32]) {
+    let _t = misure::qui(misure::MK_GPU);
     let (g, t0) = (gpus(), timer::now_us());
     let count = |g: &Gpus| g.team.cards().map(|c| c.3).collect::<Vec<_>>();
     let before = count(g);

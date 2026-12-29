@@ -48,6 +48,9 @@ const M_DOWN: u32 = 45;
 const M_REMOVE: u32 = 46;
 const M_MERGE: u32 = 47;
 const M_DELETE: u32 = 48;
+const M_SHRINK: u32 = 49;
+const M_LOCK: u32 = 50;
+const M_WORD: u32 = 51;
 const K_DEL: u32 = K_UP + 8;
 /// Altezza di una voce dei menu a tendina, e quante se ne vedono.
 const ROW: i32 = 24;
@@ -128,6 +131,8 @@ struct App {
     /// Frase quando non c'è niente da mostrare.
     error: &'static str,
     ask: bool,
+    /// La password che si sta chiedendo è quella nuova, per proteggere il file.
+    locking: bool,
     wrong: bool,
     password: String,
     area: (i32, i32),
@@ -175,6 +180,12 @@ struct App {
     mark: Option<(usize, u32, [f32; 4])>,
     /// Menu a tendina aperto: pagina, campo, voce accesa.
     list: Option<(usize, Field, usize)>,
+    /// Testo letto con l'OCR dalle pagine che non ne hanno (scansioni).
+    scans: BTreeMap<usize, String>,
+    /// Pagina che l'OCR sta leggendo, e se il testo va negli appunti.
+    reading: Option<(usize, bool)>,
+    /// La ricerca aspetta che questa pagina sia letta.
+    want: Option<usize>,
 }
 
 /// I riquadri di una fila di lettere, uno per riga.
@@ -300,7 +311,17 @@ impl App {
         };
         let i = self.letters(p);
         let (_, t, c) = &self.letters[i];
-        let s = haiku_pdf::testo(t, &c[a.min(c.len())..b.min(c.len())]);
+        let mut s = haiku_pdf::testo(t, &c[a.min(c.len())..b.min(c.len())]);
+        if c.is_empty() {
+            // Una scansione: si legge con l'OCR, poi il sistema lo mette negli appunti.
+            match self.scans.get(&p) {
+                Some(t) if !t.is_empty() => s.clone_from(t),
+                _ => {
+                    self.scans.remove(&p);
+                    return self.read_page(out, p, true);
+                }
+            }
+        }
         let mut at = 0;
         // A pezzi: la richiesta porta pochi KB.
         for k in 0..s.len().div_ceil(4000).min(64) {
@@ -365,6 +386,78 @@ impl App {
             self.undo.push(Undo::Back(old));
             self.reload(data);
             self.layout_new();
+        }
+    }
+
+    /// Il testo di tutte le pagine in un file Word in Documenti (senza impaginazione né figure).
+    fn word(&mut self, out: &mut Out) {
+        let mut s = String::new();
+        for p in 0..self.pages() {
+            let Some((t, c)) = self.doc.as_ref().map(|d| d.letters(p)) else { return };
+            s.push_str(&haiku_pdf::testo(&t, &c));
+            s.push('\n');
+            if s.len() > 500 << 10 {
+                break;
+            }
+        }
+        if s.trim().is_empty() {
+            self.note = "Qui non c'è testo: è una scansione?";
+            return;
+        }
+        let (mut at, mut k) = (0, 0);
+        let mut ok = true;
+        while ok && at < s.len() {
+            let mut end = (at + 4000).min(s.len());
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(28, self.file, b"", k, &s.as_bytes()[at..end], &mut out.reply);
+            ok = d.file_wait(&mut out.reply).is_some();
+            (at, k) = (end, k + 1);
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(28, self.file, b"", u32::MAX, &[], &mut out.reply);
+        self.note = if ok && d.file_wait(&mut out.reply).is_some() { "Salvato in Documenti come file Word." } else { "Non riesco a esportarlo." };
+    }
+
+    /// Cifra il file con la password scritta; Annulla rimette quello di prima.
+    fn lock(&mut self, out: &mut Out) {
+        if self.password.is_empty() {
+            return;
+        }
+        (self.ask, self.locking) = (false, false);
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(27, self.file, b"", 0, &[], &mut out.reply);
+        let seed = d.file_wait(&mut out.reply).and_then(|n| <[u8; 32]>::try_from(out.cmds.get(..n)?).ok());
+        let Some((data, old)) = seed.zip(self.doc.as_ref()).and_then(|(s, d)| Some((d.protect(&self.password, s)?, d.data().to_vec()))) else {
+            self.password.clear();
+            self.note = "Non riesco a proteggere il file.";
+            return;
+        };
+        if self.write(out, 0, &data) {
+            self.undo.clear();
+            self.undo.push(Undo::Back(old));
+            self.reload(data);
+            self.layout_new();
+            self.note = "Protetto con password. Ctrl Z torna a prima.";
+        }
+    }
+
+    /// Ricomprime le foto dentro il PDF: il file si riscrive, Annulla rimette quello di prima.
+    fn shrink(&mut self, out: &mut Out) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let Some(data) = d.shrink() else {
+            self.note = "Questo PDF non si può alleggerire.";
+            return;
+        };
+        let old = d.data().to_vec();
+        if self.write(out, 0, &data) {
+            self.undo.clear();
+            self.undo.push(Undo::Back(old));
+            self.reload(data);
+            self.layout_new();
+            self.note = "PDF alleggerito. Ctrl Z torna a prima.";
         }
     }
 
@@ -591,6 +684,8 @@ impl App {
         self.tiles.clear();
         self.thumbs.clear();
         self.fields.clear();
+        self.scans.clear();
+        (self.reading, self.want) = (None, None);
         (self.mark, self.list) = (None, None);
         self.note = "";
     }
@@ -603,29 +698,94 @@ impl App {
 
     /// Cerca in una pagina ancora da guardare; vero se ha lavorato. Spazi e maiuscole non contano.
     fn scan(&mut self) -> bool {
-        if self.query.is_empty() || self.next >= self.pages() || self.hits.len() >= 2000 {
+        if self.query.is_empty() || self.next >= self.pages() || self.hits.len() >= 2000 || self.reading.is_some() {
             return false;
         }
         let p = self.next;
-        self.next += 1;
         let want: String = self.query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
         let Some((t, c)) = self.doc.as_ref().map(|d| d.letters(p)) else { return false };
-        let (mut s, mut idx) = (String::new(), Vec::new());
-        for (k, ch) in c.iter().enumerate() {
-            for l in t.get(ch.at as usize..ch.at as usize + ch.len as usize).unwrap_or("").chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase) {
-                s.push(l);
-                idx.resize(s.len(), k as u32);
-            }
+        if c.is_empty() && !self.scans.contains_key(&p) {
+            self.want = Some(p);
+            return false;
         }
+        self.next += 1;
         let first = self.hits.is_empty();
-        if !want.is_empty() {
-            for (at, m) in s.match_indices(want.as_str()) {
-                self.hits.push((p, idx[at], idx[at + m.len() - 1]));
+        if c.is_empty() {
+            // Letta con l'OCR: si sa in che pagina, non dove.
+            let s: String = self.scans[&p].chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+            if !want.is_empty() {
+                self.hits.extend(s.match_indices(want.as_str()).map(|_| (p, u32::MAX, u32::MAX)));
+            }
+        } else {
+            let (mut s, mut idx) = (String::new(), Vec::new());
+            for (k, ch) in c.iter().enumerate() {
+                for l in t.get(ch.at as usize..ch.at as usize + ch.len as usize).unwrap_or("").chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase) {
+                    s.push(l);
+                    idx.resize(s.len(), k as u32);
+                }
+            }
+            if !want.is_empty() {
+                for (at, m) in s.match_indices(want.as_str()) {
+                    self.hits.push((p, idx[at], idx[at + m.len() - 1]));
+                }
             }
         }
         if first && !self.hits.is_empty() {
             self.show_hit();
         }
+        true
+    }
+
+    /// Disegna la pagina `p` e la dà all'OCR del sistema (op 26); `copy` = il testo va negli appunti.
+    fn read_page(&mut self, out: &mut Out, p: usize, copy: bool) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let (w, h) = d.size(p);
+        // Circa 150 punti per pollice, senza far scoppiare la memoria con fogli enormi.
+        let k = (2.0f32).min(1700.0 / w.max(h));
+        let (w, h) = ((w * k) as i32, (h * k) as i32);
+        let page = d.render(p, k, 0, 0, w.max(1), h.max(1));
+        let mut q = Cmds { b: &mut out.cmds, n: 0 };
+        q.req16(26, self.file, &(w.max(1) as u16).to_le_bytes(), copy as u32, &region(page.px.as_ptr().cast(), page.px.len() * 4), &mut out.reply);
+        let got = q.file_wait(&mut out.reply);
+        if got.is_some_and(|n| n > 0) && out.cmds[0] == 0 {
+            self.reading = Some((p, copy));
+            self.note = "Leggo il testo della scansione...";
+        } else {
+            self.scans.insert(p, String::new());
+            self.note = "Non riesco a leggere il testo della scansione.";
+        }
+    }
+
+    /// Un passo dell'OCR: a pagina finita il testo si tiene. Vero se c'è da ridisegnare.
+    fn poll(&mut self, out: &mut Out) -> bool {
+        let Some((p, copy)) = self.reading else { return false };
+        let mut ask = |off: u32| {
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(29, self.file, b"", off, &[], &mut out.reply);
+            d.file_wait(&mut out.reply).map(|n| out.cmds[..n].to_vec()).unwrap_or_default()
+        };
+        let first = ask(1);
+        if first.first() == Some(&0) {
+            return false;
+        }
+        let mut text = Vec::new();
+        if first.first() == Some(&1) {
+            for k in 2..32 {
+                let part = ask(k);
+                text.extend_from_slice(part.get(1..).unwrap_or_default());
+                if part.len() <= 4000 {
+                    break;
+                }
+            }
+        }
+        self.reading = None;
+        self.note = match (first.first(), copy, text.is_empty()) {
+            (Some(1), true, false) => "Testo copiato.",
+            (Some(1), true, true) => "In questa pagina non trovo testo.",
+            (Some(1), ..) => "",
+            _ => "Non riesco a leggere il testo della scansione.",
+        };
+        self.scans.insert(p, String::from_utf8_lossy(&text).into_owned());
         true
     }
 
@@ -728,7 +888,12 @@ impl App {
         let c = if k & K_MENU != 0 { k } else { k & !(K_CTRL | K_SHIFT) };
         if self.ask {
             match c {
+                K_ENTER if self.locking => self.lock(out),
                 K_ENTER => self.open(),
+                K_ESC if self.locking => {
+                    (self.ask, self.locking) = (false, false);
+                    self.password.clear();
+                }
                 K_ESC => self.close = true,
                 8 => {
                     self.password.pop();
@@ -791,6 +956,15 @@ impl App {
             _ if c >= K_MENU | M_TURN && c <= K_MENU | M_REMOVE => self.page_change(out, c & !K_MENU),
             117 if ctrl => self.start(Tool::Merge),
             _ if c == K_MENU | M_MERGE => self.start(Tool::Merge),
+            _ if c == K_MENU | M_SHRINK => self.shrink(out),
+            _ if c == K_MENU | M_WORD => self.word(out),
+            _ if c == K_MENU | M_LOCK => {
+                if self.doc.as_ref().is_some_and(|d| d.writable()) {
+                    (self.ask, self.locking, self.wrong) = (true, true, false);
+                } else {
+                    self.note = "Questo PDF ha già una protezione.";
+                }
+            }
             43 | 61 if ctrl => self.set_zoom(self.zoom * 5 / 4, self.fit_page),
             45 if ctrl => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
             48 if ctrl => self.set_zoom(100, false),
@@ -1149,13 +1323,16 @@ fn paint(d: &mut Cmds, a: &mut App) {
     if a.ask {
         let x = (w.saturating_sub(280)) / 2;
         let y = h / 3;
-        d.text(x, y, 280, 1, T_TEXT, true, "Il PDF è protetto".as_bytes());
+        d.text(x, y, 280, 1, T_TEXT, true, if a.locking { "Scegli una password".as_bytes() } else { "Il PDF è protetto".as_bytes() });
         d.rect(x, y + 36, 280, 32, 6, T_FIELD);
         let dots: String = a.password.chars().map(|_| '•').collect();
         if dots.is_empty() {
             d.text(x, y + 44, 280, 0, T_TEXT3, false, b"Password, poi Invio");
         } else {
             d.text(x, y + 44, 280, 0, T_TEXT, false, dots.as_bytes());
+        }
+        if a.locking {
+            d.text(x, y + 76, 280, 0, T_TEXT3, false, b"Se la perdi, il file non si apre");
         }
         if a.wrong {
             d.text(x, y + 76, 280, 0, T_RED, false, "Password sbagliata".as_bytes());
@@ -1326,6 +1503,9 @@ fn declare(d: &mut Cmds, a: &App) {
     d.item(M_REMOVE as u16, (a.pages() < 2) as u8, b"Ctrl D", b"Togli la pagina");
     d.sep();
     d.item(M_MERGE as u16, if a.tool == Tool::Merge { 2 } else { 0 }, b"Ctrl U", "Unisci un PDF…".as_bytes());
+    d.item(M_SHRINK as u16, 0, b"", "Riduci il peso".as_bytes());
+    d.item(M_LOCK as u16, 0, b"", "Proteggi con password…".as_bytes());
+    d.item(M_WORD as u16, 0, b"", b"Esporta in Word");
     d.menu(b"Modifica");
     d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
     d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");
@@ -1421,7 +1601,14 @@ extern "C" fn vai() -> ! {
             d.req16(15, 0, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
         }
-        if handled == 0 {
+        if a.reading.is_some() {
+            // Ogni giro una riga; i tasti arrivati intanto si prendono al giro dopo.
+            dirty = a.poll(out);
+            handled = 0;
+        } else if let Some(p) = a.want.take().filter(|_| handled == 0) {
+            a.read_page(out, p, false);
+            dirty = true;
+        } else if handled == 0 {
             let before = a.hits.len();
             dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages()) || a.more;
             call(&IDLE, &mut out.reply);

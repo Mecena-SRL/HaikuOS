@@ -292,6 +292,7 @@ pub unsafe extern "system" fn vkCreateSampler(d: VkDevice, i: *const VkSamplerCr
         confronta: (i.compareEnable != 0).then_some(i.compareOp as u32),
         pixel: i.unnormalizedCoordinates != 0,
         limiti: i.mipLodBias != 0.0 || i.minLod > 0.0 || i.maxLod < 16.0,
+        tanti: if i.anisotropyEnable != 0 { i.maxAnisotropy as u32 } else { 0 },
     };
     let (uno, zero) = (1.0f32.to_bits(), 0);
     let colore = match i.borderColor {

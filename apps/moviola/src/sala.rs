@@ -1,13 +1,13 @@
 //! La sala: i filmati aperti, chi li proietta e chi li legge, le figurine e le onde. Chi disegna chiede e prende ciò che c'è;
 //! il lavoro si fa un poco alla volta in `lavora`, prima quello che si sta guardando.
-use crate::pellicola::{Filmato, Lettore, Proiettore};
+use crate::pellicola::{Filmato, Lettore, Passo, Proiettore, Schede};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use desk::paint::Bitmap;
 use haiku_moviola::{
-    film::Id,
+    film::{Film, Id, Ripresa},
     tempo::{Tempo, SECONDO},
 };
-use prisma::{image::ops, video::Shot, Image};
+use prisma::Image;
 
 /// Proiettori accesi insieme: ognuno si tiene in memoria i suoi fotogrammi.
 const PROIETTORI: usize = 6;
@@ -26,6 +26,10 @@ struct Acceso {
 
 #[derive(Default)]
 pub struct Sala {
+    /// Chi può decodificare al posto nostro.
+    pub schede: Option<Schede>,
+    /// Cresce quando arrivano fotogrammi.
+    pub usciti: u32,
     aperti: BTreeMap<Id, Rc<Filmato>>,
     accesi: Vec<Acceso>,
     /// I fotogrammi che servono, dal più urgente: quale proiettore e quale numero.
@@ -46,21 +50,10 @@ pub struct Sala {
     ondaio: Option<(Id, Lettore)>,
 }
 
-/// Un fotogramma alla misura `m`, dritto.
-fn dritto(s: &Shot, giri: u8, m: (u32, u32)) -> Image {
-    let mut i = if giri % 2 == 1 { s.image(m.1, m.0) } else { s.image(m.0, m.1) };
-    match giri {
-        1 => return ops::rotate90(&i),
-        2 => ops::rotate180(&mut i),
-        3 => return ops::rotate270(&i),
-        _ => {}
-    }
-    i
-}
-
 impl Sala {
     pub fn apri(&mut self, ripresa: Id, f: Rc<Filmato>) {
         self.chiudi(ripresa);
+        f.schede.replace(self.schede.clone());
         self.aperti.insert(ripresa, f);
     }
     pub fn chiudi(&mut self, ripresa: Id) {
@@ -111,28 +104,38 @@ impl Sala {
         let Some(i) = &f.immagini else { return (None, true) };
         let n = i.numero(t);
         let Some(a) = self.accendi(ripresa, n) else { return (None, true) };
-        let giusta = self.accesi[a].p.manca(n) == 0;
+        let p = &mut self.accesi[a].p;
+        p.guarda(n);
+        p.grandi(m);
+        let giusta = p.manca(n) == 0;
         if !giusta {
             self.mete.push((a, n));
         }
-        let Some((k, s)) = self.accesi[a].p.foto(n) else { return (None, giusta) };
+        let Some(k) = p.vicino(n) else { return (None, giusta) };
         if let Some(p) = self.pronte.iter().find(|p| p.0 == ripresa && p.1 == k && p.2 == m) {
             return (Some(p.3.clone()), giusta);
         }
-        let img = Rc::new(dritto(s, i.traccia.turns, m));
+        let img = Rc::new(p.immagine(k, m));
         if self.pronte.len() > 5 {
             self.pronte.remove(0);
         }
         self.pronte.push((ripresa, k, m, img.clone()));
         (Some(img), giusta)
     }
-    /// Fra poco servirà il fotogramma di `t`: si comincia a prepararlo quando non c'è altro di più urgente.
-    pub fn prepara(&mut self, ripresa: Id, t: Tempo) {
+    /// Fra poco servirà il fotogramma di `t`, grande `m`: si comincia a prepararlo quando non c'è altro di più urgente. `subito`: è uno
+    /// dei prossimi, non il primo di un pezzo che verrà.
+    pub fn prepara(&mut self, ripresa: Id, t: Tempo, m: (u32, u32), subito: bool) {
         let Some(n) = self.aperti.get(&ripresa).and_then(|f| f.immagini.as_ref()).map(|i| i.numero(t)) else { return };
         // Se chi lavora adesso ci sta per arrivare da sé, non ne serve un altro.
-        let vicino = self.accesi.iter().position(|a| a.ripresa == ripresa && a.preso && a.p.manca(n) < 40);
+        let vicino = self.accesi.iter().position(|a| a.ripresa == ripresa && a.preso && (a.p.manca(n) < 40 || subito && a.p.stesso_gruppo(n)));
+        let altro = vicino.is_none();
         if let Some(a) = vicino.or_else(|| self.accendi(ripresa, n)) {
-            if self.accesi[a].p.manca(n) > 0 {
+            let p = &mut self.accesi[a].p;
+            p.grandi(m);
+            if altro {
+                p.guarda(n);
+            }
+            if p.manca(n) > 0 && !self.mete.contains(&(a, n)) {
                 self.mete.push((a, n));
             }
         }
@@ -155,6 +158,16 @@ impl Sala {
         };
         self.lettori[i].3 = self.giro;
         Some(&mut self.lettori[i].2)
+    }
+
+    /// Il suono di un pezzo, per chi mescola: `quali` dice che campioni servono, da quanti ne ha al secondo.
+    pub fn suono_di(&mut self, film: &Film, ripresa: Id, pezzo: Id, quali: &mut dyn FnMut(u32, usize) -> (i64, usize), v: &mut Vec<f32>) -> Option<(u32, usize)> {
+        let r = film.get::<Ripresa>(ripresa)?;
+        let (id, piu) = if r.madre != 0 { (r.madre, r.da) } else { (ripresa, 0) };
+        let (hz, canali) = self.filmato(id)?.suono.as_ref().map(|s| (s.hz, s.canali))?;
+        let (da, n) = quali(hz, canali);
+        self.lettore(pezzo, id)?.leggi(da + piu / (SECONDO / hz as Tempo), n, v);
+        Some((hz, canali))
     }
 
     /// La linea del tempo (0) o il materiale (1) stanno per dire che cosa gli serve: ciò che avevano chiesto prima non conta più.
@@ -192,23 +205,35 @@ impl Sala {
 
     /// Porta i proiettori sui fotogrammi chiesti. Falso se il tempo è finito prima.
     pub fn raggiungi(&mut self, ora: &dyn Fn() -> bool) -> bool {
-        while let Some(&(a, n)) = self.mete.first() {
-            while !self.accesi[a].p.verso(n) {
-                if ora() {
-                    return false;
+        let (mut i, mut pieni) = (0, 0);
+        while let Some(&(a, n)) = self.mete.get(i) {
+            let p = if pieni >> a & 1 == 1 { Passo::Pieno } else { self.accesi[a].p.verso(n) };
+            match p {
+                Passo::Aspetta | Passo::Pieno => {
+                    pieni |= ((p == Passo::Pieno) as u32) << a;
+                    i += 1;
+                    continue;
                 }
+                Passo::Fatto => drop(self.mete.remove(i)),
+                Passo::Ancora if ora() => return false,
+                Passo::Ancora => {}
             }
-            self.mete.remove(0);
+            self.usciti += 1;
         }
-        true
+        self.mete.is_empty()
     }
     /// Figurine e onde, finché non è `ora`. Vero se ne è arrivata una.
     pub fn lavora(&mut self, ora: &dyn Fn() -> bool) -> bool {
-        let mut nuove = false;
+        let (mut nuove, mut ferma) = (false, false);
         while !ora() {
             // Le figurine dall'ultima chiesta, le onde dalla prima.
-            if let Some((r, k, h)) = self.figure_chieste.iter_mut().rev().find_map(Vec::pop) {
-                nuove |= self.figurina(r, k, h);
+            let c = self.figure_chieste.iter().rposition(|v| !v.is_empty()).filter(|_| !ferma);
+            if let Some((c, &(r, k, h))) = c.and_then(|c| Some((c, self.figure_chieste[c].last()?))) {
+                ferma = !self.figurina(r, k, h);
+                if !ferma {
+                    self.figure_chieste[c].pop();
+                    nuove = true;
+                }
             } else if !self.onde_chieste.is_empty() {
                 let (r, s) = self.onde_chieste.remove(0);
                 self.ondina(r, s);
@@ -224,21 +249,30 @@ impl Sala {
         !self.mete.is_empty() || self.figure_chieste.iter().any(|v| !v.is_empty()) || !self.onde_chieste.is_empty()
     }
 
+    /// Falso se la scheda video ci sta ancora lavorando.
     fn figurina(&mut self, r: Id, k: usize, h: u32) -> bool {
-        let Some(f) = self.aperti.get(&r).cloned() else { return false };
-        let Some(i) = &f.immagini else { return false };
+        let Some(f) = self.aperti.get(&r).cloned() else { return true };
+        let Some(i) = &f.immagini else { return true };
         if self.figurinaio.as_ref().is_none_or(|x| x.0 != r) {
-            self.figurinaio = Proiettore::nuovo(f.clone()).map(|p| (r, p));
+            self.figurinaio = Proiettore::nuovo(f.clone()).map(|mut p| {
+                p.avanti = 0;
+                (r, p)
+            });
         }
-        let b = self.figurinaio.as_mut().and_then(|(_, p)| {
+        let mut b = None;
+        if let Some((_, p)) = &mut self.figurinaio {
+            let m = ((h * i.larga / i.alta).max(1), h);
+            p.guarda(k);
+            p.grandi(m);
             for _ in 0..64 {
-                if p.verso(k) {
-                    break;
+                match p.verso(k) {
+                    Passo::Fatto => break,
+                    Passo::Aspetta | Passo::Pieno => return false,
+                    Passo::Ancora => {}
                 }
             }
-            let m = ((h * i.larga / i.alta).max(1), h);
-            p.foto(k).map(|(_, s)| dritto(s, i.traccia.turns, m))
-        });
+            b = p.vicino(k).map(|k| p.immagine(k, m));
+        }
         self.giro += 1;
         self.figure.insert((r, k, h), (b.map(|b| Bitmap { w: b.w as i32, h: b.h as i32, px: b.px.into() }), self.giro));
         if self.figure.len() > FIGURE {

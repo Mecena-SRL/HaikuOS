@@ -1,0 +1,19 @@
+[package]
+name = "x64"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Il processore x86-64 fatto da noi, solo la parte dei programmi (niente sistema): un'istruzione alla volta, con SSE2."
+
+[dependencies]
+libm = "0.2"
+# Il coprocessore è quello del processore a 32 bit.
+x86cpu = { path = "../x86cpu" }
+
+[profile.release]
+opt-level = 3
+
+[workspace]
+
+[dev-dependencies]
+libc = "0.2" # la prova del traduttore

@@ -13,9 +13,9 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 76 MB: coprono l'immagine del kernel con bss e stack (`ASSERT` in `linker.ld`);
-/// da 76 in su la ISO tiene il suo caricatore.
-const NPT: usize = 38;
+/// Pagine da 4 KB per i primi 68 MB: coprono l'immagine del kernel con bss e stack (`ASSERT` in `linker.ld`);
+/// da 68 in su la ISO tiene il suo caricatore.
+const NPT: usize = 34;
 
 #[repr(C, align(4096))]
 pub struct Table([u64; 512]);
@@ -82,7 +82,7 @@ pub fn harden() -> Result<bool, &'static str> {
     let (text_end, ro_end, img_end) =
         unsafe { (&__text_end as *const u8 as u64, &__rodata_end as *const u8 as u64, &__stack_top as *const u8 as u64) };
     if img_end > NPT as u64 * MB2 {
-        return Err("immagine del kernel oltre 76 MB");
+        return Err("immagine del kernel oltre 68 MB");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
     let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;
@@ -206,13 +206,13 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
 
 /// Tabelle dei processi grandi (la scrivania fuori dal kernel, un driver isolato): PML4, PDPT, PD e
 /// quattro PT per le finestre a pagine da 4 KB.
-static mut GRANDI: [[Table; 7]; 3] = [const { [EMPTY; 7] }; 3];
+static mut GRANDI: [[Table; 7]; 4] = [const { [EMPTY; 7] }; 4];
 /// PDPT e PD degli ultimi 2 GB di un processo grande (PML4[511], PDPT[510]).
 static mut ALTE: [[Table; 2]; 2] = [const { [EMPTY; 2] }; 2];
 /// Byte che le finestre a 4 KB di un processo grande possono coprire in tutto.
 pub const FINESTRE: usize = 4 * 512 * 4096;
 
-/// Spazio del processo grande `quale` (0 scrivania, 1 driver, 2 IA), entro 1 GB da `USER_BASE`. `parti`:
+/// Spazio del processo grande `quale` (0 scrivania, 1 driver, 2 IA, 3 macchina virtuale), entro 1 GB da `USER_BASE`. `parti`:
 /// (scostamento, fisico, byte, scrivibile) a pagine da 2 MB; le scrivibili non si eseguono.
 /// `registri`: (fisico, byte) dei registri di una scheda, a pagine da 4 KB senza cache, in fila da
 /// `registri_a`.

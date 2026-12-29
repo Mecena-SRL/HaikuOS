@@ -14,7 +14,7 @@ haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
 haiku-desk = { path = "../desk", optional = true, default-features = false }
-haudio = { path = "../haudio", optional = true, features = ["gm"] }
+haudio = { path = "../haudio", optional = true }
 haiku-virtio = { path = "../virtio", optional = true }
 haiku-tbolt = { path = "../tbolt", optional = true }
 
@@ -23,6 +23,8 @@ haiku-tbolt = { path = "../tbolt", optional = true }
 desk = ["dep:haiku-desk", "dep:haudio", "dep:haiku-virtio", "dep:haiku-tbolt"]
 # Prova in QEMU, con `desk`: ogni porta audio suona e registra all'avvio (scripts/test-audio.sh).
 audio-test = []
+# Prova in QEMU: un programma Linux x86 su ARM (`apps/x86arm`, scripts/test-x86.sh).
+x86 = []
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 # Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).

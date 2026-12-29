@@ -13,6 +13,7 @@ WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodifi
 | `share` | `lib.rs` | Divide una lista di pezzi fra i processori della squadra senza `unsafe` per chi la usa: tile e filtri di AV1. |
 | `Hand` | `lib.rs` | Una consegna fra processori: uno la scrive una volta, gli altri la aspettano e la leggono. Le righe di H.264 passano così. |
 | `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
+| `prisma::film::Film` | `prisma/src/film.rs` | Un file letto a pezzi: fotogrammi e suono in ordine di tempo, con salti. In memoria restano solo i prossimi istanti; lo usa `apps/proiettore`. |
 | `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
 | `prisma::codec` | `prisma/src/codec.rs` | Registro dei codec di sistema: dice cosa si decodifica e con quale decoder. Dietro ci sono anche AV1, H.264 e H.265 (`prisma/src/video/`). |
 | `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo e giro da capo. Il suono è una traccia (`audio`) che suona il sistema; `segui` porta le immagini dov'è lui (`docs/audio.md`). |
@@ -74,9 +75,19 @@ da ciò che manca: CABAC, B-frame, blocchi 8×8, più riferimenti. Misura su mat
 
 ## Scrivere AAC
 
-`prisma::audio::aac::enc`: AAC-LC, mono, stereo e 5.1. Lo leggono il nostro decodificatore e ffmpeg. Blocchi solo lunghi e senza TNS (sui
-colpi secchi si può sentire un leggero anticipo), soglie di mascheramento semplici: per la qualità all'ascolto non è ancora stato confrontato
-con i codificatori maturi.
+`prisma::audio::aac::enc`: AAC-LC, mono, stereo e 5.1. Lo leggono il nostro decodificatore e ffmpeg. Blocchi lunghi, e corti dove arriva un
+colpo secco, così il rumore non lo anticipa; una riserva di bit per i colpi; niente TNS. Lo stesso codice manda la musica alle cuffie Bluetooth
+([audio.md](audio.md) §2 quater). Quanta parte del rumore supera ciò che si sente, su 40 secondi di musica fatta dal nostro sintetizzatore e
+su 20 di nacchere e triangoli finti, in finestre da 43 ms e da 5 ms:
+
+| | bit | brano solo | quattro brani | colpi secchi |
+|---|---|---|---|---|
+| il nostro AAC | 225 kbit/s | 0,07% e 0,5% | 0,00% e 0,1% | 0,5% e 0,8% |
+| AAC di ffmpeg | 232 | 3,9% e 6,3% | 1,0% e 2,1% | 0,9% e 2,0% |
+| SBC di ffmpeg | 345 | 0,6% e 1,9% | 0,1% e 0,5% | 4,6% e 5,4% |
+
+È un conto con un modello semplice dell'orecchio, non un ascolto; e non ci sono ancora voci né strumenti veri. Per rifarlo su un file:
+`cargo run --release --example aac -- in.wav fuori.wav 225 895`.
 
 ## Come si prova
 

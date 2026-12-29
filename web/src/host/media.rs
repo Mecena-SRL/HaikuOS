@@ -8,6 +8,8 @@ pub struct Media {
     url: String,
     at: usize,
     pub player: Option<Player>,
+    /// Gli script possono leggere i suoi fotogrammi.
+    clean: bool,
     /// Si è chiesto alla rete.
     asked: bool,
     /// Deve andare: parte appena c'è.
@@ -31,7 +33,7 @@ pub struct Media {
 }
 impl Default for Media {
     fn default() -> Media {
-        Media { url: String::new(), at: 0, player: None, asked: false, going: false, auto: false, ready: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new(), left: None }
+        Media { url: String::new(), at: 0, player: None, clean: false, asked: false, going: false, auto: false, ready: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new(), left: None }
     }
 }
 impl Media {
@@ -41,6 +43,10 @@ impl Media {
     /// Sta suonando, o suonerà: la pulizia lo tiene anche fuori dal documento.
     pub fn busy(&self) -> bool {
         (self.going || self.auto) && self.error == 0
+    }
+    /// La chiave del fotogramma che si vede, e se gli script lo possono leggere.
+    pub fn shown(&self) -> Option<(String, bool)> {
+        self.player.as_ref().map(|p| (p.src.clone(), self.clean))
     }
     fn at_end(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.pos as u64 >= p.ms())
@@ -165,7 +171,7 @@ impl Interp {
         }
     }
     /// È arrivato il file, o non arriva.
-    pub fn media_in(&mut self, n: NodeId, url: &str, body: Option<Vec<u8>>) {
+    pub fn media_in(&mut self, n: NodeId, url: &str, body: Option<Vec<u8>>, clean: bool) {
         if self.host.media.get(&n).is_none_or(|m| m.url != url) {
             return;
         }
@@ -182,7 +188,7 @@ impl Interp {
             self.answer(waits, Some(("NotSupportedError", "Failed to load because no supported source was found.")));
             return self.later(n, "error");
         }
-        m.player = player;
+        (m.player, m.clean) = (player, clean);
         if let Some((at, p)) = m.left.take().zip(m.player.as_mut()) {
             p.seek(at);
         }

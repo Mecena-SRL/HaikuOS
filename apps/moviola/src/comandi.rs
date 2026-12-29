@@ -73,6 +73,7 @@ pub const COMANDI: &[(&str, &str, &str)] = &[
     ("modo1", "Moviola Avanzata", "Ctrl+Alt+2"),
     ("modo2", "Moviola Pro", "Ctrl+Alt+3"),
     ("importa", "Aggiungi filmati…", "Ctrl+I"),
+    ("esporta", "Esporta il filmato…", "Ctrl+E"),
     ("salva", "Una copia del film…", "Ctrl+S"),
 ];
 

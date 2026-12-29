@@ -5,13 +5,13 @@ use haiku_profile::hw::pci as pcid;
 
 #[cfg(target_arch = "aarch64")]
 pub use crate::ecam::{read, write};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub use ports::{read, write};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use crate::console;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod ports {
     use crate::io::{inl, outl};
 
@@ -148,7 +148,7 @@ pub fn bar(d: Dev, n: u8) -> (u64, u64) {
 }
 
 /// Nome leggibile della classe, solo per il log di avvio.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn class_name(d: Dev) -> &'static str {
     match (d.class, d.sub, d.prog_if) {
         (0x01, 0x06, _) => "SATA AHCI",
@@ -163,7 +163,7 @@ pub fn class_name(d: Dev) -> &'static str {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn report() -> u32 {
     let mut n = 0;
     scan(|d| {

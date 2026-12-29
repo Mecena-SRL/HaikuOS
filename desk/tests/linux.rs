@@ -344,6 +344,22 @@ fn programma_di_installazione() {
     ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
+    // Uno script parte, un testo si legge; e chi parte si può leggere, e al contrario.
+    let codice = Kind::Code(String::new());
+    for (nome, apre, anche) in [("a.py", AppKind::Installer, AppKind::Editor), ("a.SH", AppKind::Installer, AppKind::Editor), ("a.lua", AppKind::Editor, AppKind::Installer), ("a.rs", AppKind::Editor, AppKind::Preview)] {
+        let v = haiku_desk::app::apps_for_file(&codice, nome);
+        assert!(v[0] == apre && v.contains(&anche), "{nome}: {v:?}");
+    }
+    assert_eq!(haiku_desk::app::app_for_file(&Kind::Office(Vec::new()), "a.jar"), AppKind::Installer);
+    // Un programma Linux sciolto si riconosce dai byte, una libreria no; un archivio può averne dentro uno.
+    let elf = |tipo| {
+        let mut b = [b"\x7fELF\x01\x01\x01", &[0; 93][..]].concat();
+        (b[16], b[18]) = (tipo, 3);
+        Kind::Office(b)
+    };
+    assert_eq!([2, 3].map(|x| haiku_desk::app::app_for_file(&elf(x), "acroread") == AppKind::Installer), [true, false]);
+    let v = haiku_desk::app::apps_for_file(&Kind::Office(Vec::new()), "xmms-1.2.10.tar.gz");
+    assert!(v[0] != AppKind::Installer && v.contains(&AppKind::Installer), "{v:?}");
     for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
         let dl = d.fs.downloads;
         let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
@@ -560,8 +576,16 @@ fn clic(t: &mut T, (x, y): (i32, i32), right: bool) {
 /// I comandi di AppKit (`apps/mac/comandi.m`): ogni gesto cambia il titolo. Poi salva un file dalla nostra finestra, e Invio è «Fine».
 #[test]
 fn finestra_mac() {
+    comandi(include_bytes!("../../apps/bin/mac-comandi-x86_64"));
+}
+/// Gli stessi, per Apple Silicon: tradotti mentre girano.
+#[test]
+fn finestra_mac_arm() {
+    comandi(include_bytes!("../../apps/bin/mac-comandi-arm64"));
+}
+fn comandi(prog: &[u8]) {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, id) = apri_con(include_bytes!("../../apps/bin/mac-comandi-x86_64"), "", "comandi");
+    let (mut t, id) = apri_con(prog, "", "comandi");
     schermo(&mut t);
     titolo(&mut t, "Comandi");
     let tasto = |t: &mut T, k| { t.0.key(k, Mods::NONE); schermo(t); };
@@ -640,8 +664,12 @@ fn finestra_mac() {
 /// Con `FOTO=cartella` salva quello che si vede.
 #[test]
 fn finestre() {
+    finestre_di(include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
+    finestre_di(include_bytes!("../../apps/bin/win-finestra-i686.exe"));
+}
+fn finestre_di(b: &[u8]) {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
+    let (mut t, id) = apri(b);
     // Il punto (x, y) della finestra: sopra ha solo l'intestazione.
     let punto = |t: &T, id: u32, h: i32, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - h + y) };
     let vai = |t: &mut T, (x, y): (i32, i32)| t.0.pointer(x, y);
@@ -697,9 +725,13 @@ fn finestre() {
 /// Un dialogo vero (`apps/win/controlli.c`): menu a tendina, appunti, un avviso che ferma la finestra sotto.
 #[test]
 fn dialogo_windows() {
+    dialogo_windows_di(include_bytes!("../../apps/bin/win-controlli-x86_64.exe"));
+    dialogo_windows_di(include_bytes!("../../apps/bin/win-controlli-i686.exe"));
+}
+fn dialogo_windows_di(b: &[u8]) {
     const CTRL: Mods = Mods { ctrl: true, ..Mods::NONE };
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-controlli-x86_64.exe"));
+    let (mut t, id) = apri(b);
     schermo(&mut t);
     assert_eq!(titoli(&mut t), ["Controlli"]);
     let punto = |t: &T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - 356 + y) };
@@ -1158,6 +1190,8 @@ fn rete_windows() {
             c.read_exact(&mut b).unwrap();
             c.write_all(&b[..4]).unwrap();
             c.write_all(b" a te").unwrap();
+            // Come in `cushion/tests/linux.rs`: un processo sdoppiato da un'altra prova può tenerla aperta.
+            c.shutdown(std::net::Shutdown::Write).unwrap();
         }
     });
     let (mut t, id) = apri(include_bytes!("../../apps/bin/win-chiama-x86_64.exe"));
@@ -1327,6 +1361,54 @@ fn exe_in_un_file_solo() {
     assert_eq!(t.run("cd Documents; ./win-registro.exe scrivi > /dev/null; ./win-registro.exe"), "non c'e'");
 }
 
+/// Un programma di installazione che non si sa leggere (`apps/win/installa.c`, a 32 bit): si avvia nella sandbox, e quello che ha messo
+/// al suo posto diventa un'app, coi suoi percorsi, il registro e una libreria in `System32`.
+#[test]
+fn installazione_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let (docs, b) = (d.fs.docs, include_bytes!("../../apps/bin/win-installa-i686.exe"));
+    let f = d.fs.add(docs, "prova-setup.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let mut t = T(d, 0, 1000);
+    // La prima volta si chiude senza installare: non resta niente, e non lo si chiede.
+    for tasto in [Key::Esc, Key::Char('i')] {
+        t.1 = t.0.open(AppKind::Installer, Some(f));
+        schermo(&mut t);
+        t.wait(1000);
+        t.0.key(Key::Enter, Mods::NONE);
+        titolo(&mut t, "Installa Prova uno");
+        schermo(&mut t);
+        t.0.key(tasto, Mods::NONE);
+        for _ in 0..200 {
+            t.wait(20);
+            if titoli(&mut t) != ["Installa Prova uno"] { break; }
+        }
+        assert!(pacchetti::elenco(&t.0.fs).is_empty());
+    }
+    titolo(&mut t, "Prova uno");
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    let a = pacchetti::app(pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert_eq!((&a.id[..], a.version, &a.entry[..], a.files), ("windows.prova-uno", [3, 4, 5], "Program Files/Prova uno/Prova uno.exe", 4));
+    // Dalla scheda si apre; poi di nuovo, coi file che ha cambiato.
+    t.0.key(Key::Enter, Mods::NONE);
+    for volta in 1..=2 {
+        titolo(&mut t, &format!("C:\\Program Files\\Prova uno, libreria, volta {volta}"));
+        schermo(&mut t);
+        t.0.key(Key::Esc, Mods::NONE);
+        for _ in 0..200 {
+            t.wait(20);
+            if titoli(&mut t).is_empty() { break; }
+        }
+        let n = pacchetti::elenco(&t.0.fs)[0];
+        if volta == 1 { t.1 = t.0.open(AppKind::Pkg(n), None); }
+    }
+}
+
 /// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.
 #[test]
 fn app_installata() {
@@ -1378,6 +1460,70 @@ fn app_installata() {
     assert_eq!(t.run("apt remove prova"), "prova: nel Cestino");
     t.wait(50);
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// La barra spaziatrice su un file che il sistema non sa mostrare: la pagina la fa l'app installata che sa farla. Vede solo quel
+/// file, non apre finestre, e di quello che scrive non resta niente.
+#[test]
+fn anteprima_di_un_programma() {
+    use haiku_pkg::capo::{Capo, Voce};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let eco = include_bytes!("../../apps/bin/linux-eco-x86_64.elf");
+    let mut v = vec![Voce { path: "usr/bin/eco2".into(), at: 0, size: eco.len() as u64, sha256: [0; 32], flags: 1 }];
+    let (mut b, _) = Capo::build("id = \"linux.disegna\"\nname = \"Disegna\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"usr/bin/eco2\"\norigin = \"linux\"\ncommands = \"eco2\"\npreviews = \"cad dis:eco2 %o %i;rotto:eco2 /tmp/altro %i\"\nopens = \"cad rotto txt docx\"\n", &mut v).unwrap();
+    b.resize(v[0].at as usize, 0);
+    b.extend(eco);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let mut o = Banco::default();
+    o.riceve(&d.fs, &b).unwrap();
+    let app = AppKind::Pkg(o.finisce(&mut d.fs, 1).unwrap());
+    let docs = d.fs.docs;
+    let px: Vec<u32> = (0..60 * 40).map(|i| if i % 60 < 30 { 0xFF_C03A20 } else { 0xFF_1B4FD8 }).collect();
+    let png = prisma::image::encode(&prisma::Image { w: 60, h: 40, px }, prisma::image::Format::Png, 0).unwrap();
+    let n = png.len() as u64;
+    let f = d.fs.add(docs, "Casa.CAD", Kind::Office(png.clone()), n, 0);
+    let rotto = d.fs.add(docs, "x.rotto", Kind::Text("non è un disegno".into()), 9, 0);
+    // Chi dice di aprirli li apre col doppio clic, ma dove il sistema ha un'app sua resta quella, finché la persona non sceglie.
+    let nota = d.fs.add(docs, "nota.txt", Kind::Text("ciao".into()), 4, 0);
+    assert_eq!([f, rotto, nota].map(|f| d.app_per(f)), [app, app, AppKind::Editor]);
+    assert_eq!(d.apps_per(nota).last(), Some(&app));
+    d.predefinite = vec![("txt".into(), app)];
+    let tavoli = d.tables_text();
+    d.load_tables(&tavoli);
+    assert_eq!((d.predefinite.len(), d.app_per(nota)), (1, app));
+    let prima = d.fs.children(docs).len();
+    let mut t = T(d, 0, 1000);
+    // La seconda volta è già fatta: nessuno ci lavora.
+    for (f, lavora, pagina) in [(rotto, true, false), (f, true, true), (f, false, true)] {
+        t.0.quick_look(Some(f));
+        assert_eq!(t.0.ql_stato(), (lavora, !lavora));
+        for _ in 0..300 {
+            if t.0.ql_stato().0 {
+                t.wait(10);
+            }
+        }
+        assert_eq!(t.0.ql_stato(), (false, pagina));
+        t.0.quick_look(None);
+        t.wait(10);
+    }
+    assert_eq!(t.0.fs.children(docs).len(), prima, "nessun file nuovo accanto");
+    assert!(matches!(&t.0.fs.node(f).kind, Kind::Office(b) if *b == png));
+    assert!(casa("linux.disegna").is_empty());
+    // Un file grande di una chiavetta lo legge da dov'è; quello piccolo si copia, così lo si può cambiare.
+    let usb = t.0.fs.mount("USB", 0);
+    t.0.fs.fetch = Some(|_| Ok(vec![7; 9]));
+    t.0.fs.fetch_at = Some(|_, _, o| Ok(o.fill(7)));
+    let giu = t.0.fs.downloads;
+    let quanti = t.0.fs.children(giu).len();
+    for (nome, size, copie) in [("grande.cad", 40 << 20, 0), ("piccolo.cad", 9, 1)] {
+        let f = t.0.fs.add_remote(usb, nome, Some(1), size, 0);
+        t.0.open_file(f);
+        assert!(!t.0.window_ids().is_empty());
+        t.wait(50);
+        assert_eq!(t.0.fs.children(giu).len(), quanti + copie, "{nome}");
+    }
 }
 
 /// Un'app Linux riaperta con un file mentre gira: la finestra è quella, e il file lo prende un altro avvio dentro la stessa app.
@@ -1534,6 +1680,23 @@ fn finestra_installa() {
         assert_eq!(passo(&mut t), fine, "{}", app(&mut t).msg);
         t.0.key(Key::Enter, Mods::NONE);
         t.wait(20);
+    }
+    // Con `RAPIDA='file file'` non si apre: si guarda che anteprima ne fa, e chi li aprirebbe col doppio clic.
+    if let Ok(v) = std::env::var("RAPIDA") {
+        for p in v.split(' ') {
+            let b = std::fs::read(p).unwrap();
+            let f = haiku_desk::importa::add_file(&mut t.0.fs, musica, p.rsplit('/').next().unwrap(), b, 0);
+            t.0.quick_look(Some(f));
+            let t1 = Instant::now();
+            while t.0.ql_stato().0 {
+                t.wait(10);
+            }
+            println!("{p}: {:?} in {} ms, si apre con {:?}", t.0.ql_stato().1, t1.elapsed().as_millis(), t.0.apps_per(f).iter().map(|a| a.name()).collect::<Vec<_>>());
+            t.wait(300);
+            foto(&mut t);
+            t.0.quick_look(None);
+        }
+        return;
     }
     // Dopo Fatto, Invio apre: la finestra è quella dell'app.
     for ms in [300, 4000, 0] {

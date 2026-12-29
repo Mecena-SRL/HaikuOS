@@ -174,11 +174,16 @@ della scrivania `desk/src/apps/phone.rs`. Gli SMS sono diventati l'app **Messagg
 `desk/src/apps/messages.rs`, prima voce del menu del telefono a tasti). Sul telefono a tasti il rosso in
 chiamata è Termina: `App::rosso`, chiesto prima dell'Indice.
 
-Cosa è finto, finché non c'è il telefono vero: il modem (`SimModem`), la voce (trascrizione, assistente
+Dal 28/12/2026 nel sistema vero non c'è più niente di inventato: senza una linea le chiamate non partono
+(«Nessuna linea»), la cronologia comincia vuota e cercando si trova chi è in rubrica. Modem, chiamate e
+dati delle tavole restano solo in prove e anteprime.
+
+Cosa c'è e manca oggi, e le chiamate con un account SIP: [telefono-app.md](telefono-app.md).
+
+Cosa manca ancora: il modem (`SimModem` fa da coda dei comandi), la voce (trascrizione, assistente
 e menu vocale ricevono frasi da `Telefono::voce`, non c'è ancora un motore che ascolti), l'audio delle
 registrazioni (il lettore conta il tempo e segue la trascrizione), le segnalazioni di spam (solo quelle di
-questo telefono). Al primo avvio c'è la cronologia d'esempio delle tavole. Non ancora: rubrica condivisa
-con Contatti per l'app isolata, «Al Calendario», «Aggiungi» in chiamata, la persona scelta a destra sul
+questo telefono). Non ancora: «Al Calendario», «Aggiungi» in chiamata, la persona scelta a destra sul
 tablet (verrà con la scheda di Contatti). La scrivania è ancora alla prima edizione di Carta e luce.
 
 Anteprime: `HAIKU_TOUCH=1 preview 384 640 DIR telefono_app` (e 960 600 tablet, 1280 800 scrivania, 240 320

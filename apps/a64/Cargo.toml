@@ -1,0 +1,14 @@
+[package]
+name = "a64"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "I programmi per Arm a 64 bit (Apple Silicon) su un processore Intel: esegue o traduce le loro istruzioni. Dalla documentazione pubblica di Arm."
+
+[dependencies]
+libm = "0.2" # MIT, del progetto Rust
+
+[features]
+conta = []
+
+[workspace]

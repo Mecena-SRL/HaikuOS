@@ -294,6 +294,8 @@ pub struct Config {
     /// La sveglia: volume suo in percento (vale anche a computer muto) e suono (indice di `crate::squillo::SUONI`).
     pub sveglia_vol: i32,
     pub sveglia_suono: u32,
+    /// I brani tutti alla stessa forza di suono (`crate::pari`).
+    pub volume_pari: bool,
     /// Velocità del puntatore in percento.
     pub mouse_pct: i32,
     /// Ripetizione dei tasti: attesa in ms e quante volte al secondo.
@@ -541,6 +543,7 @@ impl Config {
             blocco: 10,
             sveglia_vol: 70,
             sveglia_suono: 0,
+            volume_pari: true,
             mouse_pct: 100,
             tasto_ritardo: 500,
             tasto_frequenza: 30,
@@ -721,7 +724,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale tp_pct tp_tocco tp_destro tp_naturale tp_inerzia tp_zoom tp_tre tasto_ritardo tasto_frequenza citta muti sveglia_vol sveglia_suono);
+    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile blocco mouse_pct naturale tp_pct tp_tocco tp_destro tp_naturale tp_inerzia tp_zoom tp_tre tasto_ritardo tasto_frequenza citta muti sveglia_vol sveglia_suono volume_pari);
 
 #[cfg(test)]
 mod quiet_tests {
