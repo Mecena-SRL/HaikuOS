@@ -6,6 +6,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use haiku_cushion::mem::{Frame, Page, R, W};
+#[cfg(target_arch = "aarch64")]
+use haiku_cushion::mem::X;
 use haiku_cushion::*;
 use x86cpu::{Bus, Seg, Stop, AX, BP, BX, CS, CX, DI, DS, DX, ES, FS, GS, SI, SP, SS};
 
@@ -28,11 +30,75 @@ const TICKS: usize = 19;
 
 type Space = BTreeMap<u64, (*mut u8, u8)>;
 
+/// La memoria per il codice tradotto: due blocchi uguali, che diventano eseguibili o tornano scrivibili uno alla volta.
+/// `seal(b, true)` rende eseguibile il blocco `b` (e allinea la cache delle istruzioni), `false` lo rende scrivibile.
+pub struct Window {
+    pub words: &'static mut [u32],
+    pub seal: fn(usize, bool),
+}
+
 /// Gli spazi d'indirizzi dei programmi.
 #[derive(Default)]
 pub struct Interp {
     spaces: BTreeMap<u32, Space>,
     next: u32,
+    #[cfg(target_arch = "aarch64")]
+    cache: Cache,
+}
+
+/// I blocchi già tradotti, per spazio e indirizzo: dove stanno nella finestra e quante istruzioni fanno. 0 istruzioni: lì
+/// non si traduce.
+#[cfg(target_arch = "aarch64")]
+#[derive(Default)]
+struct Cache {
+    window: Option<Window>,
+    blocks: BTreeMap<(u32, u64), (u32, u32)>,
+    used: usize,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Cache {
+    /// Il blocco che comincia a `ip`: il codice e le istruzioni. Traduce solo da pagine che il programma non può scrivere:
+    /// così il codice non cambia sotto i piedi, e quando cambiano le pagine si butta tutto.
+    fn find(&mut self, s: u32, space: &Space, ip: u64) -> Option<(*const u32, u32)> {
+        let w = self.window.as_mut()?;
+        let (at, count) = match self.blocks.get(&(s, ip)) {
+            Some(&b) => b,
+            None => {
+                let fixed = |a: u64| space.get(&(a >> 12)).is_some_and(|p| p.1 & (X | W) == X);
+                if !fixed(ip) || !fixed(ip.wrapping_add(1024)) {
+                    return None;
+                }
+                let half = w.words.len() / 2;
+                // Un blocco sta tutto in una metà: se in questa non c'è posto si passa all'altra, da capo.
+                if half - self.used % half < 4096 {
+                    self.used = (self.used / half + 1) % 2 * half;
+                    let gone = self.used..self.used + half;
+                    self.blocks.retain(|_, b| b.1 == 0 || !gone.contains(&(b.0 as usize)));
+                }
+                let (at, n) = (self.used, self.used / half);
+                (w.seal)(n, false);
+                let room = &mut w.words[at..at + 4096];
+                let made = x64::jit::translate(&mut Mem::new(space), ip, room);
+                (w.seal)(n, true);
+                let b = made.map_or((0, 0), |(len, count)| {
+                    self.used += len;
+                    (at as u32, count)
+                });
+                self.blocks.insert((s, ip), b);
+                b
+            }
+        };
+        (count != 0).then(|| (w.words[at as usize..].as_ptr(), count))
+    }
+}
+
+impl Interp {
+    /// Da qui in poi il codice a 64 bit si traduce, in `window`. Solo su ARM64.
+    #[cfg(target_arch = "aarch64")]
+    pub fn translate_in(&mut self, window: Window) {
+        self.cache.window = Some(window);
+    }
 }
 
 /// La memoria di un programma durante un turno. Il primo accesso vietato ferma l'istruzione: da lì in poi non si scrive più.
@@ -136,11 +202,20 @@ impl Machine for Interp {
         Some(self.next)
     }
     fn drop_space(&mut self, s: u32) {
+        #[cfg(target_arch = "aarch64")]
+        self.cache.blocks.retain(|k, _| k.0 != s);
         self.spaces.remove(&s);
     }
     fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        let id = s;
         let Some(s) = self.spaces.get_mut(&s) else { return false };
         let n = va >> 12;
+        // Cambia una pagina di codice: quello tradotto da lì non vale più.
+        #[cfg(target_arch = "aarch64")]
+        if s.get(&n).is_some_and(|p| p.1 & X != 0) {
+            self.cache.blocks.retain(|k, _| k.0 != id);
+        }
         match p {
             Some((p, prot)) => s.insert(n, (&*p.0 as *const Frame as *mut u8, prot)),
             None => s.remove(&n),
@@ -150,7 +225,20 @@ impl Machine for Interp {
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap {
         let Some(space) = self.spaces.get(&s) else { return Trap::Killed };
         let m = Mem::new(space);
-        if cpu.regs[haiku_cushion::CS] == CODE32 { run32(m, cpu) } else { run64(m, cpu) }
+        if cpu.regs[haiku_cushion::CS] == CODE32 {
+            return run32(m, cpu);
+        }
+        #[cfg(target_arch = "aarch64")]
+        let cache = &mut self.cache;
+        run64(m, cpu, |c, m| {
+            #[cfg(target_arch = "aarch64")]
+            if let Some((code, count)) = cache.find(s, space, c.ip) {
+                // SAFETY: il codice è di `translate` per `Mem`, nella finestra sigillata.
+                unsafe { x64::jit::run(code, c, m) };
+                return Some(count);
+            }
+            None
+        })
     }
 }
 
@@ -171,7 +259,8 @@ fn keep_x87(state: &mut [u8], f: x86cpu::Fpu) {
     }
 }
 
-fn run64(mut m: Mem, cpu: &mut Cpu) -> Trap {
+/// `fast` esegue un blocco tradotto, se c'è, e dice quante istruzioni valeva.
+fn run64<'a>(mut m: Mem<'a>, cpu: &mut Cpu, mut fast: impl FnMut(&mut x64::Cpu, &mut Mem<'a>) -> Option<u32>) -> Trap {
     let mut c = x64::Cpu { r: REGS64.map(|i| cpu.regs[i]), ip: cpu.regs[RIP], flags: cpu.regs[RFLAGS], fs: cpu.fs, gs: cpu.gs, ..Default::default() };
     // I registri SSE stanno dove li mette `fxsave`, così i segnali li ritrovano.
     let word = |f: &[u8], at: usize| u128::from_le_bytes(f[at..at + 16].try_into().unwrap_or_default());
@@ -180,7 +269,18 @@ fn run64(mut m: Mem, cpu: &mut Cpu) -> Trap {
     c.ticks = cpu.regs[TICKS];
     c.x87 = x87(&cpu.fpu.0);
     let mut trap = Trap::Slice;
-    for _ in 0..SLICE {
+    let mut done = 0;
+    while done < SLICE {
+        // Il codice tradotto si ferma da sé con `ip` e registri a posto.
+        if let Some(n) = fast(&mut c, &mut m) {
+            done += n;
+            if let Some((a, need)) = m.fault {
+                trap = Trap::Page(a, need);
+                break;
+            }
+            continue;
+        }
+        done += 1;
         let before = c;
         let step = c.step(&mut m);
         if let Some((a, need)) = m.fault {

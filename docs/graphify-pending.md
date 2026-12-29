@@ -797,6 +797,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 29/12: x86-64 interpretato: `apps/x64` (nuovo), `x86lin` esegue 32 e 64 bit, `x86cpu::Cpu::x87`; `cushion/tests/interprete64.c`.
 - 29/12: x86 su ARM64: `apps/x86arm` (nuovo), `arm64/src/x86.rs`, `mmu::big_space`, `user::run_big`, `arm64/scripts/test-x86.sh`.
 - 29/12: finestra del traduttore su ARM64: `mmu::big_exec`, `svc` 101 in `user.rs`.
+- 29/12: traduttore x86-64 → ARM64: `apps/x64/src/jit.rs`, prova `apps/x64/tests/jit.rs` (in `qemu-aarch64`).
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.

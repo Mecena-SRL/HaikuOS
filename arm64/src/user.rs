@@ -382,6 +382,8 @@ pub fn run_big(ttbr: u64, pc: u64, sp: u64, mem: &[u8]) -> u64 {
     // SAFETY: un core solo usa `BIG` e lo stack dell'app 0.
     unsafe {
         BIG = (mem.as_ptr() as u64, mem.len() as u64);
+        // L'app misura i tempi col contatore: CNTKCTL_EL1.EL0VCTEN.
+        asm!("msr cntkctl_el1, {}", "isb", in(reg) 2u64);
         let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
