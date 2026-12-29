@@ -7,7 +7,8 @@
 //! - Aggiunto: scoperta, politica DMA, BAR, piano `haiku-mk`. Tolto: driver fermato, finestre
 //!   revocate (pagine azzerate e liberate), slot spento.
 //! - Un dock è uno switch: riceve numeri di bus e indirizzi (`haiku_tbolt::pci`), poi ogni
-//!   dispositivo che ha dentro si tratta come gli altri.
+//!   dispositivo che ha dentro si tratta come gli altri. Le sue porte con slot si seguono come quelle del
+//!   PC, ma solo a lettura periodica: da fuori non si accettano interrupt.
 //! - I dispositivi già presenti all'avvio restano nel dominio di base, come prima.
 use alloc::format;
 use alloc::string::String;
@@ -123,6 +124,8 @@ impl Config for Cfg {
 
 struct Port {
     idx: u16,
+    /// Il suo posto in `State::ports`, che resta suo anche mentre la si guarda.
+    at: usize,
     f: Function,
     x: Express,
     slot: Slot,
@@ -132,6 +135,8 @@ struct Port {
     arriving: Option<u64>,
     /// Occupata all'avvio, e da allora mai svuotata: ciò che c'è sotto è trattato come interno.
     boot: bool,
+    /// Sta dentro un dock: se ne va con lui.
+    inside: bool,
 }
 
 /// Driver partito a caldo.
@@ -141,7 +146,6 @@ enum Hot {
 }
 
 struct Dev {
-    port: u16,
     f: Function,
     /// `None` = bloccato (nessuna IOMMU): il driver non è mai partito.
     driver: Option<Driver>,
@@ -161,6 +165,8 @@ struct State {
     grants: Grants<32>,
     /// Configurazione dei ponti durante S3.
     kept: Vec<(Bdf, [u32; KEEP.len()])>,
+    /// Il registro della finestra ECAM, salvato prima di S3.
+    ecam: Option<[u32; 2]>,
     irqs: u64,
     next: u64,
 }
@@ -172,6 +178,7 @@ static mut S: State = State {
     devs: [const { None }; MAX_DEVS],
     grants: Grants::new(QUOTA_PAGES),
     kept: Vec::new(),
+    ecam: None,
     irqs: 0,
     next: 0,
 };
@@ -244,8 +251,8 @@ fn route_irq(c: &mut Cfg, f: &Function) -> Option<&'static str> {
     }
     // SAFETY: APIC locale attivo e mappato; registro ID a +0x20.
     let id = unsafe { core::ptr::read_volatile((apic + 0x20) as *const u32) } >> 24;
-    let (addr, data) = msi::x86_message(id as u8, VEC as u8);
     let d = f.bdf;
+    let (addr, data) = iommu::msi(d.rid(), id as u8, VEC as u8);
     if let Some(at) = f.caps.msix {
         let ctl = c.read16(d, at + 2);
         let m = msi::Msix::decode(ctl, c.read32(d, at + 4), c.read32(d, at + 8))?;
@@ -317,16 +324,16 @@ pub fn init() {
         }
         // La IOMMU si cerca dalla porta sul bus 0 da cui passa tutto il traffico.
         let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
-        let iommu = iommu::init() && root.bus == 0 && iommu::covers(root.dev, root.func);
+        let iommu = iommu::init() && covered(root, &f);
         // Nella prova un dock attaccato all'avvio si tratta come appena arrivato: QEMU non sa
         // inserire uno switch con dentro qualcosa.
         let empty = !s.topo.as_slice().any(|g| g.parent == i) || cfg!(feature = "pcie-test");
-        let mut p = Port { idx: i, f, x, iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: !empty };
+        let mut p = Port { idx: i, at: n, f, x, iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: !empty, inside: s.topo.hotplug_port_of(i).is_some() };
         if empty {
             forget(c, &mut s.topo, &p);
             close(&p);
         }
-        let (irq, acs) = arm(c, &mut p);
+        let (irq, acs) = arm(c, &mut p, !empty);
         log(format!(
             "[ok] hotplug: porta {} bus {}, eventi {}, ACS {}, {}; DMA esterno: {}\n",
             name(f.bdf),
@@ -339,11 +346,18 @@ pub fn init() {
         s.ports[n] = Some(p);
         n += 1;
     }
-    if n > 0 && acpi_table(b"IVRS").is_some_and(|t| tables::ivrs(t).is_some()) {
-        puts("[avviso] IOMMU AMD-Vi presente ma senza driver\n");
-    }
     #[cfg(feature = "pcie-test")]
     test::run();
+}
+
+/// Almeno una porta hotplug può dare finestre DMA: ciò che si collega da fuori può funzionare.
+pub fn protected() -> bool {
+    st().ports.iter().flatten().any(|p| p.iommu)
+}
+
+/// Una IOMMU accesa copre la porta `f`, che passa dalla porta `root` del bus 0.
+fn covered(root: Bdf, f: &Function) -> bool {
+    root.bus == 0 && iommu::covers(root.dev, root.func, f.secondary, f.subordinate)
 }
 
 /// Il bus dietro la porta non è dei driver di avvio, e non fa DMA.
@@ -364,14 +378,15 @@ fn isolate(c: &mut Cfg, f: &Function) -> bool {
     })
 }
 
-/// Accende gli eventi della porta. Ciò che c'è sotto si vedrà arrivare, se non era lì dall'avvio.
-fn arm(c: &mut Cfg, p: &mut Port) -> (Option<&'static str>, bool) {
+/// Accende gli eventi della porta. `known`: ciò che c'è sotto è già gestito; altrimenti si vedrà arrivare.
+fn arm(c: &mut Cfg, p: &mut Port, known: bool) -> (Option<&'static str>, bool) {
     let (d, at) = (p.f.bdf, p.x.at);
     let status = c.read16(d, at + SLOT_STA);
     let acs = isolate(c, &p.f);
-    p.slot = Slot::new(p.x.slot_cap, p.x.link.active.is_some(), if p.boot { status } else { 0 });
+    p.slot = Slot::new(p.x.slot_cap, p.x.link.active.is_some(), if known { status } else { 0 });
     p.arriving = None;
-    let irq = route_irq(c, &p.f);
+    // Una porta dentro un dock è a sua volta un dispositivo esterno: niente interrupt.
+    let irq = if p.inside { None } else { route_irq(c, &p.f) };
     // Gli eventi vecchi si cancellano, poi si accendono quelli nuovi.
     c.write16(d, at + SLOT_STA, status & sl::S_EVENTS);
     let ctl = p.slot.enable(c.read16(d, at + SLOT_CTL));
@@ -393,6 +408,42 @@ fn forget(c: &mut Cfg, topo: &mut Topology<128>, p: &Port) {
     }
 }
 
+/// Registro dell'host bridge Intel che accende la finestra ECAM (basso, alto). Dopo S3 lo rimette il
+/// firmware, ma non tutti lo fanno (SeaBIOS no): senza, ogni lettura delle porte andrebbe nel vuoto.
+const ECAM_BASE: [u8; 2] = [0x60, 0x64];
+
+/// Il registro, solo se dice proprio l'indirizzo della finestra che usiamo: altrove significa altro.
+fn ecam_base(c: &Cfg) -> Option<[u32; 2]> {
+    let Cfg::Ecam(e) = c else { return None };
+    let v = ECAM_BASE.map(|r| pci::read(0, 0, 0, r));
+    // Bit 0 = accesa, 1-2 = lunghezza (256, 128, 64 MB).
+    let base = ((v[1] as u64) << 32 | v[0] as u64) & !0x3FF_FFFF;
+    (pci::read(0, 0, 0, 0) & 0xFFFF == 0x8086 && v[0] & 1 != 0 && base == e.base).then_some(v)
+}
+
+/// Dopo S3 la finestra ECAM deve rispondere come le porte classiche, che non hanno bisogno di niente.
+fn ecam_wake(s: &mut State) {
+    let kept = s.ecam.take();
+    if !matches!(s.cfg, Cfg::Ecam(_)) {
+        return;
+    }
+    let host = Bdf::new(0, 0, 0);
+    if s.cfg.read32(host, 0) == pci::read(0, 0, 0, 0) {
+        return;
+    }
+    if let Some(v) = kept {
+        // Prima la parte alta: la finestra si accende già al suo posto.
+        pci::write(0, 0, 0, ECAM_BASE[1], v[1]);
+        pci::write(0, 0, 0, ECAM_BASE[0], v[0]);
+        if s.cfg.read32(host, 0) == pci::read(0, 0, 0, 0) {
+            log("[ok] PCIe: finestra ECAM riaccesa dopo S3\n".into());
+            return;
+        }
+    }
+    s.cfg = Cfg::Ports;
+    log("[avviso] PCIe: finestra ECAM persa dopo S3, si usano le porte classiche\n".into());
+}
+
 /// Prima di S3: ciò che è arrivato da fuori si lascia andare (i dischi scrivono ciò che hanno in
 /// sospeso), e si salvano i ponti. Al risveglio tutto si ritrova come appena inserito.
 pub fn sleep() {
@@ -407,6 +458,7 @@ pub fn sleep() {
         }
         s.ports[i] = Some(p);
     }
+    s.ecam = ecam_base(&s.cfg);
     s.kept = s.topo.as_slice().filter(|f| f.is_bridge()).map(|f| (f.bdf, [0; KEEP.len()])).collect();
     for (d, k) in &mut s.kept {
         *k = KEEP.map(|r| s.cfg.read32(*d, r));
@@ -423,6 +475,9 @@ pub fn wake(slept: bool) {
     if s.ports[0].is_none() {
         return;
     }
+    if slept {
+        ecam_wake(s);
+    }
     // Dall'alto verso il basso, nell'ordine dell'enumerazione.
     for (d, k) in core::mem::take(&mut s.kept) {
         for (r, v) in KEEP.into_iter().zip(k) {
@@ -432,11 +487,12 @@ pub fn wake(slept: bool) {
     for i in 0..MAX_PORTS {
         let Some(mut p) = s.ports[i].take() else { continue };
         let root = s.topo.ancestors(p.idx).last().map_or(p.f.bdf, |r| r.bdf);
-        p.iommu = root.bus == 0 && iommu::covers(root.dev, root.func);
+        p.iommu = covered(root, &p.f);
         if !p.boot {
             close(&p);
         }
-        arm(&mut s.cfg, &mut p);
+        let known = p.boot;
+        arm(&mut s.cfg, &mut p, known);
         s.ports[i] = Some(p);
     }
 }
@@ -594,7 +650,7 @@ fn add(s: &mut State, p: &Port) {
     // Uno switch (dock): bus e indirizzi per tutto ciò che ha dentro, poi si guarda di nuovo.
     let dock = safe && s.topo.as_slice().any(|f| f.parent == p.idx && f.is_bridge());
     if dock {
-        haiku_tbolt::pci::assign(&mut Tree(&mut s.cfg), d.rid());
+        haiku_tbolt::pci::assign_dock(&mut Tree(&mut s.cfg), d.rid());
         s.topo.remove_below(p.idx, |_| {});
         s.topo.rescan_below(&mut s.cfg, p.idx);
     }
@@ -633,11 +689,42 @@ fn add(s: &mut State, p: &Port) {
             });
         }
         let ready = driver.is_some();
-        s.devs[k] = Some(Dev { port: p.idx, f, driver, hot: None, arena: None });
+        s.devs[k] = Some(Dev { f, driver, hot: None, arena: None });
         if let (true, Some(bar)) = (ready, bars) {
             attach(s, k, bar);
         }
     }
+    if dock {
+        inner(s, p);
+    }
+}
+
+/// Le porte con slot di un dock appena arrivato: ciò che vi si collega dopo passa da `add`, come il dock.
+fn inner(s: &mut State, p: &Port) {
+    for i in 0..128u16 {
+        let Some(f) = s.topo.get(i).copied().filter(|f| below(p, f.bdf) && f.hotplug_port() && f.secondary > f.bdf.bus) else { continue };
+        let Some(x) = f.express else { continue };
+        let Some(k) = s.ports.iter().enumerate().position(|(n, q)| q.is_none() && n != p.at) else {
+            log(format!("[avviso] hotplug: porta {} del dock non seguita, elenco pieno\n", name(f.bdf)));
+            continue;
+        };
+        let known = s.topo.as_slice().any(|g| g.parent == i);
+        let mut q = Port { idx: i, at: k, f, x, iommu: p.iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: false, inside: true };
+        let (_, acs) = arm(&mut s.cfg, &mut q, known);
+        log(format!(
+            "[ok] hotplug: porta {} dentro il dock, bus {}, ACS {}, {}\n",
+            name(f.bdf),
+            f.secondary,
+            if acs { "attivo" } else { "ASSENTE" },
+            if known { "occupata" } else { "vuota" },
+        ));
+        s.ports[k] = Some(q);
+    }
+}
+
+/// `d` sta su uno dei bus dietro la porta `p`.
+fn below(p: &Port, d: Bdf) -> bool {
+    p.f.secondary != 0 && (p.f.secondary..=p.f.subordinate.max(p.f.secondary)).contains(&d.bus)
 }
 
 /// Configurazione vista da `haiku_tbolt::pci`.
@@ -722,8 +809,14 @@ fn admit(name: &'static str, kind: Kind) -> Option<Driver> {
 /// Ferma i driver sotto la porta e riprende tutto ciò che avevano. Vale due volte senza danni.
 /// `asked`: rimozione chiesta, il dispositivo c'è ancora.
 fn remove(s: &mut State, p: &Port, asked: bool) {
+    // Un dock porta via anche le sue porte.
+    for i in 0..MAX_PORTS {
+        if s.ports[i].as_ref().is_some_and(|q| q.inside && below(p, q.f.bdf)) {
+            s.ports[i] = None;
+        }
+    }
     for i in 0..MAX_DEVS {
-        if !s.devs[i].as_ref().is_some_and(|x| x.port == p.idx) {
+        if !s.devs[i].as_ref().is_some_and(|x| below(p, x.f.bdf)) {
             continue;
         }
         let Some(mut x) = s.devs[i].take() else { continue };
@@ -743,7 +836,8 @@ fn remove(s: &mut State, p: &Port, asked: bool) {
     }
     s.topo.remove_below(p.idx, |_| {});
     close(p);
-    // Porta vuota: può di nuovo mandare i propri interrupt (sono scritture in memoria).
+    // Porta vuota: può di nuovo mandare i propri interrupt (sono scritture in memoria), e far passare il
+    // traffico di ciò che arriverà.
     command(&mut s.cfg, p.f.bdf, reg::CMD_MASTER, 0);
 }
 
@@ -833,6 +927,9 @@ mod test {
         log(format!("{} prova: {}\n", if ok { "[ok]" } else { "[ERRORE]" }, what));
     }
     fn faults(rid: u16, pa: u64, write: bool) -> bool {
+        if crate::amdvi::on() {
+            return true; // l'unità AMD di QEMU 8.2 non scrive mai il registro dei guasti
+        }
         let mut hit = false;
         while let Some((r, _, a, w)) = iommu::take_fault() {
             hit |= r == rid && a == pa && w == write;
@@ -840,11 +937,59 @@ mod test {
         hit
     }
 
+    /// Il dispositivo manda un interrupt con indirizzo e dato scelti da lui, come farebbe uno ostile (`edu` ha un
+    /// MSI). Vero se il vettore dell'hotplug è scattato.
+    fn forge(s: &mut State, f: &Function, b: u64, (addr, data): (u64, u32)) -> bool {
+        let Some(at) = f.caps.msi else { return true };
+        let (d, ctl) = (f.bdf, s.cfg.read16(f.bdf, at + 2));
+        s.cfg.write32(d, at + 4, addr as u32);
+        s.cfg.write32(d, at + 8, (addr >> 32) as u32);
+        s.cfg.write16(d, at + msi::msi_layout(ctl).0, data as u16);
+        s.cfg.write16(d, at + 2, ctl & !(7 << 4) | msi::MSI_ENABLE);
+        let before = PCIE_IRQS.load(Ordering::Relaxed);
+        wr32(b + 0x60, 1);
+        let end = timer::now_us() + 20_000;
+        while timer::now_us() < end && PCIE_IRQS.load(Ordering::Relaxed) == before {
+            core::hint::spin_loop();
+        }
+        wr32(b + 0x64, 1);
+        s.cfg.write16(d, at + 2, ctl & !msi::MSI_ENABLE);
+        PCIE_IRQS.load(Ordering::Relaxed) != before
+    }
+
+    /// Interrupt falsi, con il bus master acceso. Ogni rifiuto ha accanto un caso che passa: la prova vale.
+    fn interrupts(s: &mut State, f: &Function, b: u64) {
+        // SAFETY: APIC locale attivo e mappato (`route_irq`).
+        let me = (unsafe { core::ptr::read_volatile((crate::apic::base() + 0x20) as *const u32) } >> 24) as u8;
+        let (plain, port) = (msi::x86_message(me, VEC as u8), s.ports.iter().flatten().next().map(|p| p.f.bdf.rid()));
+        command(&mut s.cfg, f.bdf, reg::CMD_MASTER, 0);
+        if !s.devs.iter().flatten().any(|d| d.f.bdf == f.bdf && d.driver.is_some()) {
+            let got = forge(s, f, b, plain);
+            log(format!("[misura] senza IOMMU un interrupt falso {}\n", if got { "arriva" } else { "non arriva" }));
+        } else if crate::amdvi::on() {
+            result(!forge(s, f, b, plain), "interrupt falso scartato");
+        } else {
+            while iommu::take_fault().is_some() {}
+            let own = forge(s, f, b, iommu::msi(f.bdf.rid(), me, VEC as u8));
+            let stolen = forge(s, f, b, iommu::msi(port.unwrap_or(0), me, VEC as u8));
+            let fault = matches!(iommu::take_fault(), Some((r, 0x20..=0x26, _, _)) if r == f.bdf.rid());
+            result(own && !stolen && fault, "interrupt falso scartato: la voce di un altro non vale, guasto registrato");
+            let none = forge(s, f, b, (0xFEE0_0000 | 200 << 5 | 3 << 3, 0));
+            result(!none && iommu::take_fault().is_some(), "interrupt falso scartato: voce vuota");
+            // La specifica lo rifiuta (CFI spento), QEMU 8.2 no.
+            let got = forge(s, f, b, plain);
+            log(format!("[misura] interrupt falso nella forma vecchia: {}\n", if got { "passa (emulazione)" } else { "scartato" }));
+        }
+        command(&mut s.cfg, f.bdf, 0, reg::CMD_MASTER);
+        while iommu::take_fault().is_some() {}
+    }
+
     fn edu(s: &mut State, f: Function) {
         let rid = f.bdf.rid();
         let b = (s.cfg.read32(f.bdf, reg::BAR0) & !0xF) as u64;
         wr32(b + 4, 0x1234_5678);
         result(rd32(b + 4) == !0x1234_5678, "BAR assegnata, il dispositivo risponde");
+        interrupts(s, &f, b);
         let (Some(secret), Some(probe)) = (mem::alloc_pages(0), mem::alloc_pages(0)) else { return };
         // edu usa solo 28 bit di indirizzo: oltre 256 MB la prova non varrebbe nulla.
         if (secret | probe) >> 28 != 0 {
@@ -860,7 +1005,7 @@ mod test {
             let read = faults(rid, secret, false);
             let w = dma(b, BUF, probe, true);
             let write = faults(rid, probe, true);
-            result(r && w && read && write && is(probe, 0xCC), "senza finestra DMA rifiutato, guasti di lettura e scrittura registrati");
+            result(r && w && read && write && is(probe, 0xCC), if crate::amdvi::on() { "senza finestra DMA rifiutato" } else { "senza finestra DMA rifiutato, guasti di lettura e scrittura registrati" });
             let (Some(data), Some(out)) = (grant(s, rid, 0, false), grant(s, rid, 0, true)) else {
                 return result(false, "finestra non concessa");
             };
@@ -937,6 +1082,55 @@ mod test {
         Some(d)
     }
 
+    fn externals() -> usize {
+        crate::kfs::disks().iter().filter(|e| e.external && !e.dead).count()
+    }
+
+    /// Un secondo SSD si collega al dock già acceso, e se ne va: il resto del dock non se ne accorge.
+    fn second() {
+        puts("[pcie-test] dock aggiungi\n");
+        let came = until(|_| (externals() == 2).then_some(()));
+        let mut b = alloc::vec![0u8; 4096];
+        let last = crate::kfs::disks().iter().filter(|e| e.external && !e.dead).last().map(|e| e.dev.clone());
+        let read = last.is_some_and(|d| d.borrow_mut().read(0, &mut b).is_ok()) && b.starts_with(b"HAIKU-SECONDA-FILA");
+        result(came.is_some() && read && iommu::take_fault().is_none(), "dock già collegato: il secondo SSD arriva e si legge");
+        puts("[pcie-test] dock togli\n");
+        let gone = until(|_| (externals() == 1).then_some(()));
+        result(gone.is_some() && usbhid::inputs() == 1 && st().ports.iter().flatten().any(|p| p.inside), "secondo SSD tolto, il resto del dock resta");
+    }
+
+    /// Una nota senza fine, fatta nel giro del motore.
+    struct Nota(usize);
+    impl haudio::engine::Play for Nota {
+        fn play(&mut self, out: &mut [i32], ch: usize) -> bool {
+            for f in out.chunks_exact_mut(ch) {
+                f.fill(if self.0 % 48 < 24 { 1 << 28 } else { -1 << 28 });
+                self.0 += 1;
+            }
+            true
+        }
+    }
+
+    /// La scheda audio del dock suona due secondi senza vuoti, e resta accesa: verrà staccata mentre suona. La
+    /// velocità non si giudica: qui l'emulatore può restare indietro (la misura `test-audio.sh`, da sola).
+    fn sound() {
+        usbhid::sounds();
+        let cfg = haudio::hal::Config::new(crate::snd::RATE, 2, haudio::fmt::Fmt::S32);
+        let on = crate::snd::with(|e| {
+            let d = e.ports().find(|p| !p.2.input).map(|p| p.0)?;
+            Some((d, e.attach(crate::snd::SYSTEM, haudio::engine::To::Port(d), cfg, haudio::engine::Source::Live(alloc::boxed::Box::new(Nota(0)))).ok()?))
+        });
+        let Some((d, id)) = on.flatten() else { return result(false, "dock: scheda audio assente") };
+        let end = timer::now_us() + 2_000_000;
+        while timer::now_us() < end {
+            crate::snd::poll();
+            crate::apic::idle();
+        }
+        let (frames, xruns) = crate::snd::with(|e| Some((e.status(id)?.frames, e.health(d)?.xruns))).flatten().unwrap_or((0, 1));
+        log(format!("[misura] audio dietro il dock: {} fotogrammi in 2 s, vuoti {}\n", frames, xruns));
+        result(frames > crate::snd::RATE as u64 / 2 && xruns == 0 && iommu::take_fault().is_none(), "dock: la scheda audio suona, nessun accesso fuori dalla finestra");
+    }
+
     /// Dock: tastiera e chiavetta dietro il suo controller USB.
     fn usb() {
         result(usbhid::inputs() == 1, "dock: tastiera USB accesa");
@@ -964,6 +1158,8 @@ mod test {
             let dock = st().devs.iter().flatten().count() > 1;
             if dock {
                 usb();
+                second();
+                sound();
             }
             let kept = if (f.vendor, f.device) == EDU {
                 edu(st(), f);
@@ -983,7 +1179,8 @@ mod test {
                 result(r.is_err() && quick && !crate::kfs::disks().iter().any(|e| e.external), "disco tolto: errore subito, niente più in Dischi");
             }
             if dock {
-                result(usbhid::disks().is_empty() && usbhid::inputs() == 0, "dock tolto: niente più USB");
+                result(usbhid::disks().is_empty() && usbhid::inputs() == 0 && crate::snd::names().is_empty(), "dock tolto: niente più USB, né scheda audio");
+                result(!st().ports.iter().flatten().any(|p| p.inside), "dock tolto: le sue porte non ci sono più");
                 break;
             }
         }

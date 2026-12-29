@@ -18,7 +18,7 @@ Un driver (nostro o chiuso) gira in ring 3, in uno spazio suo. Vede **solo** la 
 
 ## Limiti della prima versione
 
-- **DMA:** con Intel VT-d la scheda vede solo `dma` (`confinato` vero), anche se è interna; l'unità si accende alla prima richiesta. Senza (AMD-Vi manca ancora, o il firmware non la dichiara) il driver **non parte**, salvo `rischio` accettato dalla persona. Restano possibili interruzioni finte dalla scheda (manca il rimappaggio). Il MacBook Pro 13" 2013 ha un processore con VT-d; che il firmware di Apple la dichiari è **da verificare** sul Mac.
+- **DMA:** con Intel VT-d o AMD-Vi la scheda vede solo `dma` (`confinato` vero), anche se è interna; l'unità si accende alla prima richiesta. Senza (PC che non ce l'ha, o il firmware non la dichiara) il driver **non parte**, salvo `rischio` accettato dalla persona. Le interruzioni finte della scheda sono scartate, se l'unità Intel sa rimapparle (su AMD sempre). Il MacBook Pro 13" 2013 ha un processore con VT-d; che il firmware di Apple la dichiari è **da verificare** sul Mac.
 - Un driver alla volta, sul core 0, senza interruzioni: si interroga la scheda.
 - Ogni `chiama` deve tornare entro 1 secondo, se no il driver è fermato e la scheda perde il DMA. Intanto la scrivania aspetta: i lavori lunghi vanno a pezzi.
 - Non si riavvia da solo.

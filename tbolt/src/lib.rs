@@ -1,9 +1,10 @@
 //! Thunderbolt 1 e 2 nei Mac (Cactus Ridge, Falcon Ridge): il sistema fa da «connection manager».
 //! Parla col controller (NHI) sull'anello 0, riconosce i router collegati e apre il collegamento
-//! PCIe verso di loro. Fatti su registri e pacchetti studiati in Linux (`drivers/thunderbolt`, GPL,
+//! PCIe verso di loro. Sui PC quel lavoro è del firmware del controller: [`icm`]. Fatti su registri e pacchetti studiati in Linux (`drivers/thunderbolt`, GPL,
 //! non copiato); codice nostro. Sans-io: il kernel dà l'hardware con [`Bus`]. docs/thunderbolt.md
 #![no_std]
 
+pub mod icm;
 pub mod pci;
 
 /// Registri del NHI e 4 KB di memoria che il controller legge e scrive (DMA).
@@ -94,6 +95,8 @@ impl<B: Bus> Nhi<B> {
         for (ring, desc) in [(TX_RING, TX_DESC), (RX_RING, RX_DESC)] {
             bus.w32(ring, (base + desc as u64) as u32);
             bus.w32(ring + 4, ((base + desc as u64) >> 32) as u32);
+            // Con gli indici di prima il controller manderebbe subito descrittori mai scritti.
+            bus.w32(ring + 8, 0);
         }
         bus.w32(TX_RING + 12, SLOTS as u32);
         bus.w32(RX_RING + 12, (FRAME as u32) << 16 | SLOTS as u32);
@@ -140,7 +143,7 @@ impl<B: Bus> Nhi<B> {
     }
 
     /// Il prossimo pacchetto arrivato con CRC giusto: tipo, parole in `out`, quante.
-    fn recv(&mut self, out: &mut [u32; 16]) -> Option<(u8, usize)> {
+    fn recv(&mut self, out: &mut [u32; 64]) -> Option<(u8, usize)> {
         let i = self.rx;
         let info = self.word(RX_DESC + 16 * i + 8);
         if info >> 20 & DONE == 0 {
@@ -148,12 +151,13 @@ impl<B: Bus> Nhi<B> {
         }
         let (len, kind) = ((info & 0xFFF) as usize, (info >> 12 & 0xF) as u8);
         let at = RX_BUF + i * FRAME;
-        let good = (8..=68).contains(&len) && len % 4 == 0 && {
+        let good = (8..=FRAME).contains(&len) && len % 4 == 0 && {
             let m = &self.bus.mem()[at..at + len];
             for (w, c) in out.iter_mut().zip(m[..len - 4].chunks_exact(4)) {
                 *w = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
             }
-            crc32c(&m[..len - 4]).to_be_bytes() == m[len - 4..]
+            // Il firmware non promette il CRC sui messaggi suoi: non attraversano il cavo.
+            matches!(kind, icm::EVENT | icm::ANSWER) || crc32c(&m[..len - 4]).to_be_bytes() == m[len - 4..]
         };
         self.desc(RX_DESC, i, at, POSTED | INTERRUPT, 0);
         self.rx = (i + 1) % SLOTS;
@@ -174,7 +178,7 @@ impl<B: Bus> Nhi<B> {
         self.send(kind, &req[..n]);
         // Un router presente risponde in pochi ms.
         let end = self.bus.now_us() + 20_000;
-        let mut r = [0; 16];
+        let mut r = [0; 64];
         while self.bus.now_us() < end {
             let Some((got, len)) = self.recv(&mut r) else { continue };
             // Solo le risposte (bit alto) di chi abbiamo chiamato; gli avvisi si ignorano.
