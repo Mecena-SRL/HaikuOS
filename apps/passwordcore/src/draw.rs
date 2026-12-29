@@ -411,6 +411,28 @@ impl Portachiavi {
         self.hit([r[0] + 36 + bw, by, bw, lh + 12], Hit::Yes);
     }
 
+    /// La password di un file KeePass, da aprire o da creare.
+    fn file_pw(&mut self, o: &mut Vec<u8>) {
+        let Some((file, pw)) = &self.kx else { return };
+        let (w, h, lh) = (self.m.w, self.m.h, self.m.lh);
+        let (t, b, hint) = match file {
+            Some(_) => ("Password del file KeePass", "Importa", "la password del file"),
+            None => ("Password per il nuovo file", "Esporta", "almeno 8 caratteri"),
+        };
+        let (cw, ch) = ((w - 40).min(lh * 20), lh * 7);
+        let r = [(w - cw) / 2, (h - ch) / 2, cw, ch];
+        rect(o, [r[0] - 1, r[1] - 1, cw + 2, ch + 2], 15, SEP);
+        rect(o, r, 14, WINDOW);
+        fit(o, r[0] + 18, r[1] + 18, cw - 36, 0, TEXT, true, t);
+        campo_con(o, [r[0] + 18, r[1] + 26 + lh, cw - 36, lh + 10], 1 | 4, pw, hint);
+        let bw = (cw - 54) / 2;
+        let by = r[1] + ch - lh - 24;
+        button(o, [r[0] + 18, by, bw, lh + 12], false, "Annulla");
+        button(o, [r[0] + 36 + bw, by, bw, lh + 12], true, b);
+        self.hit([r[0] + 18, by, bw, lh + 12], Hit::No);
+        self.hit([r[0] + 36 + bw, by, bw, lh + 12], Hit::Yes);
+    }
+
     fn locked_view(&mut self, o: &mut Vec<u8>) {
         let (w, h, lh) = (self.m.w, self.m.h, self.m.lh);
         segno(o, w / 2 - lh * 3 / 2, h / 2 - lh * 4, lh * 3, 25, ACCENT);
@@ -460,6 +482,11 @@ impl Portachiavi {
             self.hits.clear();
             self.drawers(o, col);
         }
+        if self.kx.is_some() {
+            rect(o, [0, 0, w, h], 0, VELO);
+            self.hits.clear();
+            self.file_pw(o);
+        }
         if let Some(a) = self.ask {
             rect(o, [0, 0, w, h], 0, VELO);
             self.asking(o, a);
@@ -470,7 +497,9 @@ impl Portachiavi {
         o.clear();
         o.push(6);
         menu(o, "Password");
-        if self.ed.is_some() {
+        if self.locked {
+            // Chiusa: nessun verbo nel titolo e nessuna voce.
+        } else if self.ed.is_some() {
             item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             item(o, 32, 0, "Ctrl G", "Genera una password");
@@ -493,7 +522,8 @@ impl Portachiavi {
             item(o, 3, none, "Canc", "Elimina");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);
-            item(o, 9, self.items.is_empty() as u8, "", "Esporta in Documenti (CSV)");
+            item(o, 14, self.items.is_empty() as u8, "", "Esporta per KeePass (cifrato)");
+            item(o, 9, self.items.is_empty() as u8, "", "Esporta in chiaro (CSV)");
             item(o, 10, 0, "Ctrl L", "Chiudi Password");
             menu(o, "Cassetti");
             for (i, (d, n)) in DRAWERS.iter().enumerate() {
@@ -512,7 +542,7 @@ impl Portachiavi {
                 }
             }
             // Cerca del titolo: non a cassaforte chiusa né con una domanda aperta.
-            if !self.locked && self.ask.is_none() && !(self.narrow() && self.page) {
+            if !self.locked && self.ask.is_none() && self.kx.is_none() && !(self.narrow() && self.page) {
                 cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.view.len() });
             }
         }

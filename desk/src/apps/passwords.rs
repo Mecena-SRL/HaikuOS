@@ -101,7 +101,7 @@ impl App for Passwords {
         self.sync();
     }
     fn typing(&self) -> bool {
-        self.c.ed.is_some() || self.c.finding
+        self.c.ed.is_some() || self.c.kx.is_some() || self.c.finding
     }
     fn give(&mut self, f: Id) -> bool {
         self.pending.push(f);
@@ -152,6 +152,18 @@ impl App for Passwords {
             }
         }
         for f in core::mem::take(&mut self.pending) {
+            // A cassaforte chiusa il file aspetta che si apra.
+            if self.c.locked {
+                self.pending.push(f);
+                continue;
+            }
+            if cx.fs.exists(f) && cx.fs.node(f).name.to_ascii_lowercase().ends_with(".kdbx") {
+                if let Some(b) = crate::pacchetti::byte(cx.fs, f) {
+                    self.c.open_kdbx(b.into_owned());
+                    changed = true;
+                }
+                continue;
+            }
             if let Some(Kind::Text(s)) = cx.fs.exists(f).then(|| &cx.fs.node(f).kind) {
                 let s = s.clone();
                 self.c.import(&s);
@@ -185,13 +197,15 @@ impl App for Passwords {
             crate::messaggi_dati::share("Password.hpw".into(), b);
             cx.reqs.push(Req::Launch(AppKind::Messages));
         }
-        if let Some(v) = self.c.export.take() {
+        if let Some((nome, v)) = self.c.export.take() {
             let (docs, len) = (cx.fs.docs, v.len() as u64);
-            let n = cx.fs.free_name(docs, "Password.csv");
-            if cx.office_store.is_some_and(|w| !w(&n, v.as_bytes(), false)) {
+            let n = cx.fs.free_name(docs, nome);
+            if cx.office_store.is_some_and(|w| !w(&n, &v, false)) {
                 self.c.note = "Esportate solo in questa sessione: il disco non risponde".into();
             }
-            cx.fs.add(docs, &n, Kind::Text(v), len, cx.now_min);
+            // Il CSV è testo, il `.kdbx` sono byte.
+            let kind = if nome.ends_with(".csv") { Kind::Text(String::from_utf8_lossy(&v).into_owned()) } else { Kind::Office(v) };
+            cx.fs.add(docs, &n, kind, len, cx.now_min);
             changed = true;
         }
         if changed {

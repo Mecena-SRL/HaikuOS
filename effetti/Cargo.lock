@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10,6 +16,17 @@ checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
 dependencies = [
  "crypto-common 0.1.7",
  "generic-array",
+]
+
+[[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
 ]
 
 [[package]]
@@ -388,10 +405,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
  "haiku-setup",
+]
+
+[[package]]
+name = "haiku-adb"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
@@ -414,6 +442,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -428,6 +457,9 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
+ "haiku-orologio",
  "haiku-testo",
 ]
 
@@ -446,6 +478,8 @@ dependencies = [
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-phonecore",
  "haiku-testo",
 ]
@@ -455,9 +489,16 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
  "haiku-office",
+ "haiku-sistema",
+ "haiku-vol",
  "hdraw",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-debpkg"
@@ -468,6 +509,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-adb",
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",
@@ -484,8 +526,10 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
+ "haiku-monitor",
  "haiku-office",
  "haiku-orologio",
  "haiku-password",
@@ -505,6 +549,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -528,6 +573,13 @@ dependencies = [
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -578,6 +630,14 @@ name = "haiku-hid"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
+
+[[package]]
 name = "haiku-md"
 version = "0.1.0"
 
@@ -587,6 +647,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-testo",
  "haiku-trama",
+]
+
+[[package]]
+name = "haiku-monitor"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
 ]
 
 [[package]]
@@ -604,8 +671,12 @@ dependencies = [
 name = "haiku-password"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "chacha20",
  "chacha20poly1305",
  "hmac 0.12.1",
+ "kintsugi",
+ "miniz_oxide",
  "p256",
  "sha1",
  "sha2 0.10.9",
@@ -631,12 +702,15 @@ version = "0.1.0"
 dependencies = [
  "haiku-password",
  "haiku-testo",
+ "kintsugi",
+ "zeroize",
 ]
 
 [[package]]
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 
@@ -676,6 +750,13 @@ dependencies = [
  "kintsugi",
  "pbkdf2",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -733,6 +814,13 @@ version = "0.1.0"
 [[package]]
 name = "haiku-voce"
 version = "0.1.0"
+dependencies = [
+ "haiku-sistema",
+]
+
+[[package]]
+name = "haiku-vol"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-wg"
@@ -750,6 +838,7 @@ dependencies = [
  "haiku-uac",
  "haiku-usb",
  "haiku-virtio",
+ "prisma",
 ]
 
 [[package]]
@@ -862,6 +951,15 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "ml-kem"

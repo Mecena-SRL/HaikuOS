@@ -6,6 +6,8 @@ publish = false
 description = "Cuore dell'app Password (docs/password.md): cassetti, lista, scheda, modifica, generatore, Salute, codici a due fattori, import/export; disegno a comandi come haiku-testo; no_std + alloc, usato dalla scrivania"
 
 [dependencies]
+kintsugi = { path = "../../kintsugi" }
+zeroize = { version = "1", default-features = false }
 haiku-password = { path = "../../password" }
 haiku-testo = { path = "../testocore" }
 

@@ -185,3 +185,33 @@ restano vive e hanno `fetch`: la risposta arriva al sito.
 
 Prossimi: processo isolato (filone di sistema sulle app isolate) (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.
+
+## 8. C'è / manca (29/12/2026, studio a fondo)
+
+Confronto con Password di Apple, 1Password, Bitwarden e KeePassXC.
+
+**C'è**: cassetti e Cerca; generatore e forza; codici a due fattori (ogni formato, anche Google Authenticator);
+passkey; Wi-Fi; carte e note; deboli, riusate, trapelate; siti sosia; riempimento nel Browser; sincronizzazione
+tra i propri dispositivi e cassetti condivisi (Trama); annulla eliminazione; cronologia salvata; blocco da solo;
+import CSV e KDBX 4; export KDBX 4 cifrato e CSV.
+
+**Manca**, in ordine di peso:
+1. Cassaforte in un processo isolato (oggi vive nel kernel insieme alla scrivania).
+2. Vedere e rimettere le password di prima (oggi si vede solo quante sono).
+3. «Eliminati di recente» (oggi un solo Annulla).
+4. Il codice a due fattori scritto da sé dal Browser; leggerlo da un QR con la Fotocamera.
+5. Generatore regolabile (lunghezza, simboli) per i siti schizzinosi; `gen::chars` c'è già.
+6. Scegliere fra più account dello stesso sito nel Browser.
+7. Chiave USB o impronta per aprire; chiavette FIDO2 (CTAP2).
+8. File KeePass con file-chiave, KDBX 3 e 1PUX.
+
+## 9. Sicurezza (revisione del 29/12/2026)
+
+- Casualità: ogni `password_dati::random()` è nuova (prima lo stesso seme per tutto l'avvio).
+- Chiusa (5 minuti, Ctrl+L, schermo bloccato): si riapre con la password dell'utente, con l'attesa crescente
+  dell'accesso; menu e verbi muti. Chiudere e riaprire la finestra a casa aperta non la chiede (§6).
+- Appunti: `Req::CopiaSegreta` non entra nel vassoio e si toglie dopo 90 secondi, anche ad app chiusa.
+- Export in chiaro solo con Conferma; il KDBX chiede almeno 8 caratteri (Argon2id 19 MiB).
+- Un file che non si apre non si sovrascrive; cronologia di 10 password, azzerate quando escono.
+- Restano: chiave e voci in chiaro nella memoria del kernel finché la casa è aperta; le stringhe del modulo
+  non sono azzerate; ciò che si è già copiato può essere stato letto da un'altra app.

@@ -99,3 +99,27 @@ fn si_chiude_da_sola() {
     assert_eq!(draw::spaced("04718362"), "0471 8362");
     assert_eq!(draw::spaced("482913"), "482 913");
 }
+
+#[test]
+fn keepass_avanti_e_indietro() {
+    let mut p = app();
+    p.import("name,url,username,password\nA,https://a.it,u,s3greta-finta\n");
+    p.menu(14);
+    typ(&mut p, "corta");
+    p.key(13);
+    assert!(p.kx.is_some() && p.export.is_none());
+    typ(&mut p, "-e-lunga");
+    p.key(13);
+    let (nome, file) = p.export.take().unwrap();
+    assert_eq!((nome, p.kx.is_none()), ("Password.kdbx", true));
+    let mut q = app();
+    q.open_kdbx(file);
+    let mut o = Vec::new();
+    q.paint(&mut o);
+    typ(&mut q, "sbagliata");
+    q.key(13);
+    assert!(q.kx.is_some() && q.items.is_empty());
+    typ(&mut q, "corta-e-lunga");
+    assert_eq!(q.key(13), Some(true));
+    assert_eq!(text(&q.items[0], Field::Secret), "s3greta-finta");
+}
