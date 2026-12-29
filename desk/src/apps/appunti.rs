@@ -529,6 +529,14 @@ impl Appunti {
         r.is_some()
     }
 
+    /// Quel che il cuore ha copiato va agli appunti del sistema. Vuoto no: una nota appena aperta ha un
+    /// editor nuovo, e cancellerebbe quel che viene da fuori.
+    fn copiato(&self, cx: &mut Ctx) {
+        if !self.c.t.clip.is_empty() {
+            cx.clip.clone_from(&self.c.t.clip);
+        }
+    }
+
     fn click(&mut self, x: i32, y: i32, extend: bool) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | if extend { K_SHIFT } else { 0 } | x << 12 | y);
@@ -563,6 +571,7 @@ impl App for Appunti {
         if self.seen != cx.fs.gen && self.reload(&cx.fs) {
             self.sync();
         }
+        self.c.t.clip_in(cx.clip);
         let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
@@ -631,8 +640,11 @@ impl App for Appunti {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Appunti condivisi con le altre app: dentro e fuori dal cuore.
+        self.c.t.clip_in(cx.clip);
         let f = self.d.fuoco();
         let used = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
+        self.copiato(cx);
         self.d.segui(f, cx.reqs);
         self.save(cx);
         used
@@ -660,8 +672,10 @@ impl App for Appunti {
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.c.t.clip_in(cx.clip);
             let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.copiato(cx);
             self.d.segui(f, cx.reqs);
             self.save(cx);
         }

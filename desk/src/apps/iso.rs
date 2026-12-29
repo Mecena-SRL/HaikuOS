@@ -343,6 +343,9 @@ pub struct Iso {
     fascia: Option<alloc::vec::Vec<u8>>,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
+    /// Testo: la persona ha appena incollato, e l'app può leggere gli appunti (`File` op 24).
+    incolla: bool,
+    letto_appunti: bool,
     /// Il fuso già detto all'Orologio.
     citta: u32,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
@@ -383,7 +386,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, incolla: false, letto_appunti: false, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -1063,8 +1066,15 @@ impl Iso {
             }
             return Some(alloc::vec::Vec::new());
         }
-        if op == 23 && self.prog == PAGINE {
-            // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
+        if op == 24 && core::mem::take(&mut self.incolla) | (off > 0 && self.letto_appunti) {
+            // Gli appunti a Testo, solo dopo che la persona ha incollato: 4 KB da `off`.
+            let c = cx.clip.as_bytes();
+            let pezzo = c.get((off as usize).min(c.len())..)?;
+            self.letto_appunti = pezzo.len() >= 4096;
+            return Some(pezzo[..pezzo.len().min(4096)].to_vec());
+        }
+        if op == 23 && matches!(self.prog, PAGINE | TESTO | TESTO_BIS) {
+            // Copia: il testo scelto va negli appunti, a pezzi (`off` = quale).
             let t = core::str::from_utf8(d.get(1..)?).ok()?;
             if off == 0 {
                 cx.clip.clear();
@@ -1510,7 +1520,10 @@ impl App for Iso {
             Some(c @ (COPIA | INCOLLA)) if self.d.copia.is_some() => {
                 appunti(&self.d, cx.clip, c == COPIA).into_iter().flatten().for_each(|c| self.send(c));
             }
-            Some(id) => self.send(KEY_MENU | id as u32),
+            Some(id) => {
+                self.incolla |= id == 5 && matches!(self.prog, TESTO | TESTO_BIS);
+                self.send(KEY_MENU | id as u32)
+            }
             None if id == GIU => self.player.chiudi(),
             None => {}
         }
@@ -1560,6 +1573,9 @@ impl App for Iso {
         if let Some(v) = tasto_appunti(k, m).and_then(|c| appunti(&self.d, cx.clip, c)) {
             v.into_iter().for_each(|c| self.send(c));
             return true;
+        }
+        if matches!(self.prog, TESTO | TESTO_BIS) && tasto_appunti(k, m) == Some(false) {
+            self.incolla = true;
         }
         // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
         if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {

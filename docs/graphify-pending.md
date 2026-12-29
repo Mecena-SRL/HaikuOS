@@ -853,3 +853,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Windows 3.1: librerie DLL NE (apps/dos/src/win16/load.rs: moduli, importazioni per numero e nome, LibMain, LoadLibrary, GetProcAddress, mucchio locale per segmento); prova apps/dos/tests/libreria.asm.
 - Windows 3.1: il setup shareware BOXES III (1996) si installa fino in fondo e chiede tre icone: `apps/dos/src/win16/setup.rs` (Catch/Throw, agganci `WH_CALLWNDPROC`, sottoclassi), cartelle DOS vere (`INT 21h` 39h/3Ah), DTA in modo protetto.
 - 29/12/2026: correttore comune (`apps/testocore/src/parole.rs`, filtro in `dizionario.hdz`) e release `dizionario-N` (`.github/workflows/dizionario.yml`).
+- 29/12/2026: appunti di Testo (`File` op 23/24) e correttore in Appunti e nelle caselle a più righe (`desk/src/ui.rs`).

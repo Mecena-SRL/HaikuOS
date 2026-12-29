@@ -304,6 +304,8 @@ pub struct Testo<S: Side = ()> {
     /// Il campo di ricerca è la casella del titolo (`SYS_CERCA`): la barra non lo disegna.
     pub cerca: bool,
     pub clip: String,
+    /// Gli appunti stanno fuori dal cuore (app isolata): «Incolla» si può sempre premere.
+    pub appunti_fuori: bool,
     clip_side: S::Cut,
     /// Che cosa è aperto all'inizio di ogni riga, per i colori, in una versione del testo.
     aperti: (u32, Vec<Aperto>),
@@ -443,6 +445,7 @@ impl<S: Side> Testo<S> {
             intere: false,
             cerca: false,
             clip: String::new(),
+            appunti_fuori: false,
             aperti: (u32::MAX, Vec::new()),
             sul_scorri: false,
             forma: Default::default(),

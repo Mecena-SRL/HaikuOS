@@ -2,7 +2,7 @@
 use super::*;
 use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{vuoto, cerca, item, menu, nums, put_str, suggeriti, suggerito, unisci, verb, Lato, P_LETTERE, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
+use haiku_testo::draw::{onda, vuoto, cerca, item, menu, nums, put_str, suggeriti, suggerito, unisci, verb, Lato, P_LETTERE, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
 pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
@@ -199,6 +199,7 @@ impl Appunti {
                 }
                 acc += cw;
             }
+            let sbagli = self.t.sbagli(r);
             for (k, &a) in cuts.iter().enumerate() {
                 let b = cuts.get(k + 1).copied().unwrap_or(l.len());
                 let s: String = l[a..b].iter().collect();
@@ -225,6 +226,14 @@ impl Appunti {
                 }
                 if y + lh > 0 && y < self.t.m.h {
                     line(o, x, ty, size as u8, TEXT, 0, caret, &s);
+                    for n in &sbagli {
+                        let (c0, c1) = (n.da.max(a), n.a.min(b));
+                        if c0 < c1 {
+                            let x0 = self.tw(0, size, false, &l[a..c0].iter().collect::<String>());
+                            let x1 = self.tw(0, size, false, &l[a..c1].iter().collect::<String>());
+                            onda(o, x + x0, y + lh - 2, x1 - x0);
+                        }
+                    }
                 }
                 self.hits.push(([x - 40, y, w + 80, lh], Hit::Row(r, base, size)));
                 y += lh;
