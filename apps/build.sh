@@ -12,6 +12,8 @@ for app in ciao punto calc orologio dizionario calendario contatti posta telefon
         # Archivi: AES senza istruzioni vettoriali (le app isolate sono senza virgola mobile), e solo x86-64:
         # ARM64 tiene le app in pagine troppo piccole per lui.
         if [ "$app" = archivi ]; then [ "$t" = aarch64 ] && continue; f="$f --cfg aes_force_soft"; fi
+        # Telefono: la voce cifrata, stessa ragione.
+        if [ "$app" = telefono ]; then f="$f --cfg poly1305_force_soft --cfg chacha20_force_soft"; fi
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
         std=""
         if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi

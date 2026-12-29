@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 haiku-telefono = { path = "../telefonocore" }
 haiku-sip = { path = "../../sip" }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 haiku-memcore = { path = "../../memcore" }
 
 [features]

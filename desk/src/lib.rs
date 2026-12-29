@@ -14,6 +14,7 @@ pub mod custodia;
 pub mod celle;
 pub mod grafico;
 pub mod segni;
+pub mod voce_dati;
 pub mod config;
 pub use haiku_testo::diff;
 pub use haiku_orologio as orologio;
