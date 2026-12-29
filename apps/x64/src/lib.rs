@@ -2,6 +2,7 @@
 //! sistema: CPUID dichiara un x86-64 di base, e librerie e compilatori si regolano su quello. Memoria data da `Bus`.
 #![no_std]
 
+pub mod jit;
 mod sse;
 
 /// La memoria del programma. `n` è 1, 2, 4 o 8.
@@ -41,6 +42,7 @@ pub const DF: u64 = 1 << 10;
 pub const OF: u64 = 1 << 11;
 
 #[derive(Clone, Copy, Default)]
+#[repr(C)]
 pub struct Cpu {
     pub r: [u64; 16],
     pub ip: u64,

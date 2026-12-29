@@ -14,7 +14,7 @@ ne:     db 'NE', 5, 1
         dw 1024, 4096           ; heap e pila
         dw start-code, 1        ; CS:IP
         dw 0, 2                 ; SS:SP
-        dw 2, 5                 ; segmenti, moduli
+        dw 2, 6                 ; segmenti, moduli
         dw 0
         dw segments-ne, segments_end-ne, names-ne, modules-ne, names-ne
         dd 0
@@ -25,13 +25,14 @@ segments:
         dw (code-$$)/16, code_end-code, 0x0100, code_end-code
         dw (data-$$)/16, data_end-data, 0x0001, data_end-data
 segments_end:
-modules: dw k-names, u-names, g-names, d-names, l-names
+modules: dw k-names, u-names, g-names, d-names, l-names, m-names
 names:  db 0
 k:      db 6, 'KERNEL'
 u:      db 4, 'USER'
 g:      db 3, 'GDI'
 d:      db 5, 'DDEML'
 l:      db 8, 'LIBRERIA'
+m:      db 8, 'MMSYSTEM'
 entries: db 0
 
 ; Una chiamata a una funzione importata: la correzione mette l'indirizzo al posto di 0:FFFF.
@@ -84,6 +85,10 @@ start:  api 1, 91               ; InitTask
         api 2, 42               ; ShowWindow
         push word [hwnd-data]
         api 2, 124              ; UpdateWindow
+        push ds                 ; un suono dalla memoria, aspettandone la fine
+        push word wav-data
+        push word 4
+        api 6, 2                ; sndPlaySound
 giro:   push ds
         push word msg-data
         push word 0
@@ -228,6 +233,16 @@ sette:  db '7', 0
 ini:    db 'P.INI', 0
 dde:    db '[CreateGroup(Prove)][AddItem(C:\P\A.EXE -x,"Uno, due",,,,,C:\P)]', 0
 dde_end:
+wav:    db 'RIFF'
+        dd 36+200
+        db 'WAVEfmt '
+        dd 16
+        dw 1, 1
+        dd 11025, 11025
+        dw 1, 8
+        db 'data'
+        dd 200
+        times 200 db 0xff
 msg:    times 18 db 0
 ps:     times 32 db 0
 data_end:

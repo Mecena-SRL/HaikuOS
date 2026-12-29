@@ -86,6 +86,13 @@ pub(crate) enum Hit {
     Pick(String),
 }
 
+/// L'editor di una nota: il correttore segna gli sbagli mentre si scrive.
+fn nota(testo: &str) -> Testo {
+    let mut t = Testo::new(testo, "nota.md");
+    t.rivede = true;
+    t
+}
+
 /// Il dito o il tasto si alza (dopo `K_CLICK` e i trascinamenti con `K_SHIFT`).
 pub const K_RELEASE: u32 = K_CLICK | K_ALT;
 /// Segno delle note cifrate (lo scrive la scrivania): `%%haiku-cifrata <esadecimale>%%` sotto la testata.
@@ -240,7 +247,7 @@ impl Appunti {
             notes,
             changed: Vec::new(),
             cur: None,
-            t: Testo::new("", "nota.md"),
+            t: nota(""),
             filter: Filter::All,
             today: String::from(today),
             raw: false,
@@ -393,7 +400,7 @@ impl Appunti {
         let m = self.t.m;
         let board = self.notes[i].0.ends_with(".canvas");
         self.board = board.then(|| board::Board::new(&self.notes[i].1));
-        self.t = Testo::new(if board { "" } else { &self.notes[i].1 }, "nota.md");
+        self.t = nota(if board { "" } else { &self.notes[i].1 });
         self.t.resize(m);
         // Il cursore in fondo alla testata e al primo titolo: si scrive subito sotto.
         let n = haiku_md::parse(&self.notes[i].1);
@@ -938,6 +945,7 @@ impl Appunti {
             _ if ctrl && !alt && ch == 'i' => return self.segna("*", "*"),
             27 if self.narrow() => self.page_note = false,
             27 if self.t.sel().is_none() => return false,
+            13 if alt => return self.t.correggi(),
             13 if self.enter() => {}
             _ if self.cur.is_none() => return false,
             _ => {

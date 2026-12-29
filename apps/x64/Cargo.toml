@@ -14,3 +14,6 @@ x86cpu = { path = "../x86cpu" }
 opt-level = 3
 
 [workspace]
+
+[dev-dependencies]
+libc = "0.2" # la prova del traduttore

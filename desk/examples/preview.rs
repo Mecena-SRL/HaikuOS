@@ -2441,6 +2441,19 @@ fn main() {
             c.c.key(if ch == '\n' { 13 } else { ch as u32 });
         }
         shot(&mut d, &dir, "gestionale_campo");
+        c.c.key(27);
+        c.c.menu(200);
+        (c.c.sel, c.c.col, c.c.today) = (None, 8, "2026-12-21".into());
+        c.c.menu(53);
+        shot(&mut d, &dir, "gestionale_calendario");
+        c.c.menu(200);
+        (c.c.col, c.c.sel) = (3, Some(1));
+        c.c.menu(27);
+        c.c.menu(21);
+        shot(&mut d, &dir, "gestionale_tipo");
+        c.c.key(27);
+        c.c.menu(20);
+        shot(&mut d, &dir, "gestionale_togli");
     }
     if want("costruttore") {
         // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.

@@ -30,7 +30,7 @@ pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: 
 /// Una scelta fra tante, col suo numero a destra.
 fn pulsante(o: &mut Vec<u8>, b: [i32; 4], n: &str, k: usize) {
     button(o, b, false, n);
-    label(o, b[0] + 12, b[1] + (b[3] - 14) / 2, b[2] - 24, 11, TEXT3, 2 | 4, &format!("{}", k + 1));
+    label(o, b[0] + 12, b[1] + (b[3] - 14) / 2, b[2] - 24, 11, TEXT3, 2 | 4, &format!("{}", (k + 1) % 10));
 }
 
 impl Gestionale {
@@ -131,6 +131,9 @@ impl Gestionale {
         if self.chart() {
             return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
         }
+        if let Some(f) = self.calendar() {
+            return self.calendar_view(o, [x0, top, aw, r[3] - top - 12], fs, f);
+        }
         let (rh, rows) = (fs * 2 + 6, self.rows());
         let (bottom, alta) = (r[3] - rh * 2, (rows.len() as i32 + 1) * rh);
         let scelta = rows.iter().position(|&r| Some(r) == self.sel).map_or(0, |p| p as i32 * rh);
@@ -167,7 +170,11 @@ impl Gestionale {
             };
             let st = (self.col == f) as u8;
             let hint = !kind.is_empty() && !num && ws[k] >= fs * 9;
-            user(o, x + 10, top + (rh - fs * 5 / 4) / 2, ws[k] - 20 - if hint { fs * 3 } else { 0 }, fs - 1, TEXT2, st | if num { 2 } else { 0 }, &fd.name);
+            let name = match self.order {
+                Some((g, desc)) if g == f => format!("{} {}", fd.name, if desc { "↓" } else { "↑" }),
+                _ => fd.name.clone(),
+            };
+            user(o, x + 10, top + (rh - fs * 5 / 4) / 2, ws[k] - 20 - if hint { fs * 3 } else { 0 }, fs - 1, TEXT2, st | if num { 2 } else { 0 }, &name);
             if hint {
                 label(o, x + 10, top + (rh - fs * 5 / 4) / 2, ws[k] - 20, fs - 3, TEXT3, 2 | 4, kind);
             }
@@ -330,6 +337,56 @@ impl Gestionale {
         }
     }
 
+    /// Calendario: il mese in griglia, le righe nel giorno del campo `f`.
+    fn calendar_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, f: usize) {
+        let today = haiku_md::props::date(&self.today).unwrap_or(20260101);
+        let m = (today / 10000 * 12 + today / 100 % 100 - 1) as i32 + self.month;
+        let (year, month) = (m / 12, m % 12 + 1);
+        // Giorno della settimana del primo del mese, 0 = lunedì (Sakamoto).
+        let y = if month < 3 { year - 1 } else { year };
+        let first = (y + y / 4 - y / 100 + y / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month as usize - 1] + 1 + 6) % 7;
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = [31, 28 + leap as i32, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month as usize - 1];
+        let hh = fs * 2 + 6;
+        user(o, r[0], r[1] + 4, r[2] / 2, fs + 2, TEXT, 1, &format!("{} {year}", MESI[month as usize - 1]));
+        for (k, (n, d)) in [("‹", -1), ("Oggi", 0), ("›", 1)].iter().enumerate() {
+            let b = [r[0] + r[2] - fs * 12 + [0, fs * 3, fs * 9][k], r[1], [fs * 3, fs * 6, fs * 3][k] - 4, hh];
+            button(o, b, false, n);
+            self.hits.push((b, Hit::Month(*d)));
+        }
+        let top = r[1] + hh + 8;
+        let cw = r[2] / 7;
+        for (k, n) in ["lun", "mar", "mer", "gio", "ven", "sab", "dom"].iter().enumerate() {
+            label(o, r[0] + k as i32 * cw + 8, top, cw - 8, fs - 2, TEXT3, 0, n);
+        }
+        let top = top + fs + 8;
+        let weeks = (first + days + 6) / 7;
+        let ch = (r[1] + r[3] - top) / weeks;
+        let lh = fs + 8;
+        let rows = self.rows();
+        for d in 1..=days {
+            let at = first + d - 1;
+            let c = [r[0] + at % 7 * cw, top + at / 7 * ch, cw - 4, ch - 4];
+            let date = (year * 10000 + month * 100 + d) as u32;
+            rect(o, c, 8, if self.day == date { PICK } else { SOFT });
+            label(o, c[0] + 8, c[1] + 4, c[2] - 12, fs - 1, if date == today { ACCENT } else { TEXT2 }, (date == today) as u8, &format!("{d}"));
+            self.hits.push((c, Hit::Date(date)));
+            let iso = format!("{year:04}-{month:02}-{d:02}");
+            let here: Vec<usize> = rows.iter().copied().filter(|&ri| self.base.tables[self.t].rows[ri].cells[f] == iso).collect();
+            let fit = ((c[3] - lh - 4) / lh).max(0) as usize;
+            for (i, &ri) in here.iter().take(fit).enumerate() {
+                let ly = c[1] + lh + 2 + i as i32 * lh;
+                if i + 1 == fit && here.len() > fit {
+                    label(o, c[0] + 8, ly, c[2] - 12, fs - 2, TEXT3, 0, &format!("+{}", here.len() - i));
+                    break;
+                }
+                let on = self.sel == Some(ri);
+                user(o, c[0] + 8, ly, c[2] - 12, fs - 1, ACCENT, on as u8, &self.row_name(self.t, ri));
+                self.hits.push(([c[0], ly - 2, c[2], lh], Hit::Cell(ri, 0)));
+            }
+        }
+    }
+
     /// Telefono: le righe in elenco.
     fn list(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
         self.title(o, 16, 14, r[2] - 32, fs);
@@ -369,7 +426,9 @@ impl Gestionale {
                 if y + rh > top + giu && y < r[3] + giu {
                     let tb = &self.base.tables[self.t];
                     user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
-                    if let Some(v) = cols.iter().skip(1).find_map(|&f| self.base.value(self.t, ri, f)) {
+                    // Calendario sul telefono: sotto il nome c'è la data.
+                    let first = self.calendar().into_iter().chain(cols.iter().skip(1).copied()).find_map(|f| self.base.value(self.t, ri, f));
+                    if let Some(v) = first {
                         user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &show(&v));
                     }
                     rect(o, [16, y + rh - 1, r[2] - 32, 1], 0, SEP);
@@ -455,6 +514,9 @@ impl Gestionale {
             Ask::FieldKind(_) => ("Che cosa ci va?", "Scegli con un clic o con il numero."),
             Ask::LinkTable(_) => ("Collegato a quale tabella?", "Scegline una o scrivi il nome di una nuova."),
             Ask::Formula(_) => ("Formula", "Con i nomi dei campi: Prezzo * Quantità, Budget - Speso."),
+            Ask::Rollup(_) => ("Somma da quale tabella collegata?", "Tabella.Campo (Righe.Importo) o Tabella.count per contare."),
+            Ask::Retype(_) => ("Che tipo diventa?", "I valori si rileggono. Ctrl+Z torna indietro."),
+            Ask::DropTable => ("Togliere la tabella?", "Se ne vanno righe e viste. Ctrl+Z torna indietro."),
             Ask::RenameField(_) => ("Nuovo nome del campo", ""),
             Ask::ViewName => ("Nome della vista", "Per esempio Da pagare, Per stato."),
             Ask::ViewRules(_) => ("Regole della vista", "where: Pagato = false · sort: -Totale · group: Stato · as: board. Ctrl+Invio salva."),
@@ -472,7 +534,8 @@ impl Gestionale {
         let (rh, bh, nota) = (self.m.riga(), self.m.riga() - 2, fs * 85 / 100);
         // Il verbo a destra; le scelte da un elenco non ne hanno, ci si clicca sopra.
         let verbo = match &a {
-            Ask::FieldKind(_) | Ask::Model => "",
+            Ask::FieldKind(_) | Ask::Model | Ask::Retype(_) => "",
+            Ask::DropTable => "Togli",
             Ask::NewTable | Ask::ViewName | Ask::NewScreen => "Crea",
             Ask::RenameTable | Ask::RenameField(_) => "Rinomina",
             Ask::ViewRules(_) => "Salva",
@@ -485,6 +548,8 @@ impl Gestionale {
         let campi = |n: i32| if n > 1 { n * (fs + 8) + 14 } else { rh };
         let corpo = match &a {
             Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (rh + 6) - 6,
+            Ask::Retype(_) => (RETYPE.len() as i32 + 1) / 2 * (rh + 6) - 6,
+            Ask::DropTable => rh,
             Ask::Model => haiku_archivio::MODELLI.len() as i32 * (rh + nota * 2) - 6,
             Ask::LinkTable(_) => self.base.tables.len() as i32 * (rh + 2) + 8 + rh,
             Ask::Confirm => self.plan.len() as i32 * (rh + 2),
@@ -513,11 +578,17 @@ impl Gestionale {
             self.hits.push((si, Hit::Yes));
         }
         match &a {
-            Ask::FieldKind(_) => {
+            Ask::DropTable => {
+                let tb = &self.base.tables[self.t];
+                user(o, ix, yy + (rh - fs * 5 / 4) / 2, iw, fs, TEXT, 1, &format!("{} · {}", tb.name, quanti(tb.rows.len(), "riga", "righe")));
+            }
+            Ask::FieldKind(_) | Ask::Retype(_) => {
                 let bw = (iw - 8) / 2;
-                for (k, n) in KINDS.iter().enumerate() {
-                    let b = [ix + (k as i32 % 2) * (bw + 8), yy + (k as i32 / 2) * (rh + 6), bw, rh];
-                    pulsante(o, b, n, k);
+                let all = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+                let kinds: &[usize] = if let Ask::Retype(_) = a { &RETYPE } else { &all };
+                for (i, &k) in kinds.iter().enumerate() {
+                    let b = [ix + (i as i32 % 2) * (bw + 8), yy + (i as i32 / 2) * (rh + 6), bw, rh];
+                    pulsante(o, b, KINDS[k], k);
                     self.hits.push((b, Hit::Kind(k)));
                 }
             }
@@ -599,13 +670,24 @@ impl Gestionale {
         let row = self.sel.is_none() as u8;
         menu(o, "Righe");
         item(o, 1, 0, "Ctrl N", "Nuova riga");
+        item(o, 19, row, "Ctrl D", "Duplica la riga");
         item(o, 5, row, "", "Togli la riga");
         item(o, 12, 0, "Ctrl F", "Cerca nelle righe");
         item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
         menu(o, "Campi");
         item(o, 2, 0, "", "Nuovo campo");
         item(o, 7, 0, "", "Rinomina il campo");
+        item(o, 21, (self.col == 0) as u8, "", "Cambia il tipo del campo");
+        item(o, 22, (self.col < 2) as u8, "", "Sposta il campo a sinistra");
+        item(o, 23, (self.col == 0 || self.col + 1 >= tb.fields.len()) as u8, "", "Sposta il campo a destra");
+        item(o, 24, (self.col == 0) as u8, "", "Nascondi il campo");
+        item(o, 25, self.view.is_none() as u8, "", "Mostra tutti i campi");
         item(o, 6, (self.col == 0) as u8, "", "Togli il campo");
+        o.push(3);
+        item(o, 26, 0, "", "Ordina per questo campo, dalla A");
+        item(o, 27, 0, "", "Ordina per questo campo, dalla Z");
+        item(o, 28, row, "", "Solo le righe con questo valore");
+        item(o, 29, (self.order.is_none() && self.only.is_none() && self.find.is_empty()) as u8, "", "Togli ordine e filtro");
         menu(o, "Tabelle");
         for (i, t) in self.base.tables.iter().enumerate().take(99) {
             item(o, 100 + i as u16, ((i == self.t) as u8) << 1, "", &t.name);
@@ -613,6 +695,7 @@ impl Gestionale {
         o.push(3);
         item(o, 3, 0, "", "Nuova tabella");
         item(o, 8, 0, "", "Rinomina la tabella");
+        item(o, 20, (self.base.tables.len() < 2) as u8, "", "Togli la tabella…");
         item(o, 13, 0, "", "Nuova tabella da modello");
         item(o, 17, 0, "Ctrl B", "Costruisci con una frase…");
         item(o, 14, 0, "", "Importa da Scaricati (CSV, Excel)");
@@ -623,6 +706,12 @@ impl Gestionale {
         }
         o.push(3);
         item(o, 4, 0, "", "Nuova vista");
+        item(o, 51, 0, "", "Mostra a tabella");
+        item(o, 52, 0, "", "Mostra a lavagna");
+        item(o, 53, 0, "", "Mostra a calendario");
+        item(o, 54, 0, "", "Mostra a grafico");
+        item(o, 55, 0, "", "Raggruppa per questo campo");
+        item(o, 50, self.order.is_none() as u8, "", "Salva l'ordine come vista");
         item(o, 9, self.view.is_none() as u8, "", "Regole della vista");
         item(o, 11, self.view.is_none() as u8, "", "Togli la vista");
         o.push(3);
@@ -630,6 +719,7 @@ impl Gestionale {
         menu(o, "Esporta");
         item(o, 15, 0, "", "La vista in PDF");
         item(o, 16, 0, "", "La vista in CSV");
+        item(o, 56, 0, "", "La vista in Excel");
         if self.base.tables[self.t].name == "Fatture" {
             item(o, 18, self.sel.is_none() as u8, "", "La fattura per lo SDI (XML)");
         }

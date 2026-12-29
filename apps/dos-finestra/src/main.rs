@@ -56,6 +56,8 @@ struct Finestra {
     /// Il file dei salvataggi del programma aperto, e quando si è scritto l'ultima volta.
     salvati: String,
     scritto: u32,
+    /// Quanto aspettare prima di riscriverli: di più quanto più sono grandi.
+    attesa: u32,
 }
 
 /// Il tasto della scrivania come lo manda una tastiera XT: scansione e carattere.
@@ -101,6 +103,8 @@ impl Finestra {
         let Some(pc) = &mut self.pc else { return };
         if !core::mem::take(&mut pc.changed) { return; }
         let tutto = pc.saved();
+        // Si riscrivono tutti: dopo un'installazione, farlo ogni secondo fermerebbe la macchina.
+        self.attesa = 1000 + tutto.len() as u32 / 256;
         let mut da = 0;
         loop {
             let pezzo = &tutto[da..(da + 3072).min(tutto.len())];
@@ -176,8 +180,9 @@ impl gioco::Gioco for Finestra {
     }
 
     fn giro(&mut self, ms: u32, cmds: &mut [u8], reply: &mut [u8; 16]) {
-        // Al più una volta al secondo, e solo se il programma ha scritto.
-        if ms.wrapping_sub(self.scritto) >= 1000 {
+        // Solo se il programma ha scritto; quando finisce, subito.
+        let finito = self.pc.as_ref().is_some_and(|p| p.state != dos::State::Running);
+        if finito || ms.wrapping_sub(self.scritto) >= self.attesa {
             self.scritto = ms;
             self.salva_file(cmds, reply);
         }
@@ -234,10 +239,17 @@ impl gioco::Gioco for Finestra {
         let (dw, dh, img) = pc.frame();
         let (x0, y0, vw, vh) = dentro(w, h);
         px.fill(0xFF00_0000);
-        for y in 0..vh {
-            let riga = &img[y as usize * dh / vh as usize * dw..][..dw];
-            let dove = &mut px[((y + y0) * w + x0) as usize..][..vw as usize];
-            for (x, p) in dove.iter_mut().enumerate() { *p = 0xFF00_0000 | riga[x * dw / vw as usize]; }
+        // Rimpicciolendo si mescolano due punti per lato: saltandone, alle lettere mancherebbero dei tratti.
+        let mezzo = |a: u32, b: u32| ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1);
+        let (mx, my) = if (vw as usize) < dw { (dw / 2, dh / 2) } else { (0, 0) };
+        for y in 0..vh as usize {
+            let riga = |m: usize| &img[(y * dh + m) / vh as usize * dw..][..dw];
+            let (su, giu) = (riga(0), riga(my));
+            let dove = &mut px[((y as i32 + y0) * w + x0) as usize..][..vw as usize];
+            for (x, p) in dove.iter_mut().enumerate() {
+                let (a, b) = (x * dw / vw as usize, (x * dw + mx) / vw as usize);
+                *p = 0xFF00_0000 | if mx == 0 { su[a] } else { mezzo(mezzo(su[a], su[b]), mezzo(giu[a], giu[b])) };
+            }
         }
         true
     }

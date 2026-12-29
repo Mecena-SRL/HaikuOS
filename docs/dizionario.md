@@ -17,9 +17,9 @@ Italiano e inglese, tutto senza rete. L'app è `apps/dizionario` (isolata), il l
 | Testo più grande | sì | sì | sì |
 | «Cerca nel Dizionario» dalle altre app | sì, ovunque | in parte | tasto destro su testo scelto, in Testo e nelle app che dicono cosa è scelto |
 | Ascoltare la pronuncia | sì | sì | manca (la voce di sistema `voce/` c'è) |
-| Controllo ortografico mentre si scrive | sì | sì | sì, in Testo e Carta: onda sotto, Alt+Invio corregge |
+| Controllo ortografico mentre si scrive | sì | sì | sì, in Testo, Carta, Appunti, Posta e Messaggi: onda sotto, Alt+Invio corregge |
 | «Aggiungi al dizionario», altre lingue nel correttore | sì | sì | manca |
-| Correttore in Appunti, Posta, Messaggi, Browser | sì | sì | manca (passare da `haiku-testo`) |
+| Correttore nel Browser e nei campi a una riga | sì | sì | manca |
 | «Cerca» dal Browser, da Carta, da Posta | sì | in parte | manca |
 | Definizioni inglesi, altre lingue, Wikipedia | sì | in parte | manca |
 
@@ -48,7 +48,9 @@ Il file con i dati CC BY-SA è separato dal codice (MIT/Apache) e porta dentro f
 `parole.rs` le parole che non esistono, con un filtro di Bloom di 1 MB dentro `dizionario.hdz` (412.000 parole).
 Accetta plurali e coniugazioni regolari; salta le maiuscole (nomi), le parole sotto le tre lettere, il codice e
 le righe in un'altra lingua. Sui nostri documenti tecnici segna 1,2 parole su 100, quasi tutte gergo.
-Lo consegna chi ospita il cuore: `apps/testo` a pezzi quando è fermo, la scrivania aprendo Carta o l'editor.
+Lo consegna chi ospita il cuore: `apps/testo` a pezzi quando è fermo, la scrivania aprendo Carta, l'editor,
+Appunti, Posta o Messaggi. Nelle caselle a più righe tenute dal sistema (comando 17: Posta, Messaggi) lo segna la
+scrivania (`desk/src/ui.rs`), senza il suggerimento accanto.
 
 ## Prove
 

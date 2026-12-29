@@ -2,7 +2,7 @@
 use super::*;
 use res::*;
 use user::*;
-use gdi::{BLACK, BLUE, GREY, SILVER, WHITE};
+use gdi::{width, wrap, BLACK, BLUE, GREY, SILVER, SYSTEM, WHITE};
 
 pub(crate) const TITLE: u32 = 20;
 pub(crate) const BAR: u32 = 16;
@@ -105,7 +105,7 @@ impl Pc {
         let back = self.win_ref(w.parent).and_then(|p| p.surf.get(w.at[0].max(0), w.at[1].max(0))).unwrap_or(SILVER);
         let mut s = Surf::new(cw, ch, back);
         let (all, text, ink) = ([0, 0, s.w, s.h], plain(&w.title), if w.style & WS_DISABLED != 0 { GREY } else { BLACK });
-        let (n, mid) = (text.len() as i32 * 8, (s.h - 16) / 2);
+        let (n, mid) = (width(&text, SYSTEM), (s.h - 16) / 2);
         match w.kind() {
             // Spunte e bottoni tondi, riquadri, bottoni.
             Proc::Button => match w.style & 15 {
@@ -131,15 +131,10 @@ impl Pc {
                 3 => if let Some(Obj::Bitmap(i, _)) = self.obj(w.icon) { s.put(i, 0, 0) },
                 4..=6 => s.fill(all, [BLACK, GREY, WHITE][(w.style & 31) as usize - 4]),
                 7..=9 => s.frame(all, [BLACK, GREY, WHITE][(w.style & 31) as usize - 7]),
-                k => {
-                    // Il carattere di Windows è più stretto del nostro: se serve si stringe fino a 6 punti.
-                    let wide = (s.w / (text.len().max(1) as i32)).clamp(6, 8);
-                    let room = (s.w / wide).max(1) as usize;
-                    for (row, line) in text.split(|&c| c == b'\n').flat_map(|l| l.chunks(room)).enumerate() {
-                        let n = line.len() as i32 * wide;
-                        let x = match k { 1 => (s.w - n) / 2, 2 => s.w - n, _ => 0 };
-                        s.text_sized(x, row as i32 * 16, line, ink, None, (wide, 16));
-                    }
+                k => for (row, line) in wrap(&text, s.w, SYSTEM).iter().enumerate() {
+                    let n = width(line, SYSTEM);
+                    let x = match k { 1 => (s.w - n) / 2, 2 => s.w - n, _ => 0 };
+                    s.text(x.max(0), row as i32 * 16, line, ink, None);
                 }
             },
             Proc::Scroll => scrollbar(&mut s, all, w.style & 1 != 0, w.scroll[0]),
@@ -165,9 +160,9 @@ impl Pc {
             if w.style & CAPTION != 0 { screen.frame(outer, BLACK); }
             if w.style & CAPTION == CAPTION {
                 screen.fill([x + 1, y + 1, x + ww - 1, y + T], BLUE);
-                let room = ((ww - 2 * T - 8) / 8).max(0) as usize;
-                let title = &w.title[..w.title.len().min(room)];
-                screen.text(x + (ww - title.len() as i32 * 8) / 2, y + 3, title, WHITE, None);
+                let title = wrap(&w.title, ww - 2 * T - 8, SYSTEM).swap_remove(0);
+                let title = &title[..];
+                screen.text(x + (ww - width(title, SYSTEM)) / 2, y + 3, title, WHITE, None);
                 bevel(&mut screen, [x + ww - T, y + 2, x + ww - 3, y + T - 1], false);
                 screen.text(x + ww - T + 5, y + 3, b"x", BLACK, None);
             }
@@ -177,7 +172,7 @@ impl Pc {
                 for item in self.win.menus.get(w.menu as usize - 1).into_iter().flatten() {
                     let text = plain(&item.text);
                     screen.text(at + 8, c[1] - T + 2, &text, if item.flags & 3 != 0 { GREY } else { BLACK }, None);
-                    at += text.len() as i32 * 8 + 16;
+                    at += width(&text, SYSTEM) + 16;
                 }
             }
             screen.put(&self.picture(h), c[0], c[1]);
@@ -200,7 +195,7 @@ impl Pc {
     fn popup(&self) -> Option<([i32; 4], &Menu)> {
         let p = self.win.open.as_ref()?;
         let items = self.win.menus.get((p.menu as usize).checked_sub(1)?)?;
-        let w = items.iter().map(|i| plain(&i.text).len()).max().unwrap_or(0) as i32 * 8 + 40;
+        let w = items.iter().map(|i| width(&plain(&i.text), SYSTEM)).max().unwrap_or(0) + 40;
         let h = items.len() as i32 * 18 + 4;
         Some(([p.at.0.min(640 - w).max(0), p.at.1.min(480 - h).max(0), w, h], items))
     }
@@ -268,7 +263,7 @@ impl Pc {
             let mut at = c[0];
             let Some(items) = self.win.menus.get(menu as usize - 1) else { return };
             for item in items {
-                let next = at + plain(&item.text).len() as i32 * 8 + 16;
+                let next = at + width(&plain(&item.text), SYSTEM) + 16;
                 if x >= at && x < next && item.flags & 3 == 0 {
                     let (sub, id) = (item.sub, item.id);
                     if sub != 0 { self.win.open = Some(Popup { hwnd: h, menu: sub, at: (at, c[1]) }); }
@@ -582,7 +577,7 @@ impl Pc {
             _ => &[("OK", 1)],
         };
         let row = buttons.len() as i32 * 88;
-        let w = (lines.iter().map(|l| l.len()).max().unwrap_or(0).max(title.len()) as i32 * 8 + 48).max(row + 16).min(620);
+        let w = (lines.iter().map(|l| width(l, SYSTEM)).max().unwrap_or(0).max(width(title, SYSTEM)) + 48).max(row + 16).min(620);
         let h = lines.len() as i32 * 16 + 64;
         let d = self.new_window(Proc::Dialog(None), [(640 - w) / 2, (480 - h - T) / 2, w + 2, h + T + 2], title.to_vec(), 0x10c0_0000, 0, owner, 0);
         for (k, line) in lines.iter().enumerate() {
