@@ -19,7 +19,7 @@ fn metti(ram: &mut [u8], a: usize, v: u64, n: usize) {
 }
 
 /// Il kernel aggiunge questo a ciò che chiede l'immagine: la console è la seriale, niente ACPI né APIC.
-const NOSTRA: &[u8] = b"console=ttyS0 acpi=off noapic nolapic nokaslr reboot=k panic=-1 ";
+const NOSTRA: &[u8] = b"console=ttyS0 console=tty0 acpi=off noapic nolapic nokaslr reboot=k panic=-1 ";
 
 /// `ram` è tutta la memoria dell'ospite, a zero; kernel e initrd vengono dal `disco`. Torna lo stato da
 /// cui partire.
@@ -49,7 +49,8 @@ pub fn linux(ram: &mut [u8], disco: &mut dyn Disco, avvio: &Avvio) -> Result<Sta
     };
     let fine = dove.checked_add(u(kernel, 0x260, 4).max(corpo)).ok_or("kernel troppo grande")?;
     // L'initrd in cima, a pagina intera, sopra il kernel.
-    let cima = (ram.len() as u64).min(u(kernel, 0x22C, 4) + 1);
+    let fb = ram.len() - FB_SPAZIO;
+    let cima = (fb as u64).min(u(kernel, 0x22C, 4) + 1);
     let rd = cima.saturating_sub(avvio.initrd.lungo) & !0xFFF;
     if dove < 0x10_0000 || fine > rd {
         return Err("memoria dell'ospite troppo piccola");
@@ -75,8 +76,18 @@ pub fn linux(ram: &mut [u8], disco: &mut dyn Disco, avvio: &Avvio) -> Result<Sta
     metti(ram, p + 0x218, rd as u64, 4);
     metti(ram, p + 0x21C, quanto as u64, 4);
     metti(ram, p + 0x228, RIGA as u64, 4);
-    // Mappa della memoria: sotto 640 KB e da 1 MB alla fine.
-    let voci = [(0u64, 0x9_FC00u64), (0x10_0000, ram.len() as u64 - 0x10_0000)];
+    // `screen_info`: un framebuffer VESA lineare a 32 bit, rosso in alto.
+    metti(ram, p + 0x0F, 0x23, 1);
+    for (a, v) in [(0x12, FB_W as u64), (0x14, FB_H as u64), (0x16, 32), (0x24, 4 * FB_W as u64), (0x10, 16)] {
+        metti(ram, p + a, v, 2);
+    }
+    metti(ram, p + 0x18, fb as u64, 4);
+    metti(ram, p + 0x1C, (FB_SPAZIO >> 16) as u64, 4);
+    for (i, v) in [8u64, 16, 8, 8, 8, 0, 8, 24].into_iter().enumerate() {
+        metti(ram, p + 0x26 + i, v, 1);
+    }
+    // Mappa della memoria: sotto 640 KB e da 1 MB allo schermo, che resta fuori.
+    let voci = [(0u64, 0x9_FC00u64), (0x10_0000, fb as u64 - 0x10_0000)];
     metti(ram, p + 0x1E8, voci.len() as u64, 1);
     for (i, (base, quanto)) in voci.into_iter().enumerate() {
         let a = p + 0x2D0 + i * 20;

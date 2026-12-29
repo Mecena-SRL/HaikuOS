@@ -90,6 +90,8 @@ pub enum AppKind {
     Proiettore,
     /// Monitor attività (docs/monitor.md): chi lavora, quanto, e la mappa del sistema; in fondo, i numeri salvati non cambiano.
     Monitor,
+    /// Un altro sistema avviato da un'immagine ISO (`apps::macchina`): si apre dal file, fuori da `ALL_APPS`.
+    Macchina,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
@@ -150,6 +152,7 @@ impl AppKind {
             AppKind::Dos => "DOS",
             AppKind::Console => "Console",
             AppKind::Proiettore => "Proiettore",
+            AppKind::Macchina => "Macchina virtuale",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -179,6 +182,7 @@ impl AppKind {
             AppKind::Dos => AppIcon::Terminal,
             AppKind::Console => AppIcon::Studio,
             AppKind::Proiettore => AppIcon::Proiettore,
+            AppKind::Macchina => AppIcon::Terminal,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -257,6 +261,7 @@ impl AppKind {
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
             AppKind::Proiettore => "proiettore film filmato video guarda player mp4 mkv webm mov avi quicktime vlc cinema",
+            AppKind::Macchina => "macchina virtuale iso vm avvia sistema linux",
             AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
@@ -300,6 +305,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
+    } else if crate::apps::macchina::pronta() && matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("iso") {
+        AppKind::Macchina
     } else if crate::apps::iso::ready() && filmato(k, name) {
         AppKind::Proiettore
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
@@ -337,8 +344,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
-    // Uno zip può essere un gioco del DOS.
-    if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && estensione(name) == "zip" {
+    // Uno zip o l'immagine di un CD può essere un gioco del DOS.
+    if crate::apps::iso::ready() && matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(name).as_str(), "zip" | "iso") {
         v.push(AppKind::Dos);
     }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
@@ -359,14 +366,26 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     v
 }
 
-/// Estensione del nome in minuscolo, senza il punto («» se non c'è): la chiave delle app predefinite.
-/// L'app predefinita di un file: quella scelta dalla persona per l'estensione, se lo sa aprire,
-/// se no quella del sistema.
-pub fn app_predefinita(k: &Kind, name: &str, scelte: &[(String, AppKind)]) -> AppKind {
-    let (v, e) = (apps_for_file(k, name), estensione(name));
-    scelte.iter().find(|p| p.0 == e && v.contains(&p.1)).map_or(v[0], |p| p.1)
+/// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per l'estensione, se no quella del
+/// sistema. Un'app installata che dichiara il tipo passa davanti dove il sistema non ne ha una apposta.
+pub fn apps_di(fs: &Fs, f: Id, scelte: &[(String, AppKind)]) -> Vec<AppKind> {
+    if let Some(n) = crate::pacchetti::di(fs, f) {
+        return alloc::vec![AppKind::Pkg(n)];
+    }
+    let n = fs.node(f);
+    let (mut v, e) = (apps_for_file(&n.kind, &n.name), estensione(&n.name));
+    let loro = crate::pacchetti::che_aprono(fs, &e).into_iter().map(AppKind::Pkg);
+    const NOSTRE: [&str; 3] = ["docx", "odt", "hdoc"];
+    let generica = matches!(n.kind, Kind::Office(_) | Kind::Text(_) | Kind::Archive | Kind::Doc) && v[0] == app_for(&n.kind) && !crate::importa::di_testo(&n.name) && !NOSTRE.contains(&&e[..]);
+    let dove = if generica { 0 } else { v.len() };
+    v.splice(dove..dove, loro);
+    if let Some(i) = scelte.iter().find(|p| p.0 == e).and_then(|p| v.iter().position(|&a| a == p.1)) {
+        v[..=i].rotate_right(1);
+    }
+    v
 }
 
+/// Estensione del nome in minuscolo, senza il punto («» se non c'è): la chiave delle app predefinite.
 pub fn estensione(name: &str) -> String {
     name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }

@@ -15,6 +15,7 @@ da guscio in `desk/src/apps/monitor.rs` dove le app isolate non ci sono). Studio
   scrive tutto in un file di testo nei Documenti.
 - **Terminale:** `monitor [app | dove | parti | richieste | tutto] [-s]`, `ps`, `top`, `kill finestra`. `-s` scrive anche sulla
   porta seriale, per le prove in emulatore.
+- **Ctrl+Maiusc+Esc** lo apre da ovunque; c'è anche nella schermata di Ctrl+Alt+Canc.
 - Scrivania, telefono e schermi piccoli; frecce ovunque; chiaro e sera.
 
 ## Le misure
@@ -23,8 +24,8 @@ letture (formato in `apps/monitorcore/src/foto.rs`). Si legge una volta al secon
 percentuali di app, servizi e microkernel sono di **tutto** il computer.
 
 **I conti del tempo** (`x86/kernel/src/misure.rs`): ogni core ha sempre un conto aperto, *per chi* lavora e *in che luogo*.
-Niente campioni: la somma dei conti è il tempo che i core hanno lavorato, e la prova lo controlla. Quello che non si misura è
-«–», mai un numero inventato.
+Niente campioni: la somma dei conti è il tempo che i core hanno lavorato, letti nello stesso momento (`assesta`), e la prova
+controlla che tornino entro lo 0,5%. Quello che non si misura è «–», mai un numero inventato.
 
 Il suono è di chi suona: il lettore del sistema e il giro del motore audio vanno sul conto dell'app che ha avviato il brano
 (`Engine::whose` in `haudio`); se suonano in più d'una, il giro resta al sistema.
@@ -40,8 +41,11 @@ Per chi scrive codice:
 `x86/scripts/test-monitor.sh [app…]` apre quelle app nel sistema vero e stampa tutte le tabelle. «dove» dice chi spende e in
 quale luogo, «parti» quanto costa una volta e quante volte al secondo, «richieste» chi bussa troppo spesso.
 
-Già visto, da sistemare: un'app isolata ferma fa oltre 20.000 richieste al secondo (l'8% di un core): `Idle` lascia il core
-solo al tic dopo. Il servizio di rete a vuoto gira 3.200 volte al secondo.
+Trovato così e sistemato (28/12/2026): un'app isolata ferma chiedeva 17.000 cose al secondo e pesava l'8,6% di un core, perché
+`Idle` lasciava il core solo al tic dopo. Ora lo lascia subito (`smp::subito`): 250 richieste, 1,3%.
+
+Da guardare, a computer fermo: il ciclo principale si sveglia mille volte al secondo col timer e ogni volta interroga tutti i
+servizi (rete, file, VPN); la scrivania copia la finestra di ogni app isolata a ogni fotogramma anche se non è cambiata.
 
 ## Manca
 - La memoria delle app dentro il sistema e quella sulla scheda grafica di ogni app; i byte su disco e in rete per app.

@@ -59,6 +59,8 @@ icon = "icona.png"             # quadrata, 16-512 punti; senza, una tessera con 
 origin = "linux"               # haiku (se manca), linux, windows, android, mac
 window = "760x560"             # finestra all'apertura
 commands = "htop"              # app Linux: programmi che il Terminale trova per nome
+opens = "djvu cbz"             # app Linux: estensioni dei file che apre (doppio clic, «Apri con»)
+previews = "djvu cbz:evince-thumbnailer -s %s %u %o"   # app Linux: anteprime che sa fare, `estensioni:comando;…`
 site = "https://…/"           # l'app è questo sito: `entry` è chi lo apre (oggi Edge, con `--app=`)
 ```
 

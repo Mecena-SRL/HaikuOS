@@ -17,7 +17,7 @@ t = open(sys.argv[1], errors="replace").read()
 t = t[t.index("Monitor attività di HaikuOS"):].replace("\r", "")
 print(t[: t.index("\n[") if "\n[" in t else None])
 conti, core = (int(n.replace(".", "")) for n in re.search(r"Sui conti (\S+) µs, i core ne hanno lavorati (\S+)\.\n", t).groups())
-assert abs(conti - core) <= core * 0.02, f"i conti non tornano: {conti} contro {core} µs"
+assert abs(conti - core) <= core * 0.005, f"i conti non tornano: {conti} contro {core} µs"
 righe = [re.split(r"  +", r) for r in t.split("µS AL SECONDO")[1].split("\n\n")[0].splitlines()]
 testa = righe[0][1:]
 for r in righe[1:]:

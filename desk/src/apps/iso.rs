@@ -311,6 +311,8 @@ pub struct Iso {
     sent: Misure,
     /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
     files: alloc::vec::Vec<Id>,
+    /// Al posto del primo, quel che ne ha fatto un altro programma (`with_dati`): solo da leggere.
+    dati: Option<alloc::vec::Vec<u8>>,
     /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
     doc: usize,
     mio: u64,
@@ -378,7 +380,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -426,6 +428,12 @@ impl Iso {
             Some(f) if prog == ARCHIVI => _ = crate::app::App::give(&mut i, f),
             _ => i.files.extend(file),
         }
+        i
+    }
+    /// `RAPIDA` sul PDF che un programma installato ha fatto dal file `f`.
+    pub fn with_dati(f: Id, pdf: alloc::vec::Vec<u8>) -> Iso {
+        let mut i = Iso::with_file(RAPIDA, Some(f));
+        i.dati = Some(pdf);
         i
     }
     /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
@@ -746,7 +754,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE) {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE | DOS) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -1050,6 +1058,8 @@ impl Iso {
         let off = off as usize;
         let node = cx.fs.node(f);
         let bytes: &[u8] = match &node.kind {
+            _ if self.dati.is_some() && op != 17 => return None,
+            _ if self.dati.is_some() => self.dati.as_ref()?,
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes(),
             Kind::Office(v) => v,
             _ => return None,

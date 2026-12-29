@@ -219,6 +219,11 @@ pub trait Card: Send {
         false
     }
 
+    /// Un microfono nudo, senza niente che lo pulisca: il motore toglie ciò che sta sotto la voce e lo alza di 20 dB.
+    fn raw_mic(&self, _port: usize) -> bool {
+        false
+    }
+
     /// Le prese MIDI: vero per quelle da cui arriva (tastiere), falso per quelle dove si manda.
     fn keys(&self) -> &[bool] {
         &[]
