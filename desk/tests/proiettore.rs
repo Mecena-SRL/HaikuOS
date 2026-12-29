@@ -1,7 +1,7 @@
 //! Proiettore nella scrivania: un filmato si apre da File, la finestra prende le sue proporzioni, il titolo va e viene coi tasti e
 //! i comandi arrivano all'app. L'app qui è finta: fa le domande che fa quella vera (`apps/proiettore`).
 use haiku_desk::app::AppKind;
-use haiku_desk::apps::iso::{set_hooks, Hooks, PROIETTORE};
+use haiku_desk::apps::iso::{set_hooks, Hooks, FILM, PROIETTORE};
 use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::Desk;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -12,7 +12,18 @@ static CHIEDE: Mutex<Vec<Domanda>> = Mutex::new(Vec::new());
 static RISPOSTE: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(Vec::new());
 static TASTI: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static N: AtomicU32 = AtomicU32::new(1);
-static ROSSO: [u32; 320 * 136] = [0xFF20_40C0; 320 * 136];
+static BLU: [u32; 320 * 136] = [0xFF20_40C0; 320 * 136];
+/// Un fotogramma tutto rosso com'esce dal decoder: luminanza, e i due colori a metà misura.
+static ROSSO: [[u32; 80]; 204] = {
+    let mut v = [[0x5151_5151; 80]; 204];
+    let mut y = 136;
+    while y < 204 {
+        v[y] = [if y < 170 { 0x5A5A_5A5A } else { 0xF0F0_F0F0 }; 80];
+        y += 1;
+    }
+    v
+};
+static A_PIXEL: AtomicU32 = AtomicU32::new(0);
 
 /// Dichiarazione: misure (6) e «si guarda» (13).
 fn guarda(px: &mut [u8]) {
@@ -24,7 +35,11 @@ fn ganci() {
     set_hooks(Hooks {
         seq: |p| (p == PROIETTORE).then(|| N.fetch_add(1, Relaxed)),
         surf: |_, f| {
-            f(&ROSSO, 320, 136, 320, 1);
+            if A_PIXEL.load(Relaxed) == 0 {
+                f(ROSSO.as_flattened(), 320, 136, 320, FILM);
+            } else {
+                f(&BLU, 320, 136, 320, 0);
+            }
             true
         },
         big: || true,
@@ -109,9 +124,15 @@ fn un_filmato_da_file() {
     // Il puntatore sopra: il titolo c'è. Fermo due secondi: solo il video.
     d.pointer(fr.cx(), fr.cy());
     passa(&mut d, &mut buf, 300);
-    assert_ne!(px(&buf, su.0, su.1), 0x20_40C0, "titolo e tasti");
+    assert_ne!(px(&buf, su.0, su.1), 0xFE_0000, "titolo e tasti");
     passa(&mut d, &mut buf, 3000);
-    assert_eq!(px(&buf, su.0, su.1), 0x20_40C0, "solo il video");
+    assert_eq!(px(&buf, su.0, su.1), 0xFE_0000, "solo il video");
+    // Un'app che li ha già a pixel li consegna così.
+    A_PIXEL.store(1, Relaxed);
+    passa(&mut d, &mut buf, 200);
+    assert_eq!(px(&buf, su.0, su.1), 0x20_40C0, "a pixel");
+    A_PIXEL.store(0, Relaxed);
+    passa(&mut d, &mut buf, 200);
     // Spazio lo ferma, le frecce cambiano punto.
     TASTI.lock().unwrap().clear();
     d.event(Event::Key(Key::Char(' '), Mods::NONE));

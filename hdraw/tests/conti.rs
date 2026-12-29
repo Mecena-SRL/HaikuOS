@@ -5,7 +5,7 @@ use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{opt, Code, Error, Mem, Op, Sys};
 use hdraw::geom::Rect;
 use hdraw::raster::Mask;
-use hdraw::{Bitmap, Come, Cosa, Dove, Lista, Scheda};
+use hdraw::{Bitmap, Come, Cosa, Dove, Film, Lista, Scheda};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
@@ -143,6 +143,8 @@ enum Scena {
     Testo,
     Immagini,
     Vetro,
+    /// Un filmato a grandezza naturale, ingrandito e rimpicciolito.
+    Film(i32),
 }
 
 const LATO: i32 = 512;
@@ -153,6 +155,10 @@ fn disegna(l: &mut Lista, s: Scena, foto: &Bitmap, lettere: &[Arc<Mask>]) {
     l.metti(tutto, 255, Cosa::Immagine { b: foto.clone(), r: tutto, rad: 0, come: Come::Da(0, 0), opaca: true });
     if s == Scena::Sfondo {
         return;
+    }
+    if let Scena::Film(w) = s {
+        let px = foto.px.iter().copied().cycle().take(Film::parole(w, w)).collect::<Vec<_>>();
+        return l.metti(tutto, 255, Cosa::Film { f: Film::nuovo((w, w), w, true, false, px.into()).unwrap(), r: tutto, rad: 0 });
     }
     l.metti(tutto, 255, Cosa::Ombra { r: f.offset(0, 8), rad: 14, b: 28, buco: f.inset(14), c: 0x5000_0000 });
     l.metti(f, 255, Cosa::Piena { r: f, rad: 14, c: [0xFFFF_FCF7; 2] });
@@ -193,7 +199,7 @@ fn costo(s: Scena) -> [u64; 2] {
 /// Chi cambia i programmi qui vede quanto pesa: coi tetti di oggi, un po' larghi.
 #[test]
 fn quanto_costa_un_pixel() {
-    for (s, tetto) in [(Scena::Sfondo, [36, 5]), (Scena::Finestra, [128, 13]), (Scena::Testo, [254, 23]), (Scena::Immagini, [333, 28]), (Scena::Vetro, [328, 26])] {
+    for (s, tetto) in [(Scena::Sfondo, [36, 5]), (Scena::Finestra, [128, 13]), (Scena::Testo, [254, 23]), (Scena::Immagini, [333, 28]), (Scena::Vetro, [328, 26]), (Scena::Film(512), [208, 23]), (Scena::Film(384), [618, 50]), (Scena::Film(1024), [428, 36])] {
         let c = costo(s);
         println!("{s:?}: {} operazioni e {} letture per pixel", c[0], c[1]);
         assert!(c[0] <= tetto[0] && c[1] <= tetto[1], "{s:?}: {c:?}, tetto {tetto:?}");

@@ -30,11 +30,14 @@ const SYS_PTR: u32 = 1 << 27;
 const SYS_AREA: u32 = 1 << 28;
 const SYS_VAI: u32 = 1 << 29;
 const SYS_TEMA: u32 = 1 << 30;
-const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const PIXELS: [u8; 12] = [18, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// Pixel al massimo di una bitmap: 1920×1088. Un video più grande si dipinge più piccolo, e la scrivania lo ingrandisce.
+/// Parole al massimo di una consegna. La scrivania riceve il fotogramma com'esce dal decoder, e pensa lei a misura e colori: ce ne
+/// stanno di 2560×2160. Chi è più grande, o è già a pixel, si dipinge qui a 1920×1088 al massimo.
 const PIXEL: usize = 1920 * 1088;
+/// Lato al massimo di una consegna.
+const LATO: usize = 4096;
 /// Pila propria (quella utente è una pagina).
 const PILA: usize = 1 << 20;
 /// Il file si legge a blocchi, e gli ultimi restano: immagini e suono li cercano in punti vicini.
@@ -115,11 +118,13 @@ struct Scena {
     /// L'ultimo, per ridipingerlo se la finestra cambia misura.
     ultimo: Option<Shot>,
     ridipingi: bool,
+    /// Il fotogramma consegnato è com'esce dal decoder.
+    intero: bool,
 }
 
 impl Scena {
     fn nuova() -> Scena {
-        Scena { coda: VecDeque::new(), suona: false, qui: 0, ora: ms(), casse: None, canali: 2, hz: 48000, da: 0, dati: 0, pcm: VecDeque::new(), muto: true, visto: -1, area: (0, 0), faccia: 0, ultimo: None, ridipingi: false }
+        Scena { coda: VecDeque::new(), suona: false, qui: 0, ora: ms(), casse: None, canali: 2, hz: 48000, da: 0, dati: 0, pcm: VecDeque::new(), muto: true, visto: -1, area: (0, 0), faccia: 0, ultimo: None, ridipingi: false, intero: false }
     }
 
     /// Un altro film, o un altro punto: di prima non resta niente, tranne l'ultimo fotogramma finché non arriva il nuovo.
@@ -203,6 +208,21 @@ impl Scena {
             return;
         }
         let Some(s) = &self.ultimo else { return };
+        // SAFETY: solo il primo thread, e la scrivania legge l'altra faccia.
+        let buf = unsafe { &mut (*addr_of_mut!(SURF))[self.faccia] };
+        if let Some(y) = s.yuv() {
+            let passo = y.w.next_multiple_of(8);
+            // SAFETY: le stesse parole, a byte.
+            let byte = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), 4 * PIXEL) };
+            if y.w <= LATO && y.h <= LATO && y.compatta(passo, byte) {
+                // Un filmato, BT.709, livelli pieni.
+                let tipo = 1 | (y.bt709 as u32) << 1 | (y.full as u32) << 2;
+                self.faccia ^= 1;
+                self.intero = true;
+                return consegna(buf, passo as u32, (y.w, y.h), tipo);
+            }
+        }
+        self.intero = false;
         let (sw, sh) = s.size();
         // Le proporzioni del video dentro l'area, mai più grande di quello che è.
         let (aw, ah) = (self.area.0 as u64, self.area.1 as u64);
@@ -215,17 +235,21 @@ impl Scena {
             (w, h) = (w * 15 / 16, h * 15 / 16);
         }
         let (w, h) = (w.max(1), h.max(1));
-        // SAFETY: solo il primo thread, e la scrivania legge l'altra faccia.
-        let buf = unsafe { &mut (*addr_of_mut!(SURF))[self.faccia] };
         s.paint(w as u32, h as u32, &mut buf[..(w * h) as usize]);
         self.faccia ^= 1;
-        let m = posta();
-        m.cmds[..8].copy_from_slice(&(buf.as_ptr() as u64).to_le_bytes());
-        m.cmds[8..12].copy_from_slice(&(w as u32).to_le_bytes());
-        m.cmds[12..14].copy_from_slice(&(w as u16).to_le_bytes());
-        m.cmds[14..16].copy_from_slice(&(h as u16).to_le_bytes());
-        call(&PIXELS, &mut m.reply);
+        consegna(buf, w as u32, (w as usize, h as usize), 0);
     }
+}
+
+/// `buf` è finito: lo mostra la scrivania.
+fn consegna(buf: &[u32], riga: u32, (w, h): (usize, usize), tipo: u32) {
+    let m = posta();
+    m.cmds[..8].copy_from_slice(&(buf.as_ptr() as u64).to_le_bytes());
+    m.cmds[8..12].copy_from_slice(&riga.to_le_bytes());
+    m.cmds[12..14].copy_from_slice(&(w as u16).to_le_bytes());
+    m.cmds[14..16].copy_from_slice(&(h as u16).to_le_bytes());
+    m.cmds[16..20].copy_from_slice(&tipo.to_le_bytes());
+    call(&PIXELS, &mut m.reply);
 }
 
 /// Una richiesta alla scrivania: `None` se dice di no. Aspettando, il film va avanti.
@@ -468,7 +492,8 @@ impl App {
                 if k & SYS_PTR != 0 {
                     if k & SYS_AREA != 0 && k & SYS_TEMA == 0 {
                         self.sc.area = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
-                        self.sc.ridipingi = true;
+                        // Un filmato intero la scrivania lo allarga da sé.
+                        self.sc.ridipingi |= !self.sc.intero;
                     }
                 } else if k & SYS_VAI != 0 {
                     // Trascinando il cursore ne arrivano molti: vale l'ultimo.

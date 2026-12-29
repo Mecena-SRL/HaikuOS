@@ -21,6 +21,7 @@ pub(crate) const SFUMA: u32 = 1;
 pub(crate) const POSA: u32 = 2;
 pub(crate) const STIRA: u32 = 3;
 pub(crate) const VETRO: u32 = 4;
+pub(crate) const FILM: u32 = 8;
 // …e gli altri. Nei due byte alti, di quanto si sposta dopo un `inverso`, in largo e in alto.
 pub(crate) const PRENDI: u32 = 5;
 pub(crate) const RENDI: u32 = 6;
@@ -29,6 +30,8 @@ pub(crate) const ASTA: u32 = 7;
 pub(crate) const PIENA: u32 = 1 << 8;
 /// …e con un colore già pronto, che copre ciò che c'è sotto.
 pub(crate) const COPRE: u32 = 1 << 9;
+/// Un filmato che copre ciò che c'è sotto: dove è solo lo fa [`PROIETTA`].
+pub(crate) const SCHERMO: u32 = 1 << 10;
 
 /// Due coordinate stanno in una parola, quella in largo nei 16 bit bassi. Se `a` ha accesi questi due bit, in `a - b` lo restano
 /// dove `a` non è più piccola: si confrontano insieme. Di un rettangolo si tengono il primo pixel e l'ultimo, con questi accesi.
@@ -87,15 +90,16 @@ fn lontano<'a>(p: impl Fn(u32) -> U<'a>, x: U<'a>, y: U<'a>) -> V<'a, f32> {
     qx * qx + qy * qy
 }
 
-/// I programmi, nell'ordine di [`DIPINGE`], [`STENDE`], [`CELLE`] e [`SFOCA`].
-pub(crate) fn programmi() -> [Shader; 4] {
-    let tutti: [fn(&Writer); 4] = [dipingi, stendi, celle, sfoca];
+/// I programmi, nell'ordine di [`DIPINGE`], [`STENDE`], [`CELLE`], [`SFOCA`] e [`PROIETTA`].
+pub(crate) fn programmi() -> [Shader; 5] {
+    let tutti: [fn(&Writer); 5] = [dipingi, stendi, celle, sfoca, proietta];
     tutti.map(|f| Shader::write(64, f))
 }
 pub(crate) const DIPINGE: usize = 0;
 pub(crate) const STENDE: usize = 1;
 pub(crate) const CELLE: usize = 2;
 pub(crate) const SFOCA: usize = 3;
+pub(crate) const PROIETTA: usize = 4;
 
 /// Il colore in (`x`, `y`) di una voce che copre.
 fn pronto<'a>(g: &'a Writer, lista: Buf<'a>, foto: Buf<'a>, v: U<'a>, x: U<'a>, y: U<'a>) -> U<'a> {
@@ -105,12 +109,77 @@ fn pronto<'a>(g: &'a Writer, lista: Buf<'a>, foto: Buf<'a>, v: U<'a>, x: U<'a>, 
 
 /// Le tessere con una voce sola che le copre tutte, come lo sfondo e il foglio di una finestra. Memorie e misure di [`dipingi`].
 fn stendi<'a>(g: &'a Writer) {
+    tessera(g, |v, x, y| pronto(g, g.buf(1), g.buf(3), v, x, y));
+}
+
+/// Come [`stendi`], con un filmato.
+fn proietta<'a>(g: &'a Writer) {
+    tessera(g, |v, x, y| {
+        let lista = g.buf(1);
+        film(g, g.buf(3), |k| lista.at(v + k), x, y)
+    });
+}
+
+fn tessera<'a>(g: &'a Writer, colore: impl FnOnce(U<'a>, U<'a>, U<'a>) -> U<'a>) {
     let [larga, alta, passo, tessere] = g.params();
     let (schermo, lista, i) = (g.buf(0), g.buf(1), g.gid());
     let t = (i >> 12) * 4 + tessere;
     let xy = lista.at(t) + (i & 63) + ((i & 0xFC0) << 10);
     let (x, y) = (xy & 0xFFFF, xy >> 16);
-    g.when(x.lt(larga) & y.lt(alta), || schermo.put(y * passo + x, pronto(g, lista, g.buf(3), lista.at(t + 1), x, y)));
+    g.when(x.lt(larga) & y.lt(alta), || schermo.put(y * passo + x, colore(lista.at(t + 1), x, y)));
+}
+
+/// Il pixel (`x`, `y`) di un filmato, coi conti di `hvideo::color`. Parole del comando: 3 e 14 quanti pesi, di luma e di
+/// colore, per le colonne e per le righe (zero: a grandezza naturale), 9 il primo byte dei campioni, 10 la misura del filmato, 11 la prima parola delle pieghe, 12 il passo,
+/// 13 l'angolo del rettangolo (più 32768: può essere fuori), 15 la sua misura.
+fn film<'a>(g: &'a Writer, foto: Buf<'a>, p: impl Fn(u32) -> U<'a>, x: U<'a>, y: U<'a>) -> U<'a> {
+    let (x, y, pesi, luma, pieghe, passo) = (x + 32768 - (p(13) & 0xFFFF), y + 32768 - (p(13) >> 16), p(3), p(9), p(11), p(12));
+    let (w, h, meta) = (p(10) & 0xFFFF, p(10) >> 16, passo >> 1);
+    let (cw, ch) = ((w + 1) >> 1, (h + 1) >> 1);
+    let blu = luma + passo * h;
+    let rosso = blu + meta * ch;
+    let c = g.either_all(pesi.eq(0), || {
+        let (i, j) = (x >> 1, y >> 1);
+        // Il campione accanto, dalla parte del pixel.
+        let vicino = |i: U<'a>, x: U<'a>, n: U<'a>| (x & 1).ne(0).sel((i + 1).min(n - 1), i.max(1) - 1);
+        let (i1, j1) = (vicino(i, x, cw), vicino(j, y, ch) * meta);
+        let j = j * meta;
+        let colore = |da: U<'a>| {
+            let col = |i: U<'a>| foto.byte(da + j + i) * 3 + foto.byte(da + j1 + i);
+            ((col(i) * 3 + col(i1) + 8) >> 4) << 8
+        };
+        alloc::vec![foto.byte(luma + y * passo + x) << 8, colore(blu), colore(rosso)]
+    }, || {
+        let (lx, cx, ly, cy) = (pesi & 0xFFFF, pesi >> 16, p(14) & 0xFFFF, p(14) >> 16);
+        let voce = |n: U<'a>| ((n + 1) >> 1) + 1;
+        let (larga, alta) = (p(15) & 0xFFFF, p(15) >> 16);
+        let (a, b) = (pieghe + 4, voce(lx));
+        let (c, d) = (a + larga * b, voce(cx));
+        let (e, f) = (c + larga * d, voce(ly));
+        let i = e + alta * f + y * voce(cy);
+        // Il primo campione, e il peso `k`.
+        let peso = |t: U<'a>, k: U<'a>| foto.at(t + 1 + (k >> 1)) >> (k << 4 & 16) & 0xFFFF;
+        let somma = |da: U<'a>, passo: U<'a>, (tx, nx): (U<'a>, U<'a>), (ty, ny): (U<'a>, U<'a>)| {
+            let (primo, tutto) = (da + foto.at(ty) * passo + foto.at(tx), g.var(1u32 << 13));
+            g.each(nx, |i| {
+                let col = g.var(0u32);
+                g.each(ny, |j| col.set(col.get() + foto.byte(primo + j * passo + i) * peso(ty, j)));
+                tutto.set(tutto.get() + (col.get() >> 1) * peso(tx, i));
+            });
+            (tutto.get() >> 14) << 1
+        };
+        let (cx, cy) = ((c + x * d, cx), (i, cy));
+        alloc::vec![somma(luma, passo, (a + x * b, lx), (e + y * f, ly)), somma(blu, meta, cx, cy), somma(rosso, meta, cx, cy)]
+    });
+    let [k0, k1, k2, k3] = [0, 1, 2, 3].map(|k| foto.at(pieghe + k));
+    let per = |v: U<'a>, k: U<'a>| (v * k >> 16).i();
+    let (basso, alto) = (|k: U<'a>| k & 0xFFFF, |k: U<'a>| k >> 16);
+    let l = per(c[0], basso(k0));
+    let r = l - alto(k2).i() + per(c[2], alto(k0));
+    let v = l + basso(k3).i() - per(c[1], basso(k1)) - per(c[2], alto(k1));
+    let b = l + per(c[1], basso(k2)) - alto(k3).i();
+    let byte = |v: V<'a, i32>| (v >> 6).clamp(0, 255).u();
+    byte(r) << 16 | byte(v) << 8 | byte(b) | 0xFF00_0000
 }
 
 /// Dipinge tessere di 64×64 pixel, 4096 fili l'una; un blocco di fili ne fa 8×8. Prima i fili si dividono le voci e segnano quelle
@@ -246,6 +315,7 @@ fn dipingi<'a>(g: &'a Writer) {
                         let sotto = |a: U<'a>| verso(foto.at(a), foto.at(a + giu), ty);
                         s.set(verso(sotto(a), sotto(a + lato), tx));
                     });
+                    g.when(tipo.eq(FILM), || s.set(film(g, foto, p, x, y)));
                     g.when(tipo.eq(VETRO), || {
                         let (gw, gh, tinta) = (p(10) & 0xFFFF, p(10) >> 16, s.get());
                         let dove = |x: U<'a>| ((x << 8).mul_hi(p(11)) >> sx) - 128;
