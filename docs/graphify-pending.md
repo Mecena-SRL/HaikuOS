@@ -851,6 +851,7 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
 - Appunti: rinomina/sposta e rilettura dei file cambiati in `apps/appunticore/src/nomi.rs`; `desk/src/apps/appunti.rs` conserva BOM e a capo; la casa su disco tiene `.obsidian`.
 - Windows 3.1: librerie DLL NE (apps/dos/src/win16/load.rs: moduli, importazioni per numero e nome, LibMain, LoadLibrary, GetProcAddress, mucchio locale per segmento); prova apps/dos/tests/libreria.asm.
+- 2026-12-29 AMD RDNA 3 e 4 nel traduttore (docs/gpu-amd.md §1-3): `hgpu/src/rdna.rs` (`Gen::{Rdna3, Rdna4}`; `W::{hot, told, cool, ask}`: attese dopo le funzioni lente e dopo un confronto), simulatore `hgpu/tests/wave/mod.rs` (`VALU3`, `OTHERS3`: i numeri nuovi), prova `funzioni_lente` in `hgpu/tests/rdna.rs`. Il driver non le accende ancora.
 - 29/12: rete della macchina virtuale: virtio-net e router finto (`vm/src/virtio.rs`, `vm/src/rete.rs`), chiamate 0x310-0x315.
 - Windows 3.1: il setup shareware BOXES III (1996) si installa fino in fondo e chiede tre icone: `apps/dos/src/win16/setup.rs` (Catch/Throw, agganci `WH_CALLWNDPROC`, sottoclassi), cartelle DOS vere (`INT 21h` 39h/3Ah), DTA in modo protetto.
 - 29/12/2026: correttore comune (`apps/testocore/src/parole.rs`, filtro in `dizionario.hdz`) e release `dizionario-N` (`.github/workflows/dizionario.yml`).
