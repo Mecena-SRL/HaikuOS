@@ -12,7 +12,7 @@ use prisma::image::{self, jpeg, ops, Format};
 pub static mut ARCHIVIO: Option<fn(&str, &[u8]) -> bool> = None;
 
 /// La foto intera: dal disco, se c'è, altrimenti i pixel che il sistema ha già.
-fn piena(fs: &Fs, id: Id) -> Option<(Bitmap, Option<jpeg::Exif>)> {
+pub(crate) fn piena(fs: &Fs, id: Id) -> Option<(Bitmap, Option<jpeg::Exif>)> {
     if let Some(Ok(d)) = fs.dal_disco(id) {
         return crate::importa::apri(&d).ok();
     }

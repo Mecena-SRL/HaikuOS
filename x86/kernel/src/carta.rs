@@ -8,13 +8,13 @@ use kintsugi::{DsId, Error, Pool};
 
 pub const CARTA: &str = "/carta";
 pub const CARTA_MAX: u64 = 4 << 20;
-pub const CARTA_FILES: usize = 64;
+pub const CARTA_FILES: usize = 4096;
 
-/// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
+/// Nome di un documento, anche in sottocartelle (`Lavoro/Clienti/Nota.md`).
 pub fn name_ok(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
-    parts.len() <= 4
+    parts.len() <= 16
         && parts.iter().all(|p| ok(p))
         && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".mp3", ".zip", ".ics", ".vcf", ".copia"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }

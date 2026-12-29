@@ -129,6 +129,12 @@ signall build/iso
 # File troppo grandi per il pacco (modelli dell'IA, docs/file-di-sistema.md): quelli di sistema/grandi.txt che
 # stanno in HAIKU_GRANDI (cartella) vanno in /sistema della ISO. Dopo le firme: li verifica il kernel.
 python3 scripts/grandi.py iso "${HAIKU_GRANDI_LISTA:-../sistema/grandi.txt}" "${HAIKU_GRANDI:-build/grandi}" build/iso/sistema
+# Se con il modello medio si supera il tetto di GitHub per un file, la ISO esce senza: resta nella release
+# «modelli-N», da copiare nella cartella HaikuOS di una chiavetta (docs/ia-locale.md).
+if [ "$(du -sb build/iso | cut -f1)" -gt $((2 * 1024 * 1024 * 1024 - (48 << 20))) ]; then
+    echo "::warning::ISO oltre il tetto: il modello medio resta fuori"
+    rm -f build/iso/sistema/qwen3.5-2b-q4.gguf*
+fi
 # Segno di questa ISO: il GRUB di UEFI la riconosce tra i dischi (sotto).
 segno=/boot/haikuos-$(date +%s%N).id
 : > "build/iso$segno"
@@ -154,4 +160,5 @@ for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
 done
 xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
     || { echo "ISO senza avvio UEFI"; exit 1; }
+limite build/haikuos.iso $((2 * 1024 * 1024 * 1024 - 1)) "l'immagine (tetto di GitHub per un file)"
 echo "x86/build/haikuos.iso pronto"

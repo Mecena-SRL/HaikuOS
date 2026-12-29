@@ -1,0 +1,24 @@
+# Il file del Dizionario (docs/dizionario.md) in una release nostra, «dizionario-N»: la pubblicazione lo prende
+# da qui e non dipende dai siti delle fonti. Cambiati i dati, si alza dizionario/VERSIONE e si aggiorna
+# l'impronta in sistema/grandi.txt.
+name: dizionario
+on:
+  push:
+    branches: [main]
+    paths: ['dizionario/VERSIONE']
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  dizionario:
+    runs-on: ubuntu-24.04
+    if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sh dizionario/scarica.sh /tmp/diz rifai
+          test -f /tmp/diz/dizionario.hdz
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=dizionario-$(cat dizionario/VERSIONE)
+          gh release create "$V" /tmp/diz/dizionario.hdz --latest=false --target "$GITHUB_SHA" --title "Parole del Dizionario ($V)" \
+            --notes "Fatto da dizionario/fai.py. Wikizionario (CC BY-SA 4.0), MultiWordNet (CC BY 3.0), WordNet 3.0 di Princeton: docs/dizionario.md."

@@ -66,6 +66,7 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
 | `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM (`apps/x86lin`) |
+| `apps/x64` (x86-64) | questo thread (kernel a 32 bit) | x86 su ARM |
 | `apps/a32` | thread del GBA | Android |
 | `apps/ppc` | thread del Mac (dal 28/12) | Mac vecchi |
 
@@ -76,14 +77,33 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
 4. 64 bit su computer a 32 bit: per ultimo.
 
-## x86 a 32 bit senza un processore x86 (`apps/x86lin`)
+## x86 senza un processore x86 (`apps/x86lin`)
 
-La macchina del cuscinetto fatta in software: le istruzioni del programma le esegue `x86cpu`, le chiamate restano quelle
-di `cushion` (`compat.rs`). `no_std`, si compila per ARM64. Sul banco girano programmi statici a 32 bit, anche con la
-libreria C (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
+La macchina del cuscinetto fatta in software: le istruzioni del programma le eseguono `x86cpu` (i386) e `x64` (x86-64),
+le chiamate restano quelle di `cushion`. `no_std`, si compila per ARM64. Sul banco programmi statici veri (C con glibc,
+Rust) danno la stessa uscita del processore vero (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
 
-Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), i programmi a 64 bit (nessun interprete x86-64),
-SSE (vanno i programmi per i386-i686 senza SSE), la virgola mobile è a 64 bit invece di 80, il traduttore veloce.
+`x64` ha registri interi, SSE2 e l'x87 di `x86cpu`. CPUID dichiara un x86-64 di base: chi vuole SSE4 o AVX a tutti i
+costi non parte. La virgola mobile x87 (`long double`) è a 64 bit invece di 80.
+
+Sul kernel ARM64 la usa `apps/x86arm`: un'app isolata (EL0) con dentro cuscinetto e interpreti, che il kernel carica in
+blocchi da 2 MB (`arm64/src/x86.rs`, feature `x86`). In QEMU girano quattro programmi Linux x86-64 senza libc, con `fork`,
+thread e segnali (`arm64/scripts/test-x86.sh`). È una prova d'avvio: niente disco, finestra o rete, e l'uscita va sul seriale.
+
+Per il traduttore il kernel lascia all'app una finestra di 4 MB: un blocco alla volta passa da scrivibile a eseguibile e
+ritorno (`svc` 101), mai insieme; il resto dell'app non cambia permessi.
+
+### Il traduttore (`apps/x64/src/jit.rs`)
+
+Su ARM64 `x86lin` traduce a blocchi il codice x86-64: dati, conti interi, pila e salti diventano istruzioni ARM che lavorano
+sui registri in memoria; memoria, flag e scorrimenti passano dalle funzioni dell'interprete, e il resto lo esegue
+l'interprete. Si traduce solo da pagine non scrivibili; se cambiano, si butta. Prova: blocchi a caso contro l'interprete
+(`apps/x64/tests/jit.rs`, anche con `qemu-aarch64`). In QEMU, contro il solo interprete: `vettori` 4,8 volte più veloce,
+`coro` 1,8 (il suo ciclo ha un'istruzione SSE, che per ora lo spezza). Tempi di un processore emulato, da rifare su uno vero.
+
+Da fare per andare più veloce: SSE tradotto, blocchi che si chiamano da soli, registri e memoria senza passare da funzioni.
+
+Mancano: aprire un programma dalla scrivania su ARM, il traduttore per i 32 bit, SSE per i programmi a 32 bit.
 
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 

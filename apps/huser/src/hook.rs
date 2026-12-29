@@ -31,6 +31,11 @@ pub unsafe fn run(kind: i32, code: i32, w: usize, l: isize) -> isize {
     from(usize::MAX, kind, code, w, l)
 }
 
+/// Toglie quello con questa procedura (`UnhookWindowsHook`).
+pub fn drop(kind: i32, f: usize) -> bool {
+    st(|s| { let n = s.hooks.len(); s.hooks.retain(|x| (x.kind, x.proc) != (kind, f)); s.hooks.len() < n })
+}
+
 /// Un messaggio preso dalla coda. Falso se qualcuno se l'è tenuto.
 pub unsafe fn taken(m: &mut Msg) -> bool {
     if st(|s| s.hooks.is_empty()) {

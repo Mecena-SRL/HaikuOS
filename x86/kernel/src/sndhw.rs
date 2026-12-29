@@ -4,6 +4,7 @@ use alloc::{boxed::Box, format, vec::Vec};
 
 use haiku_gpu::host::{Dma, Host};
 use haudio::ac97::Ac97;
+use haudio::acp::{self, Acp};
 use haudio::hal::{Card, Mem};
 use haudio::hda::Hda;
 use haudio::nhlt::Mics;
@@ -66,11 +67,20 @@ fn kit(d: pci::Dev) -> Option<Kit> {
     Some(Kit { gen, dsp, pci, firmware: fwbox::find(&tar, file)?.to_vec(), mics, lines, dell, log: |s| kprintln!(s) })
 }
 
+/// I microfoni attaccati al processore dei portatili AMD. Senza batteria non si chiede: un fisso non ne ha.
+fn amd(d: pci::Dev) -> Option<Box<dyn Card>> {
+    let said = crate::battery::amd_mics()?;
+    let (bar, len) = pci::bar(d, 0);
+    let at = window(bar, acp::SPAN as u64).filter(|_| len >= acp::SPAN as u64)?;
+    Some(Box::new(Acp::new(regs(at), pci::read(d.bus, d.dev, d.func, 8) as u8, said)?))
+}
+
 /// Le schede che ci sono solo nei PC.
 pub fn other(d: pci::Dev) -> Option<Box<dyn Card>> {
     let [lo, hi] = [0x10, 0x14].map(|r| pci::read(d.bus, d.dev, d.func, r));
     match d.sub {
         0x01 if d.vendor == 0x106B => crate::bce::sound(d),
+        0x80 if (d.vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16) == (acp::VENDOR, acp::PCI) => amd(d),
         0x01 if lo & hi & 1 != 0 => Some(Box::new(Ac97::new(Box::new(Regs::Io(lo as u16 & !3, hi as u16 & !3)))?)),
         _ => None,
     }

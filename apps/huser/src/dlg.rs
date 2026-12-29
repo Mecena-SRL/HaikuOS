@@ -248,10 +248,20 @@ pub unsafe fn command(h: Hwnd, id: usize) {
 
 // ---- Avvisi ----
 
-struct Ask {
-    text: Vec<u16>,
-    kind: u32,
-    icon: usize,
+pub struct Ask {
+    pub text: Vec<u16>,
+    pub icon: usize,
+    /// I pulsanti, quello che vale con Invio, e il numero che dà Esc (0: niente).
+    pub keys: Vec<(usize, Vec<u16>)>,
+    pub main: usize,
+    pub esc: isize,
+    /// Le caselle sopra ai pulsanti: numero, nome, com'è fatta, se è accesa.
+    pub more: Vec<(usize, Vec<u16>, u32, bool)>,
+}
+/// Il nome dei pulsanti di Windows, da `IDOK` in poi.
+pub fn named(i: usize) -> Vec<u16> {
+    let names = if italian() { ["OK", "Annulla", "Interrompi", "Riprova", "Ignora", "Sì", "No", "Chiudi", "?", "Riprova", "Continua"] } else { ["OK", "Cancel", "Abort", "Retry", "Ignore", "Yes", "No", "Close", "Help", "Try again", "Continue"] };
+    names[i - 1].encode_utf16().collect()
 }
 pub fn italian() -> bool {
     #[link(name = "kernel32")]
@@ -262,7 +272,7 @@ pub fn italian() -> bool {
     unsafe { GetUserDefaultLangID() & 0x3FF == 0x10 }
 }
 
-unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
+pub unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     match m {
         0x110 => {
             let a = &*(l as *const Ask);
@@ -279,26 +289,31 @@ unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             // Largo quanto il testo, ma le righe lunghe vanno a capo.
             let one = measure(d, &a.text, 0, 0x840);
             let z = measure(d, &a.text, one.w().clamp(1, 400), 0x850);
-            let names = if italian() { ["OK", "Annulla", "Interrompi", "Riprova", "Ignora", "Sì", "No", "", "", "Riprova", "Continua"] } else { ["OK", "Cancel", "Abort", "Retry", "Ignore", "Yes", "No", "", "", "Try again", "Continue"] };
-            let ids: &[usize] = match a.kind & 15 { 1 => &[1, 2], 2 => &[3, 4, 5], 3 => &[6, 7, 2], 4 => &[6, 7], 5 => &[4, 2], 6 => &[2, 10, 11], _ => &[1] };
-            let texts: Vec<Vec<u16>> = ids.iter().map(|&i| names[i - 1].encode_utf16().collect()).collect();
-            let each = texts.iter().map(|t| measure(d, t, 0, 0x20).w() + 32).max().unwrap_or(0).max(84);
+            let each = a.keys.iter().map(|t| measure(d, &t.1, 0, 0x20).w() + 32).max().unwrap_or(0).max(84);
+            let side = a.more.iter().map(|t| measure(d, &t.1, 0, 0x20).w() + 24).max().unwrap_or(0);
             dc::DeleteDC(d);
-            let row = ids.len() as i32 * (each + 8) - 8;
-            let wide = (z.w() + icon).max(row).max(200) + 48;
+            // Pulsanti troppo lunghi per stare in fila: uno sotto l'altro.
+            let n = a.keys.len() as i32;
+            let tower = n * (each + 8) > 640;
+            let row = if tower { each } else { n * (each + 8) - 8 };
+            let wide = (z.w().max(side) + icon).max(row).max(200) + 48;
             let tall = z.h().max(if icon > 0 { 32 } else { 0 });
             if icon > 0 { let i = add(b"static", &[], 0x43, Rect::size(32, 32).at(24, 24), 0); send(i, 0x170, a.icon, 0); }
             add(b"static", &a.text, 0x80, Rect::size(wide - icon - 48, z.h()).at(24 + icon, 24 + (tall - z.h()) / 2), 0xFFFF);
-            let main = (a.kind >> 8 & 3) as usize;
-            let mut x = wide - 24 - row;
-            for (i, t) in texts.iter().enumerate() {
-                let c = add(b"button", t, TABSTOP | (i == main.min(ids.len() - 1)) as u32, Rect::size(each, 30).at(x, 24 + tall + 24), ids[i]);
-                if i == main.min(ids.len() - 1) { dlg(h, |d| d.main = ids[i]); SetFocus(c); }
-                x += each + 8;
+            let mut y = 24 + tall + 24;
+            for (id, t, style, on) in &a.more {
+                let c = add(b"button", t, TABSTOP | style, Rect::size(wide - icon - 48, 22).at(24 + icon, y - 12), *id);
+                send(c, 0xF1, *on as usize, 0);
+                y += 26;
             }
-            SetWindowPos(h, 0, 0, 0, wide, 24 + tall + 24 + 30 + 20, 0x16);
-            // Esc vale come l'unico pulsante; con Sì e No non vale niente.
-            SetWindowLongPtrW(h, USER, match a.kind & 15 { 0 | 7.. => 1, 2 | 4 => 0, _ => 2 });
+            let mut x = if tower { 24 } else { wide - 24 - row };
+            for (i, (id, t)) in a.keys.iter().enumerate() {
+                let c = add(b"button", t, TABSTOP | (i == a.main) as u32, Rect::size(if tower { wide - 48 } else { each }, 30).at(x, y), *id);
+                if i == a.main { dlg(h, |d| d.main = *id); SetFocus(c); }
+                if tower { y += 38; } else { x += each + 8; }
+            }
+            SetWindowPos(h, 0, 0, 0, wide, y + if tower { 12 } else { 50 }, 0x16);
+            SetWindowLongPtrW(h, USER, a.esc);
             0
         }
         0x111 => {
@@ -311,7 +326,7 @@ unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
 }
 
 /// Un dialogo da un modello senza controlli: li mette `f` quando riceve `WM_INITDIALOG`.
-unsafe fn bare(owner: Hwnd, title: &[u16], f: usize, param: isize) -> isize {
+pub unsafe fn bare(owner: Hwnd, title: &[u16], f: usize, param: isize) -> isize {
     run(0, empty(title).as_ptr() as *const u8, owner, f, param, true)
 }
 pub fn empty(title: &[u16]) -> Vec<u16> {
@@ -333,7 +348,10 @@ pub unsafe fn add(h: Hwnd, class: &str, t: &str, style: u32, r: Rect, id: usize)
 unsafe fn message(owner: Hwnd, text: Vec<u16>, title: Vec<u16>, kind: u32, icon: usize) -> i32 {
     let icon = match kind >> 4 & 15 { 0 => 0, 8 => icon, k => res::LoadIconW(0, 32512 + (k as usize).min(4)) };
     let title = if title.is_empty() { (if italian() { "Errore" } else { "Error" }).encode_utf16().collect() } else { title };
-    let a = Ask { text, kind, icon };
+    let ids: &[usize] = match kind & 15 { 1 => &[1, 2], 2 => &[3, 4, 5], 3 => &[6, 7, 2], 4 => &[6, 7], 5 => &[4, 2], 6 => &[2, 10, 11], _ => &[1] };
+    // Esc vale come l'unico pulsante; con Sì e No non vale niente.
+    let esc = match kind & 15 { 0 | 7.. => 1, 2 | 4 => 0, _ => 2 };
+    let a = Ask { text, icon, keys: ids.iter().map(|&i| (i, named(i))).collect(), main: (kind as usize >> 8 & 3).min(ids.len() - 1), esc, more: Vec::new() };
     bare(owner, &title, ask as *const () as usize, &a as *const Ask as isize).max(0) as i32
 }
 
@@ -399,6 +417,9 @@ w! {
     fn IsDialogMessageA(h: Hwnd, m: *const Msg) -> i32 { IsDialogMessageW(h, m) }
     fn IsDialogMessageW(h: Hwnd, p: *const Msg) -> i32 {
         let m = *p;
+        // Una pagina (`DS_CONTROL`) è un pezzo della finestra che la contiene: Invio e Tab valgono per tutta.
+        let mut h = h;
+        while h != 0 && ctl::style(h) & (WS_CHILD | 0x400) == WS_CHILD | 0x400 && with(GetParent(h), |_, _: &mut Dlg| ()).is_some() { h = GetParent(h); }
         if h == 0 || m.hwnd != h && IsChild(h, m.hwnd) == 0 {
             return 0;
         }

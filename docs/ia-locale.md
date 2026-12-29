@@ -146,6 +146,23 @@ sono diritti (niente testo ruotato) e la foto si riduce a 2048 di lato. I modell
 Contratto per le app (Anteprima): `desk::ia::leggi(px, larga)` con i pixel 0x00RRGGBB, poi `ia::passo(&mut testo)` come
 per la chat: il testo arriva una riga per volta. Prova sull'host: `IA_OCR=cartella cargo test --release --test ocr` in `ia/`.
 
+**Ascolto (dalla voce al testo), `ia/src/ascolto.rs`.** Nel Terminale `ia ascolta nota.wav` (WAV a 16 bit).
+Whisper base a 8 bit (codifica, scrittura, vocabolario: 76 MB, MIT, `ia/scarica.sh`) sul nostro esecutore ONNX;
+riconosce da solo la lingua. Finestre di 30 s; il silenzio si salta. Sull'host 7 s di voce in 8 s con 4 core, quasi
+tutto nella codifica (che costa uguale per 30 s). Le reti chiedono 768 MB in più, presi al primo ascolto e tenuti.
+Contratto per le app: `desk::ia::ascolta(campioni, hz)` (un canale), `ia::wav` per leggere un file, poi `ia::passo`.
+Mancano: la dettatura dal microfono, altri formati audio, il modello grande (Parakeet, 630 MB) nella versione
+completa. Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto` in `ia/`.
+
+**I modelli** stanno anche in una release nostra, `modelli-N` (`.github/workflows/modelli.yml`, N in `ia/VERSIONE`):
+`ia/scarica.sh` li prende da lì e solo se manca dalle fonti.
+
+**Versione completa, senza ricomporre niente.** Un modello che non sta nella ISO si scarica dalla release
+`modelli-N` col suo `.SHA` e si copia nella cartella `HaikuOS` di una chiavetta FAT32 o exFAT: il sistema lo legge da
+lì (e l'installer lo copia sul disco). `mkiso.sh` lascia fuori il modello medio se la ISO supererebbe i 2 GB, così la
+pubblicazione non si ferma. Un file oltre i 2 GB (il 4B) non sta ancora né in una release né nel posto di memoria del
+modello.
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>

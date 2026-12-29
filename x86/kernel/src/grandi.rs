@@ -1,5 +1,5 @@
 //! I file troppo grandi per il pacco (`haiku_sistema::grandi`, docs/file-di-sistema.md): dal volume di
-//! sistema, o dalla chiavetta di avvio. Si leggono solo quando servono, a pezzi da 4 MB verificati.
+//! sistema, dalla chiavetta di avvio, o copiati a mano (col loro `.SHA`) nella cartella `HaikuOS` di una chiavetta. Si leggono solo quando servono, a pezzi da 4 MB verificati.
 //! Solo dal core 0, come il resto di dischi e chiavette.
 use alloc::{format, vec, vec::Vec};
 use haiku_sistema::grandi::{self, Voce, PEZZO};
@@ -19,6 +19,8 @@ enum Da {
     /// Posizione nel volume ISO9660 di una chiavetta USB (numero del disco) o di un disco.
     Usb(u32, u64),
     Disco(usize, u64),
+    /// Un file di una chiavetta FAT o exFAT, aperto (`usbvol`).
+    File(u64),
 }
 
 pub struct File {
@@ -46,7 +48,7 @@ fn grezzo(da: Da, mut at: u64, out: &mut [u8]) -> bool {
         let ok = match da {
             Da::Usb(id, _) => crate::usbhid::with_disk(id, |hc, m| m.read(hc, lba, &mut ponte[..tutto]).is_ok()) == Some(true),
             Da::Disco(i, _) => crate::kfs::disks().get(i).is_some_and(|e| e.dev.borrow_mut().read(lba, &mut ponte[..tutto]).is_ok()),
-            Da::Volume(_) => false,
+            Da::Volume(_) | Da::File(_) => false,
         };
         if !ok {
             return false;
@@ -72,6 +74,51 @@ fn sul_supporto(nome: &str) -> Option<(Da, u64)> {
     })
 }
 
+/// `out` dal file aperto `h` alla posizione `at` (`usbvol` dà al più 1 MB per volta).
+fn dal_file(h: u64, at: u64, out: &mut [u8]) -> bool {
+    let mut fatti = 0;
+    while fatti < out.len() {
+        match crate::usbvol::leggi(h, at + fatti as u64, &mut out[fatti..]) {
+            Some(n) if n > 0 => fatti += n,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `voce` copiata a mano su una chiavetta: nella cartella `HaikuOS`, o in `sistema` se chi ha scritto la chiavetta
+/// ha estratto la ISO invece di copiarla com'è.
+fn a_mano(voce: Voce<'static>) -> Option<File> {
+    use haiku_desk::servizio::Modo;
+    let apri = |path: &str, len: u64| {
+        let h = crate::usbvol::apri(path, Modo::Leggi)?;
+        let giusto = crate::usbvol::misura(h) == Some(len);
+        if !giusto {
+            crate::usbvol::chiudi(h, false);
+        }
+        giusto.then_some(h)
+    };
+    crate::usbvol::volumi().iter().find_map(|v| {
+        ["HaikuOS", "sistema"].iter().find_map(|cartella| {
+            let path = format!("{v}:/{cartella}/{}", voce.nome);
+            let con = apri(&format!("{path}.SHA"), voce.pezzi() as u64 * 32)?;
+            let mut sha = vec![0; voce.pezzi() * 32];
+            let letto = dal_file(con, 0, &mut sha);
+            crate::usbvol::chiudi(con, false);
+            let h = apri(&path, voce.len).filter(|_| letto && voce.impronte_ok(&sha))?;
+            Some(File { voce, sha, da: Da::File(h) })
+        })
+    })
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        if let Da::File(h) = self.da {
+            crate::usbvol::chiudi(h, false);
+        }
+    }
+}
+
 /// Il file `nome` della lista, se c'è (sul volume o sulla chiavetta) con le sue impronte giuste.
 pub fn apri(nome: &str) -> Option<File> {
     let voce = grandi::voci(LISTA).find(|v| v.nome == nome)?;
@@ -82,15 +129,14 @@ pub fn apri(nome: &str) -> Option<File> {
             return Some(File { voce, sha, da: Da::Volume(ino) });
         }
     }
-    let (da, len) = sul_supporto(nome)?;
-    let (s, n) = sul_supporto(&con)?;
+    let (Some((da, len)), Some((s, n))) = (sul_supporto(nome), sul_supporto(&con)) else { return a_mano(voce) };
     if len != voce.len || n != voce.pezzi() as u64 * 32 {
-        return None;
+        return a_mano(voce);
     }
     let mut sha = vec![0; n as usize];
     let at = match s {
         Da::Usb(_, at) | Da::Disco(_, at) => at,
-        Da::Volume(_) => return None,
+        Da::Volume(_) | Da::File(_) => return None,
     };
     (grezzo(s, at, &mut sha) && voce.impronte_ok(&sha)).then_some(File { voce, sha, da })
 }
@@ -117,6 +163,7 @@ impl File {
         let ok = match self.da {
             Da::Volume(ino) => crate::kfs::pezzo(ino, at, out),
             Da::Usb(_, da) | Da::Disco(_, da) => grezzo(self.da, da + at, out),
+            Da::File(h) => dal_file(h, at, out),
         };
         (ok && self.voce.pezzo_ok(&self.sha, n, out)).then_some(len)
     }

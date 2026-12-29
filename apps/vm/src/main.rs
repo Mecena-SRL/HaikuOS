@@ -3,11 +3,92 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::arch::{asm, x86_64::__cpuid_count};
+use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::addr_of_mut;
 
+use haiku_memcore::heap::Heap;
+
 use haiku_vm::abi::*;
+use haiku_vm::rete::{Fuori, Uscita};
 use haiku_vm::{carica, iso, Casa, Macchina};
+
+/// La memoria del router finto: connessioni e pacchetti.
+struct Mucchio;
+static mut HEAP: Heap = Heap::new();
+static mut ZONA: [u8; 2 << 20] = [0; 2 << 20];
+
+/// Lo heap del gestore, preparato al primo uso.
+///
+/// # Safety
+/// Un filo solo.
+unsafe fn heap() -> &'static mut Heap {
+    static mut PRONTO: bool = false;
+    let h = &mut *addr_of_mut!(HEAP);
+    if !core::mem::replace(&mut *addr_of_mut!(PRONTO), true) {
+        h.init(addr_of_mut!(ZONA) as usize, 2 << 20);
+    }
+    h
+}
+
+// SAFETY: un filo solo; `Heap` dà blocchi dentro `ZONA`.
+unsafe impl GlobalAlloc for Mucchio {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        heap().alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        heap().dealloc(p as usize, l.size());
+    }
+}
+
+#[global_allocator]
+static MUCCHIO: Mucchio = Mucchio;
+
+/// Il router finto nasce col primo pacchetto dell'ospite.
+static mut USCITA: Option<Uscita> = None;
+
+/// Le connessioni vere: le fa il kernel.
+struct Ponte;
+
+impl Fuori for Ponte {
+    fn apri(&mut self, ip: [u8; 4], porta: u16) -> Option<u32> {
+        let c = call(RETE_APRI, u64::from(u32::from_be_bytes(ip)) | u64::from(porta) << 32, 0);
+        (c != NIENTE).then_some(c as u32)
+    }
+    fn stato(&mut self, c: u32) -> u64 {
+        call(RETE_STATO, c.into(), 0)
+    }
+    fn leggi(&mut self, c: u32, buf: &mut [u8]) -> Option<usize> {
+        let n = call(RETE_LEGGI, u64::from(c) | (buf.len() as u64) << 32, buf.as_mut_ptr() as u64);
+        (n != NIENTE).then_some(n as usize)
+    }
+    fn scrivi(&mut self, c: u32, dati: &[u8]) -> usize {
+        call(RETE_SCRIVI, u64::from(c) | (dati.len() as u64) << 32, dati.as_ptr() as u64) as usize
+    }
+    fn fine(&mut self, c: u32) {
+        call(RETE_CHIUDI, c.into(), 1);
+    }
+    fn chiudi(&mut self, c: u32) {
+        call(RETE_CHIUDI, c.into(), 0);
+    }
+    fn risolvi(&mut self, nome: &str) -> Option<[u8; 4]> {
+        let ip = call(RETE_NOME, nome.as_ptr() as u64, nome.len() as u64);
+        (ip != NIENTE).then(|| (ip as u32).to_be_bytes())
+    }
+}
+
+/// Muove la rete: dati dalle connessioni e pacchetti in attesa all'ospite.
+fn rete(m: &mut Macchina, ram: &mut [u8], ms: u64) {
+    // SAFETY: un filo solo.
+    let Some(r) = (unsafe { &mut *addr_of_mut!(USCITA) }) else { return };
+    r.giro(ms, &mut Ponte);
+    while let Some(irq) = r.per_ospite().and_then(|p| m.scheda.ricevi(ram, p)) {
+        m.d.pic.alza(irq);
+        r.preso();
+    }
+}
 
 fn call(nr: u64, a: u64, b: u64) -> u64 {
     let r;
@@ -51,6 +132,12 @@ impl Casa for Kernel {
         let r = __cpuid_count(foglia, sotto);
         [r.eax, r.ebx, r.ecx, r.edx]
     }
+    fn trasmesso(&mut self, pacchetto: &[u8]) {
+        let ms = self.ora_us() / 1000;
+        // SAFETY: un filo solo.
+        let r = unsafe { &mut *addr_of_mut!(USCITA) };
+        r.get_or_insert_with(|| Uscita::new(ms)).dal_ospite(pacchetto, ms, &mut Ponte);
+    }
 }
 
 static mut MACCHINA: Macchina = Macchina::new();
@@ -92,8 +179,15 @@ fn passo(c: &Concessione) -> u64 {
     } else if t != u64::MAX {
         m.d.topo(t as u8, (t >> 16) as i8, (t >> 24) as i8);
     }
-    let fine = k.ora_us() + GIRO_US;
+    let mut ora = k.ora_us();
+    let fine = ora + GIRO_US;
+    let mut rete_a = ora;
     loop {
+        // La rete a ogni millisecondo, non a ogni uscita.
+        if ora >= rete_a {
+            rete(m, ram, ora / 1000);
+            rete_a = ora + 1000;
+        }
         m.prepara(s, k);
         if call(GIRA, s as *mut Stato as u64, 0) == 0 {
             return SPENTO;
@@ -107,7 +201,8 @@ fn passo(c: &Concessione) -> u64 {
             k.manda();
             return e;
         }
-        if k.ora_us() >= fine {
+        ora = k.ora_us();
+        if ora >= fine {
             return ANCORA;
         }
     }

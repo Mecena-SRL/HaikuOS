@@ -301,6 +301,48 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Option<u6
     }
 }
 
+/// Spazio dell'app grande (`x86.rs`): `blocks` blocchi da 2 MB da `pa` in `USER_BASE`, i primi `code` di sola lettura ed
+/// eseguibili da EL0, gli altri scrivibili. Usa le tabelle dell'app 0, che gli altri non toccano.
+#[cfg(feature = "x86")]
+pub fn big_space(pa: u64, blocks: usize, code: usize) -> Option<u64> {
+    const AP_EL0_RW: u64 = 0b01 << 6;
+    const AP_RO: u64 = 0b11 << 6;
+    if blocks > 512 || pa % MB2 != 0 {
+        return None;
+    }
+    // SAFETY: tabelle non in uso mentre si riscrivono.
+    unsafe {
+        let (l0, l1, l2) = (&mut (*addr_of_mut!(AL0))[0], &mut (*addr_of_mut!(AL1))[0], &mut (*addr_of_mut!(AL2))[0]);
+        l2.0 = [0; 512];
+        for i in 0..blocks {
+            let perm = if i < code { AP_RO } else { AP_EL0_RW | 1 << 54 };
+            l2.0[i] = (pa + i as u64 * MB2) | BLOCK | AF | SH_INNER | NORMAL | 1 << 53 | perm;
+        }
+        l0.0 = (*addr_of_mut!(ROOT))[1].0;
+        l1.0 = below(&mut (*addr_of_mut!(ROOT))[1].0[0], 0)?.0;
+        l1.0[(USER_BASE / GB) as usize] = l2 as *const Table as u64 | TABLE;
+        l0.0[0] = l1 as *const Table as u64 | TABLE;
+        asm!("dsb ish");
+        Some(l0 as *const Table as u64)
+    }
+}
+
+/// Il blocco `i` dell'app grande passa a eseguibile (e di sola lettura) o torna scrivibile (e non eseguibile): mai insieme.
+#[cfg(feature = "x86")]
+pub fn big_exec(i: usize, on: bool) {
+    const PERM: u64 = 0b11 << 6 | 1 << 54;
+    // SAFETY: tabella dell'app 0, l'app grande, ferma nella sua chiamata su questo core.
+    unsafe {
+        let e = &mut (*addr_of_mut!(AL2))[0].0[i & 511];
+        let pa = *e & 0x0000_FFFF_FFE0_0000;
+        if on {
+            sync_icache(pa, MB2);
+        }
+        *e = *e & !PERM | if on { 0b11 << 6 } else { 0b01 << 6 | 1 << 54 };
+        asm!("dsb ishst", "tlbi vmalle1", "dsb nsh", "isb");
+    }
+}
+
 /// TTBR0 del kernel (senza zona delle app).
 pub fn kernel_ttbr() -> u64 {
     // SAFETY: solo l'indirizzo.

@@ -9,10 +9,14 @@ use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA};
+
+/// Riga del promemoria: elenco per nome.
+const PER_NOME: &str = "appunti-per-nome";
 
 pub struct Appunti {
     pub c: Core,
@@ -29,6 +33,10 @@ pub struct Appunti {
     keys: Vec<(usize, [u8; 32], [u8; 16])>,
     /// Contatore per la casualità dei nonce.
     n: u64,
+    /// Come ogni file era scritto (1 = BOM, 2 = a capo di Windows): si risalva uguale.
+    form: Vec<u8>,
+    /// `Fs::gen` dell'ultima occhiata ai file.
+    seen: u32,
 }
 
 /// Note cifrate: testata `cifrata: sì`, poi `%%haiku-cifrata <sale> <HMD1|nonce|cifrato>%%` in esadecimale.
@@ -66,7 +74,7 @@ fn unseal(src: &str, pw: &str) -> Option<([u8; 32], [u8; 16], String)> {
 }
 
 /// Note `.md` e lavagne `.canvas` sotto `dir`, col percorso relativo senza `.md`.
-fn collect(fs: &Fs, dir: Id, pre: &str, out: &mut Vec<(String, String, Id)>) {
+fn collect<'a>(fs: &'a Fs, dir: Id, pre: &str, out: &mut Vec<(String, &'a str, Id)>) {
     for c in fs.children(dir) {
         let n = fs.node(c);
         if n.is_dir() {
@@ -77,10 +85,23 @@ fn collect(fs: &Fs, dir: Id, pre: &str, out: &mut Vec<(String, String, Id)>) {
             // Note senza `.md`; le lavagne tengono `.canvas`.
             let name = n.name.strip_suffix(".md").or(n.name.ends_with(".canvas").then_some(n.name.as_str()));
             if let Some(base) = name {
-                out.push((format!("{pre}{base}"), t.clone(), c));
+                out.push((format!("{pre}{base}"), t, c));
             }
         }
     }
+}
+
+/// Il testo senza BOM e con gli a capo semplici (l'editor lavora così), e com'era.
+fn plain(t: &str) -> (Cow<'_, str>, u8) {
+    let (t, bom) = t.strip_prefix('\u{FEFF}').map_or((t, 0), |t| (t, 1));
+    let crlf = t.matches("\r\n").count() * 2 > t.matches('\n').count();
+    if crlf { (t.replace("\r\n", "\n").into(), bom | 2) } else { (t.into(), bom) }
+}
+
+/// L'inverso di `plain`.
+fn shaped(t: String, form: u8) -> String {
+    let t = if form & 2 != 0 { t.replace('\n', "\r\n") } else { t };
+    if form & 1 != 0 { format!("\u{FEFF}{t}") } else { t }
 }
 
 /// Righe della nota a capo entro `w` lettere (per il PDF, che non va a capo da solo).
@@ -302,8 +323,11 @@ impl Appunti {
         let mut v = Vec::new();
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
-        let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
-        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), area: Rect::default(), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
+        let form = v.iter().map(|x| plain(x.1).1).collect();
+        let when = v.iter().map(|x| fs.node(x.2).mtime).collect();
+        let mut c = Core::new(v.into_iter().map(|x| (x.0, plain(x.1).0.into_owned())).collect(), "");
+        c.dated(when);
+        let mut a = Appunti { form, seen: fs.gen, c, files, want: file, dated: false, at: (0, 0), area: Rect::default(), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
         a
@@ -377,6 +401,19 @@ impl Appunti {
         if let Some((m, i, pw)) = self.c.want_crypt.take() {
             self.crypt(m, i, &pw, cx.now_min);
         }
+        for i in core::mem::take(&mut self.c.want_move) {
+            let Some(f) = self.files.get(i).copied().flatten().filter(|&f| cx.fs.exists(f)) else { continue };
+            let path = self.c.notes[i].0.clone();
+            let (folders, base) = path.rsplit_once('/').unwrap_or(("", &path));
+            let dir = cx.fs.mkdirs(cx.fs.docs, folders, cx.now_min);
+            let file = if base.ends_with(".canvas") { String::from(base) } else { format!("{base}.md") };
+            if cx.fs.node(f).parent != dir {
+                _ = cx.fs.move_to(f, dir);
+            }
+            if let Err(e) = cx.fs.rename(f, &file) {
+                office_files::notify(cx, AppKind::Notes, e);
+            }
+        }
         for i in core::mem::take(&mut self.c.changed) {
             let (path, mut text) = self.c.notes[i].clone();
             if let Some(&(_, k, salt)) = self.keys.iter().find(|x| x.0 == i) {
@@ -397,6 +434,8 @@ impl Appunti {
                     f
                 }
             };
+            self.form.resize(self.c.notes.len(), 0);
+            let text = shaped(text, self.form[i]);
             // Su disco anche nelle sottocartelle di Documenti (`Lavoro/Nota.md`).
             let disk = cx.fs.rel(cx.fs.docs, f);
             if disk.is_some_and(|n| cx.office_store.is_some_and(|w| !w(&n, text.as_bytes(), true))) {
@@ -406,7 +445,46 @@ impl Appunti {
             n.size = text.len() as u64;
             n.mtime = cx.now_min;
             n.kind = Kind::Text(text);
+            self.c.when.resize(self.c.notes.len(), u32::MAX);
+            self.c.when[i] = cx.now_min;
         }
+        if let Some(f) = self.c.want_trash.take().and_then(|i| self.files.get(i).copied().flatten()) {
+            match cx.fs.trash_it(f) {
+                Ok(()) => office_files::notify(cx, AppKind::Notes, "Nota nel Cestino."),
+                Err(e) => office_files::notify(cx, AppKind::Notes, e),
+            }
+            self.reload(cx.fs);
+            self.sync();
+        }
+    }
+
+    /// I file sono cambiati da fuori (cartella copiata, file tolto o riscritto): si rileggono. Vero se è così.
+    fn reload(&mut self, fs: &Fs) -> bool {
+        self.seen = fs.gen;
+        let mut v = Vec::new();
+        collect(fs, fs.docs, "", &mut v);
+        // Una nota aperta con la password è in chiaro qui e cifrata nel file: non si confronta.
+        let known = |p: &str, t: &str, f: Id| {
+            self.files.iter().position(|&x| x == Some(f)).is_some_and(|j| self.c.notes[j].0 == p && (self.c.unlocked.contains(&j) || self.c.notes[j].1 == plain(t).0))
+        };
+        if v.len() == self.files.iter().flatten().count() && v.iter().all(|x| known(&x.0, x.1, x.2)) {
+            return false;
+        }
+        let new = |j: usize| self.files.get(j).copied().flatten().and_then(|f| v.iter().position(|x| x.2 == f));
+        let cur = self.c.cur.and_then(new);
+        let keys: Vec<_> = self.keys.iter().filter_map(|k| Some((new(k.0)?, k.1, k.2))).collect();
+        let open: Vec<_> = self.c.unlocked.iter().filter_map(|&j| Some((new(j)?, self.c.notes[j].1.clone()))).collect();
+        let mut notes: Vec<(String, String)> = v.iter().map(|x| (x.0.clone(), plain(x.1).0.into_owned())).collect();
+        self.form = v.iter().map(|x| plain(x.1).1).collect();
+        self.files = v.iter().map(|x| Some(x.2)).collect();
+        self.keys = keys;
+        self.c.when = v.iter().map(|x| fs.node(x.2).mtime).collect();
+        let unlocked = open.into_iter().map(|(j, t)| {
+            notes[j].1 = t;
+            j
+        }).collect();
+        self.c.reload(notes, cur, unlocked);
+        true
     }
 
     /// 0 apre con la password, 1 cifra, 2 richiude, 3 toglie la cifratura.
@@ -482,6 +560,9 @@ impl App for Appunti {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         if !self.dated {
+            self.c.by_name = cx.memo.lines().any(|l| l == PER_NOME);
+        }
+        if !self.dated {
             self.dated = true;
             let t = cx.time;
             self.c.today = format!("{:04}-{:02}-{:02}", t.year, t.month, t.day);
@@ -489,6 +570,9 @@ impl App for Appunti {
             if let Some(i) = self.want.take().and_then(|f| self.files.iter().position(|&x| x == Some(f))) {
                 self.c.open(i);
             }
+        }
+        if self.seen != cx.fs.gen && self.reload(&cx.fs) {
+            self.sync();
         }
         let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         while let Some(i) = self.c.need() {
@@ -590,6 +674,14 @@ impl App for Appunti {
             let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
             self.d.segui(f, cx.reqs);
+            if id == 17 {
+                let mut m: String = cx.memo.lines().filter(|&l| l != PER_NOME).flat_map(|l| [l, "\n"]).collect();
+                if self.c.by_name {
+                    m += PER_NOME;
+                    m.push('\n');
+                }
+                *cx.memo = m;
+            }
             self.save(cx);
         }
     }

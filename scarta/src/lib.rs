@@ -14,10 +14,15 @@ mod inno;
 pub mod lzma;
 pub mod mac;
 mod msi;
+mod msix;
+pub use msix::rimando;
 mod nsis;
 mod rar;
 mod sette;
+mod setup;
+pub use setup::raccolto;
 pub mod app;
+pub mod zip;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -48,13 +53,22 @@ pub struct Dentro {
     pub file: Vec<(String, Vec<u8>)>,
     /// I programmi del menu Start.
     pub menu: Vec<String>,
+    /// I percorsi partono dalla radice, e restano quelli: il programma li ha già scritti nel suo registro (`setup.rs`).
+    pub radice: bool,
     /// Il programma serve solo ad aprire questo sito, che ha la sua icona (PNG o SVG).
     pub sito: Option<(String, Vec<u8>)>,
+    /// Le estensioni dei file che apre.
+    pub apre: Vec<String>,
+    /// Quella che dice il pacchetto (PNG), se il programma non ne ha una sua.
+    pub icona: Option<Vec<u8>>,
 }
+
+/// Le estensioni delle app nuove di Windows; con la `e` davanti sono cifrate dallo Store.
+pub const MSIX: [&str; 8] = ["msix", "appx", "msixbundle", "appxbundle", "emsix", "eappx", "emsixbundle", "eappxbundle"];
 
 /// È uno di quelli che si sanno aprire?
 pub fn riconosci(b: &[u8]) -> bool {
-    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b) || rar::inizio(b).is_some() || cromo::riconosci(b)
+    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b) || rar::inizio(b).is_some() || cromo::riconosci(b) || msix::riconosci(b)
 }
 
 fn voce(b: &[u8], max: usize) -> Esito<Voce> {
@@ -63,6 +77,7 @@ fn voce(b: &[u8], max: usize) -> Esito<Voce> {
 
 /// `max`: quanti byte possono uscirne.
 pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
+    if msix::riconosci(b) { return msix::apri(b, max); }
     let v = voce(b, max)?;
     let di_windows = |p: &str| !["$INSTDIR", "$TARGETDIR", "$ProgramFiles", "$LocalAppData"].iter().any(|s| p.starts_with(s));
     // La cartella del programma: quella comune a tutto quello che non va in una di Windows.
