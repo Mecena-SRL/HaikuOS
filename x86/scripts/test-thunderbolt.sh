@@ -14,7 +14,7 @@ run() { # $1 = nome, il resto = opzioni di QEMU
   local n=$1 B=build/tbolt-$1; shift
   rm -f $B.log $B.sock $B.fw $B.ram
   python3 -c 'import sys,struct; b=bytearray(1<<20); struct.pack_into("<I",b,0x39944,0x80000001); struct.pack_into("<I",b,0x3990C,3<<8); open(sys.argv[1],"wb").write(b)' $B.regs
-  timeout 220 qemu-system-x86_64 -machine q35,memory-backend=ram -smp 2 -m 512M -snapshot "$@" \
+  timeout 150 qemu-system-x86_64 -machine q35,memory-backend=ram -smp 2 -m 512M -snapshot "$@" \
     -object memory-backend-file,id=ram,size=512M,mem-path=$B.ram,share=on \
     -object memory-backend-file,id=tb,size=1M,mem-path=$B.regs,share=on -device ivshmem-plain,memdev=tb \
     -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -device pcie-root-port,id=rp1,chassis=1,slot=1 \
@@ -73,7 +73,7 @@ def log(): return open(B + ".log", errors="replace").read()
 UUID = [0x11, 0x22, 0x33, 0x44]
 names = b"\x07\x01Acme\0\x0a\x02SSD X5\0" + bytes(7)
 names = list(struct.unpack(f"<{len(names) // 4}I", names[:len(names) // 4 * 4]))
-end, giro, plugged, slept = time.time() + 190, 1, False, 0
+end, giro, plugged, slept = time.time() + 120, 1, False, 0
 while time.time() < end:
     w = hear()
     if w:
@@ -118,6 +118,7 @@ check $L.log '("Acme SSD X5", Aperto)'
 check $L.log "[ok] disco esterno"
 check $L.log "slot vuoto"
 check $L.log "[tbolt-test] risveglio"
+check $L.log "finestra ECAM riaccesa dopo S3"
 sed '1,/tbolt-test\] risveglio/d' $L.log >$L-dopo.log
 check $L-dopo.log "consenti Ok(())"
 check $L-dopo.log '("Acme SSD X5", Aperto)'

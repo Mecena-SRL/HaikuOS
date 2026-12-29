@@ -84,6 +84,10 @@ Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce 
 
 Se qualcosa non va basta riavviare con la voce normale: la scelta non si salva.
 
+### Dopo la sospensione
+
+Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri PCIe. SeaBIOS non lo fa: il ripristino delle porte andava nel vuoto e nessun dispositivo inserito dopo il risveglio compariva. Ora il kernel salva il registro dell'host bridge Intel (0x60, solo se contiene proprio quell'indirizzo) e lo rimette. Se la finestra resta spenta usa le porte classiche e lo scrive nel log. Prova: `test-thunderbolt.sh` inserisce un SSD prima e dopo S3.
+
 ### Limiti noti
 
 - I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort`.
