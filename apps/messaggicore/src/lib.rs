@@ -34,6 +34,7 @@ pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_H
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
 mod profilo;
+pub mod chiamata;
 const GTAG: char = '\u{2}';
 /// Separatore dei campi di un pezzo di allegato (`fid␃indice␃totale␃nome␃byte in esadecimale`).
 const ATAG: char = '\u{3}';
@@ -236,6 +237,12 @@ pub struct Messaggi {
     pub profile: Option<String>,
     /// Chiesto dall'utente: (ripristina?, frase).
     pub backup: Option<(bool, String)>,
+    /// L'ora in secondi (la dà chi ospita il cuore), la chiamata viva, gli ordini per il
+    /// Telefono e i messaggi di servizio che non aspettano la finestra.
+    pub now_s: u64,
+    pub call: Option<chiamata::Call>,
+    pub voce: Vec<chiamata::Voce>,
+    pub ring: Vec<(String, String)>,
     /// Nomi che gli altri dicono di sé (indirizzo, nome); e a chi ho già detto il mio.
     names: Vec<(String, String)>,
     told: Vec<String>,
@@ -347,6 +354,10 @@ impl Messaggi {
             account: String::new(),
             profile: None,
             backup: None,
+            now_s: 0,
+            call: None,
+            voce: Vec::new(),
+            ring: Vec::new(),
             names: Vec::new(),
             told: Vec::new(),
             picked: None,
@@ -599,6 +610,10 @@ impl Messaggi {
         let addr = self.alts.iter().find(|a| a.1 == addr).map_or(addr, |a| a.0.clone());
         // Di una persona bloccata non entra niente, e non riceve conferme.
         if self.blocked(&addr) {
+            return true;
+        }
+        if let Some(rest) = text.strip_prefix("\u{7}v\u{8}") {
+            self.call_wire(&addr, rest, self.now_s);
             return true;
         }
         if let Some(n) = text.strip_prefix(profilo::NTAG) {
@@ -1276,6 +1291,7 @@ impl Messaggi {
                 self.compose = "/nome ".into();
                 (self.finding, self.punto) = (false, usize::MAX);
             }
+            20 => self.start_call(),
             18 | 19 if self.sel.is_some() => {
                 self.compose = if id == 18 { "/copia " } else { "/ripristina " }.into();
                 (self.finding, self.punto) = (false, usize::MAX);

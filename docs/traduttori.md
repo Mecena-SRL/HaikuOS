@@ -65,7 +65,7 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 | Traduttore | Chi lo scrive | Lo usano anche |
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
-| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
+| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM (`apps/x86lin`) |
 | `apps/a32` | thread del GBA | Android |
 | `apps/ppc` | thread del Mac (dal 28/12) | Mac vecchi |
 
@@ -76,18 +76,28 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
 4. 64 bit su computer a 32 bit: per ultimo.
 
+## x86 a 32 bit senza un processore x86 (`apps/x86lin`)
+
+La macchina del cuscinetto fatta in software: le istruzioni del programma le esegue `x86cpu`, le chiamate restano quelle
+di `cushion` (`compat.rs`). `no_std`, si compila per ARM64. Sul banco girano programmi statici a 32 bit, anche con la
+libreria C (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
+
+Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), i programmi a 64 bit (nessun interprete x86-64),
+SSE (vanno i programmi per i386-i686 senza SSE), la virgola mobile è a 64 bit invece di 80, il traduttore veloce.
+
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 
 | Fatto | Manca |
 |---|---|
 | Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Dischi NVMe e USB |
-| Memoria PAE con W^X, heap, eccezioni, timer | Audio, USB, Wi-Fi |
+| Memoria PAE con W^X, heap, eccezioni, timer | USB, Wi-Fi; microfono mai provato |
 | Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
 | Installazione dalla chiavetta live su disco IDE o SATA, con la stessa procedura del 64 bit | |
 | Rete via cavo (Intel e1000, Realtek, PCnet, igb) e Browser con siti cifrati | |
+| Audio Intel HDA e AC97 col motore `haudio`: Musica suona | |
 | La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
 | Accesso con password e casa cifrata, come il 64 bit | |
 | Documenti salvati con Kintsugi su dischi IDE e SATA (AHCI), in `/carta` (dalla chiavetta live i dischi non si toccano) | |
 
 Provato con `x86/scripts/test-i686.sh` e `test-i686-install.sh` in QEMU, mai su un PC vero.
-Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`, `ata.rs`, `atadisk.rs`, `carta.rs`, `ahci.rs`, `pci.rs`, `blkbase.rs`, `e1000.rs`, `nicpci.rs`, `netio.rs`, `tlsio.rs`, `kintsugi`).
+Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`, `ata.rs`, `atadisk.rs`, `carta.rs`, `ahci.rs`, `pci.rs`, `blkbase.rs`, `e1000.rs`, `nicpci.rs`, `netio.rs`, `tlsio.rs`, `snd.rs`, `sndpci.rs`, `sndregs.rs`, `kintsugi`).

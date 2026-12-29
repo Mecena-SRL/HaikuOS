@@ -84,10 +84,13 @@ fn passo(c: &Concessione) -> u64 {
         };
     }
     let Some(s) = stato else { return SPENTO };
-    if c.tasto < SERIALE {
-        m.d.tasto(c.tasto as u8);
-    } else if c.tasto != u64::MAX {
-        m.d.digita(c.tasto as u8);
+    let t = c.tasto;
+    if t < SERIALE {
+        m.d.tasto(t as u8);
+    } else if t < TOPO {
+        m.d.digita(t as u8);
+    } else if t != u64::MAX {
+        m.d.topo(t as u8, (t >> 16) as i8, (t >> 24) as i8);
     }
     let fine = k.ora_us() + GIRO_US;
     loop {

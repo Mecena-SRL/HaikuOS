@@ -518,6 +518,8 @@ fn rete() {
                 p => body.extend(p.as_bytes()),
             }
             let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| r.get_mut().write_all(&body));
+            // Un'altra prova può aver sdoppiato il processo adesso, con questa connessione aperta: chiuderla qui non basta.
+            let _ = r.get_ref().shutdown(std::net::Shutdown::Write);
         });
     });
     let net = Wire::new(port);

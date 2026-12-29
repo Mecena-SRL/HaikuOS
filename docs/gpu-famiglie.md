@@ -42,7 +42,7 @@ Kernel di Chromium OS: su GitHub non c'è una copia ufficiale, e il sito di Goog
 |---|---|---|---|---|---|
 | Macchine virtuali | virtio-gpu, VMware, QXL, VirtualBox, Bochs, Hyper-V | no | Linux e Mesa, MIT; Bochs e Hyper-V fatti | tutto (virtio, VMware), schermo | QEMU |
 | Intel | Gen4 → Gen12 (2006-2024) | non serve | i915 e Mesa, MIT; manuali pubblici | tutto | MacBook di Ivan (Gen9) |
-| Intel | Arc, Core Ultra, Xe2, Xe3 (2022 → oggi) | GuC chiuso | xe e Mesa, MIT | tutto | nessuna macchina |
+| Intel | Arc, Core Ultra, Xe2, Xe3 (2022 → oggi) | GuC chiuso; Arc A e Core Ultra fino ad Arrow Lake ne fanno a meno | xe e Mesa, MIT | tutto | nessuna macchina |
 | Intel | i740 → Gen3 (1998-2010) | no | i915 MIT, i810 fatti | schermo | nessuna macchina |
 | AMD | GCN 1 → RDNA 4, CDNA (2012 → oggi) | chiuso, firmato da Vega in poi | amdgpu e Mesa, MIT; manuali pubblici | tutto | MacBook di Ivan (Navi 14) |
 | AMD/ATI | TeraScale (2007-2012) | chiuso, senza firma | radeon e Mesa, MIT | tutto | nessuna macchina |

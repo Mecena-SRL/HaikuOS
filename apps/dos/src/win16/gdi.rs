@@ -152,6 +152,9 @@ impl Pc {
         OBJ + i as u16
     }
     pub(crate) fn obj(&self, h: u16) -> Option<&Obj> { self.win.objs.get(h.checked_sub(OBJ)? as usize)?.as_ref() }
+    pub(crate) fn set_bitmap(&mut self, h: u16, s: Surf, mono: bool) {
+        if let Some(Some(o @ Obj::Bitmap(..))) = h.checked_sub(OBJ).and_then(|i| self.win.objs.get_mut(i as usize)) { *o = Obj::Bitmap(s, mono); }
+    }
     fn delete_obj(&mut self, h: u16) {
         if let Some(o) = h.checked_sub(OBJ).and_then(|i| self.win.objs.get_mut(i as usize)) { *o = None; }
     }

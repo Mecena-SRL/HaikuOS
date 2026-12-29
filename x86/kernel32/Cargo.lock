@@ -740,6 +740,8 @@ dependencies = [
  "haiku-profile",
  "haiku-router",
  "haiku-updfetch",
+ "haiku-virtio",
+ "haudio",
  "kintsugi",
  "rustls",
  "rustls-rustcrypto",

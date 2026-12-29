@@ -17,6 +17,8 @@ pub trait Bus {
     fn store(&mut self, a: u32, size: u32, v: u32) { for i in 0..size { self.write(a.wrapping_add(i), (v >> (8 * i)) as u8); } }
     fn input(&mut self, _port: u16, _size: u32) -> u32 { u32::MAX }
     fn output(&mut self, _port: u16, _size: u32, _v: u32) {}
+    /// Vero se l'ultimo accesso è fallito: le istruzioni ripetute si fermano senza contare quel giro.
+    fn stopped(&self) -> bool { false }
 }
 
 /// Perché `step` chiede aiuto.

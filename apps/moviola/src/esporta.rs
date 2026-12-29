@@ -9,8 +9,12 @@ use crate::{
 use alloc::{boxed::Box, collections::VecDeque, format, rc::Rc, string::String, vec, vec::Vec};
 use desk::text::Fonts;
 use haiku_moviola::{
-    film::{Film, Id, Pezzo, Ripresa, Serie},
+    film::{Film, Id, Pezzo, Ripresa, Serie, Traccia},
     tempo::{Cadenza, Tempo},
+};
+use haiku_scambio::{
+    aaf_scrive::{self, Suono},
+    cfb::{Dato, Nastro},
 };
 use prisma::{
     audio::{aac::enc::AacEncoder, wav},
@@ -37,6 +41,8 @@ pub enum Come {
     Mxf,
     /// Il suono a 24 bit: di una traccia, o di tutte insieme (0).
     Wav(Id),
+    /// Il montaggio del suono per chi mixa, coi suoni dentro.
+    Aaf,
     /// Il montaggio per un altro programma: quale, in `FORMATI`.
     Scambio(u32),
 }
@@ -58,6 +64,7 @@ impl Ordine {
             Come::Mov => ("mov", 0),
             Come::Mxf => ("mxf", 0),
             Come::Wav(t) => ("wav", t),
+            Come::Aaf => ("aaf", 0),
             Come::Scambio(i) => ("scambio", i),
         };
         format!("={c} {n} {} {} {} {} {}\n", self.misura.0, self.misura.1, self.da, self.a, self.nome)
@@ -71,15 +78,18 @@ impl Ordine {
             "mov" => Come::Mov,
             "mxf" => Come::Mxf,
             "wav" => Come::Wav(k),
+            "aaf" => Come::Aaf,
             _ => Come::Scambio(k),
         };
         Some(Ordine { nome: (*v.get(6)?).into(), come, misura: (n(2)? as u32, n(3)? as u32), da: n(4)?, a: n(5)? })
     }
 }
 
-/// Tutto ciò che serve a esportare, in un testo solo: gli ordini, i file delle riprese usate (i numeri che ha dato il guscio) e il film.
-pub(crate) fn richiesta(film: &Film, sala: &Sala, ordini: &[Ordine]) -> String {
+/// Tutto ciò che serve a esportare, in un testo solo: gli ordini, l'ora (`@0`, in secondi dal 1970), i file delle riprese usate
+/// (i numeri che ha dato il guscio) e il film.
+pub(crate) fn richiesta(film: &Film, sala: &Sala, ordini: &[Ordine], ora: u64) -> String {
     let mut s: String = ordini.iter().map(Ordine::riga).collect();
+    s += &format!("@0 {ora}\n");
     let mut usate: Vec<Id> = film.tutti::<Pezzo>().filter_map(|(_, p)| film.get::<Ripresa>(p.fonte).map(|r| if r.madre != 0 { r.madre } else { p.fonte })).collect();
     usate.sort();
     usate.dedup();
@@ -168,6 +178,17 @@ struct Lavoro {
     posti: Vec<Place>,
     /// Ciò che va in cima e in fondo, se si sa già dal primo fotogramma.
     capi: Option<(Vec<u8>, Vec<u8>)>,
+    aaf: Option<Aaf>,
+}
+/// I suoni di un AAF, uno per canale di ogni pezzo, com'erano nella ripresa: volume, pan e dissolvenze li regola chi lo apre.
+struct Aaf {
+    suoni: Vec<Suono>,
+    fatti: Vec<Dato>,
+    nastro: Nastro,
+    /// Il film con una sequenza in più, che ha solo il suono che si sta scrivendo.
+    film: Film,
+    serie: Id,
+    pezzo: Id,
 }
 
 impl Lavoro {
@@ -191,7 +212,12 @@ pub struct Consegna {
     /// Quanti ordini erano, per dire a che punto è.
     tutti: usize,
     lavoro: Option<Lavoro>,
+    ora: u64,
     pub esce: Vec<Esce>,
+}
+
+fn q31(x: f32) -> i32 {
+    (x * 2_147_483_648.0) as i32
 }
 
 /// Un secondo di filmato, o un file di suono intero: abbastanza spesso per chi salta da un punto all'altro.
@@ -202,21 +228,27 @@ impl Consegna {
     pub fn nuova(richiesta: &str, schede: Option<Schede>, stampe: Option<Stampe>, file: &mut dyn FnMut(u32) -> Option<Rc<dyn File>>) -> Consegna {
         let mut sala = Sala::default();
         sala.schede = schede;
-        let (mut ordini, mut testo) = (VecDeque::new(), String::new());
+        let (mut ordini, mut testo, mut ora) = (VecDeque::new(), String::new(), 0);
         for r in richiesta.split_inclusive('\n') {
             match r.as_bytes().first() {
                 Some(b'=') => ordini.extend(Ordine::da_riga(r[1..].trim_end_matches('\n'))),
                 Some(b'@') => {
                     let mut v = r[1..].split_whitespace().filter_map(|x| x.parse::<u32>().ok());
-                    if let (Some(id), Some(f)) = (v.next(), v.next().and_then(&mut *file).and_then(|f| Filmato::apri(f).ok())) {
-                        sala.apri(id, Rc::new(f));
+                    match (v.next(), v.next()) {
+                        (Some(0), Some(n)) => ora = n.into(),
+                        (Some(id), Some(n)) => {
+                            if let Some(f) = file(n).and_then(|f| Filmato::apri(f).ok()) {
+                                sala.apri(id, Rc::new(f));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 _ => testo += r,
             }
         }
         let film = Film::da_testo(&testo);
-        Consegna { serie: film.titolo().serie, film, sala, fonts: Fonts::banco(), mescola: Mescola::default(), stampe, tutti: ordini.len(), ordini, lavoro: None, esce: vec![] }
+        Consegna { serie: film.titolo().serie, film, sala, fonts: Fonts::banco(), mescola: Mescola::default(), stampe, tutti: ordini.len(), ordini, lavoro: None, ora, esce: vec![] }
     }
 
     /// Quanto è fatto, da 0 a 1.
@@ -249,7 +281,7 @@ impl Consegna {
                     self.esce.push(Esce::File(o.nome.clone()));
                     if let Come::Scambio(i) = o.come {
                         let f = crate::sopra::FORMATI.get(i as usize).ok_or(Error::Unsupported)?.0;
-                        self.esce.push(Esce::Pezzo(haiku_scambio::scrivi(&self.film, self.serie, f).ok_or(Error::Unsupported)?.0));
+                        self.esce.push(Esce::Pezzo(haiku_scambio::scrivi(&self.film, self.serie, f, self.ora).ok_or(Error::Unsupported)?.0));
                     } else {
                         self.lavoro = Some(self.comincia(o)?);
                     }
@@ -268,8 +300,18 @@ impl Consegna {
         let campioni = ((o.a - o.da) / PASSO) as u64;
         let rate = (fps.n, fps.d);
         let tc = Timecode { frame: fps.a(s.tc + o.da).max(0) as u32, rate, drop: s.df && fps.salta() };
-        let mut l = Lavoro { stampa: None, fps, rate, tc, tot: campioni.div_ceil(HZ64), dati: 0, usciti: 0, img: Image::new(1, 1), aac: None, campioni: 0, avanzo: vec![], suoni: VecDeque::new(), posti: vec![], capi: None, o };
+        let mut l = Lavoro { stampa: None, fps, rate, tc, tot: campioni.div_ceil(HZ64), dati: 0, usciti: 0, img: Image::new(1, 1), aac: None, campioni: 0, avanzo: vec![], suoni: VecDeque::new(), posti: vec![], capi: None, aaf: None, o };
         if let Come::Wav(_) = l.o.come {
+            return Ok(l);
+        }
+        if l.o.come == Come::Aaf {
+            let suoni = aaf_scrive::suoni(&self.film, self.serie, (l.o.da, l.o.a));
+            l.tot = suoni.iter().map(|s| s.campioni.div_ceil(HZ64)).sum();
+            let mut film = self.film.clone();
+            let serie = film.metti(Serie::default());
+            let traccia = film.metti(Traccia { serie, specie: "a".into(), ..Default::default() });
+            let pezzo = film.metti(Pezzo { traccia, ..Default::default() });
+            l.aaf = Some(Aaf { suoni, fatti: vec![], nastro: Nastro::default(), film, serie, pezzo });
             return Ok(l);
         }
         // Un quadro d'un'altra forma: le immagini lo riempiono, invece di lasciare le bande nere.
@@ -305,10 +347,46 @@ impl Consegna {
         let solo = if let Come::Wav(t) = l.o.come { t } else { 0 };
         self.mescola.somma(film, self.serie, solo, l.o.da + l.campioni as i64 * PASSO, PASSO, &mut v, &mut |r, p, q, v| sala.suono_di(film, r, p, q, v), &mut |_, _| {});
         l.campioni = a;
-        v.into_iter().map(|x| (x * 2_147_483_648.0) as i32).collect()
+        v.into_iter().map(q31).collect()
+    }
+
+    /// Un secondo di un suono dell'AAF, o la fine del file.
+    fn dentro(&mut self, l: &mut Lavoro, x: &mut Aaf) -> Passo {
+        let Some(s) = x.suoni.get(x.fatti.len()) else {
+            let (testa, _) = aaf_scrive::chiudi(&self.film, self.serie, (l.o.da, l.o.a), self.ora, &mut x.nastro, Some(core::mem::take(&mut x.fatti)));
+            self.esce.extend([Esce::Pezzo(core::mem::take(&mut x.nastro.esce)), Esce::Testa(testa)]);
+            return Passo::Fatto;
+        };
+        let p = self.film.get::<Pezzo>(s.pezzo).cloned().unwrap_or_default();
+        // Una sequenza ha due canali, e il pezzo non li sceglie.
+        let lato = if self.film.get::<Ripresa>(p.fonte).is_some() { 0 } else { s.canale as usize - 1 };
+        if l.campioni == 0 {
+            x.nastro.dai(&s.testa());
+            let q = x.film.cambia::<Pezzo>(x.pezzo).unwrap();
+            let (da, lungo) = (p.dentro(s.da), s.campioni as Tempo * PASSO);
+            *q = Pezzo { traccia: q.traccia, a: 0, da, lungo, canali: format!("{}", s.canale), valori: Default::default(), entra: 0, esce: 0, ..p };
+        }
+        let n = (s.campioni - l.campioni).min(HZ64);
+        let mut v = vec![0.0; n as usize * 2];
+        let (film, sala) = (&x.film, &mut self.sala);
+        self.mescola.somma(film, x.serie, 0, l.campioni as i64 * PASSO, PASSO, &mut v, &mut |r, p, q, v| sala.suono_di(film, r, p, q, v), &mut |_, _| {});
+        x.nastro.dai(&wav::bytes24(&v.into_iter().skip(lato).step_by(2).map(q31).collect::<Vec<_>>()));
+        l.campioni += n;
+        if l.campioni == s.campioni {
+            x.fatti.push(x.nastro.finisci());
+            l.campioni = 0;
+        }
+        self.esce.push(Esce::Pezzo(core::mem::take(&mut x.nastro.esce)));
+        l.usciti += 1;
+        Passo::Ancora
     }
 
     fn avanti(&mut self, l: &mut Lavoro, fine: &dyn Fn() -> bool) -> Result<Passo> {
+        if let Some(mut x) = l.aaf.take() {
+            let p = self.dentro(l, &mut x);
+            l.aaf = Some(x);
+            return Ok(p);
+        }
         let Some(mut stampa) = l.stampa.take() else {
             // Solo suono: un secondo per volta.
             let tutti = ((l.o.a - l.o.da) / PASSO) as u64;

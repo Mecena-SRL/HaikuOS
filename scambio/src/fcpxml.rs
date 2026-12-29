@@ -823,7 +823,7 @@ impl Scrittore<'_> {
             }
         }
         if film.tutti::<Segno>().any(|(_, g)| g.su == serie) {
-            self.r.vicino("segni della sequenza attaccati al primo elemento", nome);
+            self.r.vicino("segni del film: stanno sul primo pezzo", nome);
             if let Some(primo) = piena.first() {
                 // Nel tempo del primo elemento.
                 let zero = primo.p.map_or(0, |p| inizio(p, film.get::<Ripresa>(p.fonte).map_or(0, |r| r.tc)));
