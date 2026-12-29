@@ -126,7 +126,7 @@ pub fn con_finestre(fs: &Fs, f: Id) -> bool {
 
 /// È la cartuccia di una console che `apps/console` sa far girare? I volumi la danno come documento.
 pub fn is_console(k: &Kind, nome: &str) -> bool {
-    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(nome).as_str(), "gba" | "agb")
+    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(nome).as_str(), "gba" | "agb" | "gb" | "gbc" | "nes")
 }
 
 /// È un programma del DOS o di Windows 3.1? Un `.com`, o un `.exe` senza le intestazioni dei sistemi a 32 bit (PE, LE).

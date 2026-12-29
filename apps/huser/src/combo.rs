@@ -208,11 +208,12 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         }
         // Chiuso è alto quanto il campo: il resto è per l'elenco.
         0x46 if st_ & 3 > 1 => {
-            let p = l as *mut i32;
-            if *p.add(8) & 1 == 0 {
-                let (full, tall) = (*p.add(7), get(h, |c| c.tall));
+            // `WINDOWPOS`: altezza e come.
+            let p = (l as *mut i32).add(off(7, 5));
+            if *p.add(1) & 1 == 0 {
+                let (full, tall) = (*p, get(h, |c| c.tall));
                 if full > tall { get(h, |c| c.full = full); }
-                *p.add(7) = tall;
+                *p = tall;
             }
             return 0;
         }

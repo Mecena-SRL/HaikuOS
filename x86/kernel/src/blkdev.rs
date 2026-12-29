@@ -18,7 +18,7 @@ use haiku_blk::{area, tune, Block, Error, Info, Kind, Tuning};
 use haiku_profile::tune::{KnobId, Tuner};
 
 use crate::console::puts;
-use crate::{ata, mem, timer};
+use crate::{ata, mem, misure, timer};
 
 /// Attesa massima di una richiesta senza novità dal controller.
 pub const IO_TIMEOUT_US: u64 = 5_000_000;
@@ -356,6 +356,8 @@ impl haiku_mk::chan::Device for BlkDev {
 /// Disco dietro il canale mk: file system e prove parlano solo con messaggi e concessioni.
 struct MkBlock {
     info: Info,
+    /// Byte letti e scritti (`misure::disco`).
+    conta: &'static [core::sync::atomic::AtomicU64; 3],
     /// Copia della regolazione: `tuning(&self)` non può chiamare il canale.
     tuned: Tuning,
     ch: Box<haiku_mk::chan::Chan<BlkDev, 8, 2>>,
@@ -374,12 +376,17 @@ impl Block for MkBlock {
         }
     }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[1].fetch_add(buf.len() as u64, core::sync::atomic::Ordering::Relaxed);
         self.ch.call_rw(RD, lba, buf).map(|_| ()).map_err(u2e)
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[2].fetch_add(buf.len() as u64, core::sync::atomic::Ordering::Relaxed);
         self.ch.call_ro(WR, lba, buf).map(|_| ()).map_err(u2e)
     }
     fn flush(&mut self) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
         self.ch.call(FL, 0, &[], &mut []).map(|_| ()).map_err(u2e)
     }
     fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
@@ -394,11 +401,11 @@ impl Block for MkBlock {
 
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
-    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
     let s = format!("{}{}", kind.name(), n);
+    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), conta: misure::disco(&s), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
     let mut name = [0u8; 8];
     let len = s.len().min(8);
     name[..len].copy_from_slice(&s.as_bytes()[..len]);

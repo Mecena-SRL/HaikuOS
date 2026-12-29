@@ -29,6 +29,8 @@ haiku-voce = { path = "../voce" }
 # Cuore di Appunti (docs/appunti.md) e Markdown (md/).
 haiku-appunti = { path = "../apps/appunticore" }
 haiku-gestionale = { path = "../apps/gestionalecore" }
+# Cuore del Monitor attività (docs/monitor.md).
+haiku-monitor = { path = "../apps/monitorcore" }
 haiku-archivio = { path = "../archivio" }
 haiku-md = { path = "../md" }
 haiku-posta = { path = "../apps/postacore" }

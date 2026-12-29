@@ -6,15 +6,25 @@ mod caso;
 mod sim;
 
 use caso::{Caso, TASTES};
-use haiku_gpu::eu::{emit, Chip, Kernel, HEAD};
+use haiku_gpu::eu::{emit, Chip, Kernel, REST};
 use haiku_gpu::{cpu, kernels, resize, rgba32, Error, Program};
 use sim::{read, Arg, Ins, Ram, Thread, Ty, NAMES, NOP, SYNC};
 
-const SKL: Chip = Chip { ver: 9, ivy: false, mul32: true, threads: 56, lanes: 16 };
+const SKL: Chip = Chip { ver: 9, ivy: false, ultra: false, mul32: true, threads: 56, lanes: 16 };
 const NEW: Chip = Chip { ver: 12, mul32: false, threads: 64, ..SKL };
 const HSW: Chip = Chip { ver: 7, ..NEW };
-const CHIPS: [Chip; 7] =
-    [SKL, Chip { mul32: false, threads: 42, ..SKL }, Chip { ver: 8, ..SKL }, Chip { ver: 11, mul32: false, ..SKL }, NEW, HSW, Chip { ivy: true, ..HSW }];
+const ARC: Chip = Chip { ver: 13, threads: 128, ..NEW };
+const CHIPS: [Chip; 9] = [
+    SKL,
+    Chip { mul32: false, threads: 42, ..SKL },
+    Chip { ver: 8, ..SKL },
+    Chip { ver: 11, mul32: false, ..SKL },
+    NEW,
+    HSW,
+    Chip { ivy: true, ..HSW },
+    ARC,
+    Chip { ultra: true, ..ARC },
+];
 
 const CONDS: [&str; 7] = ["", "eq", "ne", "gt", "ge", "lt", "le"];
 
@@ -31,10 +41,14 @@ fn text(i: &Ins) -> String {
     t += NAMES.iter().find(|n| n.0 == i.op).unwrap().1;
     t += match (i.op, i.cond) {
         (56, f) => ["", ".inv", ".log", ".exp", ".sqt", ".rsqt", "", "", "", ".fdiv", "", "", ".iqot"][f as usize],
-        (49, 3) if ver == 12 => ".gtwy",
-        (49, 7) if ver == 12 => ".ts",
-        (49, 10) if ver == 12 => ".dc0",
-        (49, 12) if ver == 12 => ".dc1",
+        (49, k) if ver >= 12 => match k {
+            3 => ".gtwy",
+            7 => ".ts",
+            10 => ".dc0",
+            12 => ".dc1",
+            14 => ".slm",
+            _ => ".ugm",
+        },
         (SYNC, 2) => ".allrd",
         (SYNC, 3) => ".allwr",
         (SYNC, 14) => ".bar",
@@ -59,14 +73,19 @@ fn text(i: &Ins) -> String {
         if sub { format!("{base}.{sub_at}") } else { base }
     };
     match i.op {
-        36 if ver == 7 => return t + &format!(" {}", i.jip * 16),
-        34 | 36 | 40 | 41 => return t + &format!(" {} {}", i.jip * 16, i.uip * 16),
-        37 | 39 => return t + &format!(" {}", i.jip * 16),
+        36 if ver == 7 => t += &format!(" {}", i.jip * 16),
+        34 | 36 | 40 | 41 => t += &format!(" {} {}", i.jip * 16, i.uip * 16),
+        37 | 39 => t += &format!(" {}", i.jip * 16),
         NOP => {}
         SYNC => t += " null",
-        49 if ver == 12 => {
-            let more = i.s.get(1).map_or("null".into(), |a| name(a, false));
-            t += &format!(" {} {} {more} {:#X} 0x{:08X}", name(&i.d, false), name(&i.s[0], false), i.more << 6, i.desc).replace("0X", "0x");
+        49 if ver >= 12 => {
+            let mut more = i.s.get(1).map_or("null".into(), |a| name(a, false));
+            // La 12,5 dice a parte quanti registri ha il secondo pacco.
+            let what = if ver > 12 { i.row << 24 } else { i.more << 6 };
+            if ver > 12 {
+                more += &format!(":{}", i.more);
+            }
+            t += &format!(" {} {} {more} {what:#X} 0x{:08X}", name(&i.d, false), name(&i.s[0], false), i.desc).replace("0X", "0x");
         }
         49 | 51 => {
             // Il tipo di un messaggio non conta.
@@ -98,9 +117,10 @@ fn text(i: &Ins) -> String {
         }
     }
     let mut more: Vec<String> = [(i.acc, "AccWrEn"), (i.switch, "Switch"), (i.eot, "EOT")].iter().filter(|m| m.0).map(|m| m.1.into()).collect();
-    let (far, token) = if i.wait < 16 { (i.wait & 7, 0) } else { (if i.wait >> 7 == 1 { i.wait >> 4 & 7 } else { 0 }, i.wait >> 4) };
+    let (far, token) = if i.wait < 32 { (i.wait & 7, 0) } else { (if i.wait >> 7 == 1 { i.wait >> 4 & 7 } else { 0 }, i.wait >> 4) };
     if far > 0 {
-        more.push(format!("@{far}"));
+        let line = if token > 0 && i.op == 49 && ver > 12 { "A" } else { ["", "A", "F", "I"][if token > 0 { 0 } else { i.wait as usize >> 3 }] };
+        more.push(format!("{line}@{far}"));
     }
     if token > 0 {
         let what = match token {
@@ -117,12 +137,18 @@ fn text(i: &Ins) -> String {
 struct Bufs<'a> {
     bufs: &'a mut [Vec<u32>],
     slm: Vec<u32>,
+    /// Le parole che il lancio della 12,5 non porta nei registri.
+    rest: Vec<u32>,
 }
 
 impl Ram for Bufs<'_> {
     fn word(&mut self, table: u32, at: u32) -> Option<&mut u32> {
         assert_eq!(at % 4, 0);
-        let m = if table == 0xfe { &mut self.slm } else { &mut self.bufs[table as usize] };
+        let m = match table {
+            0xfe => &mut self.slm,
+            REST => &mut self.rest,
+            _ => &mut self.bufs[table as usize],
+        };
         assert!(table != 0xfe || (at as usize) < m.len() * 4, "fuori dalla memoria del blocco");
         m.get_mut(at as usize / 4)
     }
@@ -132,32 +158,31 @@ impl Ram for Bufs<'_> {
 fn launch(k: &Kernel, chip: Chip, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32) {
     let code: Vec<Ins> = k.code.iter().map(|w| read(*w, chip.ver, chip.ivy)).collect();
     let threads = threads.next_multiple_of(block);
+    let all: Vec<u32> = [first, first / block].iter().chain(params).copied().chain(std::iter::repeat(0xbad0_bad1)).take(64).collect();
+    // Alla 12,5 il lancio porta 8 parole sole, dopo il registro coi posti delle corsie.
+    let (new, known) = (chip.ver > 12, 8 * if chip.ver > 12 { 1 } else { k.consts as usize });
     for group in 0..threads.div_ceil(k.width) {
-        let mut m = Bufs { bufs, slm: vec![0xbad0_bad0; k.slm as usize / 4] };
+        let mut m = Bufs { bufs, slm: vec![0xbad0_bad0; k.slm as usize / 4], rest: all[8..].to_vec() };
         let width = k.width.min(threads - group * k.width);
-        let mut all: Vec<Thread> = (0..k.threads())
+        let mut team: Vec<Thread> = (0..k.threads())
             .map(|t| {
                 let mut r: Vec<u8> = (0..4096u32).map(|b| (b * 37 + 11 * t) as u8).collect();
                 let mut set = |at: usize, v: u32| r[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 set(4, group);
                 set(8, 0xf500_0077);
-                set(32, first);
-                set(36, first / block);
-                for (i, p) in params.iter().enumerate().take((8 * k.consts - HEAD) as usize) {
-                    set(32 + 4 * (HEAD as usize + i), *p);
-                }
+                all[..known].iter().enumerate().for_each(|(i, p)| set(32 * (1 + new as usize) + 4 * i, *p));
                 for l in 0..k.lanes {
-                    let at = 32 * (1 + k.consts as usize) + 2 * l as usize;
+                    let at = 32 * (1 + if new { 0 } else { k.consts as usize }) + 2 * l as usize;
                     r[at..at + 2].copy_from_slice(&((t * k.lanes + l) as u16).to_le_bytes());
                 }
                 let on = (0..k.lanes).filter(|l| t * k.lanes + l < width).fold(0, |m, l| m | 1 << l);
                 let new = Thread::new(r, on, group % 2 == 0);
                 // Appaiato a un thread che può fare tutt'altra strada.
                 let pair = if k.alone { 0 } else { (group * 64 + t + 1) as u64 * 0x9e37_79b9_7f4a_7c15 };
-                if chip.ver == 12 { new.late(pair) } else { new }
+                if chip.ver >= 12 { new.late(pair, chip.ultra) } else { new }
             })
             .collect();
-        sim::group(&code, &mut all, &mut m);
+        sim::group(&code, &mut team, &mut m);
     }
 }
 
@@ -297,7 +322,7 @@ fn come_mesa() {
 #[ignore]
 fn come_iga() {
     let dir = std::env::temp_dir();
-    for ver in [9, 11, 8, 12, 7] {
+    for ver in [9, 11, 8, 12, 13, 7] {
         let mut words = vec![];
         for (_, chip, c) in cases(400) {
             if let (true, Ok(k)) = (chip.ver == ver, emit(c.p.code().unwrap(), chip)) {
@@ -310,6 +335,7 @@ fn come_iga() {
         let name = match ver {
             7 => "-p=7p5".into(),
             12 => "-p=12p1".into(),
+            13 => "-p=12p71".into(),
             _ => format!("-p={ver}"),
         };
         let out = std::process::Command::new("iga64").args([&name, "-d", "-n", "-Xprint-hex-floats"]).arg(&file).output().unwrap();

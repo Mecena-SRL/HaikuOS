@@ -105,6 +105,7 @@ pub type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn MultiByteToWideChar(cp: u32, f: u32, p: *const u8, n: i32, o: *mut u16, room: i32) -> i32;
     fn HeapAlloc(h: usize, flags: u32, n: usize) -> *mut u8;
     fn HeapReAlloc(h: usize, flags: u32, p: *mut u8, n: usize) -> *mut u8;
     fn HeapFree(h: usize, flags: u32, p: *mut u8) -> i32;
@@ -131,9 +132,34 @@ extern "C" {}
 // Il sistema: `cushion/src/screen.rs`.
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
-    pub fn HaikuWindow(id: u32, what: u32, a: usize, b: usize) -> usize;
+    /// Con due coppie di numeri. Un puntatore e una lunghezza: [`HaikuWindow`].
+    #[link_name = "HaikuWindow"]
+    pub fn HaikuPair(id: u32, what: u32, a: u64, b: u64) -> usize;
     pub fn HaikuShow(id: u32, px: *const u32, step: u32, r: *const Rect);
     pub fn HaikuEvent(out: *mut [i32; 6]) -> i32;
+}
+
+pub unsafe fn HaikuWindow(id: u32, what: u32, a: usize, b: usize) -> usize { HaikuPair(id, what, a as u64, b as u64) }
+/// Due numeri in uno, il primo in basso.
+pub fn two(a: i32, b: i32) -> u64 { a as u32 as u64 | (b as u32 as u64) << 32 }
+
+/// Quanto è lungo un puntatore: il programma può essere a 32 bit.
+pub const P: usize = size_of::<usize>();
+/// Un posto in una struttura di Windows: a 64 bit, e a 32.
+pub const fn off(big: usize, small: usize) -> usize { if P == 4 { small } else { big } }
+/// Un pezzo di una struttura di Windows: un numero di 32 bit, o uno lungo come un puntatore, che comincia al suo posto.
+pub enum F { D(u32), Q(usize) }
+pub use F::{D, Q};
+pub fn pack(v: &[F]) -> Vec<usize> {
+    let (mut o, mut half) = (Vec::with_capacity(v.len()), false);
+    for x in v {
+        match (x, o.last_mut()) {
+            (D(n), Some(l)) if half => { *l |= (*n as usize).wrapping_shl(32); half = false; }
+            (D(n), _) => { o.push(*n as usize); half = P == 8; }
+            (Q(n), _) => { o.push(*n); half = false; }
+        }
+    }
+    o
 }
 
 struct Heap;
@@ -345,7 +371,18 @@ pub unsafe fn bytes<'a>(p: *const u8) -> &'a [u8] {
 }
 /// Testo stretto (UTF-8, come dice `GetACP`) in largo, con lo zero in fondo.
 pub fn wide(b: &[u8]) -> Vec<u16> {
-    String::from_utf8_lossy(b).encode_utf16().chain([0]).collect()
+    let mut v = testo(b);
+    v.push(0);
+    v
+}
+/// Se non è UTF-8, `MultiByteToWideChar` (`apps/hcrt/src/k32.rs`) sa che è di un programma vecchio.
+pub fn testo(b: &[u8]) -> Vec<u16> {
+    if let Ok(s) = core::str::from_utf8(b) { return s.encode_utf16().collect(); }
+    let mut v = alloc::vec![0; b.len()];
+    // SAFETY: al più un'unità per byte.
+    let n = unsafe { MultiByteToWideChar(0, 0, b.as_ptr(), b.len() as i32, v.as_mut_ptr(), b.len() as i32) };
+    v.truncate(n.max(0) as usize);
+    v
 }
 pub fn narrow(w: &[u16]) -> Vec<u8> {
     String::from_utf16_lossy(w).into_bytes()

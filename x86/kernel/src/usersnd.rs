@@ -48,6 +48,7 @@ fn unit(way: Way, cfg: Config) -> usize {
 
 /// `Monolith::sound`.
 pub fn player(app: u8, s: Sound, page: &mut [u8]) -> Reply {
+    let _t = crate::misure::qui(crate::misure::SUONO);
     // SAFETY: chi chiama tiene il lucchetto del monolite.
     let mine = unsafe { &mut (*addr_of_mut!(VOICES))[app as usize] };
     let at = |h: u8| nospec(h as usize, SOUNDS); // il limite l'ha già guardato il contratto

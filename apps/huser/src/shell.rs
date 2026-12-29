@@ -87,8 +87,8 @@ pub unsafe extern "system" fn release(o: This) -> u32 {
     n
 }
 /// Quello che non facciamo ma non cambia niente (0), e quello che non c'è.
-unsafe extern "system" fn fine() -> i32 { 0 }
-unsafe extern "system" fn none() -> i32 { NOT_IMPL }
+const fn fine(n: usize) -> *const () { com::mute::<0>(n) }
+const fn none(n: usize) -> *const () { com::mute::<{ com::NOT_DONE }>(n) }
 
 unsafe fn dialog<'a>(o: This) -> &'a mut Dialog {
     match &mut (*o).what { What::Dialog(d) => d, _ => ExitProcess(3) }
@@ -215,18 +215,18 @@ unsafe extern "system" fn stopped(_o: This, b: *mut i32) -> i32 { *b = 0; 0 }
 struct Table(&'static [*const ()]);
 // SAFETY: solo indirizzi di funzioni.
 unsafe impl Sync for Table {}
-macro_rules! table { ($($n:ident: $($f:ident)*;)*) => { $(static $n: Table = Table(&[$($f as *const ()),*]);)* } }
+macro_rules! table { ($($n:ident: $($f:expr)*;)*) => { $(static $n: Table = Table(&[$($f as *const ()),*]);)* } }
 table! {
-    TO_OPEN: query add release show set_kinds set_kind get_kind advise unadvise set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine fine
-        result fine set_ext shut fine fine fine results results;
-    TO_SAVE: query add release show set_kinds set_kind get_kind advise unadvise set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine fine
-        result fine set_ext shut fine fine fine save_as fine fine none fine;
-    ITEM: query add release none parent display attributes compare;
-    ITEMS: query add release none none none none count item_at none;
-    FOLDER: query add release parse children bind bind sort view traits part label none;
+    TO_OPEN: query add release show set_kinds set_kind get_kind advise unadvise set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine(2) fine(2)
+        result fine(3) set_ext shut fine(2) fine(1) fine(2) results results;
+    TO_SAVE: query add release show set_kinds set_kind get_kind advise unadvise set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine(2) fine(2)
+        result fine(3) set_ext shut fine(2) fine(1) fine(2) save_as fine(2) fine(3) none(2) fine(5);
+    ITEM: query add release none(5) parent display attributes compare;
+    ITEMS: query add release none(5) none(4) none(4) none(4) count item_at none(2);
+    FOLDER: query add release parse children bind bind sort view traits part label none(6);
     NAMES: query add release take skip again twin;
-    HINTS: query add release fine fine fine fine;
-    JOBS: query add release fine fine fine fine fine fine fine none none rename none shift none twice none none none none perform stopped;
+    HINTS: query add release fine(5) fine(2) fine(2) fine(2);
+    JOBS: query add release fine(3) fine(2) fine(2) fine(2) fine(2) fine(2) fine(2) none(2) none(2) rename none(3) shift none(3) twice none(3) none(3) none(2) none(6) perform stopped;
 }
 unsafe extern "system" fn save_as(o: This, i: This) -> i32 {
     let (q, p) = (&mut dialog(o).q, path(i));
@@ -249,7 +249,7 @@ unsafe fn browse(p: *const usize, wide: bool) -> *mut u8 {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLastError() -> u32;
-    fn CreateProcessW(app: *const u16, cmd: *const u16, p: usize, t: usize, i: i32, how: u32, env: usize, dir: *const u16, si: *const u32, o: *mut [usize; 3]) -> i32;
+    fn CreateProcessW(app: *const u16, cmd: *const u16, p: usize, t: usize, i: i32, how: u32, env: usize, dir: *const u16, si: *const u32, o: *mut [usize; 4]) -> i32;
 }
 
 /// Un indirizzo del web lo apre il Browser, se la persona vuole; un programma che sta con questo si avvia (in `h` il suo
@@ -258,7 +258,7 @@ unsafe fn open([file, args, dir]: [usize; 3], wide: bool, h: Option<&mut usize>)
     let get = |p: usize| if p == 0 { Vec::new() } else { text(p, wide).0 };
     let (t, args, mut dir) = (get(file), get(args), get(dir));
     if HaikuWindow(0, 13, t.as_ptr() as usize, t.len()) != 0 { return 42; }
-    let (mut cmd, mut o) = (alloc::vec![34], [0; 3]);
+    let (mut cmd, mut o) = (alloc::vec![34], [0; 4]);
     cmd.extend(t);
     cmd.extend([34, 32]);
     cmd.extend(args);
@@ -274,6 +274,8 @@ unsafe fn open([file, args, dir]: [usize; 3], wide: bool, h: Option<&mut usize>)
 /// `SHELLEXECUTEINFO`: il processo lo vuole chi chiede `SEE_MASK_NOCLOSEPROCESS`.
 unsafe fn open_ex(p: *mut usize, wide: bool) -> i32 {
     let keep = *(p as *const u32).add(1) & 0x40 != 0;
+    // Il primo puntatore è `hwnd`: a 32 bit dopo due parole, qui dopo una.
+    let p = p.add(off(0, 1));
     *p.add(13) = 0;
     // Il file, a parole o come elenco di pezzi (`lpIDList`).
     let (mut b, mut file, list) = ([0u16; 260], *p.add(3), *p.add(8));

@@ -1654,10 +1654,15 @@ impl Session {
         Ok(to)
     }
 
-    pub(crate) fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+    /// I due capi di un tubo nuovo: chi legge e chi scrive.
+    pub(crate) fn pipe_two(&mut self, t: usize, flags: u64) -> Result<(u64, u64), Halt> {
         let (r, x) = tube();
         let i = self.add(t, Obj::Pipe(Some(r), None), flags & 0x80800)?;
-        let o = self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?;
+        Ok((i, self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?))
+    }
+
+    fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+        let (i, o) = self.pipe_two(t, flags)?;
         self.m(t)?.write(a, &pack(&[(i, 4), (o, 4)]))?;
         Ok(0)
     }
