@@ -372,6 +372,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         0x104 => {
             crate::snd::poll();
             crate::nic::poll_all();
+            crate::pcie::poll();
             // Un turno di un'app può girare qui: serve più pila, e dopo si torna alle proprie tabelle.
             su_pila(crate::cpumk::organize);
             user::arma_scrivania();

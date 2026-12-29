@@ -160,7 +160,7 @@ pub fn open(hc: &mut Hc, mut d: Dev, f: &Found, u: &Unit) -> Result<Ptp, Dev> {
         let _ = writeln!(Out, "[ptp] configurazione degli endpoint fallita");
         return Err(d);
     }
-    let Some(buf) = Dma::new(DMA_ORDER) else {
+    let Some(buf) = hc.pool.alloc(DMA_ORDER) else {
         let _ = writeln!(Out, "[ptp] memoria DMA insufficiente");
         return Err(d);
     };

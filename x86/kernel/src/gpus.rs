@@ -73,9 +73,8 @@ impl Host for Kern {
         if at < unimem::BASE {
             return blkdev::mapped(at, len).then_some(at);
         }
-        // Memoria dei programmi, ferma: può stare oltre 4 GB, dove le schede arrivano (39 bit la più
-        // corta) ma l'IOMMU, quando è accesa, non le lascia andare.
-        unimem::bus(at, len).filter(|b| b + len <= 4 << 30 || !cfg!(feature = "iommu"))
+        // Memoria dei programmi, ferma: può stare oltre 4 GB, dove le schede arrivano (39 bit la più corta).
+        unimem::bus(at, len)
     }
 
     fn now_us(&self) -> u64 {

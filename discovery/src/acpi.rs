@@ -161,6 +161,14 @@ pub fn scopes(b: &[u8]) -> impl Iterator<Item = Scope> + '_ {
     })
 }
 
+/// Registri delle unità VT-d del segmento 0.
+pub fn units(t: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    dmar(t).into_iter().flat_map(|d| d.1).filter_map(|r| match r {
+        Remap::Drhd { base, segment: 0, .. } => Some(base),
+        _ => None,
+    })
+}
+
 /// Registri dell'unità VT-d che copre tutto ciò che sta sotto il bridge `dev.func` del bus 0
 /// (segmento 0): quella che lo elenca come bridge, altrimenti quella "tutti". `None` = nessuna, o
 /// caso ambiguo (due unità, o un'altra unità che elenca qualcosa più in basso): chi chiama blocca.
@@ -380,6 +388,7 @@ mod tests {
             drhd(b, 0xFED9_1000, true, &[(3, 0x1E, 7)]);
         });
         assert_eq!(unit_below(&p, 7, 0), Some(0xFED9_1000));
+        assert_eq!(units(&p).collect::<Vec<_>>(), [0xFED9_0000, 0xFED9_1000]);
         // La porta Thunderbolt con un'unità propria vince su "tutti".
         let t = table(&|b| {
             drhd(b, 0xFED8_4000, false, &[(2, 7, 0)]);

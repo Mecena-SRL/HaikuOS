@@ -426,8 +426,10 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
  "haiku-office",
  "haiku-sistema",
+ "haiku-vol",
  "hdraw",
 ]
 
@@ -498,6 +500,13 @@ version = "0.1.0"
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -753,6 +762,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-sistema",
 ]
+
+[[package]]
+name = "haiku-vol"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-wg"

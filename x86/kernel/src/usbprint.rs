@@ -117,7 +117,7 @@ pub fn open(hc: &mut Hc, mut d: Dev, c: &[u8], product: &str) -> Result<Printer,
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let mut p = Printer { d, id: NEXT.fetch_add(1, Relaxed), name: clean(product.as_bytes()), caps: Caps::default(), state: State::Broken(DRIVER), taken: false, since: 0, end: None, ch: None };
     let ipp = usb::ipp_usb(&faces[..n]).next().copied();
-    match ipp.map(|f| (f, Flow::new((f.bulk_in, f.in_packet), (f.bulk_out, f.out_packet)))) {
+    match ipp.map(|f| (f, Flow::new(&hc.pool, (f.bulk_in, f.in_packet), (f.bulk_out, f.out_packet)))) {
         Some((face, Some(flow))) => {
             p.ch = Some(Channel { face, flow, tx: Vec::new(), rx: Vec::new(), tries: 0 });
             p.start(hc, false);

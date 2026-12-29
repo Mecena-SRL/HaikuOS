@@ -286,13 +286,18 @@ impl Block for MkBlock {
     }
 }
 
+/// Mette il driver dietro il canale mk.
+pub fn channel(dev: Box<dyn Block>, name: &str) -> Box<dyn Block> {
+    Box::new(MkBlock { info: *dev.info(), conta: misure::disco(name), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) })
+}
+
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
     let s = format!("{}{}", kind.name(), n);
-    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), conta: misure::disco(&s), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
+    let dev = channel(dev, &s);
     let mut name = [0u8; 8];
     let len = s.len().min(8);
     name[..len].copy_from_slice(&s.as_bytes()[..len]);

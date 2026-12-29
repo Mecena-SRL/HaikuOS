@@ -1,5 +1,8 @@
 //! Registri MMIO, memoria DMA e attese con scadenza per i driver dei dischi. Lo usano i kernel a 64 e 32 bit:
 //! ognuno dice in `blkdev` quali indirizzi vede (`mapped`, `window`).
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use haiku_blk::Error;
 
 use crate::blkdev::mapped;
@@ -32,12 +35,65 @@ impl Mmio {
 pub struct Dma {
     pub phys: u64,
     order: usize,
+    /// Presa da una finestra concessa a un dispositivo esterno, non dalla memoria di sistema.
+    from: Option<Arc<Arena>>,
+}
+
+/// Pagine di una finestra DMA già concessa, date a pezzi ai driver dei dispositivi esterni. Sono di
+/// chi ha concesso la finestra: qui si segna solo quali sono in uso.
+pub struct Arena {
+    base: u64,
+    pages: usize,
+    used: [AtomicU64; 16],
+}
+
+impl Arena {
+    /// `base`: `pages` pagine contigue (al massimo 1024) concesse al dispositivo.
+    pub fn new(base: u64, pages: usize) -> Arena {
+        Arena { base, pages: pages.min(1024), used: [const { AtomicU64::new(0) }; 16] }
+    }
+    fn taken(&self, p: usize) -> bool {
+        self.used[p / 64].load(Ordering::Relaxed) & 1 << (p % 64) != 0
+    }
+    fn mark(&self, at: usize, n: usize, on: bool) {
+        for p in at..at + n {
+            let (w, b) = (&self.used[p / 64], 1 << (p % 64));
+            if on { w.fetch_or(b, Ordering::Relaxed) } else { w.fetch_and(!b, Ordering::Relaxed) };
+        }
+    }
+    /// Nessun driver ne tiene un pezzo: le pagine si possono riusare.
+    pub fn idle(&self) -> bool {
+        self.used.iter().all(|w| w.load(Ordering::Relaxed) == 0)
+    }
+}
+
+/// Da dove un driver prende la memoria DMA.
+#[derive(Clone)]
+pub enum Mem {
+    System,
+    Window(Arc<Arena>),
+}
+
+impl Mem {
+    pub fn alloc(&self, order: usize) -> Option<Dma> {
+        let Mem::Window(a) = self else { return Dma::new(order) };
+        let n = 1usize << order;
+        let at = (0..a.pages).step_by(n).find(|&i| i + n <= a.pages && (i..i + n).all(|p| !a.taken(p)))?;
+        a.mark(at, n, true);
+        let mut d = Dma { phys: a.base + at as u64 * 4096, order, from: Some(a.clone()) };
+        d.bytes().fill(0);
+        Some(d)
+    }
+    /// Memoria di un dispositivo collegato da fuori: non gli si crede.
+    pub fn external(&self) -> bool {
+        matches!(self, Mem::Window(_))
+    }
 }
 
 impl Dma {
     pub fn new(order: usize) -> Option<Dma> {
         let phys = mem::alloc_pages(order)?;
-        let d = Dma { phys, order };
+        let d = Dma { phys, order, from: None };
         unsafe { core::ptr::write_bytes(phys as *mut u8, 0, d.len()) };
         Some(d)
     }
@@ -51,7 +107,10 @@ impl Dma {
 
 impl Drop for Dma {
     fn drop(&mut self) {
-        mem::free_pages(self.phys, self.order);
+        match &self.from {
+            Some(a) => a.mark(((self.phys - a.base) / 4096) as usize, 1 << self.order, false),
+            None => mem::free_pages(self.phys, self.order),
+        }
     }
 }
 

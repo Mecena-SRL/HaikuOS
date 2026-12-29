@@ -24,7 +24,7 @@ use crate::ui;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
@@ -84,6 +84,9 @@ pub struct Host {
     /// Comincia la verifica del pool, che va avanti in sottofondo.
     pub check: fn() -> Result<String, String>,
 }
+
+/// Aumenta quando un disco si collega o si stacca a macchina accesa (lo fa il kernel).
+pub static CAMBI: AtomicU32 = AtomicU32::new(0);
 
 static HOST: AtomicPtr<Host> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -267,6 +270,8 @@ pub struct Dischi {
     sliding: bool,
     /// Quando è comparso l'ultimo messaggio di riuscita (gli errori restano).
     said: Option<u32>,
+    /// Ultimo `CAMBI` visto.
+    cambi: u32,
     fascia: Option<Fascia>,
     /// Le colonne delle partizioni.
     colonne: Colonne,
@@ -286,7 +291,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, colonne: Colonne::new(&[320, 150, 140, 140, 250]), reveal: None, dfocus: 0, seen: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, cambi: CAMBI.load(Ordering::Relaxed), fascia: None, colonne: Colonne::new(&[320, 150, 140, 140, 250]), reveal: None, dfocus: 0, seen: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -310,8 +315,28 @@ impl Dischi {
         self.m.as_mut()
     }
 
+    /// Un disco è arrivato o andato via: elenco nuovo, dialogo e modifiche in coda decadono. La loro
+    /// conferma varrebbe per il disco ora in quella posizione. Vero se è successo.
+    fn cambiati(&mut self) -> bool {
+        let ora = CAMBI.load(Ordering::Relaxed);
+        if ora == self.cambi {
+            return false;
+        }
+        self.cambi = ora;
+        let (Some(m), Some(h)) = (self.m.as_mut(), host()) else { return false };
+        let coda = m.disks.iter().any(|d| !d.ops.is_empty());
+        m.dialog = Dialog::None;
+        m.reload((h.disks)(), (h.pool)());
+        m.status = Some((if coda { "I dischi collegati sono cambiati: le modifiche in coda sono state tolte".into() } else { "I dischi collegati sono cambiati".into() }, coda));
+        self.said = None;
+        true
+    }
+
     /// Un'azione del modello, poi le richieste per il pool vero.
     fn send(&mut self, a: Action) {
+        if self.cambiati() {
+            return; // l'azione era per l'elenco di prima
+        }
         let (Some(m), Some(h)) = (self.m.as_mut(), host()) else { return };
         let before = core::mem::discriminant(&m.dialog);
         // Un avviso già mostrato non torna con l'azione dopo (spostava i pulsanti sotto il puntatore).
@@ -1351,6 +1376,7 @@ impl App for Dischi {
         self.m = Some(m);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let nuovi = self.cambiati();
         // Il messaggio di riuscita sparisce da solo, un errore resta finché non lo si toglie.
         let st = self.m.as_ref().and_then(|m| m.status.clone());
         let via = st.is_some() && cx.now_ms.wrapping_sub(*self.said.get_or_insert(cx.now_ms)) > SAID;
@@ -1377,7 +1403,7 @@ impl App for Dischi {
                 }
             }
         }
-        false
+        nuovi
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
         if self.barra.wheel(x, y, d) {
