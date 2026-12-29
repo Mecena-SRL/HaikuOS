@@ -253,6 +253,8 @@ pub(crate) enum Obj {
     Binder(Rc<u32>),
     /// `logd`: dove Android scrive i suoi messaggi. Restano quelli da avviso in su.
     Log,
+    /// Il servizio delle proprietà di Android: il messaggio che sta arrivando, e se c'è la risposta da leggere.
+    Props(Rc<RefCell<Vec<u8>>>, Rc<Cell<bool>>),
 }
 
 /// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
@@ -1225,8 +1227,11 @@ impl Session {
         let plat = push(&mut mem, if small { b"i686" } else { b"x86_64" })?;
         let rnd = [(w.random)().to_le_bytes(), (w.random)().to_le_bytes()].concat();
         let rnd = push(&mut mem, &rnd)?;
-        let envs = env.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
-        let argv = args.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        // Come Linux, di seguito e in salita da `argv[0]`: c'è chi ci riscrive sopra il suo nome (zygote) contando su questo.
+        let mut envs = env.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        let mut argv = args.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        envs.reverse();
+        argv.reverse();
         let mut v = alloc::vec![argv.len() as u64];
         v.extend(argv);
         v.push(0);
