@@ -44,8 +44,11 @@ quale luogo, «parti» quanto costa una volta e quante volte al secondo, «richi
 Trovato così e sistemato (28/12/2026): un'app isolata ferma chiedeva 17.000 cose al secondo e pesava l'8,6% di un core, perché
 `Idle` lasciava il core solo al tic dopo. Ora lo lascia subito (`smp::subito`): 250 richieste, 1,3%.
 
-Da guardare, a computer fermo: il ciclo principale si sveglia mille volte al secondo col timer e ogni volta interroga tutti i
-servizi (rete, file, VPN); la scrivania copia la finestra di ogni app isolata a ogni fotogramma anche se non è cambiata.
+Il 29/12/2026: a computer fermo il ciclo principale si svegliava mille volte al secondo, ora dorme l'1% del tempo passato
+dall'ultima cosa successa ([power.md](power.md), «A computer fermo»). I risvegli stanno nella riga `core` (tutti, poi quelli dal
+sonno profondo). Per misurare il riposo: `monitor tutto -s -n 12`, che fra la prima lettura e l'ultima non legge.
+
+Da guardare: la scrivania copia la finestra di ogni app isolata a ogni giro anche se non è cambiata.
 
 ## Manca
 - La memoria delle app dentro il sistema e quella sulla scheda grafica di ogni app; i byte su disco e in rete per app.
