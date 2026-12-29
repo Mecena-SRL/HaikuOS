@@ -881,6 +881,8 @@ impl Engine {
                 }
             }
             changed |= s.card.poll();
+            // Una porta può nascere dopo: un chip che si presenta quando il suo bus si accende.
+            s.lines.resize_with(s.card.ports().len().max(s.lines.len()), || None);
         }
         if changed {
             self.settle();
@@ -919,7 +921,7 @@ impl Engine {
 impl Slot {
     /// Staccata: non ha più niente.
     fn gone(&self) -> bool {
-        self.card.ports().is_empty() && self.card.keys().is_empty()
+        self.card.ports().is_empty() && self.card.keys().is_empty() && !self.card.late()
     }
 }
 

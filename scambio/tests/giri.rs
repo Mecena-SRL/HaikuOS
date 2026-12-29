@@ -1,7 +1,7 @@
 //! Andata e ritorno in ogni formato, coi file fatti da altri programmi (tests/campioni) e con file rovinati.
 use haiku_moviola::film::{Film, Passaggio, Pezzo, Ripresa, Segno, Serie, Titolo, Traccia};
 use haiku_moviola::Cadenza;
-use haiku_scambio::{leggi, scrivi, Formato};
+use haiku_scambio::{leggi, scrivi, Formato, Id};
 
 const MONTAGGI: [(Formato, &str); 4] = [(Formato::Edl, "edl"), (Formato::Xmeml, "xml"), (Formato::Fcpxml, "fcpxml"), (Formato::Otio, "otio")];
 
@@ -89,7 +89,7 @@ fn prova(c: Cadenza, df: bool) -> Film {
 }
 
 fn giro(f: &Film, fo: Formato, est: &str, fps: Cadenza) -> (Film, Vec<u8>) {
-    let (byte, _) = scrivi(f, serie(f), fo).unwrap();
+    let (byte, _) = scrivi(f, serie(f), fo, 0).unwrap();
     let l = leggi(&format!("giro.{est}"), &byte, Some(fps)).unwrap_or_else(|e| panic!("{fo:?}: {e:?}\n{}", String::from_utf8_lossy(&byte)));
     assert_eq!(l.formato, fo);
     (l.film, byte)
@@ -140,19 +140,26 @@ fn campioni() -> Vec<(String, Vec<u8>)> {
     v
 }
 
+/// Un pezzo spento in un AAF non va.
+fn accesi(f: &mut Film) {
+    let spenti: Vec<Id> = f.tutti::<Pezzo>().filter(|x| x.1.spento).map(|x| x.0).collect();
+    spenti.into_iter().for_each(|i| f.togli(i));
+}
+
 /// Un file di un altro programma, riscritto nel suo formato e riletto, resta quello.
 #[test]
 fn file_di_altri() {
     for (nome, byte) in campioni() {
-        let l = leggi(&nome, &byte, None).unwrap_or_else(|e| panic!("{nome}: {e:?}"));
+        let mut l = leggi(&nome, &byte, None).unwrap_or_else(|e| panic!("{nome}: {e:?}"));
         let c = l.film.get::<Serie>(serie(&l.film)).unwrap().fps;
         let Some((_, est)) = MONTAGGI.iter().find(|x| x.0 == l.formato) else {
-            let (b, _) = match scrivi(&l.film, serie(&l.film), l.formato) {
+            let (b, _) = match scrivi(&l.film, serie(&l.film), l.formato, 0) {
                 Some(x) => x,
                 None => continue,
             };
             let g = leggi(&nome, &b, None).unwrap().film;
-            assert_eq!(g.tutti::<Ripresa>().count(), l.film.tutti::<Ripresa>().count(), "{nome}");
+            accesi(&mut l.film);
+            assert_eq!(quadro(&g, false), quadro(&l.film, false), "{nome}");
             continue;
         };
         let edl = l.formato == Formato::Edl;
@@ -194,8 +201,8 @@ fn file_rovinati() {
                 }
             }
             if let Ok(l) = leggi(&nome, &b, None) {
-                for (fo, _) in MONTAGGI {
-                    scrivi(&l.film, serie(&l.film), fo);
+                for fo in MONTAGGI.map(|x| x.0).into_iter().chain((caso(10) == 0).then_some(Formato::Aaf)) {
+                    scrivi(&l.film, serie(&l.film), fo, 0);
                 }
             }
         }
@@ -208,16 +215,19 @@ fn da_un_formato_all_altro() {
     let primi =
         |f: &Film| -> Vec<String> { quadro(f, true).into_iter().filter(|r| r.starts_with("v0")).map(|r| r.split(" corsa").next().unwrap().into()).collect() };
     for (nome, byte) in campioni() {
-        let l = leggi(&nome, &byte, None).unwrap();
+        let mut l = leggi(&nome, &byte, None).unwrap();
         let c = l.film.get::<Serie>(serie(&l.film)).unwrap().fps;
-        for (fo, est) in MONTAGGI {
+        for (fo, est) in MONTAGGI.into_iter().chain([(Formato::Aaf, "aaf")]) {
             // La dissolvenza del contenitore di prova non è centrata, e l'XML 7 non la sa dire: si avvisa e basta.
             if fo == Formato::Xmeml && nome.starts_with("pyavb") {
-                assert!(scrivi(&l.film, serie(&l.film), fo).unwrap().1.voci.iter().any(|v| v.cosa.starts_with("dissolvenza non centrata")));
+                assert!(scrivi(&l.film, serie(&l.film), fo, 0).unwrap().1.voci.iter().any(|v| v.cosa.starts_with("dissolvenza non centrata")));
                 continue;
             }
             // Il nero e i buchi della EDL non hanno ripresa: si confrontano solo i pezzi veri.
             let (g, _) = giro(&l.film, fo, est, c);
+            if fo == Formato::Aaf {
+                accesi(&mut l.film);
+            }
             assert_eq!(primi(&g), primi(&l.film), "{nome} → {fo:?}");
         }
     }

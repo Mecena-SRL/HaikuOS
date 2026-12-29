@@ -200,6 +200,18 @@ impl Cpu {
         let top = self.fpu.get(0);
         // In DC e DE il risultato va in st(i) e le sottrazioni e divisioni sono scambiate.
         let swapped = if g >= 4 { g ^ 1 } else { g };
+        // Quelle del Pentium Pro, che parlano coi flag: FCOMI e FUCOMI (DF anche toglie), FCMOVcc.
+        if let (0xdb | 0xdf, 0xe8..=0xf7) = (op, byte) {
+            let k = if top > x { 0 } else if top < x { CF } else if top == x { ZF } else { ZF | PF | CF };
+            self.flags = self.flags & !(ZF | PF | CF | OF | SF | AF) | k;
+            if op == 0xdf { self.fpu.pop() }
+            return;
+        }
+        if let (0xda | 0xdb, 0xc0..=0xdf) = (op, byte) {
+            let mask = [CF, ZF, CF | ZF, PF][g as usize & 3];
+            if (self.flags & mask != 0) == (op == 0xda) { self.fpu.set(0, x) }
+            return;
+        }
         let f = &mut self.fpu;
         match (op, byte) {
             (0xd8, _) => f.op(g, 0, x),

@@ -1,9 +1,11 @@
 //! Il processore audio (DSP) dei portatili Intel dall'undicesima generazione ai Core Ultra. Sta nello stesso dispositivo del
-//! controller HDA e senza di lui i microfoni digitali del coperchio non si sentono. Gli si dà il firmware libero di Intel (Sound
-//! Open Firmware), poi gli si parla a messaggi.
+//! controller HDA e senza di lui i microfoni digitali del coperchio non si sentono, e dove i chip sono sul bus SoundWire
+//! ([`crate::sdw`]) nemmeno altoparlanti e cuffie. Gli si dà il firmware libero di Intel (Sound Open Firmware), poi gli si parla a
+//! messaggi.
 //!
-//! I flussi dei codec restano com'erano, dal controller dritti al codec: il DSP non aggiunge ritardo a ciò che già suona. Se non
-//! parte si perde solo ciò che dipende da lui. Il microfono si costruisce nel DSP quando qualcuno ascolta e si toglie dopo.
+//! I flussi dei codec HDA restano com'erano, dal controller dritti al codec: il DSP non aggiunge ritardo a ciò che già suona. Se
+//! non parte si perde solo ciò che dipende da lui. Ogni porta si costruisce nel DSP quando qualcuno la usa e si toglie dopo: due
+//! copiatori in fila, uno dalla parte del computer e uno dalla parte del collegamento.
 //!
 //! Registri, messaggi e ordine delle operazioni sono quelli di Linux `sound/soc/sof` (GPL-2.0-only OR BSD-3-Clause, Copyright
 //! Intel Corporation), usato secondo la BSD-3-Clause: il testo è in `haudio/LICENSE-sof`.
@@ -14,6 +16,8 @@ use crate::fmt::Fmt;
 use crate::hal::{rates, wait, Bus, Card, Config, Error, Kind, Lap, Mem, Port};
 use crate::hda::{format_word, Hda, RING, SD};
 use crate::nhlt::Mics;
+use crate::sdca::Codecs;
+use crate::sdw::{Io, Line};
 
 /// Generazioni del DSP: Core dall'11ª alla 14ª, Core Ultra serie 1 (e 200 H, S), 200 V, serie 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
@@ -70,7 +74,13 @@ pub struct Kit {
     pub dsp: Box<dyn Bus>,
     pub pci: Pci,
     pub firmware: Vec<u8>,
-    pub mics: Mics,
+    /// I microfoni attaccati al DSP.
+    pub mics: Option<Mics>,
+    /// I collegamenti SoundWire, e se il computer è un Dell (cambia il filo di una presa).
+    pub lines: Vec<Line>,
+    pub dell: bool,
+    /// Il registro del sistema: ci si scrive che chip hanno risposto.
+    pub log: fn(&str),
 }
 
 // Registri aggiunti al controller HDA. Le parti facoltative sono in una catena: numero e indirizzo della prossima.
@@ -148,12 +158,39 @@ enum State {
     Ready,
 }
 
-/// Il microfono aperto.
+/// Una porta che passa dal DSP. Il suo posto `k` nell'elenco dà le catene: `2k` dalla parte del computer, `2k + 1` dall'altra.
+struct Gate {
+    port: usize,
+    to: To,
+    tap: Option<Tap>,
+}
+
+/// Dall'altra parte: i microfoni del DSP, o una porta dei chip SoundWire.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum To {
+    Mics,
+    Chip(usize),
+}
+
+/// Una porta aperta.
 struct Tap {
     buf: Mem,
     size: usize,
     frame: usize,
+    /// Il flusso del controller.
+    index: usize,
     lap: Lap,
+}
+
+/// Campioni come li vede il DSP: canali, bit, quanti contano, e da che parte stanno (0 in alto).
+#[derive(Clone, Copy)]
+struct Shape(u32, u32, u32, u32);
+
+impl Shape {
+    fn words(self) -> [u32; 6] {
+        let Shape(ch, bits, real, side) = self;
+        [48_000, bits, u32::MAX << (4 * ch) | 0x3210 & !(u32::MAX << (4 * ch)), [0, 1, 3, 4][ch as usize - 1], 0, side << 16 | real << 8 | ch]
+    }
 }
 
 pub struct Sof {
@@ -166,33 +203,34 @@ pub struct Sof {
     code: Mem,
     size: usize,
     image: Image,
-    mics: Mics,
+    mics: Option<Mics>,
+    chips: Codecs,
     /// Parti facoltative del controller.
     pp: usize,
     spib: usize,
     links: Option<usize>,
     state: State,
-    /// La porta del microfono, in fondo a quelle dei codec.
-    mic: usize,
-    tap: Option<Tap>,
-    /// La porta del microfono è cambiata e il motore non lo sa ancora.
+    /// Le porte del DSP, in fondo a quelle dei codec HDA.
+    gates: Vec<Gate>,
+    /// Le porte sono cambiate e il motore non lo sa ancora.
     news: bool,
+    log: fn(&str),
     /// Com'era `LTRP` prima della partenza.
     guard: u32,
 }
 
 /// Cambia i bit `mask` di un registro.
-fn edit(b: &dyn Bus, at: usize, mask: u32, v: u32) {
+pub(crate) fn edit(b: &dyn Bus, at: usize, mask: u32, v: u32) {
     b.write(at, 4, b.read(at, 4) & !mask | v);
 }
 
 /// Aspetta che i bit `mask` valgano `v`.
-fn until(b: &dyn Bus, us: u64, at: usize, mask: u32, v: u32) -> bool {
+pub(crate) fn until(b: &dyn Bus, us: u64, at: usize, mask: u32, v: u32) -> bool {
     wait(b, us, |b| b.read(at, 4) & mask == v)
 }
 
 /// Lascia passare il tempo.
-fn rest(b: &dyn Bus, us: u64) {
+pub(crate) fn rest(b: &dyn Bus, us: u64) {
     wait(b, us, |_| false);
 }
 
@@ -221,26 +259,34 @@ pub fn card(bus: Box<dyn Bus>, kit: Kit) -> Option<Box<dyn Card>> {
         Some((image, code, size)) => Box::new(Sof::new(hda, kit, image, code, size)),
         None => Box::new(hda),
     };
-    (!card.ports().is_empty()).then_some(card)
+    (!card.ports().is_empty() || card.late()).then_some(card)
 }
 
 impl Sof {
-    fn new(hda: Hda, Kit { gen, dsp, pci, mics, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
+    fn new(hda: Hda, Kit { gen, dsp, pci, mics, lines, dell, log, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
         let r = match gen {
             Gen::Cavs25 => &CAVS,
             Gen::Ace1 => &ACE1,
             _ => &ACE2,
         };
-        let mut s = Sof { hda, dsp, pci, gen, r, code, size, image, mics, pp: 0, spib: 0, links: None, state: State::Off, mic: usize::MAX, tap: None, news: false, guard: 0 };
+        let chips = Codecs::new(gen, None, &[], dell, false);
+        let mut s = Sof { hda, dsp, pci, gen, r, code, size, image, mics, chips, pp: 0, spib: 0, links: None, state: State::Off, gates: vec![], news: false, log, guard: 0 };
         s.parts();
-        // Un flusso d'ingresso e uno d'uscita per il DSP: ce ne sono sette e nove.
-        if s.pp != 0 && s.spib != 0 && s.hda.streams.0 > 1 && s.hda.streams.1 > 1 {
-            s.hda.kept = 1;
+        // Flussi per il DSP, per verso: uno, o due se ci sono le cuffie con gli altoparlanti. In tutto ce ne sono sette e nove.
+        let kept = 1 + !lines.is_empty() as usize;
+        if s.pp != 0 && s.spib != 0 && s.hda.streams.0 > kept && s.hda.streams.1 > kept {
+            s.hda.kept = kept;
+            s.chips = Codecs::new(gen, s.links, &lines, dell, s.mics.is_some());
             if s.ignite() {
-                let fmts = if s.mics.bits == 16 { Fmt::S16 } else { Fmt::S32 }.bit();
-                // Quattro millesimi di secondo se li tiene il DSP.
-                let port = Port { input: true, kind: Kind::Mic, ch: 1 << (s.mics.ch - 1), loose: false, rates: rates(&[48_000]), fmts, plugged: false, fifo: 192 };
-                s.mic = s.hda.add(port);
+                if let Some(m) = &s.mics {
+                    let fmts = if m.bits == 16 { Fmt::S16 } else { Fmt::S32 }.bit();
+                    // Quattro millesimi di secondo se li tiene il DSP.
+                    let port = Port { input: true, kind: Kind::Mic, ch: 1 << (m.ch - 1), loose: false, rates: rates(&[48_000]), fmts, plugged: false, fifo: 192 };
+                    let port = s.hda.add(port);
+                    s.gates.push(Gate { port, to: To::Mics, tap: None });
+                }
+            } else {
+                s.hda.kept = 0;
             }
         }
         s
@@ -265,7 +311,7 @@ impl Sof {
         }
     }
 
-    /// Il flusso del microfono (e, mentre il DSP parte, quello che lo tiene sveglio), e quello che porta il firmware.
+    /// Mentre il DSP parte: il flusso che lo tiene sveglio, e quello che porta il firmware.
     fn ear(&self) -> usize {
         self.hda.streams.0 - 1
     }
@@ -324,7 +370,14 @@ impl Sof {
     /// Core Ultra: accende il blocco del DSP e il pezzo che tiene i suoi registri.
     fn block(&self) -> bool {
         let (ask, answer) = if self.gen >= Gen::Ace3 { (0x1D20, 0x1D24) } else { (0x1D18, 0x1D1C) };
-        self.gen.old() || power(&*self.dsp, BLOCK, 1 << 16, (BLOCK, 1 << 24), true) && power(&*self.dsp, ask, 1, (answer, 1), true)
+        if self.gen.old() {
+            return true;
+        }
+        let ok = power(&*self.dsp, BLOCK, 1 << 16, (BLOCK, 1 << 24), true) && power(&*self.dsp, ask, 1, (answer, 1), true);
+        if ok && self.hda.kept > 1 {
+            edit(&*self.dsp, 0x1D18, 0, 1 << 9); // la parte di SoundWire non si spenga da sola
+        }
+        ok
     }
 
     /// Accende il nucleo principale e aspetta che la sua ROM chieda il firmware sul flusso `tag`.
@@ -407,9 +460,8 @@ impl Sof {
     fn fail(&mut self) {
         self.down();
         (self.state, self.news) = (State::Off, true);
-        if let Some(p) = self.hda.ports.get_mut(self.mic) {
-            p.plugged = false;
-        }
+        self.chips.stop();
+        self.gates.iter().for_each(|g| self.hda.ports[g.port].plugged = false);
     }
 
     /// Dai Core Ultra 200 V i microfoni sono del controller finché non li si lascia al DSP.
@@ -480,26 +532,24 @@ impl Sof {
         self.tell(what << 24 | n << 16 | low, 0, &[])
     }
 
-    /// Un copiatore, solo nella sua catena: collegamento `node`, e le sue regolazioni.
-    fn copier(&mut self, n: u32, node: u32, setup: &[u32]) -> Result<(), Error> {
-        let (ch, bits) = (self.mics.ch as u32, self.mics.bits as u32);
+    /// Un copiatore, solo nella sua catena: collegamento `node`, le sue regolazioni, campioni che entrano e che escono.
+    fn copier(&mut self, n: u32, node: u32, setup: &[u32], from: Shape, to: Shape) -> Result<(), Error> {
         // Un millisecondo per volta.
-        let block = 48 * ch * bits / 8;
+        let block = 48 * from.0 * from.1 / 8;
         // La memoria della catena, in pagine: i conti sono quelli del firmware.
         self.chain(17, n, (697 + 8 * (128 + block.next_multiple_of(64))).div_ceil(4096))?;
-        let shape = [48_000, bits, u32::MAX << (4 * ch) | 0x3210 & !(u32::MAX << (4 * ch)), [0, 1, 3, 4][ch as usize - 1], 0, 1 << 16 | bits << 8 | ch];
         let mut m = vec![self.image.cost(block, block), block, block, 1];
-        m.extend(shape);
-        m.extend(shape);
+        m.extend(from.words());
+        m.extend(to.words());
         m.extend([0, node, 4 * block, setup.len() as u32]);
         m.extend(setup);
         self.tell(1 << 30 | n << 16 | self.image.copier, n << 16 | m.len() as u32, &m)
     }
 
-    /// Dal copiatore dei microfoni (catena 1) a quello del computer (catena 0): unisce o separa.
-    fn wire(&mut self, on: bool) -> Result<(), Error> {
+    /// Dal copiatore della catena `from` a quello della catena `to`: unisce o separa.
+    fn wire(&mut self, from: u32, to: u32, on: bool) -> Result<(), Error> {
         let id = self.image.copier;
-        self.tell(1 << 30 | if on { 5 } else { 6 } << 24 | 1 << 16 | id, id, &[])
+        self.tell(1 << 30 | if on { 5 } else { 6 } << 24 | from << 16 | id, to << 16 | id, &[])
     }
 
     /// I registri del flusso `index` dalla parte del collegamento.
@@ -507,57 +557,159 @@ impl Sof {
         self.pp + 0x10 + 0x10 * (self.hda.streams.0 + self.hda.streams.1 + index)
     }
 
-    /// Costruisce il microfono nel DSP e lo mette in moto; il flusso del controller è già pronto.
-    fn build(&mut self) -> Result<(), Error> {
-        let (ear, tag) = (self.ear(), self.ear() as u32 + 1);
-        self.copier(0, 1 << 8 | tag - 1, &[])?;
-        let mut setup = self.mics.setup.clone();
-        let far = self.far(ear);
+    /// La porta `k` entra? Il suo numero di flusso, e le catene: quella da cui parte il suono e quella dove arriva.
+    fn road(&self, k: usize, index: usize) -> (bool, u32, u32, u32) {
+        let input = index < self.hda.streams.0;
+        let (near, far) = (2 * k as u32, 2 * k as u32 + 1);
+        if input { (true, index as u32 + 1, far, near) } else { (false, (index - self.hda.streams.0) as u32 + 1, near, far) }
+    }
+
+    /// Ciò che il DSP deve sapere dell'altra parte: collegamento, regolazioni, campioni, e i canali da 32 bit che passano.
+    fn other(&self, to: To, input: bool, tag: u32) -> Result<(u32, Vec<u32>, Shape, u8), Error> {
+        // Dai Core Ultra 200 V il DSP arriva ai collegamenti da un flusso del controller: gli si dice qual è.
+        let flow = |device: u32, mask: u32| {
+            let mut v = vec![0x1000, 148, 0x0101, tag - 1, tag, 1, device, mask];
+            v.resize(39, 0);
+            v
+        };
+        let new = self.gen >= Gen::Ace2;
+        match to {
+            To::Mics => {
+                let m = self.mics.as_ref().ok_or(Error::Unsupported)?;
+                let mut setup = m.setup.clone();
+                setup.extend(if new { flow(0, 0) } else { vec![] });
+                let (ch, bits) = (m.ch as u32, m.bits as u32);
+                Ok((0xB << 8 | m.index as u32, setup, Shape(ch, bits, bits, 1), if m.bits == 16 { m.ch.div_ceil(2) } else { m.ch }))
+            }
+            To::Chip(o) => {
+                let kind = if input { 0x11 } else { 0x10 } << 8;
+                let parts = &self.chips.outs[o].parts;
+                let mut setup = vec![0, parts.len() as u32];
+                let mut flows = vec![];
+                let mut node = 0x50; // un gruppo, quando sono più di uno
+                for &p in parts {
+                    let (gate, link) = self.chips.gate(p);
+                    let device = if new { (link as u32) << 8 | p.1 as u32 } else { kind | gate };
+                    setup.extend([device, 3]);
+                    flows.extend(if new { flow(device, 3) } else { vec![] });
+                    node = if parts.len() == 1 { gate } else { node };
+                }
+                setup.resize(34, 0);
+                setup.extend(flows);
+                Ok((kind | node, setup, Shape(2, 32, 24, 0), 2))
+            }
+        }
+    }
+
+    /// Costruisce la porta `k` nel DSP e la mette in moto; il flusso del controller è già pronto.
+    fn build(&mut self, k: usize, index: usize) -> Result<(), Error> {
+        let (input, tag, first, last) = self.road(k, index);
+        let (node, setup, shape, ch) = self.other(self.gates[k].to, input, tag)?;
+        let near = if let To::Mics = self.gates[k].to { shape } else { Shape(2, 32, 32, 1) };
+        let host = (input as u32) << 8 | tag - 1;
+        if input {
+            self.copier(last, host, &[], near, near)?;
+        } else {
+            self.copier(first, host, &[], near, near)?;
+        }
+        let far = self.far(index);
         if self.gen >= Gen::Ace2 {
-            // Qui i microfoni arrivano da un flusso del controller: lo si prepara, e si dice al DSP qual è.
             let b = &*self.hda.bus;
             for v in [1, 0] {
                 edit(b, far, 1, v);
                 until(b, 3000, far, 1, v);
             }
             edit(b, far, 0xF << 20, tag << 20);
-            let ch = if self.mics.bits == 16 { self.mics.ch.div_ceil(2) } else { self.mics.ch };
             b.write(far + 4, 2, format_word(Config::new(48_000, ch, Fmt::S32), 32).ok_or(Error::Unsupported)?);
-            setup.extend([0x1000, 148, 0x0101, tag - 1, tag, 1]);
-            setup.resize(setup.len() + 33, 0);
         }
-        self.copier(1, 0xB << 8 | self.mics.index as u32, &setup)?;
-        self.wire(true)?;
-        self.chain(19, 0, 3)?;
-        self.chain(19, 1, 3)?;
+        if input {
+            self.copier(first, node, &setup, shape, near)?;
+        } else {
+            self.copier(last, node, &setup, near, shape)?;
+        }
+        self.wire(first, last, true)?;
+        if !input {
+            self.hda.go(Self::sd(index));
+        }
+        self.chain(19, last, 3)?;
+        self.chain(19, first, 3)?;
         if self.gen >= Gen::Ace2 {
             edit(&*self.hda.bus, far, 0, 2);
         }
-        self.chain(19, 0, 4)?;
-        self.chain(19, 1, 4)
+        self.chain(19, last, 4)?;
+        self.chain(19, first, 4)?;
+        if input {
+            self.hda.go(Self::sd(index));
+        }
+        Ok(())
     }
 
-    /// Ferma il microfono e lo toglie dal DSP. Va bene anche a metà: ciò che non c'è risponde con un errore.
-    fn dismantle(&mut self) {
-        let ear = self.ear();
-        let _ = self.chain(19, 1, 3);
-        let _ = self.chain(19, 0, 3);
-        self.hda.stop(Self::sd(ear));
+    /// Ferma la porta `k` e la toglie dal DSP. Va bene anche a metà: ciò che non c'è risponde con un errore.
+    fn dismantle(&mut self, k: usize, index: usize) {
+        let (_, _, first, last) = self.road(k, index);
+        let _ = self.chain(19, first, 3);
+        let _ = self.chain(19, last, 3);
+        self.hda.stop(Self::sd(index));
         if self.gen >= Gen::Ace2 {
-            edit(&*self.hda.bus, self.far(ear), 2, 0);
+            edit(&*self.hda.bus, self.far(index), 2, 0);
         }
-        let _ = self.chain(19, 1, 2);
-        let _ = self.chain(19, 0, 2);
-        let _ = self.wire(false);
-        let _ = self.chain(18, 1, 0);
-        let _ = self.chain(18, 0, 0);
+        let _ = self.chain(19, first, 2);
+        let _ = self.chain(19, last, 2);
+        let _ = self.wire(first, last, false);
+        let _ = self.chain(18, first, 0);
+        let _ = self.chain(18, last, 0);
         if self.gen >= Gen::Ace2 {
-            edit(&*self.hda.bus, self.far(ear), 0xF << 20, 0);
+            edit(&*self.hda.bus, self.far(index), 0xF << 20, 0);
         }
-        self.part(ear, false);
-        if self.gen.old() {
-            edit(&*self.hda.bus, EM2, 0, 1 << 13);
+        self.part(index, false);
+    }
+
+    /// Un flusso libero, dal fondo: di quelli che i codec HDA non usano.
+    fn spare(&self, input: bool) -> Option<usize> {
+        let end = self.hda.streams.0 + if input { 0 } else { self.hda.streams.1 };
+        (end - self.hda.kept..end).rev().find(|i| !self.gates.iter().filter_map(|g| g.tap.as_ref()).any(|t| t.index == *i))
+    }
+
+    /// Il posto di una porta fra quelle del DSP.
+    fn gate(&self, port: usize) -> Option<usize> {
+        self.gates.iter().position(|g| g.port == port)
+    }
+
+    /// Accende la strada della porta `k` dentro i chip e nel DSP.
+    fn start(&mut self, k: usize, index: usize) -> Result<(), Error> {
+        let (input, tag, ..) = self.road(k, index);
+        let To::Chip(o) = self.gates[k].to else { return self.build(k, index) };
+        let io = Io { dsp: &*self.dsp, hda: &*self.hda.bus };
+        self.chips.bind(&io, o, tag);
+        self.chips.light(&io, o, true).map_err(|_| Error::Lost)?;
+        // Chi ascolta comincia dal chip, chi suona ci arriva per ultimo.
+        if input {
+            self.chips.turn(&io, o, true).map_err(|_| Error::Lost)?;
+            return self.build(k, index);
         }
+        self.build(k, index)?;
+        let io = Io { dsp: &*self.dsp, hda: &*self.hda.bus };
+        self.chips.turn(&io, o, true).map_err(|_| Error::Lost)
+    }
+
+    /// Le porte dei chip SoundWire com'è adesso ogni presa; la prima volta nascono.
+    fn mirror(&mut self) {
+        if self.chips.ready() && !self.gates.iter().any(|g| g.to != To::Mics) {
+            self.chips.found().for_each(|c| (self.log)(&c));
+        }
+        for (o, out) in self.chips.outs.iter().enumerate() {
+            let port = match self.gates.iter().find(|g| g.to == To::Chip(o)) {
+                Some(g) => g.port,
+                None => {
+                    // Oltre la posizione che dichiara, il DSP ha già preso il millisecondo dopo.
+                    let port = self.hda.add(Port { input: out.input, kind: out.kind, ch: 0b10, loose: false, rates: rates(&[48_000]), fmts: Fmt::S32.bit(), plugged: false, fifo: if out.input { 192 } else { 48 } });
+                    self.gates.push(Gate { port, to: To::Chip(o), tap: None });
+                    port
+                }
+            };
+            self.hda.ports[port].plugged = out.plugged;
+        }
+        self.news = true;
     }
 
     /// Un passo della partenza, o i messaggi arrivati da soli.
@@ -578,7 +730,10 @@ impl Sof {
             State::Greeting(end) => match self.next() {
                 Some((m, _)) if m >> 24 == 27 && m >> 16 & 0xFF == 8 => {
                     (self.state, self.news) = (State::Ready, true);
-                    self.hda.ports[self.mic].plugged = true;
+                    if let Some(g) = self.gates.iter().find(|g| g.to == To::Mics) {
+                        self.hda.ports[g.port].plugged = true;
+                    }
+                    self.chips.start();
                 }
                 None if now > end => self.fail(),
                 _ => {}
@@ -588,6 +743,9 @@ impl Sof {
                     if crashed(n) {
                         return self.fail();
                     }
+                }
+                if self.chips.poll(&Io { dsp: &*self.dsp, hda: &*self.hda.bus }) {
+                    self.mirror();
                 }
             }
         }
@@ -602,7 +760,8 @@ fn crashed((m, _): (u32, u32)) -> bool {
 impl Card for Sof {
     fn name(&self) -> &str {
         match self.hda.name() {
-            "" => "Intel Smart Sound",
+            // Il nome non cambia quando i chip si presentano; del codec, se ce n'è uno, è solo il monitor.
+            n if n.is_empty() || self.hda.kept > 1 => "Intel Smart Sound",
             n => n,
         }
     }
@@ -612,65 +771,82 @@ impl Card for Sof {
     }
 
     fn open(&mut self, port: usize, c: Config) -> Result<(), Error> {
-        if port != self.mic {
-            return self.hda.open(port, c);
-        }
-        if self.state != State::Ready || self.tap.is_some() {
+        let Some(k) = self.gate(port) else { return self.hda.open(port, c) };
+        if self.state != State::Ready || self.gates[k].tap.is_some() || matches!(self.gates[k].to, To::Chip(_)) && !self.chips.ready() {
             return Err(Error::Lost);
         }
         let word = format_word(c, 32).ok_or(Error::Unsupported)?;
         let half = RING / 2 / (128 * c.frame()) * (128 * c.frame());
-        let buf = self.hda.bus.dma(RING).ok_or(Error::NoSpace)?;
-        let ear = self.ear();
-        self.part(ear, true);
-        if self.gen.old() {
+        let index = self.spare(self.hda.ports[port].input).ok_or(Error::NoSpace)?;
+        let mut buf = self.hda.bus.dma(RING).ok_or(Error::NoSpace)?;
+        buf.bytes().fill(0);
+        self.part(index, true);
+        let (input, tag, ..) = self.road(k, index);
+        if self.gen.old() && input {
             edit(&*self.hda.bus, EM2, 1 << 13, 0);
         }
-        self.hda.prime(Self::sd(ear), buf.bus, half, word, ear as u32 + 1);
-        self.tap = Some(Tap { buf, size: 2 * half, frame: c.frame(), lap: Lap::default() });
-        self.build().inspect(|_| self.hda.go(Self::sd(ear))).inspect_err(|_| self.close(port))
+        self.hda.prime(Self::sd(index), buf.bus, half, word, tag);
+        self.gates[k].tap = Some(Tap { buf, size: 2 * half, frame: c.frame(), index, lap: Lap::default() });
+        self.start(k, index).inspect_err(|_| self.close(port))
     }
 
     fn close(&mut self, port: usize) {
-        if port != self.mic {
-            self.hda.close(port);
-        } else if let Some(t) = self.tap.take() {
-            self.dismantle();
-            self.hda.bus.free(t.buf);
+        let Some(k) = self.gate(port) else { return self.hda.close(port) };
+        let Some(t) = self.gates[k].tap.take() else { return };
+        if let To::Chip(o) = self.gates[k].to {
+            self.chips.hush(&Io { dsp: &*self.dsp, hda: &*self.hda.bus }, o);
         }
+        self.dismantle(k, t.index);
+        if let To::Chip(o) = self.gates[k].to {
+            self.chips.bind(&Io { dsp: &*self.dsp, hda: &*self.hda.bus }, o, 0);
+        }
+        let ins = self.hda.streams.0;
+        if self.gen.old() && !self.gates.iter().filter_map(|g| g.tap.as_ref()).any(|t| t.index < ins) {
+            edit(&*self.hda.bus, EM2, 0, 1 << 13);
+        }
+        self.hda.bus.free(t.buf);
     }
 
     fn ring(&mut self, port: usize) -> &mut [u8] {
-        match &mut self.tap {
-            Some(t) if port == self.mic => &mut t.buf.bytes()[..t.size],
-            _ if port == self.mic => &mut [],
-            _ => self.hda.ring(port),
+        match self.gate(port) {
+            Some(k) => self.gates[k].tap.as_mut().map_or(&mut [], |t| &mut t.buf.bytes()[..t.size]),
+            None => self.hda.ring(port),
         }
     }
 
     fn pos(&mut self, port: usize) -> Result<u64, Error> {
-        if port != self.mic {
-            return self.hda.pos(port);
-        }
-        let at = DPIB + 0x20 * self.ear();
-        let t = self.tap.as_mut().ok_or(Error::Unsupported)?;
-        let now = self.hda.bus.read(at, 4) as usize;
+        let Some(k) = self.gate(port) else { return self.hda.pos(port) };
+        let t = self.gates[k].tap.as_mut().ok_or(Error::Unsupported)?;
+        let now = self.hda.bus.read(DPIB + 0x20 * t.index, 4) as usize;
         if now > t.size {
             return Err(Error::Lost);
         }
         Ok(t.lap.go(now, t.size) / t.frame as u64)
     }
 
+    /// Le due catene del DSP e il chip.
+    fn after(&self, port: usize) -> u32 {
+        if self.gate(port).is_some_and(|_| !self.hda.ports[port].input) { 8000 } else { 0 }
+    }
+
     fn raw_mic(&self, port: usize) -> bool {
-        port == self.mic
+        self.gate(port).is_some_and(|k| match self.gates[k].to {
+            To::Mics => true,
+            To::Chip(o) => self.chips.outs[o].raw,
+        })
+    }
+
+    fn late(&self) -> bool {
+        self.state != State::Off && self.hda.kept > 1
     }
 
     fn wake(&mut self) {
         (self.pci)(0x48, 1 << 6, 0);
         self.hda.wake();
         (self.pci)(0x48, 0, 1 << 6);
-        if self.mic != usize::MAX {
-            self.hda.ports[self.mic].plugged = false;
+        self.chips.stop();
+        self.gates.iter().for_each(|g| self.hda.ports[g.port].plugged = false);
+        if self.hda.kept != 0 {
             self.ignite();
         }
     }
