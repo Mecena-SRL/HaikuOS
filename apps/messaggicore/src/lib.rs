@@ -234,6 +234,8 @@ pub struct Messaggi {
     /// Il nome dell'utente del sistema, e quello scelto con `/profilo`.
     pub account: String,
     pub profile: Option<String>,
+    /// Chiesto dall'utente: (ripristina?, frase).
+    pub backup: Option<(bool, String)>,
     /// Nomi che gli altri dicono di sé (indirizzo, nome); e a chi ho già detto il mio.
     names: Vec<(String, String)>,
     told: Vec<String>,
@@ -344,6 +346,7 @@ impl Messaggi {
             receipts: true,
             account: String::new(),
             profile: None,
+            backup: None,
             names: Vec::new(),
             told: Vec::new(),
             picked: None,
@@ -479,6 +482,16 @@ impl Messaggi {
             self.compose.clear();
             return;
         }
+        let typed = self.compose.trim();
+        if let Some((restore, p)) = typed.strip_prefix("/copia ").map(|p| (false, p)).or_else(|| typed.strip_prefix("/ripristina ").map(|p| (true, p))) {
+            if p.trim().chars().count() < 8 {
+                self.note = "La frase della copia: almeno 8 caratteri".into();
+            } else {
+                self.backup = Some((restore, p.trim().into()));
+                self.compose.clear();
+            }
+            return;
+        }
         if let Some(n) = self.compose.trim().strip_prefix("/profilo ") {
             let n = n.trim().to_string_();
             self.set_profile(&n);
@@ -547,11 +560,12 @@ impl Messaggi {
             c.msgs.push(Msg { mine: true, text, t: now, id: mid, reply, wait, next: now + 1, ..Msg::default() });
         }
         let told: Vec<String> = wires.iter().map(|w| w.0.clone()).filter(|_| chan == Chan::Trama).collect();
-        for (to, w) in wires {
-            self.out.push((chan, to, w));
-        }
+        // Il nome parte prima del messaggio.
         for to in told {
             self.tell_name(&to);
+        }
+        for (to, w) in wires {
+            self.out.push((chan, to, w));
         }
         self.safety_of(id);
         self.compose.clear();
@@ -1261,6 +1275,11 @@ impl Messaggi {
             12 if self.sel.is_some() => {
                 self.compose = "/nome ".into();
                 (self.finding, self.punto) = (false, usize::MAX);
+            }
+            18 | 19 if self.sel.is_some() => {
+                self.compose = if id == 18 { "/copia " } else { "/ripristina " }.into();
+                (self.finding, self.punto) = (false, usize::MAX);
+                self.note = "Scrivi una frase di almeno 8 caratteri e invia".into();
             }
             13 => (self.picking, self.page, self.folder) = (Some(Vec::new()), false, 0),
             14 => self.leave(),
