@@ -1,7 +1,7 @@
 //! Il DOS in una finestra: la macchina di `apps/dos` chiusa nella sandbox. Vede solo il file che le si dà.
 //! Si apre un `.com`, un `.exe` del DOS o uno `.zip` (parte il programma che porta il suo nome, o il primo).
 //! Quello che il programma scrive resta nella cartella dell'app, un file per ogni programma aperto.
-//! I programmi di Windows 3.1 hanno il mouse. Non ancora: Maiusc/Ctrl/Alt da soli, mouse del DOS, joystick.
+//! Il mouse (un tasto) c'è per Windows 3.1 e DOS. Non ancora: Maiusc/Ctrl/Alt da soli, tasto destro, joystick.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -17,10 +17,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use gioco::kit::*;
 
-/// La macchina: quanto è veloce (istruzioni per microsecondo).
+/// La macchina: quanto è veloce (istruzioni per microsecondo). I programmi a 32 bit vanno quanto si può.
 const SPEED: u32 = 8;
+const SPEED_32: u32 = 40;
 /// La memoria oltre il megabyte.
-const EXT: usize = 16 << 20;
+const EXT: usize = 32 << 20;
+/// Il file più grande che si apre e quanto può pesare aperto.
+const MAX_FILE: usize = 8 << 20;
 const K_ALT: u32 = 1 << 25;
 const K_SHIFT: u32 = 1 << 26;
 
@@ -133,8 +136,8 @@ impl gioco::Gioco for Finestra {
         let mut dati = Vec::new();
         while let Some(b) = chiedi(1, dati.len() as u32) {
             let fine = b.len() < 4096;
-            // Due mega: il resto dello heap serve alla macchina.
-            if dati.len() + b.len() > 2 << 20 { return self.avviso = "Il file è troppo grande."; }
+            // Il resto dello heap serve alla macchina.
+            if dati.len() + b.len() > MAX_FILE { return self.avviso = "Il file è troppo grande."; }
             dati.extend_from_slice(&b);
             if fine { break; }
         }
@@ -178,7 +181,6 @@ impl gioco::Gioco for Finestra {
     fn clic(&mut self, _x: i32, _y: i32, _w: i32, _h: i32) {}
     fn punta(&mut self, x: i32, y: i32, w: i32, h: i32, giu: bool) {
         let Some(pc) = &mut self.pc else { return };
-        if !pc.windows() { return; }
         let (x0, y0, vw, vh) = dentro(w, h);
         pc.pointer((x - x0) * 640 / vw.max(1), (y - y0) * 480 / vh.max(1), giu);
     }
@@ -203,6 +205,7 @@ impl gioco::Gioco for Finestra {
         // Al più 70 immagini al secondo; se si resta indietro non si rincorre.
         if passati < 14 && !nuovo { return false; }
         self.ms = ms;
+        if pc.cpu.protected { pc.speed = SPEED_32; }
         pc.run(passati.min(50) as u64 * 1000);
         self.audio.extend(pc.audio());
         // Mai più di un quinto di secondo di ritardo.

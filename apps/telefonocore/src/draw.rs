@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{anteprima, azioni, fatto, vuoto, Anteprima, R_ALLARME, R_LATO, R_SCELTA, scelta, S_CESTINO, S_NIENTE, S_OROLOGIO, cerca, item, label, menu, put_str, rect, scorre, scorsa, segno, testata, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{campo_con, anteprima, azioni, fatto, vuoto, Anteprima, R_ALLARME, R_LATO, R_SCELTA, scelta, S_CESTINO, S_NIENTE, S_OROLOGIO, cerca, item, label, menu, put_str, rect, scorre, scorsa, segno, testata, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -103,6 +103,7 @@ impl Telefono {
                 (_, Pagina::Scheda) if self.sel.is_some() => self.scheda(o, a),
                 (_, Pagina::Protezione) => self.protezione(o, a),
                 (_, Pagina::Bloccati) => self.bloccati_(o, a),
+                (_, Pagina::Linea) => self.linea(o, a),
                 _ => self.elenco(o, a),
             };
         }
@@ -120,6 +121,7 @@ impl Telefono {
             (true, _) => self.chiamata(o, cut(560)),
             (_, Pagina::Protezione) => self.protezione(o, cut(620)),
             (_, Pagina::Bloccati) => self.bloccati_(o, cut(620)),
+            (_, Pagina::Linea) => self.linea(o, cut(520)),
             (_, Pagina::Scheda) if self.sel.is_some() => self.scheda(o, cut(640)),
             _ => self.tastiera(o, cut(420)),
         }
@@ -130,6 +132,13 @@ impl Telefono {
     fn elenco(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
         let (fs, sm, f) = (self.m.fs, self.sm(), self.forma());
         let mut y = y0 + 10;
+        // Senza linea: detto in cima, e un tocco porta a collegarne una.
+        if !self.ph.modem.online && self.find.is_empty() {
+            let r = [x + 12, y, w - 24, 48];
+            quieto(o, r, WINDOW, ACCENT, None, "Collega un account telefonico", sm);
+            self.hits.push((r, Hit::Linea));
+            y += 58;
+        }
         if self.posti().larghi(&self.m)[0] == 0 {
             // In un foglio basso i preferiti lasciano il posto alle chiamate.
             let pref: Vec<String> = self.preferiti().iter().filter(|_| h >= 320).map(|c| c.name.clone()).collect();
@@ -400,7 +409,11 @@ impl Telefono {
         // (Tastiera, Vivavoce, Aspetta per me). In mezzo la trascrizione o il menu: il volto solo se
         // dopo tutto questo resta posto.
         let fila = if w >= 460 && h < 560 { 6 } else { 3 };
-        let cmd: &[usize] = if c.ivr.is_empty() || fila == 6 || h >= 600 { &[0, 1, 2, 3, 4, 5] } else { &[1, 2, 5] };
+        let cmd: &[usize] = match () {
+            _ if !self.motore => &[0, 1, 4],
+            _ if c.ivr.is_empty() || fila == 6 || h >= 600 => &[0, 1, 2, 3, 4, 5],
+            _ => &[1, 2, 5],
+        };
         let file = (cmd.len() as i32 + fila - 1) / fila;
         let mezzo = if c.tasti { 4 * 48 + 30 + fs * 2 - file * 84 } else if !c.ivr.is_empty() { 150 } else if c.righe.is_empty() { 0 } else { 100 };
         if ring || h - 86 - file * 84 - mezzo - (y - y0) - 84 - fs * 6 - 22 >= 0 {
@@ -433,8 +446,13 @@ impl Telefono {
             pillola(o, a, 28, DIST, WINDOW, S_HANG, "Rifiuta", fs + 1);
             pillola(o, b, 28, BENE, WINDOW, S_CALL, "Rispondi", fs + 1);
             let ar = [cx - 140, a[1] - 60, 280, 42];
-            quieto(o, ar, WINDOW, ACCENT, Some(S_SHIELD), "Fai rispondere l'assistente", sm);
-            self.hits.extend([(a, Hit::Rifiuta(false)), (b, Hit::Rispondi), (ar, Hit::Assistente)]);
+            if self.motore {
+                quieto(o, ar, WINDOW, ACCENT, Some(S_SHIELD), "Fai rispondere l'assistente", sm);
+            }
+            self.hits.extend([(a, Hit::Rifiuta(false)), (b, Hit::Rispondi)]);
+            if self.motore {
+                self.hits.push((ar, Hit::Assistente));
+            }
             return;
         }
         let tr = [cx - 104, bottom - 56, 208, 56];
@@ -730,18 +748,26 @@ impl Telefono {
         y += 108;
         occhiello(o, p, y, "CHIAMATE INDESIDERATE", fs);
         y += 20;
-        y = self.voce_si(o, [p, y, iw], "Filtra gli sconosciuti", "risponde l'assistente e ti scrive chi è", 0, self.filtra);
+        if self.motore {
+            y = self.voce_si(o, [p, y, iw], "Filtra gli sconosciuti", "risponde l'assistente e ti scrive chi è", 0, self.filtra);
+        }
         y = self.voce_si(o, [p, y, iw], "Blocca il sospetto spam", "oltre 50 segnalazioni non squilla", 1, self.blocca_spam);
         label(o, p, ty(y, 48, fs), 0, 0, TEXT, 0, "Numeri bloccati");
         label(o, p + iw - 70, ty(y, 48, fs), 44, 0, TEXT2, 2 | 4, &format!("{}", self.bloccati.len()));
         segno(o, p + iw - 18, y + 15, 18, S_CHEV, TEXT2);
         self.hits.push(([p, y, iw, 48], Hit::Bloccati));
+        y += 50;
+        label(o, p, ty(y, 48, fs), 0, 0, TEXT, 0, "Linea telefonica");
+        segno(o, p + iw - 18, y + 15, 18, S_CHEV, TEXT2);
+        self.hits.push(([p, y, iw, 48], Hit::Linea));
         y += 62;
-        occhiello(o, p, y, "REGISTRAZIONE", fs);
-        y += 20;
-        y = self.voce_si(o, [p, y, iw], "Avvisa sempre l'altra persona", "«La chiamata viene registrata»", 2, self.avvisa);
-        y = self.voce_si(o, [p, y, iw], "Trascrizione e riassunto", "sul telefono, senza rete", 3, self.trascrivi);
-        y += 4;
+        if self.motore {
+            occhiello(o, p, y, "REGISTRAZIONE", fs);
+            y += 20;
+            y = self.voce_si(o, [p, y, iw], "Avvisa sempre l'altra persona", "«La chiamata viene registrata»", 2, self.avvisa);
+            y = self.voce_si(o, [p, y, iw], "Trascrizione e riassunto", "sul telefono, senza rete", 3, self.trascrivi);
+            y += 4;
+        }
         occhiello(o, p, y, "IN ITALIA", fs);
         y += 22;
         label(o, p, y, 0, 0, TEXT, 0, "Registro delle opposizioni");
@@ -771,6 +797,36 @@ impl Telefono {
 
     /// Telefono a tasti (240×320): niente tessere, i tasti sono veri. In chiamata chi e il tempo; con
     /// le cifre scritte «Componi» e chi corrisponde; se no le chiamate, ‹ › cambiano filtro.
+    /// Linea: l'account telefonico su internet (SIP) da cui si chiama e si riceve.
+    fn linea(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
+        let (fs, sm, lh) = (self.m.fs, self.sm(), self.m.lh);
+        let (cw, fh) = ((w - 32).min(440), lh + 10);
+        let cx = x + (w - cw) / 2;
+        let mut y = y0 + 16;
+        if h >= 420 {
+            para(o, [cx, y, cw, lh * 3], 0, TEXT2, "Le chiamate passano da un account VoIP (SIP) di un operatore. La voce viaggia senza cifratura, come su un telefono fisso.");
+            y += lh * 3 + 10;
+        }
+        for (k, (nome, cosa)) in CAMPI.into_iter().enumerate() {
+            label(o, cx, y, 0, sm as u8, TEXT2, 0, nome);
+            let r = [cx, y + lh, cw, fh];
+            let visto = if k == 2 { "•".repeat(self.conto[k].chars().count()) } else { self.conto[k].clone() };
+            campo_con(o, r, (self.campo as usize == k) as u8, &visto, cosa);
+            self.hits.push((r, Hit::Campo(k as u8)));
+            y += lh + fh + 8;
+        }
+        let r = [cx, y + 6, cw, 48];
+        pillola(o, r, 16, ACCENT, BIANCO, S_CALL, "Collega", fs + 1);
+        self.hits.push((r, Hit::Collega));
+        y += 62;
+        fit(o, [cx, y, cw], sm as u8, TEXT2, false, &self.stato_linea);
+        if self.ph.modem.online {
+            let r = [cx, y + lh + 8, cw, 40];
+            quieto(o, r, WINDOW, DIST, None, "Scollega", sm);
+            self.hits.push((r, Hit::Scollega));
+        }
+    }
+
     fn tasti(&mut self, o: &mut Vec<u8>, w: i32, h: i32) {
         let (fs, lh) = (self.m.fs, self.m.lh);
         if let Some(c) = self.cur.clone() {
@@ -893,10 +949,14 @@ impl Telefono {
             if self.squilla() {
                 item(o, 20, 0, "Ctrl Invio", "Rispondi");
                 item(o, 21, 0, "", "Rifiuta");
-                item(o, 29, c.filtro as u8, "", "Fai rispondere l'assistente");
+                if self.motore {
+                    item(o, 29, c.filtro as u8, "", "Fai rispondere l'assistente");
+                }
             } else {
                 for (i, k) in ["Ctrl M", "Ctrl T", "Ctrl L", "Ctrl R", "Ctrl H", ""].iter().enumerate() {
-                    item(o, 22 + i as u16, (c.flag(i) as u8) << 1, k, COMANDI[i]);
+                    if self.motore || !matches!(i, 2 | 3 | 5) {
+                        item(o, 22 + i as u16, (c.flag(i) as u8) << 1, k, COMANDI[i]);
+                    }
                 }
                 o.push(3);
                 item(o, 28, 0, "Ctrl Invio", "Termina");
@@ -905,10 +965,13 @@ impl Telefono {
         menu(o, "Protezione");
         item(o, 4, 0, "", "Protezione");
         item(o, 5, 0, "", "Numeri bloccati");
+        item(o, 43, call as u8, "Ctrl K", "Linea telefonica");
         o.push(3);
         let si = [("Filtra gli sconosciuti", self.filtra), ("Blocca il sospetto spam", self.blocca_spam), ("Avvisa sempre l'altra persona", self.avvisa), ("Trascrizione e riassunto", self.trascrivi)];
         for (i, (l, v)) in si.iter().enumerate() {
-            item(o, 30 + i as u16, (*v as u8) << 1, "", l);
+            if self.motore || i == 1 {
+                item(o, 30 + i as u16, (*v as u8) << 1, "", l);
+            }
         }
         if self.da_ricordare().is_some() {
             o.push(3);
@@ -931,6 +994,7 @@ impl Telefono {
                 (_, Pagina::Scheda) => Some((true, String::new())),
                 (_, Pagina::Protezione) => Some((true, "Protezione".into())),
                 (_, Pagina::Bloccati) => Some((true, "Numeri bloccati".into())),
+                (_, Pagina::Linea) => Some((true, "Linea telefonica".into())),
                 _ => None,
             };
             match pag {

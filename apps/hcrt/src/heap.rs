@@ -6,7 +6,7 @@ use core::ptr::{copy_nonoverlapping, null_mut, write_bytes};
 
 const SMALL: usize = 1024;
 const ARENA: usize = 1 << 18;
-const MARK: usize = 0x6861_696B_7520_6865;
+const MARK: u64 = 0x6861_696B_7520_6865;
 struct Pool {
     free: [*mut u8; SMALL / 16 + 1],
     at: *mut u8,
@@ -17,11 +17,11 @@ static mut POOL: Pool = Pool { free: [null_mut(); SMALL / 16 + 1], at: null_mut(
 
 /// Il posto di `p` e la misura chiesta, se è davvero un pezzo in uso.
 unsafe fn size(p: *mut u8) -> Option<(usize, usize)> {
-    let [n, m] = p.wrapping_sub(16).cast::<[usize; 2]>().read_unaligned();
-    (m == (p as usize - 16) ^ MARK).then_some((n & 0xFFFF_FFFF, n >> 32))
+    let [n, m] = p.wrapping_sub(16).cast::<[u64; 2]>().read_unaligned();
+    (m == (p as u64 - 16) ^ MARK).then_some((n as u32 as usize, (n >> 32) as usize))
 }
 unsafe fn mark(p: *mut u8, room: usize, n: usize) {
-    *p.sub(16).cast() = [room | n << 32, (p as usize - 16) ^ MARK];
+    *p.sub(16).cast() = [room as u64 | (n as u64) << 32, (p as u64 - 16) ^ MARK];
 }
 
 k! {
@@ -49,7 +49,7 @@ k! {
         let Some((room, _)) = size(p) else { return 0 };
         if room > SMALL { return HaikuFree(p); }
         let s = &mut *&raw mut POOL;
-        *p.sub(8).cast() = 0usize;
+        *p.sub(8).cast() = 0u64;
         s.lock.take();
         *p.cast() = s.free[room / 16];
         s.free[room / 16] = p;

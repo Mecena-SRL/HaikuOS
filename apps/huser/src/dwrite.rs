@@ -36,25 +36,27 @@ pub struct Run { face: *mut Com<Face>, em: f32, n: u32, ids: *const u16, adv: *c
 
 
 const FACTORY: [Id; 3] = [(0xb859ee5a, 0x48), (0x30572f99, 0x6a), (0x0439fc60, 0xec)];
-static FACTORY_T: Table<31> = table!(ask::<()> add::<()> release::<()> all_fonts own_fonts fine_2 fine_2 file_at file_own new_face params params_at params_own fine_2 fine_2
-    none none gdi none none none none none look all_fonts params_1 fallback none none params_2 look_2);
+const fn fine(n: usize) -> *const () { com::mute::<0>(n) }
+const fn none(n: usize) -> *const () { com::mute::<NOT_DONE>(n) }
+static FACTORY_T: Table<31> = table!(ask::<()> add::<()> release::<()> all_fonts own_fonts fine(2) fine(2) file_at file_own new_face params params_at params_own fine(2) fine(2)
+    none(9) none(2) gdi none(7) none(10) none(3) none(2) none(5) look all_fonts params_1 fallback none(2) none(9) params_2 look_2);
 static THE: Com<()> = Com::fixed(&FACTORY_T, &FACTORY, ());
 static COLL_T: Table<7> = table!(ask::<Coll> add::<Coll> release::<Coll> coll_n coll_get coll_find coll_of);
 static FAM_T: Table<9> = table!(ask::<Fam> add::<Fam> release::<Fam> fam_coll fam_n fam_get fam_names fam_best fam_list);
 static LIST_T: Table<6> = table!(ask::<List> add::<List> release::<List> list_coll list_n list_get);
-static FONT_T: Table<19> = table!(ask::<Font> add::<Font> release::<Font> font_fam font_weight font_stretch font_slope no font_names font_info font_sims font_metrics
-    font_has font_face font_metrics_1 font_panose font_ranges font_mono no);
+static FONT_T: Table<19> = table!(ask::<Font> add::<Font> release::<Font> font_fam font_weight font_stretch font_slope fine(1) font_names font_info font_sims font_metrics
+    font_has font_face font_metrics_1 font_panose font_ranges font_mono fine(1));
 static NAMES_T: Table<9> = table!(ask::<Names> add::<Names> release::<Names> one names_find names_place names_place_get names_len names_get);
-static FACE_T: Table<35> = table!(ask::<Face> add::<Face> release::<Face> face_kind face_files no face_sims no face_metrics face_n face_glyphs face_ids face_table
-    fine_2 face_outline face_mode face_metrics_px face_glyphs_px face_metrics_1 face_metrics_px_1 face_caret face_ranges face_mono face_adv face_adv_px face_kern no
-    face_mode_1 face_tall no no no no no_colors face_mode_2);
+static FACE_T: Table<35> = table!(ask::<Face> add::<Face> release::<Face> face_kind face_files fine(1) face_sims fine(1) face_metrics face_n face_glyphs face_ids face_table
+    fine(2) face_outline face_mode face_metrics_px face_glyphs_px face_metrics_1 face_metrics_px_1 face_caret face_ranges face_mono face_adv face_adv_px face_kern fine(1)
+    face_mode_1 face_tall fine(1) fine(1) fine(1) fine(1) no_colors face_mode_2);
 static FILE_T: Table<6> = table!(ask::<Source> add::<Source> release::<Source> file_key file_loader file_kind);
 static LOADER_T: Table<7> = table!(ask::<()> add::<()> release::<()> load_open load_len load_path load_time);
 static LOADER: Com<()> = Com::fixed(&LOADER_T, &[(0x727cad4e, 0x49), (0xb2d9f3ec, 0xa2)], ());
 static STREAM_T: Table<7> = table!(ask::<Stream> add::<Stream> release::<Stream> stream_get stream_free stream_len stream_time);
 static LOOK_T: Table<6> = table!(ask::<Look> add::<Look> release::<Look> look_box look_ink look_mix);
 static PARAMS_T: Table<11> = table!(ask::<Params> add::<Params> release::<Params> p_gamma p_contrast p_level p_geometry p_mode p_contrast p_fit p_mode);
-static GDI_T: Table<8> = table!(ask::<()> add::<()> release::<()> gdi_font gdi_log gdi_log_face gdi_face_of none);
+static GDI_T: Table<8> = table!(ask::<()> add::<()> release::<()> gdi_font gdi_log gdi_log_face gdi_face_of none(5));
 static GDI: Com<()> = Com::fixed(&GDI_T, &[(0x1edd9491, 0x3a)], ());
 static FALL_T: Table<4> = table!(ask::<()> add::<()> release::<()> fall_map);
 static FALL: Com<()> = Com::fixed(&FALL_T, &[(0xefa008f9, 0x1f)], ());
@@ -191,11 +193,8 @@ w! {
 }
 
 com! {
-    fn fine_2(_t: usize, _a: usize) -> u32 { 0 }
-    fn no(_t: usize) -> u32 { 0 }
     fn one(_t: usize) -> u32 { 1 }
     /// Quello che non facciamo: niente al posto di quello chiesto non si può scrivere, perché ognuna lo vuole altrove.
-    fn none() -> u32 { NOT_DONE }
     fn no_colors(_t: usize, _i: u32, _f: u32, _n: u32, _o: usize) -> u32 { NO_FONT }
 
     // ---- Chi dà tutto il resto ----

@@ -41,10 +41,15 @@ fn scritta(fonts: &mut Fonts, p: &Pezzo, w: i32, h: i32) -> Image {
         t.alfa = true;
     }
     let mut d = Painter::su(dove, w, h, 256, Some(fonts));
-    let fs = ((h as f32 * numero(&p.dati, "corpo", 0.1)) as i32).max(6);
+    // In un quadro alto e stretto conta la larghezza; e una riga non esce mai dai bordi.
+    let mut fs = ((h.min(w * 3 / 4) as f32 * numero(&p.dati, "corpo", 0.1)) as i32).max(6);
+    let (c, wt) = (colore_di(&p.dati), if numero(&p.dati, "forte", 1.0) > 0.0 { Weight::Bold } else { Weight::Regular });
+    let larga = p.testo.lines().map(|r| d.width_raw(fs, r, Face::Ui, wt)).max().unwrap_or(0);
+    if larga > w * 9 / 10 {
+        fs = (fs * (w * 9 / 10) / larga).max(6);
+    }
     let (righe, passo) = (p.testo.lines().count() as i32, fs * 5 / 4);
     let mut y = h / 2 + (h as f32 * numero(&p.dati, "y", 0.0)) as i32 - righe * passo / 2;
-    let (c, wt) = (colore_di(&p.dati), if numero(&p.dati, "forte", 1.0) > 0.0 { Weight::Bold } else { Weight::Regular });
     for r in p.testo.lines() {
         let l = d.width_raw(fs, r, Face::Ui, wt);
         let x = if numero(&p.dati, "sinistra", 0.0) > 0.0 { w / 14 } else { (w - l) / 2 };
@@ -84,6 +89,28 @@ pub fn quadro(film: &Film, sala: &mut Sala, fonts: &mut Fonts, serie: Id, camera
     tutto
 }
 
+/// Mentre va, i fotogrammi che stanno per servire in un quadro alto `h`: i prossimi di adesso, al passo `velo` a cui va, e il
+/// primo dopo il prossimo taglio.
+pub(crate) fn prepara(film: &Film, sala: &mut Sala, serie: Id, t: Tempo, velo: i64, h: i32) {
+    let f = film.get::<Serie>(serie).map_or(1, |s| s.fps.fot()) * velo;
+    let mut visti = Vec::new();
+    for k in [1, 2, 3, 4, 6, 25] {
+        for s in film.strati(serie, 0, t + f * k) {
+            let Some(p) = film.get::<Pezzo>(s.pezzo) else { continue };
+            // Di un pezzo lontano conta solo dove comincia.
+            if k > 6 && visti.contains(&s.pezzo) {
+                continue;
+            }
+            visti.push(s.pezzo);
+            if let Some(r) = film.get::<Ripresa>(p.fonte) {
+                let q = if k <= 6 { s.quando } else { p.quando(if velo < 0 { p.a + p.lungo + f } else { p.a }) };
+                let (id, q) = if r.madre != 0 { (r.madre, q + r.da) } else { (p.fonte, q) };
+                sala.prepara(id, q, misura(&s, h), k <= 6);
+            }
+        }
+    }
+}
+
 /// Che cosa si guarda: il film, o una ripresa da sola, come un film di un pezzo.
 pub struct Spia {
     pub ripresa: Id,
@@ -117,6 +144,12 @@ impl Moviola {
             None => (&self.film, self.serie(), self.sbircia.unwrap_or(self.v.t)),
         }
     }
+    /// Di quando è l'immagine, al fotogramma: in fondo al film resta l'ultimo.
+    pub(crate) fn istante(&self) -> Tempo {
+        let (f, s, t) = self.in_vista();
+        let t = t.min(f.lunga(s) - 1).max(0);
+        f.get::<Serie>(s).map_or(t, |s| s.fps.da(s.fps.a(t)))
+    }
     fn barra(&self) -> i32 {
         if self.v.modo == 0 { 48 } else { 32 }
     }
@@ -133,8 +166,7 @@ impl Moviola {
     pub(crate) fn componi_ora(&mut self) -> bool {
         let c = self.cornice();
         let (w, h) = ((c.w * self.s) >> 8, (c.h * self.s) >> 8);
-        let (film, serie, t) = self.in_vista();
-        let t = film.get::<Serie>(serie).map_or(t, |s| s.fps.da(s.fps.a(t)));
+        let ((film, serie, _), t) = (self.in_vista(), self.istante());
         let chiave = (film.versione, self.spia.as_ref().map_or(0, |s| s.ripresa), t, w, h);
         if w < 2 || h < 2 || self.fatta.is_some_and(|(c, p)| c == chiave && p.is_none_or(|p| p == self.sala.usciti)) {
             return false;
@@ -147,29 +179,10 @@ impl Moviola {
         self.fatta = Some((chiave, (!tutto).then_some(self.sala.usciti)));
         true
     }
-    /// Mentre va, i fotogrammi che stanno per servire: i prossimi di adesso, e il primo dopo il prossimo taglio.
     pub(crate) fn prepara(&mut self) {
         let film = self.spia.as_ref().map_or(&self.film, |s| &s.film);
         let (serie, t) = self.spia.as_ref().map_or((self.film.titolo().serie, self.v.t), |s| (s.film.titolo().serie, s.t));
-        // Verso dove va, al passo a cui va.
-        let velo = self.suona.as_ref().map_or(1, |s| s.velo);
-        let f = film.get::<Serie>(serie).map_or(1, |s| s.fps.fot()) * velo;
-        let mut visti = Vec::new();
-        for k in [1, 2, 3, 4, 6, 25] {
-            for s in film.strati(serie, 0, t + f * k) {
-                let Some(p) = film.get::<Pezzo>(s.pezzo) else { continue };
-                // Di un pezzo lontano conta solo dove comincia.
-                if k > 6 && visti.contains(&s.pezzo) {
-                    continue;
-                }
-                visti.push(s.pezzo);
-                if let Some(r) = film.get::<Ripresa>(p.fonte) {
-                    let q = if k <= 6 { s.quando } else { p.quando(if velo < 0 { p.a + p.lungo + f } else { p.a }) };
-                    let (id, q) = if r.madre != 0 { (r.madre, q + r.da) } else { (p.fonte, q) };
-                    self.sala.prepara(id, q, misura(&s, self.quadro.h), k <= 6);
-                }
-            }
-        }
+        prepara(film, &mut self.sala, serie, t, self.suona.as_ref().map_or(1, |s| s.velo), self.quadro.h);
     }
 
     pub(crate) fn disegna_visore(&mut self, d: &mut Penna, r: Rect) {
@@ -198,8 +211,8 @@ impl Moviola {
     /// Il pezzo sotto la testina viene da un file che non si è ancora ritrovato.
     /// Perché sullo schermo non c'è niente, quando dovrebbe esserci una ripresa.
     fn manca(&self) -> Option<String> {
-        let (f, s, t) = self.in_vista();
-        let p = f.get::<Pezzo>(f.strati(s, 0, t).last()?.pezzo)?;
+        let (f, s, _) = self.in_vista();
+        let p = f.get::<Pezzo>(f.strati(s, 0, self.istante()).last()?.pezzo)?;
         let r = f.get::<Ripresa>(p.fonte)?;
         let Some(x) = self.sala.filmato(if r.madre != 0 { r.madre } else { p.fonte }) else { return Some("Manca il file di questa ripresa: trascinalo qui".into()) };
         let di = prisma::codec::name(x.immagini.as_ref()?.traccia.codec);

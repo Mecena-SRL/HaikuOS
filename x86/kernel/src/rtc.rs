@@ -50,6 +50,19 @@ pub fn datetime() -> (u32, u32, u32, u32, u32, u32) {
     civil(secs() + zone() as i64 * 60)
 }
 
+/// `datetime` per chi la chiede a ogni fotogramma: ogni lettura sono 28 porte lente, e qui se ne fa una ogni 50 ms.
+/// `ms` è un orologio qualunque che cresce. Solo dal core 0.
+#[allow(dead_code)]
+pub fn datetime_a(ms: u64) -> (u32, u32, u32, u32, u32, u32) {
+    static mut LETTA: (u64, (u32, u32, u32, u32, u32, u32)) = (0, (0, 0, 0, 0, 0, 0));
+    // SAFETY: solo il core 0, fuori dagli interrupt.
+    let l = unsafe { &mut *core::ptr::addr_of_mut!(LETTA) };
+    if l.1 .0 == 0 || ms / 50 != l.0 {
+        *l = (ms / 50, datetime());
+    }
+    l.1
+}
+
 /// Sposta l'orologio della macchina di `delta` secondi (Impostazioni › Sistema).
 pub fn shift(delta: i32) {
     let (y, mo, d, h, mi, s) = civil(secs() + delta as i64);

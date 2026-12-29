@@ -2644,7 +2644,6 @@ const EN: &[(&str, &str)] = &[
     ("È per i Mac di una volta: a 32 bit, o con processore PowerPC.", "It is for old Macs: 32-bit, or with a PowerPC processor."),
     ("È solo per i Mac con processore Apple: per queste app il traduttore non c'è ancora.", "It is only for Macs with an Apple processor: the translator for these apps is not here yet."),
     ("È stata preparata su un altro computer: qui si installa col suo nome.", "It was prepared on another computer: install it here by its name."),
-    ("È un programma a 32 bit: per ora partono solo quelli a 64 bit.", "It is a 32-bit program: only 64-bit ones run for now."),
     ("È un programma con le finestre: per ora partono solo quelli da terminale.", "It is a windowed program: only command-line ones run for now."),
     ("è in Applicazioni", "is in Applications"),
     ("è in Musica.", "is in Music."),

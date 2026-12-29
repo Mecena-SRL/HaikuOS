@@ -178,6 +178,8 @@ Dal 28/12/2026 nel sistema vero non c'è più niente di inventato: senza una lin
 («Nessuna linea»), la cronologia comincia vuota e cercando si trova chi è in rubrica. Modem, chiamate e
 dati delle tavole restano solo in prove e anteprime.
 
+Cosa c'è e manca oggi, e le chiamate con un account SIP: [telefono-app.md](telefono-app.md).
+
 Cosa manca ancora: il modem (`SimModem` fa da coda dei comandi), la voce (trascrizione, assistente
 e menu vocale ricevono frasi da `Telefono::voce`, non c'è ancora un motore che ascolti), l'audio delle
 registrazioni (il lettore conta il tempo e segue la trascrizione), le segnalazioni di spam (solo quelle di

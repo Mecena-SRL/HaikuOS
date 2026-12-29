@@ -75,7 +75,7 @@ unsafe fn plain(s: *const u32) -> Vec<u8> {
     (0..).map(|i| *s.add(i)).take_while(|&c| c != 0 && c < 128).map(|c| c as u8).collect()
 }
 macro_rules! parse { ($($n:ident $w:ident $r:ty, $u:literal;)*) => { #[repr(C)]
-pub struct Pair(i64, i64);
+pub struct Two(i64, i64);
 /// Prima, in mezzo, dopo i due rami; oppure foglia.
 unsafe fn walk(n: *const [usize; 3], f: unsafe extern "C" fn(*const [usize; 3], i32, i32), deep: i32) {
     if (*n)[1] | (*n)[2] == 0 { return f(n, 3, deep); }
@@ -85,6 +85,8 @@ unsafe fn walk(n: *const [usize; 3], f: unsafe extern "C" fn(*const [usize; 3], 
     if (*n)[2] != 0 { walk((*n)[2] as _, f, deep + 1); }
     f(n, 2, deep);
 }
+instead!(strtold, 0, strtod);
+instead!(wcstold, 0, wcstod);
 c! { $(
     fn $n(s: *const u8, e: *mut *const u8, base: i32) -> $r { let (v, k) = int(bytes(s), base, $u); if !e.is_null() { *e = s.add(k); } v as $r }
     fn $w(s: *const u32, e: *mut *const u32, base: i32) -> $r { let (v, k) = int(&plain(s), base, $u); if !e.is_null() { *e = s.add(k); } v as $r }
@@ -161,7 +163,7 @@ pub unsafe fn random(b: *mut u8, n: usize) {
     while k < n { k += raw!(318, b.add(k), (n - k).min(256), 0).max(0) as usize; }
 }
 pub unsafe fn ends() {
-    while let Some((f, a)) = (*&raw mut ENDS).pop() { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(a); }
+    while let Some((f, a)) = (*&raw mut ENDS).pop() { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(f))(a); }
 }
 
 unsafe fn options(argc: i32, argv: *const *const u8, short: *const u8, long: *const [usize; 4], index: *mut i32, only: bool) -> i32 {
@@ -272,14 +274,14 @@ c! {
     }
     fn abs(v: i32) -> i32 { v.wrapping_abs() }
     fn labs(v: i64) -> i64 { v.wrapping_abs() }
-    fn ldiv(a: i64, b: i64) -> Pair { Pair(a.wrapping_div(b), a.wrapping_rem(b)) }
+    fn ldiv(a: i64, b: i64) -> Two { Two(a.wrapping_div(b), a.wrapping_rem(b)) }
     fn div(a: i32, b: i32) -> u64 { (a.wrapping_div(b) as u32 as u64) | (a.wrapping_rem(b) as u32 as u64) << 32 }
 
-    fn qsort(b: *mut u8, n: usize, w: usize, f: Cmp) { sort(b, n, w, &mut |a, b| f(a, b)) }
-    fn mergesort(b: *mut u8, n: usize, w: usize, f: Cmp) -> i32 { sort(b, n, w, &mut |a, b| f(a, b)); 0 }
-    fn qsort_r(b: *mut u8, n: usize, w: usize, x: usize, f: unsafe extern "C" fn(usize, *const u8, *const u8) -> i32) { sort(b, n, w, &mut |a, b| f(x, a, b)) }
+    fn qsort(b: *mut u8, n: usize, w: usize, f: Cmp) { let f = arm::fun(f); sort(b, n, w, &mut |a, b| f(a, b)) }
+    fn mergesort(b: *mut u8, n: usize, w: usize, f: Cmp) -> i32 { let f = arm::fun(f); sort(b, n, w, &mut |a, b| f(a, b)); 0 }
+    fn qsort_r(b: *mut u8, n: usize, w: usize, x: usize, f: unsafe extern "C" fn(usize, *const u8, *const u8) -> i32) { let f = arm::fun(f); sort(b, n, w, &mut |a, b| f(x, a, b)) }
     fn bsearch(k: *const u8, b: *const u8, n: usize, w: usize, f: Cmp) -> *const u8 {
-        let (mut lo, mut hi) = (0, n);
+        let (mut lo, mut hi, f) = (0, n, arm::fun(f));
         while lo < hi {
             let m = (lo + hi) / 2;
             let p = b.add(m * w);
@@ -289,19 +291,19 @@ c! {
     }
     // Albero di ricerca di `search.h`, senza bilanciarlo: dato, sinistra, destra.
     fn tsearch(k: usize, root: *mut *mut [usize; 3], f: Cmp) -> *mut [usize; 3] {
-        let mut p = root;
+        let (mut p, f) = (root, arm::fun(f));
         while !(*p).is_null() { let r = f(k as *const u8, (**p)[0] as *const u8); if r == 0 { return *p; } p = (&raw mut (**p)[if r < 0 { 1 } else { 2 }]).cast(); }
         *p = give(&[[k, 0, 0]]);
         *p
     }
     fn tfind(k: usize, root: *const *mut [usize; 3], f: Cmp) -> *mut [usize; 3] {
-        let mut p = if root.is_null() { null_mut() } else { *root };
+        let (mut p, f) = (if root.is_null() { null_mut() } else { *root }, arm::fun(f));
         while !p.is_null() { let r = f(k as *const u8, (*p)[0] as *const u8); if r == 0 { break; } p = (*p)[if r < 0 { 1 } else { 2 }] as *mut _; }
         p
     }
-    fn twalk(n: *const [usize; 3], f: unsafe extern "C" fn(*const [usize; 3], i32, i32)) { if !n.is_null() { walk(n, f, 0); } }
+    fn twalk(n: *const [usize; 3], f: unsafe extern "C" fn(*const [usize; 3], i32, i32)) { if !n.is_null() { walk(n, arm::fun(f), 0); } }
     fn tdelete(k: usize, root: *mut *mut [usize; 3], f: Cmp) -> *mut [usize; 3] {
-        let (mut p, mut up) = (root, *root);
+        let (mut p, mut up, f) = (root, *root, arm::fun(f));
         while !(*p).is_null() {
             let n = *p;
             let r = f(k as *const u8, (*n)[0] as *const u8);

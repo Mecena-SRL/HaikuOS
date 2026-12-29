@@ -3,7 +3,7 @@
 typedef unsigned long DWORD;
 typedef long LONG;
 typedef void *HANDLE;
-typedef unsigned long long ULONG_PTR;
+typedef __SIZE_TYPE__ ULONG_PTR;
 #define WINAPI __stdcall
 #define CALLBACK __stdcall
 #define INFINITE 0xFFFFFFFF
@@ -16,7 +16,11 @@ typedef unsigned long long ULONG_PTR;
 #define GetExceptionInformation() ((EXCEPTION_POINTERS *)_exception_info())
 #define AbnormalTermination _abnormal_termination
 struct EXCEPTION_RECORD { DWORD ExceptionCode, Flags; void *Next, *Address; DWORD N; ULONG_PTR ExceptionInformation[15]; };
+#ifdef __i386__
+struct CONTEXT { char prima[0xB0]; DWORD Eax, Ebp, Eip; };
+#else
 struct CONTEXT { char prima[0x78]; ULONG_PTR Rax, altri[15], Rip; };
+#endif
 struct EXCEPTION_POINTERS { EXCEPTION_RECORD *ExceptionRecord; CONTEXT *ContextRecord; };
 extern "C" {
 unsigned long __cdecl _exception_code(void);

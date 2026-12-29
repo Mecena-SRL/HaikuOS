@@ -1,0 +1,11 @@
+[package]
+name = "haiku-sip"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Telefonate SIP su UDP (registrazione, chiamate fatte e ricevute, toni) e voce RTP G.711: solo messaggi, la rete la dà chi lo usa; no_std + alloc"
+
+[dependencies]
+
+# Crate a sé, come apps/telefonocore: non fa parte del workspace principale.
+[workspace]

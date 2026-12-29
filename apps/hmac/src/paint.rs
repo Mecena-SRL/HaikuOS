@@ -138,7 +138,7 @@ class! { NSGradient: NSObject, 1 dies die1;
 /// Colori e punti, uno dopo l'altro, fino al primo colore che manca.
 unsafe extern "C" fn v_gradient(o: Ref, _s: Sel, mut c: Ref, va: fmt::Va) -> Ref { let (mut v, mut at) = (Vec::new(), Vec::new()); while c != 0 { v.push(rgba(c)); at.push(fmt::real_arg(va, false)); c = fmt::next(va) as Ref; } if !v.is_empty() { coll::write(o, 1, quartz::blendings(&v, |i| at[i])); } o }
 variadic! { _hmac_gradient 3 v_gradient; }
-crate::found::loose! { NSGradient; - "initWithColorsAndLocations:" "@;Ref" _hmac_gradient; }
+crate::found::loose! { NSGradient; - "initWithColorsAndLocations:" "Ref|Ref|Sel|Ref" _hmac_gradient; }
 unsafe extern "C" fn die1(o: Ref) { objc_release(field(o, 1)) }
 
 // I tracciati: un `CGPath`, e come si disegna la linea.
@@ -184,7 +184,7 @@ pub unsafe fn bits(o: Ref) -> Ref {
         let c = sheet(core::ptr::null_mut(), w, h);
         let (r, f, flip) = (rect(0.0, 0.0, p.size.w, p.size.h), p.draw, p.flip);
         if flip { if let Some(k) = ctx(c) { k.turn(Affine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: 0.0, y: h as f64 }); } }
-        on(c, flip, || { core::mem::transmute::<usize, extern "C" fn(usize, Rect) -> bool>((*(f as *const block::Block)).run)(f, r); });
+        on(c, flip, || { core::mem::transmute::<usize, extern "C" fn(usize, Rect) -> bool>(arm::method((*(f as *const block::Block)).run, c"B@{CGRect=dddd}".as_ptr().cast()))(f, r); });
         let g = quartz::CGBitmapContextCreateImage(c);
         objc_release(c);
         add_rep(o, g);

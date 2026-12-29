@@ -67,13 +67,12 @@ impl DnxEncoder {
             return Err(Error::Unsupported);
         }
         let mbs = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
-        // dimensione di riferimento a 1920×1080, poi in proporzione (formula 9.1)
-        let (cid, c0) = match p {
-            Profile::Lb => (1274, 188_416),
-            Profile::Sq => (1273, 606_208),
-            Profile::Hq => (1272, 917_504),
+        let cid = match p {
+            Profile::Lb => 1274,
+            Profile::Sq => 1273,
+            Profile::Hq => 1272,
         };
-        let size = ((c0 * (mbs.0 * mbs.1) as u64 / 8160 + 2048) / 4096 * 4096).max(8192) as usize;
+        let size = Self::size(w, h, p);
         let hq = p == Profile::Hq;
         let weights = [pick(hq, &t::HQ_LUMA, &t::SQ_LUMA), pick(hq, &t::HQ_CHROMA, &t::SQ_CHROMA)].map(|q| {
             core::array::from_fn(|k| {
@@ -97,13 +96,23 @@ impl DnxEncoder {
         })
     }
 
+    /// Quanti byte pesa un fotogramma: la misura di riferimento a 1920×1080, poi in proporzione (formula 9.1).
+    pub fn size(w: u32, h: u32, p: Profile) -> usize {
+        let c0 = match p {
+            Profile::Lb => 188_416,
+            Profile::Sq => 606_208,
+            Profile::Hq => 917_504,
+        };
+        ((c0 * (w.div_ceil(16) as u64 * h.div_ceil(16) as u64) / 8160 + 2048) / 4096 * 4096).max(8192) as usize
+    }
+
     /// Byte di ogni fotogramma.
     pub fn frame_size(&self) -> usize {
         self.size
     }
 
     pub fn track(&self, timescale: u32) -> Track {
-        Track { id: 1, codec: Codec::Dnx, video: true, w: self.w, h: self.h, timescale, ..Default::default() }
+        Track { id: 1, codec: Codec::Dnx, video: true, w: self.w, h: self.h, timescale, codec_private: self.cid.to_be_bytes().to_vec(), ..Default::default() }
     }
 
     /// Le trasformate di una riga di macroblocchi.

@@ -189,6 +189,7 @@ pub unsafe fn settle(w: Ref) {
         let root = win(w).content;
         if root == 0 { return; }
         let Some(all) = everyone(root) else { return };
+        let all = view::Held::new(all);
         let z = view(root).frame.size;
         let x = solve(&all, 0, (z.w, 500.0), &[], &ruled(&all, (z.h, 500.0)));
         let wide: Vec<f64> = x.iter().map(|e| e.1).collect();

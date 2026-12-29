@@ -30,6 +30,8 @@ pub struct Cassaforte {
     n: u64,
     peers: Vec<Peer>,
     bundles: Vec<(String, Bundle)>,
+    /// Sessioni già sostituite (persona, segreto): un'apertura vecchia ripetuta non le riporta.
+    old: Vec<(String, [u8; 32])>,
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -48,7 +50,7 @@ fn key(b: &[u8], at: usize) -> Option<[u8; 32]> {
 impl Cassaforte {
     /// `seed`: 32 byte casuali del kernel, da tenere (cifrati) con le sessioni.
     pub fn new(seed: [u8; 32]) -> Cassaforte {
-        let mut c = Cassaforte { me: Identity::new(seed), spk: [0; 32], seed, n: 0, peers: Vec::new(), bundles: Vec::new() };
+        let mut c = Cassaforte { me: Identity::new(seed), spk: [0; 32], seed, n: 0, peers: Vec::new(), bundles: Vec::new(), old: Vec::new() };
         c.spk = c.fresh();
         c
     }
@@ -247,7 +249,21 @@ impl Cassaforte {
         for p in &self.peers {
             o += &format!("P {} {} {} {} {} {} {}\n", hex(&[p.id.sign, p.id.agree].concat()), p.hello.map_or(String::from("-"), |h| hex(&h)), hex(&p.s.to_bytes()), p.addr, hex(&p.sk), p.pq.as_ref().map_or(String::from("-"), |k| hex(k)), p.pq_seen as u8);
         }
+        for (a, sk) in &self.old {
+            o += &format!("O {a} {}\n", hex(sk));
+        }
         o
+    }
+
+    /// La cassaforte da mettere in una copia di sicurezza: chi sono e le prechiavi degli altri,
+    /// **senza sessioni**: rimettere in uso un Double Ratchet vecchio ripeterebbe le chiavi.
+    pub fn copy(&self) -> String {
+        self.save().lines().filter(|l| l.starts_with("V ") || l.starts_with("B ")).map(|l| format!("{l}\n")).collect()
+    }
+
+    /// Dopo un ripristino il contatore salta avanti: i segreti «nuovi» non ripetono quelli di prima.
+    pub fn skip(&mut self, now_s: u64) {
+        self.n += (1 << 32) + (now_s << 20);
     }
 
     pub fn load(text: &str) -> Option<Cassaforte> {
@@ -270,6 +286,7 @@ impl Cassaforte {
                     let hello = if *hello == "-" { None } else { Some(key(&unhex(hello)?, 0)?) };
                     c.peers.push(Peer { addr: (*addr).into(), id, s: Session::from_bytes(&unhex(s)?)?, hello, sk: key(&unhex(sk)?, 0)?, tun: None, pq: if *pq == "-" { None } else { Some(unhex(pq)?) }, pq_seen: *seen == "1" });
                 }
+                (["O", a, sk], Some(c)) => c.old.push(((*a).into(), key(&unhex(sk)?, 0)?)),
                 _ => {}
             }
         }
@@ -377,13 +394,20 @@ impl Cassaforte {
                 self.peers[i].hello = None;
                 return self.inner(i, t, hybrid);
             }
-            // Ci siamo scritti per primi tutti e due: vale l'apertura di chi ha l'indirizzo minore.
-            // L'altra si legge lo stesso, senza tenerla.
-            self.peers[i].hello?;
             let sk = accept(&self.me, &self.spk, &id, &body.0).ok()?;
             let mut s = Session::bob(sk, self.spk);
             let t = s.decrypt(fresh, &ad, body.1).ok()?;
-            if self.peers[i].addr < self.address() {
+            // Ci siamo scritti per primi tutti e due: vale l'apertura di chi ha l'indirizzo minore
+            // (l'altra si legge lo stesso). Se invece eravamo già d'accordo, l'altro è ripartito
+            // (copia ripristinata): vale la sua, solo se è nuova.
+            if self.peers[i].hello.is_none() {
+                let addr = &self.peers[i].addr;
+                if sk == self.peers[i].sk || self.old.iter().any(|o| o.0 == *addr && o.1 == sk) {
+                    return None;
+                }
+                self.old.push((addr.clone(), self.peers[i].sk));
+                (self.peers[i].s, self.peers[i].sk, self.peers[i].tun, self.peers[i].pq_seen) = (s, sk, None, false);
+            } else if self.peers[i].addr < self.address() {
                 (self.peers[i].s, self.peers[i].sk, self.peers[i].hello, self.peers[i].tun) = (s, sk, None, None);
             }
             return self.inner(i, t, hybrid);

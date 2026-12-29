@@ -53,7 +53,7 @@ unsafe fn block(b: usize) -> Job { Job { run: (*(b as *const block::Block)).run,
 fn plain(f: usize, a: usize) -> Job { Job { run: f, with: a, block: false, alone: false, group: 0, done: null::<AtomicU32>() as *mut _ } }
 unsafe fn execute(q: Ref, j: Job) {
     let (old, pool) = (core::mem::replace(&mut me().queue, q), objc_autoreleasePoolPush());
-    core::mem::transmute::<usize, extern "C" fn(usize)>(j.run)(j.with);
+    core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(j.run))(j.with);
     objc_autoreleasePoolPop(pool);
     me().queue = old;
     if j.block { block::_Block_release(j.with as *mut _); }
@@ -204,7 +204,7 @@ unsafe fn notify(r: Ref) {
     }
     if state::<Source>(r, 1).on != 0 { objc_retain(r); push(state::<Source>(r, 1).queue, plain(go as *const () as usize, r)); }
 }
-unsafe fn one(s: &Source, f: usize) { if s.plain { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(s.with) } else { core::mem::transmute::<usize, extern "C" fn(usize)>((*(f as *const block::Block)).run)(f) } }
+unsafe fn one(s: &Source, f: usize) { if s.plain { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(f))(s.with) } else { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to((*(f as *const block::Block)).run))(f) } }
 
 c! {
     fn dispatch_queue_create(n: *const u8, how: usize) -> Ref { let q = make(&raw const OS_dispatch_queue.class as *mut _, 0); let w = queue(q); w.name = if n.is_null() { Vec::new() } else { [bytes(n), b"\0"].concat() }; w.many = how != 0; q }
@@ -232,8 +232,8 @@ c! {
     fn dispatch_barrier_sync(q: Ref, b: usize) { sync(q, Job { alone: true, ..block(b) }) }
     fn dispatch_after(at: u64, q: Ref, b: usize) { later(at, q, block(b)) }
     fn dispatch_after_f(at: u64, q: Ref, a: usize, f: usize) { later(at, q, plain(f, a)) }
-    fn dispatch_apply(n: usize, _q: Ref, b: usize) { let f = (*(b as *const block::Block)).run; for i in 0..n { core::mem::transmute::<usize, extern "C" fn(usize, usize)>(f)(b, i); } }
-    fn dispatch_apply_f(n: usize, _q: Ref, a: usize, f: usize) { for i in 0..n { core::mem::transmute::<usize, extern "C" fn(usize, usize)>(f)(a, i); } }
+    fn dispatch_apply(n: usize, _q: Ref, b: usize) { let f = (*(b as *const block::Block)).run; for i in 0..n { core::mem::transmute::<usize, extern "C" fn(usize, usize)>(arm::to(f))(b, i); } }
+    fn dispatch_apply_f(n: usize, _q: Ref, a: usize, f: usize) { for i in 0..n { core::mem::transmute::<usize, extern "C" fn(usize, usize)>(arm::to(f))(a, i); } }
     fn dispatch_main() -> ! { loop { runloop::run(runloop::CFRunLoopGetCurrent(), "kCFRunLoopDefaultMode", f64::MAX, false); } }
 
     fn dispatch_group_create() -> Ref { make(&raw const OS_dispatch_group.class as *mut _, 0) }
@@ -268,7 +268,7 @@ c! {
     fn dispatch_retain(o: Ref) -> Ref { objc_retain(o) }
     fn dispatch_release(o: Ref) { objc_release(o) }
     // I dati in fila sono gli stessi di CoreFoundation, in un pezzo solo.
-    fn dispatch_data_create(p: *const u8, n: usize, _q: Ref, free: usize) -> Ref { let r = cf::made(cf::Body::Data(if n == 0 { Vec::new() } else { core::slice::from_raw_parts(p, n).to_vec() })); if free != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>((*(free as *const block::Block)).run)(free); } r }
+    fn dispatch_data_create(p: *const u8, n: usize, _q: Ref, free: usize) -> Ref { let r = cf::made(cf::Body::Data(if n == 0 { Vec::new() } else { core::slice::from_raw_parts(p, n).to_vec() })); if free != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to((*(free as *const block::Block)).run))(free); } r }
     fn dispatch_data_get_size(d: Ref) -> usize { cf::CFDataGetLength(d) as usize }
     fn dispatch_data_create_map(d: Ref, p: *mut *const u8, n: *mut usize) -> Ref { if !p.is_null() { *p = cf::CFDataGetBytePtr(d); } if !n.is_null() { *n = cf::CFDataGetLength(d) as usize; } objc_retain(d) }
 

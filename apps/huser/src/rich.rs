@@ -119,12 +119,12 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         }
         // `EM_STREAMIN`: il testo lo dà il programma, un pezzo per volta.
         0x449 => {
-            let more: unsafe extern "system" fn(usize, *mut u8, i32, *mut i32) -> u32 = at(p, 12);
+            let more: unsafe extern "system" fn(usize, *mut u8, i32, *mut i32) -> u32 = at(p, P + 4);
             let (mut all, mut b) = (Vec::new(), alloc::vec![0u8; 0x4000]);
             loop {
                 let mut n = 0;
                 let e = more(at(p, 0), b.as_mut_ptr(), b.len() as i32, &mut n);
-                ((p + 8) as *mut u32).write_unaligned(e);
+                ((p + P) as *mut u32).write_unaligned(e);
                 if e != 0 || n <= 0 { break; }
                 all.extend_from_slice(&b[..(n as usize).min(b.len())]);
             }
@@ -147,7 +147,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
             let [a, b] = at::<[i32; 2]>(p, 0);
             let what = single(&if m > 0x450 { units(at(p, 8)).to_vec() } else { let mut t = wide_ptr(at(p, 8)); t.pop(); t });
             let r = find(&text(0, usize::MAX), &what, a, b, w as u32);
-            if m & 0xF >= 0xC { let v = r.map_or([-1; 2], |i| [i as i32, (i + what.len()) as i32]); ((p + 16) as *mut [i32; 2]).write_unaligned(v); }
+            if m & 0xF >= 0xC { let v = r.map_or([-1; 2], |i| [i as i32, (i + what.len()) as i32]); ((p + 8 + P) as *mut [i32; 2]).write_unaligned(v); }
             return r.map_or(-1, |i| i as isize);
         }
         0x45B => return 0,

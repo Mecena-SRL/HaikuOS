@@ -29,6 +29,10 @@ name = "haiku-phonecore"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-sip"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-telefono"
 version = "0.1.0"
 dependencies = [
@@ -46,5 +50,6 @@ name = "telefono"
 version = "0.1.0"
 dependencies = [
  "haiku-memcore",
+ "haiku-sip",
  "haiku-telefono",
 ]

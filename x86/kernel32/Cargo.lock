@@ -580,6 +580,7 @@ dependencies = [
  "haiku-gui",
  "haiku-memcore",
  "haiku-mk",
+ "haiku-profile",
  "kintsugi",
  "web",
 ]
@@ -694,6 +695,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-usb",
 ]
+
+[[package]]
+name = "haiku-profile"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-scarta"
