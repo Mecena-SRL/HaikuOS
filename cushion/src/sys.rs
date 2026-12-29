@@ -139,17 +139,19 @@ impl Session {
         let (sp, f) = if small {
             compat::frame(&mut x.cpu, top, [h, flags, back, mask], [sig, code, addr], state, old)
         } else {
-            let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
+            let sp = (top.wrapping_sub(440 + 512) & !15).wrapping_sub(8);
             let mut f = alloc::vec![back, 0, 0];
             f.extend(state);
             f.extend(ORDER.map(|i| r[i]));
-            f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, old]);
+            f.extend([0x33, 0, 0, 0, addr, sp + 440, 0, 0, 0, 0, 0, 0, 0, 0, old]);
             f.extend([sig, code, addr]);
             f.resize(55, 0);
             (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
-            (sp, words(&f))
+            let mut f = words(&f);
+            f.extend(&x.cpu.fpu.0[..512]);
+            (sp, f)
         };
-        // Lo stato della FPU resta qui: il programma non può guastarlo e farlo ricaricare al kernel.
+        // Il programma può leggere i registri vettoriali, ma lo stato da rimettere resta qui: non può guastarlo e farlo ricaricare al kernel.
         x.saved.push((sp, Box::new(x.cpu.fpu.clone())));
         if x.saved.len() > 16 {
             x.saved.remove(0);
@@ -1654,10 +1656,15 @@ impl Session {
         Ok(to)
     }
 
-    pub(crate) fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+    /// I due capi di un tubo nuovo: chi legge e chi scrive.
+    pub(crate) fn pipe_two(&mut self, t: usize, flags: u64) -> Result<(u64, u64), Halt> {
         let (r, x) = tube();
         let i = self.add(t, Obj::Pipe(Some(r), None), flags & 0x80800)?;
-        let o = self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?;
+        Ok((i, self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?))
+    }
+
+    fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+        let (i, o) = self.pipe_two(t, flags)?;
         self.m(t)?.write(a, &pack(&[(i, 4), (o, 4)]))?;
         Ok(0)
     }

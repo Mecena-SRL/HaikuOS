@@ -8,13 +8,22 @@ use core::ptr::{null, null_mut};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
-    fn HaikuSpawn(path: *const u16, cmd: *const u16, env: *const u16, dir: *const u16, std: *const [Handle; 3], out: *mut [usize; 3], also: *const Handle, n: usize) -> i32;
+    fn HaikuSpawn(path: *const u16, cmd: *const u16, env: *const u16, dir: *const u16, std: *const [Handle; 3], out: *mut Born, also: *const Handle, n: usize) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
-    fn CreatePipe(r: *mut Handle, w: *mut Handle, s: usize, n: u32) -> i32;
+    pub fn CreatePipe(r: *mut Handle, w: *mut Handle, s: usize, n: u32) -> i32;
     fn GetExitCodeProcess(h: Handle, o: *mut u32) -> i32;
 }
+
+/// `PROCESS_INFORMATION`: le maniglie del processo e del thread, e i loro numeri.
+#[repr(C)]
+#[derive(Default)]
+pub struct Born(Handle, Handle, u32, u32);
+/// `STARTUPINFO`: quanto è lungo, dove sono i segni e i tre canali. In fondo, chi ne ha, ha l'elenco delle aggiunte.
+pub const INFO: usize = if SMALL { 68 } else { 104 };
+const FLAGS: usize = if SMALL { 44 } else { 60 };
+const STD: usize = INFO - 3 * P;
 
 const EXE: [u16; 5] = [46, 101, 120, 101, 0];
 /// I file di `_popen`, col processo dall'altra parte.
@@ -38,9 +47,9 @@ unsafe fn find(app: *const u16, cmd: &[u16]) -> Vec<u16> {
         (1..=cmd.len()).filter(|&i| i == cmd.len() || matches!(cmd[i], 32 | 9)).take(64).find_map(|i| look(&cmd[..i], EXE.as_ptr()))
     }.unwrap_or_default()
 }
-/// Avvia `cmd` con questi canali: le maniglie del processo e del thread, e i loro numeri.
-unsafe fn spawn(app: *const u16, cmd: &[u16], env: *const u16, dir: *const u16, std: [Handle; 3], also: (*const Handle, usize)) -> Option<[usize; 3]> {
-    let (mut path, cmd, mut o) = (find(app, cmd), cmd.iter().copied().chain([0]).collect::<Vec<_>>(), [0; 3]);
+/// Avvia `cmd` con questi canali.
+unsafe fn spawn(app: *const u16, cmd: &[u16], env: *const u16, dir: *const u16, std: [Handle; 3], also: (*const Handle, usize)) -> Option<Born> {
+    let (mut path, cmd, mut o) = (find(app, cmd), cmd.iter().copied().chain([0]).collect::<Vec<_>>(), Born::default());
     if path.is_empty() { err(2); return None; }
     path.push(0);
     (HaikuSpawn(path.as_ptr(), cmd.as_ptr(), env, dir, &std, &mut o, also.0, also.1) != 0).then_some(o)
@@ -48,8 +57,8 @@ unsafe fn spawn(app: *const u16, cmd: &[u16], env: *const u16, dir: *const u16, 
 unsafe fn start(cmd: &[u16], std: [Handle; 3]) -> Option<Handle> {
     io::fflush(null_mut());
     let o = spawn(null(), cmd, null(), null(), std, (null(), 0))?;
-    CloseHandle(o[1]);
-    Some(o[0])
+    CloseHandle(o.1);
+    Some(o.0)
 }
 /// Aspetta che finisca: il suo codice.
 unsafe fn done(h: Handle) -> i32 {
@@ -88,8 +97,8 @@ unsafe fn spawnv(how: i32, app: Vec<u16>, cmd: Vec<u16>) -> isize {
     if path.is_empty() { return fail(2) as isize; }
     let path: Vec<u16> = path.into_iter().chain([0]).collect();
     let Some(o) = spawn(path.as_ptr(), &cmd, null(), null(), [4, 8, 12], (null(), 0)) else { return fail(8) as isize };
-    CloseHandle(o[1]);
-    match how { 0 => done(o[0]) as isize, 2 => { let c = done(o[0]); start::exit(c) } _ => o[0] as isize }
+    CloseHandle(o.1);
+    match how { 0 => done(o.0) as isize, 2 => { let c = done(o.0); start::exit(c) } _ => o.0 as isize }
 }
 unsafe fn narrow_text(p: *const u8) -> Vec<u16> { wide(bytes(p)).into_iter().take_while(|c| *c != 0).collect() }
 unsafe fn wide_text(p: *const u16) -> Vec<u16> { units(p).to_vec() }
@@ -109,7 +118,7 @@ unsafe fn popen(cmd: &[u16], mode: *const u8) -> *mut io::File {
 }
 
 k! {
-    fn CreateProcessW(app: *const u16, cmd: *const u16, _p: usize, _t: usize, give: i32, how: u32, env: *const u16, dir: *const u16, si: *const u8, o: *mut [usize; 3]) -> i32 {
+    fn CreateProcessW(app: *const u16, cmd: *const u16, _p: usize, _t: usize, give: i32, how: u32, env: *const u16, dir: *const u16, si: *const u8, o: *mut Born) -> i32 {
         let line: Vec<u16> = if cmd.is_null() { [34].iter().chain(units(app)).chain(&[34]).copied().collect() } else { units(cmd).to_vec() };
         let mut e: Vec<u16> = Vec::new();
         if !env.is_null() && how & 0x400 == 0 {
@@ -117,18 +126,18 @@ k! {
             while *p != 0 { let b = bytes(p); e.extend(narrow_text(p)); e.push(0); p = p.add(b.len() + 1); }
             e.extend([0, 0]);
         }
-        let std = if !si.is_null() && *(si.add(60) as *const u32) & 0x100 != 0 { *(si.add(80) as *const [Handle; 3]) } else { [4, 8, 12] };
+        let std = if !si.is_null() && *(si.add(FLAGS) as *const u32) & 0x100 != 0 { *(si.add(STD) as *const [Handle; 3]) } else { [4, 8, 12] };
         // Oltre ai tre canali, le maniglie che il programma vuole dargli: là valgono gli stessi numeri.
-        let list = if how & 0x8_0000 != 0 && !si.is_null() { *(si.add(104) as *const *const [usize; 3]) } else { core::ptr::null() };
+        let list = if how & 0x8_0000 != 0 && !si.is_null() { *(si.add(INFO) as *const *const [usize; 3]) } else { core::ptr::null() };
         let also = if list.is_null() { None } else { (1..=(*list)[0]).map(|i| *list.add(i)).find(|x| x[0] == 0x2_0002) };
-        let also = also.map_or((null(), if give != 0 { usize::MAX } else { 0 }), |x| (x[1] as *const Handle, x[2] / 8));
+        let also = also.map_or((null(), if give != 0 { usize::MAX } else { 0 }), |x| (x[1] as *const Handle, x[2] / P));
         let Some(x) = spawn(app, &line, if e.is_empty() { env } else { e.as_ptr() }, dir, std, also) else { return 0 };
         *o = x;
         1
     }
     /// Le aggiunte a `STARTUPINFO` (quali maniglie passare): quante, poi che cosa, dove e quanto è lungo.
     fn InitializeProcThreadAttributeList(p: *mut [usize; 3], n: u32, _f: u32, size: *mut usize) -> i32 {
-        let need = 24 + 24 * n as usize;
+        let need = 3 * P * (1 + n as usize);
         let had = core::mem::replace(&mut *size, need);
         if p.is_null() || had < need { return err(122) as i32; }
         *p = [0, n as usize, 0];
@@ -141,7 +150,7 @@ k! {
         1
     }
     fn DeleteProcThreadAttributeList(_p: usize) {}
-    fn CreateProcessA(app: *const u8, cmd: *const u8, p: usize, t: usize, i: i32, how: u32, env: *const u16, dir: *const u8, si: *const u8, o: *mut [usize; 3]) -> i32 {
+    fn CreateProcessA(app: *const u8, cmd: *const u8, p: usize, t: usize, i: i32, how: u32, env: *const u16, dir: *const u8, si: *const u8, o: *mut Born) -> i32 {
         CreateProcessW(w(app).p(), w(cmd).p(), p, t, i, how, env, w(dir).p(), si, o)
     }
 }

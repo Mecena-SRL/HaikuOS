@@ -14,8 +14,8 @@ unsafe fn read(h: Hwnd, id: i32) -> String {
     String::from_utf16_lossy(&b[..n.min(63)])
 }
 unsafe fn state<'a, T>(h: Hwnd, m: u32, l: isize) -> Option<&'a mut T> {
-    if m == 0x110 { SetWindowLongPtrW(h, 16, l); }
-    (GetWindowLongPtrW(h, 16) as *mut T).as_mut()
+    if m == 0x110 { SetWindowLongPtrW(h, dlg::USER, l); }
+    (GetWindowLongPtrW(h, dlg::USER) as *mut T).as_mut()
 }
 unsafe fn buttons(h: Hwnd, w: i32, y: i32) {
     add(h, "button", "OK", 0x1_0001, Rect::size(88, 30).at(w - 204, y), 1);
@@ -83,20 +83,20 @@ unsafe extern "system" fn font(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
 }
 /// `CHOOSEFONT`.
 unsafe fn choose_font(p: *mut u8, wide: bool) -> i32 {
-    let log = *(p.add(24) as *const *mut u8);
-    let flags = *(p.add(36) as *const u32);
+    let log = *(p.add(3 * P) as *const *mut u8);
+    let flags = *(p.add(4 * P + 4) as *const u32);
     let old = if flags & 0x40 == 0 { [0; 92] } else if wide { *(log as *const [u8; 92]) } else { text::log_a(log) };
     let tall = i32::from_le_bytes([old[0], old[1], old[2], old[3]]).abs();
     let mut f = Font { log: old, font: 0, flags, size: if tall == 0 { 10 } else { (tall * 72 + 48) / 96 } };
-    let ok = open(*(p.add(8) as *const Hwnd), say("Carattere", "Font"), font, &mut f as *mut Font as isize) == 1;
+    let ok = open(*(p.add(P) as *const Hwnd), say("Carattere", "Font"), font, &mut f as *mut Font as isize) == 1;
     dc::DeleteObject(f.font);
     if ok {
         if wide { *(log as *mut [u8; 92]) = f.log } else {
             core::ptr::copy_nonoverlapping(f.log.as_ptr(), log, 28);
             copy(&narrow(units(f.log.as_ptr().add(28) as *const u16)), log.add(28), 32);
         }
-        *(p.add(32) as *mut i32) = f.size * 10;
-        *(p.add(88) as *mut u16) = if f.log[17] != 1 { 0x100 } else { 0x400 } | if f.log[20] != 0 { 0x200 } else { 0 };
+        *(p.add(4 * P) as *mut i32) = f.size * 10;
+        *(p.add(off(88, 48)) as *mut u16) = if f.log[17] != 1 { 0x100 } else { 0x400 } | if f.log[20] != 0 { 0x200 } else { 0 };
     }
     ok as i32
 }
@@ -196,9 +196,9 @@ w! {
     fn ChooseFontA(p: *mut u8) -> i32 { choose_font(p, false) }
     /// `CHOOSECOLOR`: le due forme sono uguali.
     fn ChooseColorW(p: *mut u8) -> i32 {
-        let (rgb, mine) = (p.add(24) as *mut u32, *(p.add(32) as *const *mut u32));
-        let mut c = Color { rgb: if *(p.add(40) as *const u32) & 1 != 0 { draw::swap(*rgb) & 0xFF_FFFF } else { 0 }, mine, busy: false };
-        let ok = open(*(p.add(8) as *const Hwnd), say("Colore", "Color"), color_box, &mut c as *mut Color as isize) == 1;
+        let (rgb, mine) = (p.add(3 * P) as *mut u32, *(p.add(4 * P) as *const *mut u32));
+        let mut c = Color { rgb: if *(p.add(5 * P) as *const u32) & 1 != 0 { draw::swap(*rgb) & 0xFF_FFFF } else { 0 }, mine, busy: false };
+        let ok = open(*(p.add(P) as *const Hwnd), say("Colore", "Color"), color_box, &mut c as *mut Color as isize) == 1;
         if ok { *rgb = draw::swap(c.rgb) & 0xFF_FFFF; }
         ok as i32
     }

@@ -31,12 +31,21 @@ pub trait Modem {
     fn poll(&mut self) -> Option<Event>;
 }
 
+/// Quel che l'app ha chiesto, per chi porta la linea vera (SIP, telefono collegato).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Chiama(String),
+    Rispondi,
+    Chiudi,
+}
+
 /// Modem finto per test e simulatore: registra le azioni e tiene una coda di eventi.
 #[derive(Debug, Default)]
 pub struct SimModem {
     pub dialed: Vec<String>,
     pub sent: Vec<(String, String)>,
     pub online: bool,
+    pub acts: Vec<Act>,
     events: Vec<Event>,
 }
 
@@ -60,10 +69,18 @@ impl Modem for SimModem {
             return Err(ModemError::NoService);
         }
         self.dialed.push(number.to_string());
+        self.acts.push(Act::Chiama(number.to_string()));
         Ok(())
     }
 
-    fn hangup(&mut self) {}
+    fn hangup(&mut self) {
+        self.acts.push(Act::Chiudi);
+    }
+
+    fn answer(&mut self) -> Result<(), ModemError> {
+        self.acts.push(Act::Rispondi);
+        Ok(())
+    }
 
     fn send_sms(&mut self, to: &str, text: &str) -> Result<(), ModemError> {
         if !self.online {

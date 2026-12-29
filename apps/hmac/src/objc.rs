@@ -133,7 +133,7 @@ macro_rules! class {
 macro_rules! more {
     ($n:ident; $($k:tt $s:literal ($me:ident $(, $a:ident: $t:ty)* $(,)?) $(-> $r:ty)? $b:block)*) => {
         const _: () = { #[used] #[link_section = "metodi"] static E: $crate::objc::Extra = $crate::objc::Extra(&raw const $n, &[ $(
-            $crate::objc::Entry(more!(@$k), concat!($s, "\0"), concat!($(stringify!($r),)? $(";", stringify!($t)),*), { #[allow(unused_variables)] unsafe extern "C" fn f($me: usize, _s: usize $(, $a: $t)*) $(-> $r)? $b f as *const u8 })
+            $crate::objc::Entry(more!(@$k), concat!($s, "\0"), concat!($(stringify!($r),)? "|Ref|Sel" $(, "|", stringify!($t))*), { #[allow(unused_variables)] unsafe extern "C" fn f($me: usize, _s: usize $(, $a: $t)*) $(-> $r)? $b f as *const u8 })
         ),* ]); };
     };
     (@-) => { false }; (@+) => { true };
@@ -145,10 +145,10 @@ fn letters(k: &str) -> *const u8 {
         "" | "()" | "!" => "v", "Ref" => "@", "Sel" => ":", "*mut Class" | "*const Class" => "#", "bool" => "B", "u8" => "C", "i8" => "c", "u16" => "S", "i16" => "s", "i32" => "i", "u32" => "I", "isize" | "i64" => "q", "f64" => "d", "f32" => "f", "*const u8" => "*",
         "Range" => "{_NSRange=QQ}", "Point" => "{CGPoint=dd}", "Size" => "{CGSize=dd}", "Rect" => "{CGRect={CGPoint=dd}{CGSize=dd}}", t if t.starts_with('*') => "^v", _ => "Q",
     };
-    let mut p = k.split(';');
+    let mut p = k.split('|');
     let mut o = String::from(one(p.next().unwrap_or("")));
     o += "@:";
-    for t in p { o += one(t); }
+    for t in p.skip(2) { o += one(t); }
     o.push('\0');
     Box::leak(o.into_boxed_str()).as_ptr()
 }
@@ -156,6 +156,10 @@ fn letters(k: &str) -> *const u8 {
 extern "C" { static __start_classi: &'static Pair; static __stop_classi: &'static Pair; static __start_metodi: Extra; static __stop_metodi: Extra; }
 unsafe fn between<T>(a: *const T, b: *const T) -> &'static [T] { core::slice::from_raw_parts(a, b.offset_from(a) as usize) }
 
+/// Tutti i nostri metodi, coi tipi come li scrive Rust.
+pub unsafe fn typed() -> impl Iterator<Item = (usize, &'static str)> {
+    between(&raw const __start_metodi, &raw const __stop_metodi).iter().flat_map(|e| e.1).map(|e| (e.3 as usize, e.2))
+}
 /// Un elenco del compilatore: ogni voce lunga quanto dice lui.
 pub unsafe fn entries(l: *const u32) -> impl Iterator<Item = usize> {
     let (step, n) = if l.is_null() { (0, 0) } else { ((*l & 0xFFFC) as usize, *l.add(1) as usize) };
@@ -227,35 +231,36 @@ pub unsafe fn rw(c: *mut Class) -> &'static mut Rw {
 pub unsafe fn line(c: *mut Class) -> impl Iterator<Item = *mut Class> { core::iter::successors(Some(c).filter(|c| !c.is_null()), |c| Some((**c).up).filter(|c| !c.is_null())) }
 pub unsafe fn method(c: *mut Class, s: Sel) -> *mut Method { if !c.is_null() { rw(c); } line(c).find_map(|c| (*((*c).data as *const Rw)).own.get(&s).copied()).unwrap_or(null_mut()) }
 
-/// Quello che una classe ricorda: quanti posti (in byte, meno uno), quanti presi, poi coppie selettore e funzione.
+/// Quello che una classe ricorda: quanti posti (in byte, meno uno), quanti presi, poi, ogni 32 byte, selettore, funzione come la
+/// chiamiamo noi, e come la chiama un programma di Apple Silicon (`arm.rs`).
 #[repr(align(16))]
-pub struct Cache(#[allow(dead_code)] [usize; 4]);
-pub static EMPTY: Cache = Cache([0; 4]);
+pub struct Cache(#[allow(dead_code)] [usize; 8]);
+pub static EMPTY: Cache = Cache([0; 8]);
 export!("_objc_empty_cache" => &raw const EMPTY);
 export!("_objc_empty_vtable" => &raw const EMPTY);
-unsafe fn remember(c: *mut Class, s: Sel, imp: usize) {
+unsafe fn remember(c: *mut Class, s: Sel, imp: usize, raw: usize) {
     LOCK.take();
     let mut t = (*c).cache as *mut usize;
-    let n = if core::ptr::eq(t, &raw const EMPTY as *const usize) { 0 } else { *t / 16 + 1 };
+    let n = if core::ptr::eq(t, &raw const EMPTY as *const usize) { 0 } else { *t / 32 + 1 };
     if (*t.add(1) + 1) * 4 > n * 3 {
         // Quella vecchia resta dov'è: un altro thread può starci guardando dentro.
         let m = (n * 2).max(8);
-        let new = malloc::calloc(m + 1, 16) as *mut usize;
-        *new = (m - 1) * 16;
-        for i in 0..n { let (k, v) = (*t.add(2 + i * 2), *t.add(3 + i * 2)); if k != 0 { fill(new, k, v); } }
+        let new = malloc::calloc(m + 1, 32) as *mut usize;
+        *new = (m - 1) * 32;
+        for i in 1..=n { let v = t.add(i * 4); if *v != 0 { fill(new, *v, *v.add(1), *v.add(2)); } }
         t = new;
     }
-    fill(t, s, imp);
+    fill(t, s, imp, raw);
     AtomicUsize::from_ptr(&raw mut (*c).cache as *mut usize).store(t as usize, Release);
     LOCK.leave();
 }
-unsafe fn fill(t: *mut usize, s: Sel, imp: usize) {
-    let mut i = s & *t & !15;
+unsafe fn fill(t: *mut usize, s: Sel, imp: usize, raw: usize) {
+    let mut i = s & *t & !31;
     loop {
-        let p = (t as usize + 16 + i) as *mut usize;
+        let p = (t as usize + 32 + i) as *mut usize;
         if *p == s { return; }
-        if *p == 0 { *p.add(1) = imp; AtomicUsize::from_ptr(p).store(s, Release); *t.add(1) += 1; return; }
-        i = (i + 16) & *t;
+        if *p == 0 { (*p.add(1), *p.add(2)) = (imp, raw); AtomicUsize::from_ptr(p).store(s, Release); *t.add(1) += 1; return; }
+        i = (i + 32) & *t;
     }
 }
 pub unsafe fn forget() { LOCK.take(); for &c in &*&raw const KNOWN { (*c).cache = &raw const EMPTY as *const usize; } LOCK.leave(); }
@@ -279,7 +284,7 @@ unsafe fn wake(c: *mut Class) {
     state.fetch_or(DONE, AcqRel);
 }
 /// Chi risponde a `s`, quando la classe non se lo ricorda.
-unsafe fn answer(o: Ref, c: *mut Class, s: Sel, st: bool) -> usize {
+unsafe fn answer(o: Ref, c: *mut Class, s: Sel, st: bool) -> (usize, usize) {
     rw(c);
     if cfg!(feature = "spia") { say!("{}[{} {}]\n", if (*c).flags & META != 0 { '+' } else { '-' }, text(runtime::class_getName(if (*c).flags & META != 0 { o as *mut Class } else { c } as _)), text(s as _)); }
     let mut m = method(c, s);
@@ -288,11 +293,16 @@ unsafe fn answer(o: Ref, c: *mut Class, s: Sel, st: bool) -> usize {
         let ok: bool = if (*c).flags & META != 0 { send!(o, "resolveClassMethod:", s => bool) } else { send!(c as Ref, "resolveInstanceMethod:", s => bool) };
         if ok { m = method(c, s); }
     }
-    let imp = if m.is_null() { if st { forward_stret as *const () as usize } else { forward as *const () as usize } } else { (*m).imp };
-    remember(c, s, imp);
-    imp
+    let raw = if m.is_null() { if st { forward_stret as *const () as usize } else { forward as *const () as usize } } else { (*m).imp };
+    let imp = if m.is_null() { raw } else { arm::method(raw, (*m).types) };
+    remember(c, s, imp, raw);
+    (imp, raw)
 }
-unsafe extern "C" fn find(o: *const usize, s: Sel, how: u32) -> usize {
+unsafe extern "C" fn find(o: *const usize, s: Sel, how: u32) -> usize { who(o, s, how).0 }
+/// Le stesse, per un programma di Apple Silicon.
+pub unsafe fn seek(o: *const usize, s: Sel) -> usize { who(o, s, 0).1 }
+pub unsafe fn over(o: *const usize, s: Sel, two: bool) -> usize { who(o, s, if two { 1 } else { 2 }).1 }
+unsafe fn who(o: *const usize, s: Sel, how: u32) -> (usize, usize) {
     match how & 3 {
         0 => { let c = *o as *mut Class; wake(if is_meta(c) { o as *mut Class } else { c }); answer(o as Ref, c, s, how & 4 != 0) }
         1 => answer(*o, (*(*o.add(1) as *const Class)).up, s, how & 4 != 0),
@@ -305,8 +315,8 @@ pub unsafe fn is_meta(c: *mut Class) -> bool { rw(c); (*c).flags & META != 0 }
 macro_rules! senders { ($($n:ident $o:literal $s:literal $how:literal, $nil:literal $class:literal $hit:literal;)*) => { $(
     #[unsafe(naked)] pub unsafe extern "C" fn $n() {
         naked_asm!($nil, $class, "mov r10, [r10+16]", concat!("mov r11, ", $s), "and r11, [r10]",
-            "3:", concat!("cmp ", $s, ", [r10+r11+16]"), "jne 4f", $hit, "jmp [r10+r11+24]",
-            "4:", "cmp qword ptr [r10+r11+16], 0", "je 5f", "add r11, 16", "and r11, [r10]", "jmp 3b",
+            "3:", concat!("cmp ", $s, ", [r10+r11+32]"), "jne 4f", $hit, "jmp [r10+r11+40]",
+            "4:", "cmp qword ptr [r10+r11+32], 0", "je 5f", "add r11, 32", "and r11, [r10]", "jmp 3b",
             "5:", "push rbp", "mov rbp, rsp", "sub rsp, 192", "movaps [rsp], xmm0", "movaps [rsp+16], xmm1", "movaps [rsp+32], xmm2", "movaps [rsp+48], xmm3", "movaps [rsp+64], xmm4", "movaps [rsp+80], xmm5", "movaps [rsp+96], xmm6", "movaps [rsp+112], xmm7",
             "mov [rsp+128], rdi", "mov [rsp+136], rsi", "mov [rsp+144], rdx", "mov [rsp+152], rcx", "mov [rsp+160], r8", "mov [rsp+168], r9", "mov [rsp+176], rax",
             concat!("mov r10, ", $s), concat!("mov rdi, ", $o), "mov rsi, r10", concat!("mov edx, ", $how), "call {}", "mov r11, rax",
@@ -346,18 +356,44 @@ unsafe extern "C" fn hand(f: *mut Regs, st: usize) -> Ref {
     let (o, s) = ((*f).r[st], (*f).r[st + 1]);
     let to = send!(o, "forwardingTargetForSelector:", s);
     if to != 0 && to != o { return to; }
-    if to == 0 && notes::hand_over(o, s, f, st) { return 0; }
-    if st == 0 && lenient(o) {
+    let r = f;
+    let take = |ret: *mut ffi::Kind, k: &[*mut ffi::Kind]| {
+        let mut all = [0u64; 14];
+        for k in 0..6 { all[k] = (*r).r[k] as u64; }
+        for k in 0..8 { all[6 + k] = (*r).x[k][0].to_bits(); }
+        ffi::gather(ret, k, &all, (*r).more.cast())
+    };
+    let give = |ret: *mut ffi::Kind, back: &[u64]| {
+        if st == 1 { core::ptr::copy_nonoverlapping(back.as_ptr().cast::<u8>(), (*r).r[0] as *mut u8, (*ret).size); (*r).rax = (*r).r[0]; return; }
+        let (int, real) = ffi::scatter(ret, back);
+        ((*r).rax, (*r).r[2], (*r).x[0][0], (*r).x[1][0]) = (int[0] as usize, int[1] as usize, f64::from_bits(real[0]), f64::from_bits(real[1]));
+    };
+    if to == 0 && notes::hand_over(o, s, take, give) { return 0; }
+    if let Some(a) = Some(st).filter(|&st| st == 0).and_then(|_| shrug(o, s)) { ((*f).rax, (*f).r[2], (*f).x[0], (*f).x[1]) = (a, 0, [0.0; 2], [0.0; 2]); return 0; }
+    unknown(o, s);
+    0
+}
+/// Lo stesso per un programma di Apple Silicon: chi risponde, se c'è; `f` legge gli argomenti e scrive la risposta.
+pub unsafe fn hand_arm(o: Ref, s: Sel, take: impl FnOnce(*mut ffi::Kind, &[*mut ffi::Kind]) -> Vec<Vec<u64>>, mut give: impl FnMut(*mut ffi::Kind, &[u64])) -> Ref {
+    let to = send!(o, "forwardingTargetForSelector:", s);
+    if to != 0 && to != o { return to; }
+    if to == 0 && notes::hand_over(o, s, take, &mut give) { return 0; }
+    match shrug(o, s) { Some(a) => give(ffi::of(b"{r=QQ}"), &[a as u64, 0]), None => unknown(o, s) }
+    0
+}
+unsafe fn unknown(o: Ref, s: Sel) {
+    if s == sel!("doesNotRecognizeSelector:") { say!("Objective-C: un oggetto senza radice\n"); sys::abort(); }
+    send!(o, "doesNotRecognizeSelector:", s => ());
+}
+unsafe fn shrug(o: Ref, s: Sel) -> Option<usize> {
+    if lenient(o) {
         // Un pezzo di AppKit che ci manca: il programma va avanti, e qui si legge quale.
         static mut SAID: Vec<(usize, Sel)> = Vec::new();
         let c = if is_meta(*(o as *const *mut Class)) { o } else { *(o as *const usize) };
         if !(*&raw const SAID).contains(&(c, s)) { (*&raw mut SAID).push((c, s)); say!("hmac: manca {}[{} {}]\n", if c == o { '+' } else { '-' }, text(runtime::class_getName(c as _)), text(s as _)); }
-        ((*f).rax, (*f).r[2], (*f).x[0], (*f).x[1]) = (if bytes(s as _).starts_with(b"init") { o } else { 0 }, 0, [0.0; 2], [0.0; 2]);
-        return 0;
+        return Some(if bytes(s as _).starts_with(b"init") { o } else { 0 });
     }
-    if s == sel!("doesNotRecognizeSelector:") { say!("Objective-C: un oggetto senza radice\n"); sys::abort(); }
-    send!(o, "doesNotRecognizeSelector:", s => ());
-    0
+    None
 }
 
 /// Una classe di sistema che non c'è, o una nostra che non sa ancora tutto; i testi, i numeri e gli elenchi invece sanno già dire di no.
@@ -398,7 +434,7 @@ pub unsafe fn make(c: *mut Class, more: usize) -> Ref {
 unsafe fn build(o: Ref, c: *mut Class) {
     if !(*c).up.is_null() { build(o, (*c).up); }
     let w = rw(c);
-    if w.born != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, Sel) -> Ref>(w.born)(o, sel!(".cxx_construct")); }
+    if w.born != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, Sel) -> Ref>(arm::to(w.born))(o, sel!(".cxx_construct")); }
 }
 static WEAK: Lock = Lock::new();
 static mut WATCHERS: BTreeMap<Ref, Vec<*mut Ref>> = BTreeMap::new();
@@ -541,7 +577,7 @@ pub unsafe fn name_of(o: Ref) -> String { if o == 0 { "nil".into() } else { text
 
 /// Un'eccezione è l'oggetto e, accanto, il suo tipo per chi la prende.
 unsafe extern "C" fn throw(o: Ref, r: *const unwind::Regs) -> ! {
-    unsafe extern "C" fn over(p: *mut u8) { objc_release(*(p as *const Ref)) }
+    unsafe extern "C" fn over(p: *mut u8) -> *mut u8 { objc_release(*(p as *const Ref)); p }
     let p = cxx::__cxa_allocate_exception(8 + size_of::<Type>()) as *mut Ref;
     let (t, c) = (p.add(1) as *mut Type, if o == 0 { &raw const NSObject.class as *mut Class } else { *(o as *const *mut Class) });
     *p = objc_retain(o);
@@ -596,7 +632,7 @@ pub unsafe fn loads(sections: &[(String, usize, usize)]) {
         load((*c).up);
         if let Some(&m) = w.own.get(&sel!("load")) { call(c as Ref, (*m).imp); }
     }
-    unsafe fn call(c: Ref, f: usize) { let p = objc_autoreleasePoolPush(); core::mem::transmute::<usize, extern "C" fn(Ref, Sel)>(f)(c, sel!("load")); objc_autoreleasePoolPop(p); }
+    unsafe fn call(c: Ref, f: usize) { let p = objc_autoreleasePoolPush(); core::mem::transmute::<usize, extern "C" fn(Ref, Sel)>(arm::to(f))(c, sel!("load")); objc_autoreleasePoolPop(p); }
     let all = |n: &'static str| sections.iter().filter(move |s| s.0.split(',').nth(1) == Some(n)).flat_map(|s| (0..s.2 / 8).map(move |i| *((s.1 + i * 8) as *const usize)));
     for c in all("__objc_nlclslist") { load(c as *mut Class); }
     for k in all("__objc_nlcatlist") {
@@ -643,7 +679,7 @@ pub unsafe fn add(c: *mut Class, s: Sel, imp: usize, types: *const u8) {
 /// Butta quello che c'è dentro un oggetto: i suoi campi, chi lo guardava, quello che gli era attaccato.
 pub unsafe fn ruin(o: Ref) {
     let c = *(o as *const *mut Class);
-    for c in line(c) { let f = rw(c).dies; if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, Sel)>(f)(o, 0); } }
+    for c in line(c) { let f = rw(c).dies; if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, Sel)>(arm::to(f))(o, 0); } }
     if bare(o) { return; }
     let i = front(o).info.load(Acquire);
     if i & LADEN != 0 { unload(o); }

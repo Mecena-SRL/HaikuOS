@@ -2,7 +2,6 @@
 //! installazione del 64 bit, sui dischi IDE. Si apre all'avvio dalla chiavetta live; Esc prova senza installare.
 use crate::{disco, idt, outb, serial, Fb};
 use alloc::collections::BTreeSet;
-use alloc::string::String;
 use alloc::vec;
 use core::arch::asm;
 use haiku_desk::input::{Event, Key, Ps2};
@@ -41,7 +40,7 @@ impl Live {
 fn disks() -> alloc::vec::Vec<Disk> {
     disco::disks()
         .into_iter()
-        .map(|(name, dev)| Disk::new(DiskInfo { model: String::from(name), bus: Bus::Ide }, dev, BTreeSet::new()))
+        .map(|(name, dev)| Disk::new(DiskInfo { bus: if name.starts_with("sata") { Bus::Sata } else { Bus::Ide }, model: name }, dev, BTreeSet::new()))
         .collect()
 }
 

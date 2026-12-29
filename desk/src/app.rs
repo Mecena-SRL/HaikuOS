@@ -211,7 +211,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dos => "dos giochi programmi com exe",
-            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo",
+            AppKind::Console => "console giochi emulatore game boy advance color gba gbc nes nintendo master system game gear mega drive genesis sega",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -351,6 +351,10 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
         if si && !v.contains(&a) {
             v.push(a);
         }
+    }
+    // «Apri con → Posta»: un messaggio nuovo col file allegato.
+    if crate::apps::iso::ready() && matches!(k, Kind::Text(_) | Kind::Code(_) | Kind::Rich(_) | Kind::Office(_) | Kind::Image { .. }) {
+        v.push(AppKind::Mail);
     }
     v
 }

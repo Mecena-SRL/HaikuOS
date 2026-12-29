@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac, Intel e Apple Silicon, partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -234,25 +234,33 @@ ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
   pacchetto e li vede solo lei, coi loro nomi, grassetti e corsivi; lo stesso per `AddFontResourceEx`. Solo TrueType (`.ttf`). I file si guardano dove sono:
   in memoria va quello che si usa.
 
-**Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
+**Programmi a 32 bit, da Windows XP in poi** (28/12). Girano come gli altri, sulla stessa base di quelli Linux a 32 bit (§0): stesse chiamate, servite
+dallo stesso codice. Di diverso c'è, in `cushion/src/win/x86.rs`, come passano gli argomenti (sullo stack, e li toglie chi è chiamato: ogni funzione
+nostra deve dichiararne il numero giusto), il `TEB` in FS, lo stack e gli errori della CPU. `hcrt` e `huser` sono gli stessi sorgenti compilati due volte;
+quello che cambia sta in `hcrt/src/{x86,seh32,cxx32}.rs` (eccezioni C e C++). Ogni struttura deve avere **la misura esatta** di Windows a 32 bit:
+quattro byte di troppo e la guardia dello stack del programma lo chiude. `hcrt/src/old.rs` ha quello che chiamavano i programmi di allora (`msvcrt.dll`: testi
+`_mbs…`, tabelle, `_ecvt`, `_spawn…`); il testo stretto che non è UTF-8 si legge come pagina 1252. Provati sul banco, dai siti ufficiali: WinRAR 7.01,
+7-Zip 24.09, VLC 3.0 (riproduce un video) e mGBA (35-42 fotogrammi al secondo). Se un pacchetto ha le due versioni si apre quella a 64 bit.
+
+**Non c'è, e il programma lo dice col nome della funzione:** libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-porte seriali, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, .NET, programmi a 16 bit (§0.5). **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
 (gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma con tutta la sua cartella (se è dentro
 `bin`, quella sopra) e la scheda lo dice; se invece sta fra le cose della persona (Download, Documenti, Scrivania…) prende lui e le `.dll` che importa. Nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
 casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Il programma parte dalla sua cartella, e quello che ci scrive (molti tengono lì le impostazioni) sta coi suoi
-file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
-o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
+file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è
+.NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 **Programmi di installazione.** Un `.msi` o un setup fatto con NSIS, Inno Setup o RAR **non si esegue**: `scarta/` lo legge e ne prende i file, il
 nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
-chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
+chiavi del registro, collegamenti) non succede. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
 riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre; quelli fatti come Chrome
-(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe` (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
+(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe`, o in coda come il setup di 7-Zip (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
 programma che lo tiene aggiornato e in un `.msi`, e si apre lo stesso. Confrontati file per file con `msiextract`,
 7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
@@ -325,7 +333,7 @@ alle altre app, e chi vuole sapere quando cambiano (`AddClipboardFormatListener`
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo lo dice rispondendo a `WM_NCHITTEST`: `heads` in `msg.rs` ne misura la riga, `screen::Head`, che sparisce coi suoi tasti; le schede che ha lì le mostra il sistema a destra, `App::schede`, e quello che non è un elenco di schede sale com'è con la barra unica. Regola di Ivan, 22/12/2026: le funzioni restano dove le mette il programma, l'aspetto è il nostro); i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
-`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente DirectX e OpenGL.
 Nel titolo c'è solo quello che scrive il programma: il nome dell'app non si aggiunge (`App::solo_titolo`).
 
 **I giochi.** Il suono (`waveOut*` in `wave.rs`, DirectSound in `dsound.rs`) passa da un mescolatore solo per programma (`mix.rs`), che lo
@@ -469,8 +477,8 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 
 ## 0.4 Programmi del Mac (28/12/2026)
 
-`./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 2 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
+`./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, per Intel, per Apple Silicon o per
+tutti e due) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 3 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -518,6 +526,35 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
+### Apple Silicon su un PC Intel
+
+Dal 1/9/2026 le app del Mac App Store che chiedono macOS 13 o dopo possono uscire solo per Apple Silicon ([9to5mac](https://9to5mac.com/2026/09/01/apple-tells-mac-app-store-developers-they-can-now-drop-intel-support/)): per queste il processore lo
+traduciamo noi. È la sola eccezione a «niente emulazione della CPU» (Ivan, 22/12/2026). Un'app per tutti e due usa sempre la metà Intel.
+
+- **Il traduttore** è un crate a parte, `apps/a64`, che non sa niente del Mac (lo può usare chiunque: [traduttori.md](traduttori.md)). `step` esegue
+  un'istruzione alla volta ed è il riferimento; `jit` traduce a pezzi il codice in istruzioni Intel la prima volta che ci passa, e chiama `step`
+  per quelle rare. I registri più usati stanno in quelli veri; `bl` e `ret` sono `call` e `ret` veri, su una pila nostra. I segni passano da
+  una funzione all'altra quando il compilatore ne ha bisogno (le «OUTLINED_FUNCTION»).
+- **Solo il codice dell'app è tradotto:** le librerie di sistema sono le nostre, già Intel. Il passaggio (`apps/hmac/src/arm.rs`) mette gli argomenti
+  al loro posto secondo le regole pubblicate da [Apple](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) e da Arm; i
+  tipi li ricava dalle firme Rust, quindi una funzione nuova vale per i due processori senza scrivere altro.
+- **Codice scritto mentre gira** (Node, LuaJIT, Go): si traduce come il resto, e si ritraduce quando il programma dice di averlo cambiato. Le pagine
+  dell'app non sono mai eseguibili davvero.
+- **Verificato** contro `qemu-aarch64`: 5 milioni di istruzioni a caso per `step`, 7 milioni di sequenze per `jit` contro `step` (`apps/a64/confronto`).
+- **Velocità** (banco, un programma intero): da 1,5 a 5 volte più lento della versione Linux fatta per Intel; Node 24 fa la nostra prova in 1,0 s contro 0,36. I video usano
+  le istruzioni vettoriali, quasi tutte tradotte: 25 s di film a 1080p60 si decodificano in 6,2 s contro i 3,9 della VLC per Intel.
+
+| Programma solo Apple Silicon, o la sua metà | Banco di prova | Nel kernel (QEMU) |
+|---|---|---|
+| ripgrep, jq, yq (Go), LuaJIT, aria2, Node 24.24 | funziona, stessi risultati della versione Linux | non provati |
+| **VLC 3.0.24** (il suo `.dmg` solo per Apple Silicon): si installa, apre un film con la finestra File, lo mostra coi sottotitoli | funziona | funziona, con quattro core: installato, film visto fino in fondo tre volte. Nei primi secondi l'immagine ha dei blocchi sporchi: VLC salta fotogrammi quando non sta al passo (l'emulatore è lento); con un core solo resta quasi ferma |
+| GrandPerspective, XLD, qBittorrent, DB Browser (la metà Apple Silicon) | si aprono | non provati |
+| i nostri programmi di prova (C, C++, Objective-C, Foundation, finestre) | funziona, come per Intel | non provati |
+
+Le app dei Mac più vecchi (Intel a 32 bit, PowerPC, Final Cut): solo studiate, in [mac-vecchi.md](mac-vecchi.md).
+
+### Programmi provati per Intel
+
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
 |---|---|---|
 | ripgrep 16, fd, bat, hexyl (Rust) | funziona | funziona |
@@ -561,7 +598,7 @@ più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale
 **Pacchetti** (`scarta/src/mac/`), letti **senza eseguirli**: gli script di installazione non girano.
 - `.dmg` con tutti i modi di comprimere (zlib, bzip2, LZFSE, LZMA, ADC) e dentro HFS+, APFS o ISO 9660; `.pkg` (xar, `pbzx`, cpio); un `.pkg` dentro un `.dmg`.
 - `app.rs` ne fa un'app: nome, versione e icona da `Info.plist`, il programma, i comandi. Dei programmi per più processori tiene solo la metà
-  Intel; firme, manuali e simboli di prova restano fuori. Un'app solo per Apple Silicon o a 32 bit si riconosce e si dice.
+  Intel, o quella Apple Silicon se il programma principale ha solo quella (mai un misto); firme, manuali e simboli di prova restano fuori. Un'app a 32 bit o PowerPC si riconosce e si dice.
 - Provati su undici immagini vere (GrandPerspective, qBittorrent, DB Browser, LibreCAD, Avidemux…), tutte giuste col CRC-32 che portano
   scritto, tre confrontate file per file con 7-Zip, e sul `.pkg` di AWS (7795 file, 189 MB, 2 secondi). ADC, LZVN e i file compressi di APFS
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
@@ -571,11 +608,10 @@ Apple (IOKit, Metal…), Homebrew. L'ora è quella della scrivania: ai programmi
 in `TZ` con la sua regola (`ambiente` in `desk/src/apps/sh.rs`).
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
-Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
-Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
+Store. **Non ancora realistiche:** le app in Swift e SwiftUI, che vogliono le librerie di Swift, e quelle che disegnano con Metal.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` con `apps/mac/comandi.m`); un comando a
+Prove, ognuna per i due processori: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` e `finestra_mac_arm` con `apps/mac/comandi.m`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max,avx2=off,vaes=off x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 0.5 DOS e i vecchi Windows (28/12/2026)
@@ -616,7 +652,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando, Intel e Apple Silicon; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

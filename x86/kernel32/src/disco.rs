@@ -1,6 +1,6 @@
 //! I documenti salvati: Kintsugi sui dischi ATA (lo stesso del 64 bit, in `/carta`). Si scrive solo su un pool
 //! già nostro o su un disco vuoto; dalla chiavetta live nessun disco viene montato né scritto.
-use crate::atadisk::{classify, AtaDisk, Role};
+use crate::atadisk::{classify, AtaDisk, BlkDisk, Role};
 use core::cell::RefCell;
 use alloc::rc::Rc;
 use crate::{carta, serial};
@@ -11,12 +11,21 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use kintsugi::{part, BlockDevice, DsId, Pool};
 
-/// I dischi IDE del canale primario.
-pub fn disks() -> Vec<(&'static str, part::Shared)> {
-    [("ide0", false), ("ide1", true)].into_iter().filter_map(|(n, slave)| {
-        let d: Box<dyn BlockDevice> = Box::new(AtaDisk::probe(slave)?);
-        Some((n, Rc::new(RefCell::new(d))))
-    }).collect()
+/// I dischi: IDE del canale primario e SATA in modalità AHCI. Si cercano una volta sola.
+pub fn disks() -> Vec<(String, part::Shared)> {
+    static mut FOUND: Option<Vec<(String, part::Shared)>> = None;
+    // SAFETY: un solo filo.
+    unsafe { &mut *core::ptr::addr_of_mut!(FOUND) }
+        .get_or_insert_with(|| {
+            let shared = |d: Box<dyn BlockDevice>| Rc::new(RefCell::new(d));
+            let mut v: Vec<_> = [("ide0", false), ("ide1", true)].into_iter().filter_map(|(n, slave)| Some((String::from(n), shared(Box::new(AtaDisk::probe(slave)?))))).collect();
+            crate::ahci::probe();
+            for (i, d) in crate::blkdev::take().into_iter().filter_map(BlkDisk::new).enumerate() {
+                v.push((format!("sata{i}"), shared(Box::new(d))));
+            }
+            v
+        })
+        .clone()
 }
 
 static mut POOL: Option<(Pool, DsId)> = None;
@@ -35,7 +44,7 @@ pub fn init(live: bool) -> bool {
     // Dischi interi o partizioni Kintsugi (disco installato), come il 64 bit.
     let mut roles = Vec::new();
     for (i, (name, d)) in disks().into_iter().enumerate() {
-        classify(i, name, &d, &mut roles);
+        classify(i, &name, &d, &mut roles);
     }
     let (mut members, mut empty) = (Vec::new(), None);
     for (_, _, role) in roles {

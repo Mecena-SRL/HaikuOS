@@ -10,7 +10,9 @@ const TABSTOP: u32 = 0x1_0000;
 /// `WS_EX_CONTROLPARENT`: i controlli dentro contano come quelli del dialogo.
 const INSIDE: u32 = 0x1_0000;
 const RESULT: i32 = 0;
-const PROC: i32 = 8;
+const PROC: i32 = P as i32;
+/// `DWLP_USER`
+pub const USER: i32 = 2 * PROC;
 
 #[derive(Default)]
 struct Dlg {
@@ -296,11 +298,11 @@ unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             }
             SetWindowPos(h, 0, 0, 0, wide, 24 + tall + 24 + 30 + 20, 0x16);
             // Esc vale come l'unico pulsante; con Sì e No non vale niente.
-            SetWindowLongPtrW(h, 16, match a.kind & 15 { 0 | 7.. => 1, 2 | 4 => 0, _ => 2 });
+            SetWindowLongPtrW(h, USER, match a.kind & 15 { 0 | 7.. => 1, 2 | 4 => 0, _ => 2 });
             0
         }
         0x111 => {
-            let id = match w & 0xFFFF { 2 => GetWindowLongPtrW(h, 16), i => i as isize };
+            let id = match w & 0xFFFF { 2 => GetWindowLongPtrW(h, USER), i => i as isize };
             if id != 0 && w >> 16 == 0 { EndDialog(h, id); }
             1
         }

@@ -13,7 +13,11 @@ extern "C" {
 #define EXCEPTION_CONTINUE_EXECUTION (-1)
 typedef int LONG; typedef void *DWORD; typedef pthread_t HANDLE; typedef unsigned long ULONG_PTR;
 struct EXCEPTION_RECORD { int ExceptionCode; ULONG_PTR ExceptionInformation[2]; };
+#ifdef __aarch64__
+struct CONTEXT { ULONG_PTR Rax, altri[31], Rip; };    // x0, x1-x30 e la pila, pc
+#else
 struct CONTEXT { ULONG_PTR Rax, altri[15], Rip; };
+#endif
 struct EXCEPTION_POINTERS { EXCEPTION_RECORD *ExceptionRecord; CONTEXT *ContextRecord; };
 static LONG (*gestore)(EXCEPTION_POINTERS *);
 // Il contesto di un segnale: al byte 48 il puntatore ai registri, dopo 16 byte di dati dell'errore.
@@ -24,7 +28,7 @@ static pthread_t CreateThread(void *, long, void *(*f)(void *), void *a, int, vo
 static void WaitForSingleObject(pthread_t t, int) { pthread_join(t, 0); }
 void *operator new(size_t), *operator new[](size_t); void operator delete(void *) noexcept, operator delete(void *, size_t) noexcept, operator delete[](void *) noexcept;
 namespace std {
-class type_info { protected: const char *n; public: virtual ~type_info(); const char *name() const { return n; } bool operator==(const type_info &o) const { return n == o.n || !strcmp(n, o.n); } };
+class type_info { protected: const char *n; public: virtual ~type_info(); const char *name() const { return (const char *)((unsigned long)n << 1 >> 1); } bool operator==(const type_info &o) const { return n == o.n || !strcmp(name(), o.name()); } };
 class exception { public: exception() noexcept {} virtual ~exception() noexcept; virtual const char *what() const noexcept; };
 class bad_alloc : public exception { public: ~bad_alloc() noexcept override; const char *what() const noexcept override; };
 void terminate() noexcept __attribute__((noreturn)); void (*set_terminate(void (*)()) noexcept)();
