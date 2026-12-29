@@ -50,7 +50,9 @@ impl<R: Regs> Gmux<R> {
             for i in 0..3 {
                 g.version[i] = g.read8(VERSION + i as u32)?;
             }
-            g.max = g.read(MAX)? & 0xff_ffff;
+            // Il massimo sta in tre byte. Tutti uno: lì non c'è nessuno, e alla versione ha risposto un vicino
+            // (l'SMBus di QEMU sta alle stesse porte).
+            g.max = g.read(MAX).filter(|m| *m != u32::MAX)? & 0xff_ffff;
         }
         (g.max != 0).then_some(g)
     }

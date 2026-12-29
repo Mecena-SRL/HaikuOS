@@ -338,5 +338,22 @@ fn gmux_assente() {
     }
     assert!(Gmux::new(Vuoto(0), false).is_none());
     assert!(Gmux::new(Vuoto(0), true).is_none());
+    // Alle prime porte risponde un altro dispositivo, più su nessuno.
+    struct Vicino(u64);
+    impl Regs for Vicino {
+        fn r8(&mut self, at: u32) -> u8 {
+            if at < 0x10 { 0 } else { 0xff }
+        }
+        fn w8(&mut self, _: u32, _: u8) {}
+        fn r32(&mut self, at: u32) -> u32 {
+            if at < 0x10 { 0 } else { u32::MAX }
+        }
+        fn w32(&mut self, _: u32, _: u32) {}
+        fn now_us(&mut self) -> u64 {
+            self.0 += 100;
+            self.0
+        }
+    }
+    assert!(Gmux::new(Vicino(0), false).is_none());
     assert!(Smc::ports(Vuoto(0)).is_none());
 }
