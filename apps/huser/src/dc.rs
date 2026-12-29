@@ -14,6 +14,8 @@ pub enum Gdi {
     Font(Face, [u8; 92]),
     Bitmap(Bitmap),
     Region(Region),
+    /// I colori come li scrive Windows (`PALETTEENTRY`).
+    Palette(Vec<u32>),
 }
 
 #[link(name = "kernel32")]
@@ -94,6 +96,7 @@ pub struct Attr {
     pub we: (i32, i32),
     pub vo: (i32, i32),
     pub ve: (i32, i32),
+    pub pal: usize,
 }
 
 pub struct Dc {
@@ -111,21 +114,22 @@ pub struct Dc {
     pub saved: Vec<Attr>,
     /// La stampante (`print.rs`).
     pub paper: Option<alloc::boxed::Box<print::Paper>>,
+    pub path: Option<path::Path>,
 }
 
 impl Dc {
     pub fn new(s: &mut State, wnd: Hwnd) -> Dc {
-        let [pen, brush, font] = [7, 0, 13].map(|i| stock(s, i));
+        let [pen, brush, font, pal] = [7, 0, 13, 15].map(|i| stock(s, i));
         let bmp = if wnd == 0 { stock(s, 21) } else { 0 };
-        let a = Attr { pen, brush, font, fg: 0, bg: 0xFF_FFFF, opaque: true, align: 0, rop: 13, pos: (0, 0), clip: None, brush_org: (0, 0), stretch: 1, fill: 1, extra: 0, mode: 1, wo: (0, 0), we: (1, 1), vo: (0, 0), ve: (1, 1) };
-        Dc { wnd, bmp, org: (0, 0), vis: Region::default(), epoch: u32::MAX, flags: 0, only: None, a, saved: Vec::new(), paper: None }
+        let a = Attr { pen, brush, font, fg: 0, bg: 0xFF_FFFF, opaque: true, align: 0, rop: 13, pos: (0, 0), clip: None, brush_org: (0, 0), stretch: 1, fill: 1, extra: 0, mode: 1, wo: (0, 0), we: (1, 1), vo: (0, 0), ve: (1, 1), pal };
+        Dc { wnd, bmp, org: (0, 0), vis: Region::default(), epoch: u32::MAX, flags: 0, only: None, a, saved: Vec::new(), paper: None, path: None }
     }
     pub fn p(&self, x: i32, y: i32) -> (i32, i32) {
         let a = &self.a;
         let f = |v: i32, wo: i32, we: i32, vo: i32, ve: i32| if we == ve { v.wrapping_sub(wo).wrapping_add(vo) } else { ((v as i64 - wo as i64) * ve as i64 / we as i64) as i32 + vo };
         (f(x, a.wo.0, a.we.0, a.vo.0, a.ve.0), f(y, a.wo.1, a.we.1, a.vo.1, a.ve.1))
     }
-    fn back(&self, x: i32, y: i32) -> (i32, i32) {
+    pub fn back(&self, x: i32, y: i32) -> (i32, i32) {
         let a = &self.a;
         let f = |v: i32, wo: i32, we: i32, vo: i32, ve: i32| ((v as i64 - vo as i64) * we as i64 / ve as i64) as i32 + wo;
         (f(x, a.wo.0, a.we.0, a.vo.0, a.ve.0), f(y, a.wo.1, a.we.1, a.vo.1, a.ve.1))
@@ -254,6 +258,7 @@ pub fn stock(s: &mut State, i: usize) -> usize {
             5 => Gdi::Brush(Ink::None),
             6 | 7 => Gdi::Pen(0, 0, if i == 6 { 0xFF_FFFF } else { 0 }),
             8 => Gdi::Pen(5, 0, 0),
+            15 => pal::fixed(),
             10..=17 => {
                 let mut l = [0u8; 92];
                 l[..4].copy_from_slice(&(-13i32).to_le_bytes());
@@ -281,7 +286,7 @@ fn add(o: Gdi) -> usize {
 unsafe fn points(d: &Dc, p: *const (i32, i32), n: i32) -> Vec<(i32, i32)> {
     (0..n.max(0) as usize).map(|i| { let q = *p.add(i); let q = d.p(q.0, q.1); (q.0 + d.org.0, q.1 + d.org.1) }).collect()
 }
-fn hull(p: &[(i32, i32)], w: i32) -> Rect {
+pub fn hull(p: &[(i32, i32)], w: i32) -> Rect {
     p.iter().fold(Rect::default(), |r, p| r.or(&Rect::new(p.0, p.1, p.0 + 1, p.1 + 1))).grow(w + 1, w + 1)
 }
 fn dash(style: u32) -> &'static [i32] {
@@ -296,7 +301,7 @@ fn dash(style: u32) -> &'static [i32] {
 }
 
 /// Contorno e riempimento di una spezzata, in punti della superficie.
-fn stroke(j: &Job, p: &[(i32, i32)], closed: bool) {
+pub fn stroke(j: &Job, p: &[(i32, i32)], closed: bool) {
     let (st, w, c) = j.pen;
     if st & 15 == 5 || p.len() < 2 {
         return;
@@ -343,7 +348,7 @@ fn arc(r: Rect, a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
 }
 
 /// `BITMAPINFO`: larghezza, altezza (negativa: dall'alto), bit, inizio dei punti, tavolozza.
-pub unsafe fn info(p: *const u8, rgb: u32) -> Option<(i32, i32, u32, usize, Vec<u32>)> {
+pub unsafe fn info(p: *const u8, tint: Option<Vec<u32>>) -> Option<(i32, i32, u32, usize, Vec<u32>)> {
     let g = |o: usize| (p.add(o) as *const i32).read_unaligned();
     let size = g(0) as usize;
     if size == 12 {
@@ -357,19 +362,19 @@ pub unsafe fn info(p: *const u8, rgb: u32) -> Option<(i32, i32, u32, usize, Vec<
         return None;
     }
     let n = if bpp > 8 { 0 } else if g(32) == 0 { 1 << bpp } else { (g(32) as usize).min(1 << bpp) };
-    let mut pal: Vec<u32> = match rgb {
-        // `DIB_PAL_COLORS`: numeri in una tavolozza che non c'è; grigi.
-        1 => (0..n as u32).map(|i| i * 0xFF_FFFF / (n as u32 - 1).max(1)).collect(),
+    let after = size + if tint.is_some() { 2 * n } else { 4 * n } + if how == 3 && size == 40 { 12 } else { 0 };
+    let mut pal: Vec<u32> = match tint {
+        // `DIB_PAL_COLORS`: numeri nella tavolozza del contesto.
+        Some(t) => (0..n).map(|i| t.get((p.add(size + 2 * i) as *const u16).read_unaligned() as usize).copied().unwrap_or(0)).collect(),
         _ => (0..n).map(|i| g(size + 4 * i) as u32 & 0xFF_FFFF).collect(),
     };
     pal.resize(if bpp <= 8 { 256 } else { 0 }, 0);
-    let after = size + if rgb == 1 { 2 * n } else { 4 * n } + if how == 3 && size == 40 { 12 } else { 0 };
     Some((w, h, bpp, after, pal))
 }
 
 /// Una superficie sopra i punti di un `BITMAPINFO` del programma.
-unsafe fn over_bits(p: *const u8, bits: *const u8, rgb: u32, rows: Option<i32>) -> Option<Bitmap> {
-    let (w, h, bpp, _, pal) = info(p, rgb)?;
+unsafe fn over_bits(p: *const u8, bits: *const u8, tint: Option<Vec<u32>>, rows: Option<i32>) -> Option<Bitmap> {
+    let (w, h, bpp, _, pal) = info(p, tint)?;
     let mut b = Bitmap::new(1, 1, bpp, h > 0, true)?;
     (b.w, b.h, b.step) = (w.max(1), rows.unwrap_or(h.saturating_abs()).max(1), ((w.max(1) as i64 * b.bpp as i64 + 31) / 32 * 4) as isize);
     b.bits = bits as *mut u8;
@@ -445,12 +450,13 @@ w! {
                     d.a.clip = Some(r.clone());
                     return r.kind() as usize;
                 }
+                Gdi::Palette(_) => return 0,
             };
             core::mem::replace(at, o)
         })
     }
     fn GetCurrentObject(h: usize, what: u32) -> usize {
-        st(|s| s.dcs.get(h).map_or(0, |d| match what { 1 => d.a.pen, 2 => d.a.brush, 6 => d.a.font, 7 => d.bmp, _ => 0 }))
+        st(|s| s.dcs.get(h).map_or(0, |d| match what { 1 => d.a.pen, 2 => d.a.brush, 5 => d.a.pal, 6 => d.a.font, 7 => d.bmp, _ => 0 }))
     }
     fn DeleteObject(o: usize) -> i32 {
         st(|s| {
@@ -471,6 +477,7 @@ w! {
             Some(Gdi::Font(..)) => 6,
             Some(Gdi::Bitmap(_)) => 7,
             Some(Gdi::Region(_)) => 8,
+            Some(Gdi::Palette(_)) => 5,
             None => s.dcs.get(o).map_or(0, |d| if d.wnd == 0 && d.paper.is_none() { 10 } else { 3 }),
         })
     }
@@ -496,6 +503,7 @@ w! {
                     }
                     v(&x)
                 }
+                Some(Gdi::Palette(p)) => v(&(p.len() as u16).to_le_bytes()),
                 _ => 0,
             }
         })
@@ -620,9 +628,9 @@ w! {
         let g = |o: usize| (p.add(o) as *const i32).read_unaligned();
         CreateBitmap(g(4), g(8), 1, g(16) as u32 >> 16, (p.add(off(24, 20)) as *const *const u8).read_unaligned())
     }
-    fn CreateDIBSection(_h: usize, p: *const u8, rgb: u32, out: *mut *mut u8, file: usize, at: u32) -> usize {
-        let Some((w, h, bpp, _, pal)) = info(p, rgb) else { return 0 };
-        let b = if file != 0 { over_bits(p, core::ptr::null(), rgb, None) } else { Bitmap::new(w, h.saturating_abs(), bpp, h > 0, true) };
+    fn CreateDIBSection(dc: usize, p: *const u8, rgb: u32, out: *mut *mut u8, file: usize, at: u32) -> usize {
+        let Some((w, h, bpp, _, pal)) = info(p, pal::of(dc, rgb)) else { return 0 };
+        let b = if file != 0 { over_bits(p, core::ptr::null(), pal::of(dc, rgb), None) } else { Bitmap::new(w, h.saturating_abs(), bpp, h > 0, true) };
         let Some(mut b) = b else { return 0 };
         // Chrome disegna le finestre trasparenti in una memoria in comune. Una vista comincia solo ogni 64 KB.
         if file != 0 {
@@ -646,8 +654,8 @@ w! {
         }
         b
     }
-    fn SetDIBits(_h: usize, b: usize, first: u32, n: u32, bits: *const u8, p: *const u8, rgb: u32) -> i32 {
-        let Some(f) = over_bits(p, bits, rgb, Some(n as i32)) else { return 0 };
+    fn SetDIBits(h: usize, b: usize, first: u32, n: u32, bits: *const u8, p: *const u8, rgb: u32) -> i32 {
+        let Some(f) = over_bits(p, bits, pal::of(h, rgb), Some(n as i32)) else { return 0 };
         st(|s| {
             let Some(b) = s.bitmap(b) else { return 0 };
             let (f, b, total) = (f.surf(), b.surf(), (p.add(8) as *const i32).read_unaligned());
@@ -659,8 +667,9 @@ w! {
             n as i32
         })
     }
-    fn GetDIBits(_h: usize, b: usize, first: u32, n: u32, bits: *mut u8, p: *mut u8, rgb: u32) -> i32 {
+    fn GetDIBits(h: usize, b: usize, first: u32, n: u32, bits: *mut u8, p: *mut u8, rgb: u32) -> i32 {
         let put = |o: usize, v: u32| (p.add(o) as *mut u32).write_unaligned(v);
+        let tint = pal::of(h, rgb);
         st(|s| {
             let Some(b) = s.bitmap(b) else { return 0 };
             if (p.add(14) as *const u16).read_unaligned() == 0 {
@@ -676,7 +685,7 @@ w! {
             if bpp <= 8 {
                 (0..1usize << bpp).for_each(|i| put(40 + 4 * i, b.pal.get(i).copied().unwrap_or(i as u32 * 0xFF_FFFF / ((1 << bpp) - 1))));
             }
-            let Some(f) = over_bits(p, bits, rgb, Some(n as i32)) else { return 0 };
+            let Some(f) = over_bits(p, bits, tint, Some(n as i32)) else { return 0 };
             let (f, b, total) = (f.surf(), b.surf(), (p.add(8) as *const i32).read_unaligned());
             let top = if total > 0 { total - first as i32 - n as i32 } else { first as i32 };
             for y in (0..f.h).filter(|y| (0..b.h).contains(&(y + top))) {
@@ -732,7 +741,7 @@ w! {
         }))
     }
     fn StretchDIBits(h: usize, x: i32, y: i32, w: i32, t: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u8, p: *const u8, rgb: u32, rop: u32) -> i32 {
-        let Some(f) = over_bits(p, bits, rgb, None) else { return 0 };
+        let Some(f) = over_bits(p, bits, pal::of(h, rgb), None) else { return 0 };
         // Le righe della sorgente si contano dal basso, se è così che stanno in memoria.
         let top = if f.up { f.h - sy - sh } else { sy };
         st(|s| s.draw(h, |j, d| {
@@ -743,7 +752,7 @@ w! {
         f.h
     }
     fn SetDIBitsToDevice(h: usize, x: i32, y: i32, w: u32, t: u32, sx: i32, sy: i32, first: u32, n: u32, bits: *const u8, p: *const u8, rgb: u32) -> i32 {
-        let Some(f) = over_bits(p, bits, rgb, Some(n as i32)) else { return 0 };
+        let Some(f) = over_bits(p, bits, pal::of(h, rgb), Some(n as i32)) else { return 0 };
         let total = (p.add(8) as *const i32).read_unaligned();
         let top = if total > 0 { total - sy - t as i32 - (total - first as i32 - n as i32) } else { sy - first as i32 };
         st(|s| s.draw(h, |j, d| {
@@ -786,6 +795,7 @@ w! {
         st(|s| s.draw(h, |j, d| {
             let q = d.r(l, t, r, b);
             let (o, w) = (q.at(j.org.0, j.org.1), if j.pen.0 & 15 == 5 { 0 } else { j.pen.1.max(1) });
+            if d.record(&[(o.l, o.t), (o.r - 1, o.t), (o.r - 1, o.b - 1), (o.l, o.b - 1)], true) { return Rect::default(); }
             j.pen().fill(o.grow(-w, -w), &j.brush);
             if w == 1 && !dash(j.pen.0).is_empty() {
                 stroke(j, &[(o.l, o.t), (o.r - 1, o.t), (o.r - 1, o.b - 1), (o.l, o.b - 1)], true);
@@ -801,6 +811,7 @@ w! {
             let (o, k) = (q.at(j.org.0, j.org.1), j.pen.1.max(1) as f32);
             let (rx, ry) = ((d.len(w).abs().min(o.w()) as f32) / 2.0, (d.len(e).abs().min(o.h()) as f32) / 2.0);
             let [x0, y0, x1, y1] = [o.l, o.t, o.r, o.b].map(|v| v as f32);
+            if d.recording() { d.record(&path::flat(&round(x0, y0, x1, y1, rx, ry)), true); return Rect::default(); }
             shape(j, &round(x0, y0, x1, y1, rx, ry), &round(x0 + k, y0 + k, x1 - k, y1 - k, (rx - k).max(0.0), (ry - k).max(0.0)));
             q
         }))
@@ -818,7 +829,7 @@ w! {
         p.map_or(0, |p| Polyline(h, [p, (x, y)].as_ptr(), 2))
     }
     fn Polyline(h: usize, p: *const (i32, i32), n: i32) -> i32 {
-        st(|s| s.draw(h, |j, d| { let v = points(d, p, n); stroke(j, &v, false); hull(&v, j.pen.1).at(-j.org.0, -j.org.1) }))
+        st(|s| s.draw(h, |j, d| { let v = points(d, p, n); if d.record(&v, false) { return Rect::default(); } stroke(j, &v, false); hull(&v, j.pen.1).at(-j.org.0, -j.org.1) }))
     }
     fn PolylineTo(h: usize, p: *const (i32, i32), n: i32) -> i32 { (0..n.max(0) as usize).for_each(|i| { LineTo(h, (*p.add(i)).0, (*p.add(i)).1); }); 1 }
     fn Polygon(h: usize, p: *const (i32, i32), n: i32) -> i32 { PolyPolygon(h, p, &n, 1) }
@@ -829,6 +840,7 @@ w! {
             for i in 0..count.max(0) as usize {
                 let v = points(d, p, *n.add(i));
                 p = p.add(v.len());
+                if d.record(&v, true) { continue; }
                 segs.extend(polygon(&v));
                 hit = hit.or(&hull(&v, j.pen.1));
                 all.push(v);
@@ -977,14 +989,6 @@ w! {
     fn RectVisible(h: usize, r: *const Rect) -> i32 {
         st(|s| { let Some(j) = s.job(h) else { return 0 }; let q = s.dcs.get(h).map_or(Rect::default(), |d| d.r((*r).l, (*r).t, (*r).r, (*r).b)).at(j.org.0, j.org.1); j.clip.0.iter().any(|c| !c.and(&q).empty()) as i32 })
     }
-    // Una tavolozza di sistema non c'è: i colori sono tutti.
-    fn CreatePalette(_p: *const u8) -> usize { GetStockObject(0) }
-    fn SetPaletteEntries(_p: usize, _i: u32, n: u32, _e: *const u8) -> u32 { n }
-    fn UnrealizeObject(_p: usize) -> i32 { 1 }
-    fn UpdateColors(_h: usize) -> i32 { 1 }
-    fn SelectPalette(_h: usize, p: usize, _b: i32) -> usize { p }
-    fn RealizePalette(_h: usize) -> u32 { 0 }
-    fn GetNearestColor(_h: usize, c: u32) -> u32 { c & 0xFF_FFFF }
 }
 
 /// Cornice larga `w`, dentro `r`.
@@ -1049,6 +1053,7 @@ unsafe fn sector(h: usize, v: [i32; 8], how: u8) -> i32 {
         if how == 2 {
             p.push(((o.l + o.r) / 2, (o.t + o.b) / 2));
         }
+        if d.record(&p, how > 0) { return Rect::default(); }
         if how > 0 {
             j.pen().path(&polygon(&p), &j.brush);
         }

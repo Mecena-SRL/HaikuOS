@@ -81,6 +81,7 @@ mod string;
 mod time;
 mod ver;
 mod ws;
+mod xp;
 #[cfg(target_arch = "x86")]
 mod x86;
 

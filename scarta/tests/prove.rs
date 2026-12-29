@@ -43,6 +43,23 @@ fn sette_in_coda() {
     assert!(a.file == b.file && b.file.len() == 5);
 }
 
+/// Quel che lascia un setup che ha girato: il programma, il registro, il collegamento. Accanto a sé conta solo se non c'è altro.
+#[test]
+fn raccolto() {
+    let ciao = include_bytes!("../../apps/bin/win-ciao-x86_64.exe").to_vec();
+    let largo = |t: &str| t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).map(|b| format!("{b:02x}")).collect::<String>();
+    let k = "machine\\software\\microsoft\\windows\\currentversion\\uninstall\\mio";
+    let reg = format!("+\t{k}\n=\t{k}\tDisplayName\t1\t{}\n=\t{k}\tDisplayVersion\t1\t{}\n", largo("Il mio"), largo("1.2"));
+    let f = |p: &str, b: &[u8]| (p.to_string(), b.to_vec());
+    let v = vec![f("Program Files/Mio/mio.exe", &ciao), f("Program Files/Mio/uninst.exe", &ciao), f("app/pezzi/setup2.exe", &ciao), f("home/user/.registro", reg.as_bytes()), f("Windows/Temp/x.dll", b"x")];
+    let d = haiku_scarta::raccolto(v).unwrap();
+    assert_eq!((&*d.nome, &*d.versione, d.radice), ("Il mio", "1.2", true));
+    assert!(d.file.iter().map(|f| &*f.0).eq(["Program Files/Mio/mio.exe", "Program Files/Mio/uninst.exe", "home/user/.registro"]));
+    let d = haiku_scarta::raccolto(vec![f("app/Mio/mio.exe", &ciao), f("home/user/.registro", b"")]).unwrap();
+    assert!(d.file.iter().any(|f| f.0 == "Mio/mio.exe"));
+    assert!(haiku_scarta::raccolto(vec![f("home/user/.registro", reg.as_bytes())]).is_none());
+}
+
 /// Un archivio «solido» fatto da RAR 7.23: ogni file continua il dizionario di quello prima. Uguale con un programma davanti.
 #[test]
 fn rar() {

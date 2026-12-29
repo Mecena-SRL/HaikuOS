@@ -238,7 +238,7 @@ unsafe fn slice<'a, T>(p: *const T, n: i32) -> &'a [T] {
 unsafe fn text<'a>(p: *const u16, n: i32) -> &'a [u16] {
     if n < 0 { units(p) } else { slice(p, n) }
 }
-unsafe fn text_a(p: *const u8, n: i32) -> Vec<u16> {
+pub unsafe fn text_a(p: *const u8, n: i32) -> Vec<u16> {
     let mut v = wide(if n < 0 { bytes(p) } else { slice(p, n) });
     v.pop();
     v
@@ -415,6 +415,14 @@ w! {
             }
             if a.opaque && how & 2 == 0 {
                 j.pen().fill(line.at(j.org.0, j.org.1), &Ink::Solid(a.bg));
+            }
+            if s.dcs.get(h).is_some_and(|d| d.recording()) {
+                let mut at = x + j.org.0;
+                for (i, &c) in t.iter().enumerate() {
+                    for v in s.fonts.lines(&f, c, at, base + j.org.1) { s.dcs.get_mut(h).map(|d| d.record(&v, true)); }
+                    at += dx.as_ref().map_or_else(|| s.fonts.adv(&f, c) + e, |d| d.get(i).copied().unwrap_or(0));
+                }
+                return 1;
             }
             run(s, &j, &f, a.fg, x + j.org.0, base + j.org.1, &t, e, dx.as_deref());
             if a.align & 1 != 0 {
