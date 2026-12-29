@@ -138,14 +138,15 @@ pub fn invalidate(s: &mut State, h: Hwnd, r: Option<Rect>, erase: bool, kids: Op
     }
 }
 
-/// Prossima finestra di `tid` da ridisegnare, chi contiene prima di chi è contenuto.
+/// Prossima finestra di `tid` da ridisegnare, chi contiene prima di chi è contenuto. Fra sorelle si parte dalla più alta: senza
+/// `WS_CLIPSIBLINGS` resta quello che disegna l'ultima (le pagine intere di NSIS stanno sotto alla testata, e la coprono così).
 pub fn next(s: &State, tid: u32) -> Option<Hwnd> {
     fn go(s: &State, h: Hwnd, tid: u32) -> Option<Hwnd> {
         let w = s.wnds.get(h).filter(|w| w.style & WS_VISIBLE != 0)?;
         if w.tid == tid && !w.upd.empty() {
             return Some(h);
         }
-        w.kids.iter().rev().find_map(|&k| go(s, k, tid))
+        w.kids.iter().find_map(|&k| go(s, k, tid))
     }
     s.tops.iter().find_map(|&t| go(s, t, tid))
 }

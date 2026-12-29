@@ -58,7 +58,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("help", "help"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
-    ("ia", "ia <domanda> | ia leggi <foto>"),
+    ("ia", "ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav>"),
     ("hostname", "hostname"),
     ("id", "id"),
     ("ip", "ip"),
@@ -1802,7 +1802,7 @@ impl Sh {
             }
             "ia" => {
                 if a.is_empty() {
-                    return Err("uso: ia <domanda> | ia leggi <foto>".into());
+                    return Err("uso: ia <domanda> | ia leggi <foto> | ia ascolta <audio.wav>".into());
                 }
                 // `ia leggi foto.jpg`: il testo che c'è nell'immagine. Senza un nome di file è una domanda.
                 match a {
@@ -1811,6 +1811,11 @@ impl Sh {
                         let Kind::Image { cap, .. } = cx.fs.node(i).kind else { return Err("non è un'immagine".into()) };
                         let foto = crate::foto_casa::pixel(cx.fs, i, cap, 2048).ok_or("di quest'immagine non ci sono i punti")?;
                         crate::ia::leggi(&foto.px, foto.w as usize)?;
+                    }
+                    [verbo, p] if verbo == "ascolta" && (p.contains(['/', '.']) || self.at(cx, p).is_ok()) => {
+                        let file = bytes(cx.fs, self.at(cx, p)?).ok_or("il file non si legge")?;
+                        let (suono, hz) = crate::ia::wav(&file).ok_or("per ora solo WAV a 16 bit")?;
+                        crate::ia::ascolta(&suono, hz)?;
                     }
                     _ => crate::ia::chiedi(&a.join(" "))?,
                 }

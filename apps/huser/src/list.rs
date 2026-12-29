@@ -103,7 +103,7 @@ unsafe fn bars(h: Hwnd) {
     if with(h, |_, l: &mut List| l.bar) == Some(true) {
         scroll::set(h, 1, bar(n as i32 - 1, page as i32, top as i32), true);
     }
-    if wide > 0 {
+    if wide > 0 || style(h) & 0x10_0000 != 0 {
         scroll::set(h, 0, bar(wide, c.w(), left), true);
     }
     repaint(h);

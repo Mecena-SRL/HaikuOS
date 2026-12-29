@@ -13,6 +13,7 @@ extern "system" {
     fn GetTickCount64() -> u64;
     #[allow(clashing_extern_declarations)]
     fn CreateEventW(s: usize, manual: i32, on: i32, n: *const u16) -> usize;
+    fn GetTimeZoneInformation(o: *mut u16) -> u32;
 }
 
 /// Funzioni con una risposta sola, quali che siano gli argomenti. Accanto al nome c'è quanti sono: a 32 bit li toglie chi è chiamato.
@@ -74,7 +75,7 @@ sempre! {
         ConvertSecurityDescriptorToStringSecurityDescriptorW 5, EnumerateTraceGuids 3, PerfCreateInstance 4, PerfSetCounterRefValue 4,
         PerfSetCounterSetInfo 3, PerfStartProviderEx 3, CertSetCertificateContextProperty 4, CertVerifyCertificateChainPolicy 4, CryptDecodeObject 7,
         CryptDecodeObjectEx 8, CryptEncodeObjectEx 7, CryptFindOIDInfo 3, CertCreateSelfSignCertificate 8, CertFindExtension 3, CertStrToNameW 7,
-        CryptExportPublicKeyInfo 5, CryptSignAndEncodeCertificate 9, SymGetModuleInfoW64 4, DwmInvalidateIconicBitmaps 1, CreateWaitableTimerW 3,
+        CryptExportPublicKeyInfo 5, CryptSignAndEncodeCertificate 9, SymGetModuleInfoW64 4, DwmInvalidateIconicBitmaps 1,
         WTSQueryUserToken 2, WTSEnumerateSessionsW 5, WinHttpQueryOption 4, DeleteUrlCacheContainerW 2, FindCloseUrlCache 1,
         FindFirstUrlCacheEntryA 3, FindNextUrlCacheEntryA 3, HttpOpenRequestA 8, HttpQueryInfoA 5, HttpSendRequestA 5, InternetCombineUrlW 5,
         InternetFreeCookies 2, InternetGetCookieEx2 5, InternetSetCookieExW 5, InternetSetStatusCallbackW 2, RegisterShellHookWindow 1,
@@ -83,7 +84,7 @@ sempre! {
         EvtGetPublisherMetadataProperty 6, EvtNextChannelPath 4, EvtNextEventMetadata 2, EvtNextPublisherId 4, EvtOpenChannelConfig 3,
         EvtOpenChannelEnum 2, EvtOpenEventMetadataEnum 2, EvtOpenLog 3, EvtOpenPublisherEnum 2, EvtOpenPublisherMetadata 5, EvtSubscribe 8,
         EvtUpdateBookmark 2, BackupRead 7, BackupSeek 6, BeginUpdateResourceW 2, UpdateResourceW 6, EndUpdateResourceW 2, CreateProcessAsUserW 11,
-        CreateProcessWithTokenW 9, LogonUserW 6, ImpersonateNamedPipeClient 1, CreateRestrictedToken 9, OpenSCManagerW 3, OpenServiceW 3,
+        CreateProcessWithTokenW 9, LogonUserW 6, ImpersonateNamedPipeClient 1, CreateRestrictedToken 9,
         QueryServiceStatus 2, RegisterEventSourceA 2, ReportEventA 9, CryptGetProvParam 5, CryptSetHashParam 4, CryptSignHashW 6,
         CreateEnvironmentBlock 3, GetProfileType 1, MiniDumpWriteDump 7, StackWalk64 9, SymFromAddr 5, SymFunctionTableAccess64 3,
         SymGetLineFromAddr64 5, SymGetModuleBase64 3, SymGetModuleInfo64 4, SymGetSearchPathW 3, SymSrvGetFileIndexInfo 3,
@@ -105,11 +106,11 @@ sempre! {
         DdeNameService 4, DdePostAdvise 3, DdeQueryConvInfo 3, DdeQueryStringW 5, DdeReconnect 1, DdeUnaccessData 1, DdeClientTransaction 8,
         DdeConnect 4, DdeCreateStringHandleW 3, DdeDisconnect 1, DdeFreeStringHandle 2, DdeGetLastError 1, GetPointerDevice 2, GetPointerType 2,
         GetPointerPenInfo 2, IsWindowArranged 1, OpenInputDesktop 3, CreateDesktopW 6, CreateWindowStationW 4, GetGuiResources 2,
-        WindowFromAccessibleObject 2, ImmGetIMEFileNameW 3, UiaHostProviderFromHwnd 2, SetWaitableTimer 6, SendInput 3, SHChangeNotifyRegister 6,
-        SHChangeNotifyDeregister 1, GetCurrencyFormatEx 6, GetNumberFormatEx 6, BeginPath 1, EndPath 1, CloseFigure 1, FillPath 1, StrokePath 1,
-        StrokeAndFillPath 1, SelectClipPath 2, WidenPath 1, PolyBezierTo 3, SetMiterLimit 3, SetArcDirection 2, GdiComment 3, CancelDC 1,
+        WindowFromAccessibleObject 2, ImmGetIMEFileNameW 3, UiaHostProviderFromHwnd 2, SendInput 3, SHChangeNotifyRegister 6,
+        SHChangeNotifyDeregister 1, GetCurrencyFormatEx 6, GetNumberFormatEx 6, 
+         SetMiterLimit 3, SetArcDirection 2, GdiComment 3, CancelDC 1,
         CreateEnhMetaFileW 4, CloseEnhMetaFile 1, DeleteEnhMetaFile 1, EnumEnhMetaFile 5, GetEnhMetaFileBits 3, GetEnhMetaFileHeader 3,
-        PlayEnhMetaFile 3, PlayEnhMetaFileRecord 4, SetEnhMetaFileBits 2, EnumFontFamiliesExA 5, GetTextFaceA 3, ModifyWorldTransform 3,
+        PlayEnhMetaFile 3, PlayEnhMetaFileRecord 4, SetEnhMetaFileBits 2, ModifyWorldTransform 3,
         CreateMetaFileW 1, CloseMetaFile 1, TerminateThread 2, OleCreatePictureIndirect 4, ScriptStringAnalyse 13, InternetOpenW 5, InternetOpenA 5,
         InternetConnectW 8, InternetConnectA 8, InternetOpenUrlW 6, InternetCloseHandle 1, InternetGetConnectedStateExW 4,
         InternetGetConnectedStateExA 4, InternetReadFile 4, InternetSetOptionW 4, HttpOpenRequestW 8, HttpSendRequestW 5, HttpQueryInfoW 5,
@@ -160,7 +161,7 @@ sempre! {
     0x8004_01E3 => GetActiveObject 3, RegisterActiveObject 4;
     NIENTE_3D => CreateDXGIFactory 2, CreateDXGIFactory1 2, CreateDXGIFactory2 3, D3D11CreateDevice 10, D3D12CreateDevice 4,
         DCompositionCreateDevice 3, DCompositionCreateDevice3 3, DCompositionCreateSurfaceHandle 3;
-    NON_C_E => RoActivateInstance 2, RoGetActivationFactory 3, CoGetClassObject 5;
+    NON_C_E => RoActivateInstance 2, RoGetActivationFactory 3;
     NON_FATTO => ActivateAudioInterfaceAsync 5, SHILCreateFromPath 3, QISearch 4, VarCmp 4, VariantCompare 2, MFCreateAlignedMemoryBuffer 3,
         MFCreateAsyncResult 4, MFCreateAttributes 2, MFCreateDXGIDeviceManager 2, MFCreateDXGISurfaceBuffer 5, MFCreateEventQueue 1,
         MFCreateMediaBufferWrapper 4, MFCreateMediaEvent 5, MFCreateMediaType 1, MFCreateMemoryBuffer 2, MFCreatePresentationDescriptor 3,
@@ -177,6 +178,75 @@ sempre! {
         CoUnmarshalInterface 3, StgOpenStorageOnILockBytes 6, PSGetPropertyDescriptionListFromString 3, SHGetIDListFromObject 2,
         SHGetKnownFolderItem 5, SHGetNameFromIDList 3, CreateUri 4, CreateAppContainerProfile 6, WerReportAddFile 4, WerReportCloseHandle 1,
         WerReportCreate 4, WerReportSetParameter 4, WerReportSubmit 4, WerReportAddDump 7, MFCreateSensorGroup 2;
+    // Vecchie domande e vecchi permessi: sì.
+    1 => GlobalFix 1, GlobalUnfix 1, GlobalWire 1, GlobalUnWire 1, SetConsoleActiveScreenBuffer 1, SetConsoleScreenBufferSize 2,
+        SetConsoleWindowInfo 3, FlushConsoleInputBuffer 1, SetLocaleInfoA 3, SetLocaleInfoW 3, AddRefActCtx 1, ReleaseActCtx 1, SetComputerNameA 1,
+        SetComputerNameW 1, SetProcessWorkingSetSizeEx 4, SetSystemTimeAdjustment 2, ImpersonateSelf 1, SetFileSecurityA 3,
+        SetKernelObjectSecurity 3, NeedCurrentDirectoryForExePathA 1, NeedCurrentDirectoryForExePathW 1, InitiateSystemShutdownA 5,
+        InitiateSystemShutdownW 5, InitiateSystemShutdownExA 6, InitiateSystemShutdownExW 6, AbortSystemShutdownA 1, AbortSystemShutdownW 1,
+        AddAccessAllowedAce 4, AddAccessAllowedAceEx 5, AddAccessDeniedAce 4, AddAccessDeniedAceEx 5, AddAce 5, AddAuditAccessAce 6,
+        SetAclInformation 4, SetSecurityDescriptorSacl 4, SetSecurityDescriptorControl 3, CloseEventLog 1, UnlockServiceDatabase 1, IsLFNDriveA 1,
+        IsLFNDriveW 1, SetUserGeoID 1, SetCalendarInfoA 4, SetCalendarInfoW 4, SetVolumeLabelA 2, SetVolumeLabelW 2, SetTimeZoneInformation 1,
+        SetConsoleHistoryInfo 1, SetCurrentConsoleFontEx 3, CoIsHandlerConnected 1, OpenSCManagerW 3, OpenSCManagerA 3;
+    // Zero: tutto bene, o nessuno.
+    0 => SetNamedSecurityInfoA 7, BuildTrusteeWithNameA 2, BuildTrusteeWithNameW 2, BuildTrusteeWithSidA 2, BuildExplicitAccessWithNameA 5,
+        RegOverridePredefKey 2, RegSetKeySecurity 3, RegDisableReflectionKey 1, RegEnableReflectionKey 1, CoSuspendClassObjects 0,
+        CoResumeClassObjects 0, CoRevertToSelf 0, CoImpersonateClient 0, CoFreeAllLibraries 0, CoFreeLibrary 1, CoRegisterChannelHook 2,
+        CoRegisterPSClsid 2, CoTreatAsClass 2, OleSetAutoConvert 2, OleLockRunning 3, OleNoteObjectVisible 2, OleSetContainedObject 2,
+        OleSetMenuDescriptor 5, LsaFreeMemory 1, IsWellKnownSid 2, IsSystemResumeAutomatic 0, auxGetNumDevs 0, joyGetNumDevs 0, SHSetLocalizedName 3,
+        SHPathPrepareForWriteA 4, SHPathPrepareForWriteW 4, SHUpdateImageA 4, SHUpdateImageW 4, SHFlushSFCache 0,
+        SHLoadNonloadedIconOverlayIdentifiers 0, DAD_DragEnterEx 3, DAD_DragLeave 0, DAD_DragMove 2, DAD_ShowDragImage 1, DAD_SetDragImage 2,
+        DAD_AutoScroll 3, CoAddRefServerProcess 0, CoReleaseServerProcess 0, waveOutSetPitch 2, waveOutSetPlaybackRate 2, waveOutBreakLoop 1,
+        waveInStop 1;
+    no(18) => Process32First 2, Process32Next 2, Module32First 2, Module32Next 2, Heap32First 3, Heap32ListFirst 2, Heap32ListNext 2, Heap32Next 1,
+        FindNextVolumeA 3, FindFirstVolumeMountPointW 3, ReadEventLogA 7, ReadEventLogW 7;
+    no(120) => UpdateResourceA 6, BeginUpdateResourceA 2, EndUpdateResourceA 2, CryptDeriveKey 5, CryptEncrypt 7, CryptDecrypt 6, CryptGenKey 4,
+        CryptImportKey 6, CryptExportKey 6, CryptSignHashA 6, CryptVerifySignatureA 6, CryptVerifySignatureW 6, CryptGetUserKey 3,
+        CryptSetKeyParam 4, CryptGetKeyParam 5, CryptDestroyKey 1, CryptDuplicateHash 4, CryptDuplicateKey 4, CryptEnumProvidersA 6,
+        CryptEnumProvidersW 6, CryptEnumProviderTypesA 6, CryptEnumProviderTypesW 6, CryptGetDefaultProviderA 5, CryptGetDefaultProviderW 5,
+        CryptHashSessionKey 3, CryptSetProviderA 2, CryptSetProviderW 2, CryptSetProvParam 4, CryptContextAddRef 3, LogonUserA 6,
+        CreateProcessAsUserA 11, CreateProcessWithLogonW 11, EncryptFileA 1, EncryptFileW 1, DecryptFileA 2, DecryptFileW 2, FileEncryptionStatusW 2,
+        GetExplicitEntriesFromAclA 3, GetExplicitEntriesFromAclW 3, MakeAbsoluteSD 11, MakeSelfRelativeSD 3, GetKernelObjectSecurity 5,
+        GetFileSecurityA 5, AccessCheckByType 11, PrivilegeCheck 3, OpenBackupEventLogA 2, OpenEventLogA 2, OpenEventLogW 2, ReadConsoleInputA 4,
+        ReadConsoleInputW 4, PeekConsoleInputA 4, PeekConsoleInputW 4, ReadConsoleOutputA 5, ReadConsoleOutputW 5, CreateMailslotA 4,
+        CreateMailslotW 4, GetMailslotInfo 5, SetMailslotInfo 2, OpenJobObjectA 3, OpenJobObjectW 3, OpenWaitableTimerA 3, OpenWaitableTimerW 3,
+        ReadFileEx 5, WriteFileEx 5, WNetEnumResourceW 4, LookupPrivilegeNameA 4, LookupPrivilegeNameW 4, LookupPrivilegeDisplayNameA 5,
+        LookupPrivilegeDisplayNameW 5, LookupAccountNameA 7, LookupAccountSidA 7, WinHttpQueryAuthSchemes 4, WinHttpSetCredentials 6,
+        WinHttpQueryDataAvailable 2, WinHttpSetOption 4, CertNameToStrW 5, CertNameToStrA 5;
+    // Nessuna porta seriale.
+    no(6) => GetCommConfig 3, GetCommMask 2, GetCommProperties 2, GetCommTimeouts 2, SetCommConfig 3, SetCommMask 2, SetupComm 3, WaitCommEvent 3,
+        TransmitCommChar 2, GetDefaultCommConfigA 3, GetDefaultCommConfigW 3, CommConfigDialogA 3, CommConfigDialogW 3, BuildCommDCBA 2,
+        BuildCommDCBW 2, BuildCommDCBAndTimeoutsA 3, BuildCommDCBAndTimeoutsW 3;
+    // L'elenco dei servizi di Windows si apre, ma è vuoto, e non se ne aggiungono.
+    no(1060) => OpenServiceA 3, OpenServiceW 3, EnumDependentServicesA 6, EnumDependentServicesW 6, ControlService 3, DeleteService 1,
+        StartServiceA 3, StartServiceW 3, QueryServiceConfigA 4, QueryServiceConfig2A 5, QueryServiceConfig2W 5, ChangeServiceConfigA 11,
+        ChangeServiceConfig2A 3, ChangeServiceConfig2W 3, GetServiceDisplayNameA 4, GetServiceDisplayNameW 4, GetServiceKeyNameA 4,
+        GetServiceKeyNameW 4, QueryServiceObjectSecurity 5, SetServiceObjectSecurity 3, QueryServiceLockStatusA 4, QueryServiceLockStatusW 4,
+        SetServiceStatus 2;
+    no(5) => CreateServiceA 13, CreateServiceW 13, LockServiceDatabase 1;
+    // Nessuno ci ha fatti partire come servizio.
+    no(1063) => StartServiceCtrlDispatcherA 1, StartServiceCtrlDispatcherW 1, RegisterServiceCtrlHandlerA 2, RegisterServiceCtrlHandlerW 2,
+        RegisterServiceCtrlHandlerExA 3, RegisterServiceCtrlHandlerExW 3;
+    // Il registro non si salva in un file né si carica da un file.
+    1314 => RegSaveKeyA 3, RegSaveKeyW 3, RegSaveKeyExA 4, RegSaveKeyExW 4, RegLoadKeyA 3, RegLoadKeyW 3, RegUnLoadKeyA 2, RegUnLoadKeyW 2,
+        RegRestoreKeyA 3, RegRestoreKeyW 3, RegReplaceKeyA 4, RegReplaceKeyW 4, RegGetKeySecurity 4;
+    2 => midiInGetDevCapsA 3, midiOutGetDevCapsA 3, midiInStop 1, midiInMessage 4, midiOutMessage 4, midiOutGetVolume 2, midiOutSetVolume 2,
+        midiOutGetID 2, midiInGetID 2, midiStreamOpen 6, midiStreamClose 1, midiStreamOut 3, midiStreamPause 1, midiStreamPosition 3,
+        midiStreamProperty 3, midiStreamRestart 1, midiStreamStop 1, midiConnect 3, midiDisconnect 3, midiOutCachePatches 4,
+        midiOutCacheDrumPatches 4, auxGetDevCapsA 3, auxGetDevCapsW 3, auxGetVolume 2, auxSetVolume 2, auxOutMessage 4, mixerOpen 5,
+        mixerGetDevCapsA 3, mixerGetDevCapsW 3, mixerGetLineInfoA 3, mixerGetLineControlsA 3, mixerGetControlDetailsA 3, mixerClose 1, mixerMessage 4;
+    // Nessuna leva di gioco attaccata.
+    167 => joyGetPos 2, joyGetPosEx 2, joyGetDevCapsA 3, joyGetDevCapsW 3, joySetCapture 4, joyReleaseCapture 1, joyGetThreshold 2, joySetThreshold 2;
+    NON_FATTO => SHGetImageList 3, SHLoadInProc 1, SHGetInstanceExplorer 1, SHGetLocalizedName 4, SHAssocEnumHandlers 3, SHCreateDataObject 6,
+        SHGetPropertyStoreFromIDList 4, SHCreateShellItemArray 5, SHCreateShellItemArrayFromDataObject 3, SHCreateShellItemArrayFromIDLists 3,
+        SHGetItemFromObject 3, SHCreateShellFolderView 2, SHCreateShellFolderViewEx 2, StgCreateDocfile 4, StgOpenStorage 6, StgCreateStorageEx 8,
+        StgOpenStorageEx 8, StgIsStorageFile 1, StgIsStorageILockBytes 1, StgSetTimes 4, MkParseDisplayName 4, CreateFileMoniker 2,
+        CreateClassMoniker 2, CreatePointerMoniker 2, CreateAntiMoniker 1, CreateGenericComposite 3, BindMoniker 4, OleCreate 7, OleCreateFromFile 8,
+        OleCreateFromData 7, OleCreateLink 7, OleCreateLinkToFile 7, OleCreateStaticFromData 7, OleLoad 4, OleSave 3, CoGetInstanceFromFile 8,
+        CoGetStandardMarshal 6, CoReleaseMarshalData 1, CoQueryProxyBlanket 8, CoQueryClientBlanket 7, CoCopyProxy 2, GetClassFile 2, ReadClassStg 2,
+        WriteClassStg 2, ReadFmtUserTypeStg 3, WriteFmtUserTypeStg 3, CreateDataCache 4, OleCreateDefaultHandler 4, OleRegGetMiscStatus 3,
+        OleRegEnumFormatEtc 3, OleDoAutoConvert 2, OleGetAutoConvert 2, CoGetTreatAsClass 2, CoGetCallContext 2, CoSwitchCallContext 2,
+        CoCancelCall 2;
 }
 
 /// Chi è: l'autorità e i numeri che seguono (`S-1-5-32-545`).
@@ -288,7 +358,7 @@ k! {
     fn FindPackagesByPackageFamily(_f: usize, _k: u32, n: *mut u32, _v: usize, len: *mut u32, _b: usize, _p: usize) -> u32 { (*n, *len) = (0, 0); 0 }
     fn CoIncrementMTAUsage(o: *mut usize) -> i32 { *o = 1; 0 }
     fn AllocateLocallyUniqueId(o: *mut [u32; 2]) -> i32 { static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1000); *o = [N.fetch_add(1, core::sync::atomic::Ordering::Relaxed), 0]; 1 }
-    // Il gettone di un processo: qui c'è una persona sola, che non è amministratore. Quello che dice sta in `GetTokenInformation`.
+    // Il gettone di un processo: qui c'è una persona sola, che è amministratore solo mentre installa (`shell::admin`). Quello che dice sta in `GetTokenInformation`.
     fn OpenProcessToken(_p: usize, _a: u32, o: *mut usize) -> i32 { *o = CreateEventW(0, 1, 0, core::ptr::null()); (*o != 0) as i32 }
     fn DuplicateTokenEx(t: usize, _a: u32, _s: usize, _l: i32, _k: i32, o: *mut usize) -> i32 { DuplicateHandle(usize::MAX, t, usize::MAX, o, 0, 0, 2) }
     fn GetTokenInformation(_t: usize, class: i32, b: *mut u8, n: u32, need: *mut u32) -> i32 {
@@ -305,17 +375,24 @@ k! {
         let v = match class {
             1 => list(0, &[(me, 0)]),
             // Utenti, tutti, e chi è entrato adesso.
-            2 => { let mut o = list(P, &[(sid(5, &[32, 545]), 7), (all, 7), (sid(5, &[5, 0, 1]), 0xC000_0007)]); o[0] = 3; o }
+            2 => {
+                let mut v = vec![(sid(5, &[32, 545]), 7), (all, 7), (sid(5, &[5, 0, 1]), 0xC000_0007)];
+                if shell::admin() { v.push((sid(5, &[32, 544]), 15)); }
+                let mut o = list(P, &v);
+                o[0] = v.len() as u8;
+                o
+            }
             // `SeChangeNotifyPrivilege`, che hanno tutti.
             3 => [1u32, 23, 0, 3].iter().flat_map(|x| x.to_le_bytes()).collect(),
             4 => one(me),
             5 => one(sid(5, &[21, 1_004_336_348, 1_177_238_915, 682_003_330, 513])),
             6 | 11 | 30 | 31 => vec![0; P],
+            18 | 20 if shell::admin() => num(if class == 18 { 2 } else { 1 }),
             8 | 12 | 18 => num(1),
             10 => { let mut o = vec![0; 56]; o[8] = 1; o[24] = 1; o }
             // Elevato, con limiti, virtuale, con accesso all'interfaccia, chiuso in un contenitore: no.
             20 | 21 | 23 | 24 | 26 | 29 | 40 => num(0),
-            25 => list(0, &[(sid(16, &[8192]), 0x60)]),
+            25 => list(0, &[(sid(16, &[if shell::admin() { 12288 } else { 8192 }]), 0x60)]),
             27 => num(3),
             39 => { let mut o = vec![0; 16]; o[0] = 1; o }
             _ => return err(87) as i32,
@@ -333,6 +410,10 @@ k! {
     fn GetPointerDevices(n: *mut u32, _o: usize) -> i32 { *n = 0; 1 }
     fn GetWindowDisplayAffinity(_h: usize, o: *mut u32) -> i32 { *o = 0; 1 }
     fn GetDpiForMonitor(_m: usize, _k: i32, x: *mut u32, y: *mut u32) -> i32 { (*x, *y) = (96, 96); 0 }
+    fn GetTimeZoneInformationForYear(_y: u16, _z: usize, o: *mut u16) -> i32 { GetTimeZoneInformation(o); 1 }
+    fn GetProcessDpiAwareness(_p: usize, o: *mut i32) -> i32 { *o = 1; 0 }
+    fn GetDpiForShellUIComponent(_k: i32) -> u32 { 96 }
+    fn GetScaleFactorForDevice(_k: i32) -> i32 { 100 }
     fn GetScaleFactorForMonitor(_m: usize, o: *mut i32) -> i32 { *o = 100; 0 }
     fn PowerDeterminePlatformRoleEx(_v: u32) -> i32 { 1 }
     fn GetThreadPreferredUILanguages(f: u32, k: *mut u32, o: *mut u16, n: *mut u32) -> i32 { crate::k32::GetUserPreferredUILanguages(f, k, o, n) }
