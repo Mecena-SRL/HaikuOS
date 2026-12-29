@@ -20,6 +20,7 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 | `tela.rs` | Le voci (`Cosa`) e i loro pixel dentro un ritaglio (`Tela::disegna`); gli angoli e le ombre già calcolati (`Angoli`). |
 | `riga.rs` | I conti di una riga di pixel: riempire, tingere, posare, stirare. |
 | `dove.rs` | `Dove`: lo stesso disegno in un elenco o subito nei pixel (icone, copertine, anteprime, terminale). |
+| `film.rs` | `Film`, il fotogramma di un filmato com'esce dal decoder (YUV 4:2:0): misura e colori li fa chi dipinge. |
 | `px.rs` | `Bitmap` e `Px`, pixel condivisi con una versione: un'immagine che nessuno cambia non si copia e non si rilegge. |
 | `geom.rs`, `raster.rs` | Rettangoli, colori, maschere, curve. |
 | `scheda.rs`, `programmi.rs` | Lo stesso elenco dipinto da una scheda video, e i programmi con cui lo fa. |
@@ -50,6 +51,9 @@ scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un
 - **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco, quelle che lo
   riempiono tutto e l'ultima che lo copre. Poi ogni filo comincia dal colore di quella e passa in ordine, sul suo pixel, solo le altre.
 - **Una tessera coperta da una voce sola** (lo sfondo, il foglio di una finestra) la fa un programma a parte, di poche righe.
+- **Un filmato** (`Cosa::Film`) sale alla scheda com'è, un byte e mezzo per pixel suo: ingrandirlo, rimpicciolirlo e farne i colori tocca a
+  `programmi::film`, con gli stessi pesi e gli stessi conti del processore (`hvideo::color::Pieghe`), quindi gli stessi bit. Le tessere tutte
+  sue le fa un programma a parte. I pesi si rifanno solo quando la finestra cambia misura.
 - **Il vetro** si sfoca lì, da ciò che ha appena dipinto. `Scheda::consegna`, da chiamare prima del prossimo elenco, ne riporta le celle in RAM: un
   vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
 - **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
@@ -124,6 +128,17 @@ parentesi quante leggono o scrivono la memoria. Prima e dopo che ciò che è ugu
 | Finestra trascinata | 334 (37) | 144 (21) |
 | Finestra trascinata, con altre due | 433 (46) | 200 (28) |
 | Indice | 244 (27) | 72 (10) |
+
+Un fotogramma di un filmato, dai campioni allo schermo, con **un** processore a 2,1 GHz, in millisecondi. Prima l'app faceva i pixel e la
+scrivania li stendeva; adesso si fa tutto in una volta, da chi conviene:
+
+| | Prima | Adesso, processore | Scheda, operazioni per pixel |
+|---|---|---|---|
+| 1920×1080 a grandezza naturale | 8,0 | 4,5 | 201 |
+| 1920×1080 in 1280×720 | 9,8 | 8,4 | |
+| 1280×720 in 1920×1080 | 8,5 | 13,0 | 592 (ingrandito di un terzo) |
+
+Ingrandire costa di più al processore, perché ogni pixel nasce dai campioni e non da un'immagine già fatta.
 
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.

@@ -291,6 +291,11 @@ impl<'a> Painter<'a> {
         self.text_raw(x, y, size, s, c, face, wt)
     }
 
+    /// Il fotogramma di un filmato, steso su `r`.
+    pub fn film(&mut self, f: &hdraw::Film, r: Rect) {
+        let r = self.dev(r);
+        self.metti(Cosa::Film { f: f.clone(), r, rad: 0 });
+    }
     /// Come `text_ex`, senza traduzione: testo scritto dall'utente.
     pub fn text_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);

@@ -222,17 +222,29 @@ impl Port {
         self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim, trim_zeroes: id.trim && id.trim_zeroes };
         self.trim_blocks = id.trim_blocks.clamp(1, 8);
         self.smart = id.smart && id.smart_enabled;
-        self.tuning = self.info.clamp(Tuning::BASE);
+        self.tuning = self.info.clamp(Tuning::USUAL);
         Ok(())
     }
 
     fn transfer(&mut self, write: bool, lba: u64, ptr: *const u8, len: usize) -> Result<(), Error> {
         let n = self.info.check(lba, len)?;
         let base = blkdev::phys_of(ptr, len, 2)?;
-        let (ss, t) = (self.info.sector_size, self.tuning);
+        let ss = self.info.sector_size;
         guarded(self, |d| {
+            let t = d.tuning; // dopo un azzeramento è quella prudente
             let mut e = Io { d, base, watch: Watch::new() };
             pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        })
+    }
+
+    fn transfer_many(&mut self, write: bool, n: usize, buf: &[u8]) -> Result<(), Error> {
+        let len = haiku_blk::batch::check(&self.info, buf, n)?;
+        let base = blkdev::phys_of(buf.as_ptr(), len, 2)?;
+        let ss = self.info.sector_size;
+        guarded(self, |d| {
+            let t = d.tuning; // dopo un azzeramento è quella prudente
+            let mut e = Io { d, base, watch: Watch::new() };
+            pump::run_many(&mut e, write, (0..n).filter_map(|i| haiku_blk::batch::seg(buf, n, i)), ss, t, u32::MAX).map(|_| ())
         })
     }
 }
@@ -256,6 +268,7 @@ impl Recover for Port {
             self.slept = blkdev::sleeps();
         } else {
             blkdev::warn("ahci: il disco non risponde, azzero il collegamento");
+            self.tuning = self.info.clamp(Tuning::BASE);
         }
         self.restart(true)
     }
@@ -388,6 +401,12 @@ impl Block for Port {
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         self.transfer(true, lba, buf.as_ptr(), buf.len())
+    }
+    fn read_many(&mut self, n: usize, buf: &mut [u8]) -> Result<(), Error> {
+        self.transfer_many(false, n, buf)
+    }
+    fn write_many(&mut self, n: usize, buf: &[u8]) -> Result<(), Error> {
+        self.transfer_many(true, n, buf)
     }
     fn flush(&mut self) -> Result<(), Error> {
         self.sync(&atom::fis_h2d(atom::FLUSH_EXT, 0, 0, 0, 0x40), false, 0, 0)

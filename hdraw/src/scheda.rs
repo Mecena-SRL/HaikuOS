@@ -3,7 +3,7 @@
 use crate::geom::{Color, Rect};
 use crate::lista::{angolo, tessere, Lista, LATO};
 use crate::programmi::{self as pr, inverso};
-use crate::px::{Bitmap, Px};
+use crate::px::Px;
 use crate::raster::{Casella, Mask};
 use crate::tela::{velata, Angolo, Asta, Come, Cosa, Disegno, Griglia};
 use alloc::{sync::Arc, vec, vec::Vec};
@@ -161,10 +161,10 @@ struct Bozza {
     /// Dove, prima voce, quante; o, se la voce è una sola e la copre tutta, dove e quale.
     tessere: Vec<[u32; 4]>,
     voci: Vec<u32>,
-    /// Tessera e voce, nell'ordine dei disegni; quante ne ha ogni tessera, e se è una che la copre tutta.
+    /// Tessera e voce, nell'ordine dei disegni; quante ne ha ogni tessera, e chi la fa: se una sola la copre tutta, un programma per quelle.
     coppie: Vec<(u32, u32)>,
     quante: Vec<u32>,
-    piane: Vec<bool>,
+    piane: Vec<usize>,
     lanci: Vec<Lancio>,
 }
 
@@ -174,7 +174,7 @@ const GRANDE: i32 = 32_000;
 /// Una scheda video pronta a dipingere elenchi ([`Lista::dipingi_su`]), con la sua copia dello schermo.
 pub struct Scheda {
     pub(crate) id: u32,
-    programmi: [Pipe; 4],
+    programmi: [Pipe; 5],
     coda: usize,
     ultimo: Point,
     giro: u32,
@@ -214,8 +214,8 @@ impl Scheda {
     pub fn nuova(gpu: &mut dyn Gpu, da: Point) -> Result<Scheda, Error> {
         let coda = gpu.info().queues.iter().position(|q| q.has(Work::COPY.or(Work::COMPUTE))).ok_or(Error::Unsupported)?;
         let mut pronto = |p: &Shader| gpu.pipeline(p.code().map_err(Error::Program)?);
-        let [a, b, c, d] = pr::programmi();
-        let programmi = [pronto(&a)?, pronto(&b)?, pronto(&c)?, pronto(&d)?];
+        let [a, b, c, d, e] = pr::programmi();
+        let programmi = [pronto(&a)?, pronto(&b)?, pronto(&c)?, pronto(&d)?, pronto(&e)?];
         let mut zona = |dove, parole| Zona::nuova(gpu, dove, parole);
         let (qui, ram) = (Heap::Local, Heap::Shared);
         Ok(Scheda {
@@ -267,12 +267,12 @@ impl Scheda {
         self.forme.di(gpu, self.giro, &q.casella, q.a.chunks(2 * n + 1).map(|r| &r[..n + 1]))
     }
 
-    fn immagine(&mut self, gpu: &mut dyn Gpu, b: &Bitmap) -> Result<u32, Ferma> {
-        if let Some(da) = self.foto.trova(b.px.ver(), self.giro) {
+    fn immagine(&mut self, gpu: &mut dyn Gpu, px: &Px) -> Result<u32, Ferma> {
+        if let Some(da) = self.foto.trova(px.ver(), self.giro) {
             return Ok(da);
         }
-        let da = self.foto.metti(gpu, b.px.ver(), (b.w * b.h) as u32, self.giro).inspect_err(|_| self.carichi.retain(|c| !matches!(c.0, Pixel::Foto(_))))?;
-        self.carichi.push((Pixel::Foto(b.px.clone()), da));
+        let da = self.foto.metti(gpu, px.ver(), px.len() as u32, self.giro).inspect_err(|_| self.carichi.retain(|c| !matches!(c.0, Pixel::Foto(_))))?;
+        self.carichi.push((Pixel::Foto(px.clone()), da));
         Ok(da)
     }
 
@@ -301,7 +301,7 @@ impl Scheda {
                 v[5..11].copy_from_slice(&[a.0 as u32, a.1 as u32, t.dx.to_bits(), t.dy.to_bits(), t.inv.to_bits(), t.e]);
             }
             Cosa::Immagine { ref b, r: q, come, .. } => {
-                let (da, bw, bh, w, h) = (self.immagine(gpu, b)?, b.w as u32, b.h as u32, q.w as u32, q.h as u32);
+                let (da, bw, bh, w, h) = (self.immagine(gpu, &b.px)?, b.w as u32, b.h as u32, q.w as u32, q.h as u32);
                 (r, v[4]) = (q, op);
                 if let Come::Da(x, y) = come {
                     (tipo, v[9], v[10]) = (pr::POSA, da.wrapping_sub((y as u32).wrapping_mul(bw)).wrapping_sub(x as u32), bw);
@@ -313,6 +313,16 @@ impl Scheda {
                     (tipo, v[3]) = (pr::STIRA | sx << 16 | sy << 24, h);
                     v[9..16].copy_from_slice(&[da, bw | bh << 16, mx, my, q.x as u32, q.y as u32, w]);
                 }
+            }
+            Cosa::Film { ref f, r: q, .. } => {
+                let p = f.pieghe.as_ref().filter(|_| q.w.max(q.h) <= GRANDE).ok_or(Some(Error::Unsupported))?;
+                let (da, pieghe) = (self.immagine(gpu, &f.px)?, self.immagine(gpu, &p.parole)?);
+                if da >= 1 << 28 {
+                    return Err(Some(Error::Unsupported));
+                }
+                (tipo, r, v[4]) = (pr::FILM, q, op);
+                v[9..16].copy_from_slice(&[4 * da, due(f.w, f.h), pieghe, f.passo as u32, due(q.x + 32768, q.y + 32768), p.pesi[2] | p.pesi[3] << 16, due(q.w, q.h)]);
+                v[3] = p.pesi[0] | p.pesi[1] << 16;
             }
             Cosa::Vetro { r: q, tinta, n, .. } => {
                 let z = &l.vetri[n as usize];
@@ -357,6 +367,9 @@ impl Scheda {
             if op == 255 && d.cosa.copre().is_some() && (genere == pr::FORMA || tipo & 255 == pr::POSA) {
                 tipo |= pr::COPRE;
             }
+            if op == 255 && tipo & 255 == pr::FILM {
+                tipo |= pr::SCHERMO;
+            }
         }
         v[0] = tipo;
         Ok((genere, v))
@@ -370,7 +383,7 @@ impl Scheda {
         let b = &mut self.b;
         (b.elenco.clear(), b.tessere.clear(), b.voci.clear(), b.coppie.clear(), b.lanci.clear(), b.quante.clear(), b.piane.clear());
         b.quante.resize(sporche.len(), 0);
-        b.piane.resize(sporche.len(), false);
+        b.piane.resize(sporche.len(), pr::DIPINGE);
         self.fatti.clear();
         // I posti di passaggio dell'altra volta. Durante un fotogramma non si liberano: ciò che si carica arriva prima di ogni lancio.
         self.vetri.v.retain(|p| p.nome != 0);
@@ -389,7 +402,7 @@ impl Scheda {
                             b.coppie.push((k as u32, voce));
                             b.quante[k] += 1;
                             // Il primo che le serve la copre sempre.
-                            b.piane[k] = serve[k] as usize == i;
+                            b.piane[k] = if serve[k] as usize == i { pr::STENDE } else { pr::DIPINGE };
                         }
                     }
                     b.coppie.len() > prima
@@ -410,9 +423,11 @@ impl Scheda {
                         if posa(&mut self.b, d.area, qui, &tocca) {
                             let (genere, c) = self.comando(gpu, l, d)?;
                             self.b.elenco.extend_from_slice(&c);
+                            let chi = if c[0] & pr::COPRE != 0 { pr::STENDE } else if c[0] & pr::SCHERMO != 0 { pr::PROIETTA } else { pr::DIPINGE };
                             for (k, v) in &mut self.b.coppie[prima..] {
                                 *v |= genere;
-                                self.b.piane[*k as usize] &= c[0] & pr::COPRE != 0;
+                                let p = &mut self.b.piane[*k as usize];
+                                *p = if *p == pr::DIPINGE { pr::DIPINGE } else { chi };
                             }
                         }
                         continue;
@@ -521,7 +536,7 @@ impl Scheda {
         let mut c: Vec<Cmd> = copie.iter().filter(|c| c.0.len > 0).map(|&(dst, da)| Cmd::Copy { src: andata.tratto(da, (dst.len / 4) as u32), dst }).collect();
         c.push(dopo(Work::COPY, Work::COMPUTE));
         for t in &b.lanci {
-            let (params, bufs) = [(&tutti[..], &memorie[..]), (&tutti[..], &memorie[..4]), (&t.p, &due), (&t.p[..4], &una)][t.quale];
+            let (params, bufs) = [(&tutti[..], &memorie[..]), (&tutti[..], &memorie[..4]), (&t.p, &due), (&t.p[..4], &una), (&tutti[..], &memorie[..4])][t.quale];
             c.push(Cmd::Dispatch { pipe: self.programmi[t.quale], params, bufs, first: t.primo, threads: t.fili });
             c.push(dopo(Work::COMPUTE, Work::ALL));
         }
@@ -589,11 +604,12 @@ impl Bozza {
         // Ora `quante` dice dove finiscono. Prima le tessere piane, poi le altre.
         for lancio in 0.. {
             let mut finito = true;
-            for piane in [true, false] {
+            for quale in [pr::STENDE, pr::PROIETTA, pr::DIPINGE] {
                 let (primo, mut da) = (self.tessere.len() as u32, inizio);
                 for (k, (&fine, &piana)) in (0..).zip(self.quante.iter().zip(&self.piane)) {
                     let v = da + lancio * pr::VOCI;
-                    if v < fine && piana == piane {
+                    if v < fine && piana == quale {
+                        let piana = quale != pr::DIPINGE;
                         let voce = if piana { self.voci[v as usize] } else { v };
                         self.tessere.push([(k % tw as u32) << LATO | (k / tw as u32) << (LATO + 16), voce, (fine - v).min(pr::VOCI), piana as u32]);
                     }
@@ -602,7 +618,7 @@ impl Bozza {
                 let n = self.tessere.len() as u32 - primo;
                 if n > 0 {
                     finito = false;
-                    self.lanci.push(Lancio { quale: if piane { pr::STENDE } else { pr::DIPINGE }, p: [0; 9], primo: primo << (2 * LATO), fili: n << (2 * LATO) });
+                    self.lanci.push(Lancio { quale, p: [0; 9], primo: primo << (2 * LATO), fili: n << (2 * LATO) });
                 }
             }
             if finito {
@@ -610,7 +626,7 @@ impl Bozza {
             }
         }
         self.quante.fill(0);
-        self.piane.fill(false);
+        self.piane.fill(pr::DIPINGE);
     }
 }
 

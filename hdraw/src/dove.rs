@@ -19,7 +19,7 @@ impl<'a> Dove<'a> {
     }
 
     /// Un disegno, la parte che cade in `clip` (dentro i pixel che ci sono), con opacità `op`.
-    pub fn metti(&mut self, clip: Rect, op: u32, cosa: Cosa) {
+    pub fn metti(&mut self, clip: Rect, op: u32, mut cosa: Cosa) {
         match self {
             Dove::Elenco(l) => l.metti(clip, op, cosa),
             Dove::Pixel(t, misura, _, forme) => {
@@ -30,7 +30,7 @@ impl<'a> Dove<'a> {
                 if let Cosa::Vetro { f, passate, .. } = cosa {
                     s.vetri = vec![Some(Arc::new(Griglia::di(area, f, passate, t.buf, t.passo, *misura)))];
                 }
-                let q = forme.di(&cosa);
+                let q = forme.per(&mut cosa);
                 t.disegna(&Disegno { area, op, cosa, q }, area, &s);
             }
         }

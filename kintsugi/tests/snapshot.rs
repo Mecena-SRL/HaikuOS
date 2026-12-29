@@ -249,3 +249,93 @@ fn old_versions_of_a_file_are_found() {
     p.lock(fs, "/casa").unwrap();
     assert!(p.versions(fs, f, 9).is_err() && p.read_version(fs, v[0].snap, f).is_err());
 }
+
+/// Un file cancellato si cerca nelle copie per nome, e torna dov'era.
+#[test]
+fn a_deleted_file_is_found_and_comes_back() {
+    let disk = Shared::new(64 * 256);
+    let mut p = Pool::format(vec![Box::new(disk.clone())], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    p.set_time(1000);
+    p.mkdir_all(fs, "/casa/viaggio/foto").unwrap();
+    p.write_file(fs, "/casa/viaggio/foto/Mare.jpg", &vec![7; 3_000_000]).unwrap();
+    p.write_file(fs, "/casa/viaggio/piano.txt", b"treno").unwrap();
+    p.symlink(fs, "/casa/viaggio/link", "/casa").unwrap();
+    p.write_file(fs, "/casa/lettera.txt", b"uno").unwrap();
+    p.write_file(fs, "/casa/resta.txt", b"resta").unwrap();
+    p.chmod(fs, "/casa/lettera.txt", 0o600, 5, 6).unwrap();
+    p.snapshot(fs, "a").unwrap();
+    let paths = |p: &mut Pool, dir: &str, t: &str| -> Vec<String> { p.deleted(fs, dir, t, 99).unwrap().into_iter().map(|d| d.path).collect() };
+    assert!(paths(&mut p, "/", "").is_empty());
+    p.set_time(2000);
+    p.write_file(fs, "/casa/lettera.txt", b"due").unwrap();
+    let b = p.snapshot(fs, "b").unwrap();
+    p.unlink(fs, "/casa/lettera.txt").unwrap();
+    for f in ["foto/Mare.jpg", "piano.txt", "link"] {
+        p.unlink(fs, &format!("/casa/viaggio/{f}")).unwrap();
+    }
+    p.rmdir(fs, "/casa/viaggio/foto").unwrap();
+    p.rmdir(fs, "/casa/viaggio").unwrap();
+    p.snapshot(fs, "c").unwrap();
+    // Spostato, o salvato con un file nuovo: non è cancellato.
+    p.rename(fs, "/casa/resta.txt", "/resta.txt").unwrap();
+    p.write_file(fs, "/casa/x", b"nuovo").unwrap();
+    p.rename(fs, "/casa/x", "/casa/resta.txt").unwrap();
+    // Di una cartella cancellata, senza cercare niente, si vede solo lei; il file ha la versione più recente.
+    assert_eq!(paths(&mut p, "/", ""), ["/casa/lettera.txt", "/casa/viaggio"]);
+    assert_eq!(paths(&mut p, "/", "MARE"), ["/casa/viaggio/foto/Mare.jpg"]);
+    assert_eq!(paths(&mut p, "/casa/viaggio", "i"), ["/casa/viaggio/link", "/casa/viaggio/piano.txt"]);
+    assert_eq!(paths(&mut p, "/cas", "mare"), [""; 0]);
+    let l = p.deleted(fs, "/casa", "lettera", 9).unwrap();
+    assert_eq!((l[0].snap, l[0].mtime, l[0].size), (b, 2000, 3));
+    assert_eq!(p.bring_back(fs, b, "/casa/lettera.txt"), Ok(1));
+    assert_eq!(p.read_file(fs, "/casa/lettera.txt").unwrap(), b"due");
+    let i = p.lookup(fs, "/casa/lettera.txt").unwrap();
+    let s = p.stat(fs, i).unwrap();
+    assert_eq!((s.mode, s.uid, s.gid, s.mtime), (0o600, 5, 6, 2000));
+    assert_eq!(p.bring_back(fs, b, "/casa/lettera.txt"), Err(Error::Exists));
+    assert_eq!(p.bring_back(fs, b, "/casa/viaggio"), Ok(2));
+    assert_eq!(p.read_file(fs, "/casa/viaggio/foto/Mare.jpg").unwrap(), vec![7; 3_000_000]);
+    assert_eq!(p.readlink(fs, "/casa/viaggio/link").unwrap(), "/casa");
+    assert!(paths(&mut p, "/", "").is_empty());
+    // Se non ci sta, non resta a metà.
+    p.unlink(fs, "/casa/viaggio/foto/Mare.jpg").unwrap();
+    p.set_dir_limit(fs, "/casa", 1_000_000).unwrap();
+    assert_eq!(p.bring_back(fs, b, "/casa/viaggio/foto/Mare.jpg"), Err(Error::Quota));
+    assert_eq!(paths(&mut p, "/", ""), ["/casa/viaggio/foto/Mare.jpg"]);
+    clean(&mut p, "ritrovati");
+}
+
+/// In una cassaforte chiusa i nomi non si vedono; aperta sì. Tanti file: si legge solo ciò che è cambiato.
+#[test]
+fn searching_deleted_files_reads_little_and_tells_nothing() {
+    let disk = Shared::new(128 * 256);
+    let mut p = Pool::format(vec![Box::new(disk.clone())], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    p.mkdir(fs, "/segreta").unwrap();
+    p.seal(fs, "/segreta", b"x", Some(argon2::Params { t: 1, m: 8, p: 1 })).unwrap();
+    p.write_file(fs, "/segreta/diario", b"caro").unwrap();
+    for i in 0..20_000 {
+        p.create(fs, &format!("/f{i}")).unwrap();
+    }
+    let s = p.snapshot(fs, "a").unwrap();
+    p.unlink(fs, "/segreta/diario").unwrap();
+    p.unlink(fs, "/f77").unwrap();
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"s").unwrap();
+    let before = disk.0.borrow().blocks_read;
+    let l = p.deleted(fs, "/", "", 99).unwrap();
+    assert_eq!(l.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["/f77"]);
+    let read = disk.0.borrow().blocks_read - before;
+    assert!(read < 600, "{read} blocchi letti");
+    p.unlock(fs, "/segreta", b"x").unwrap();
+    assert_eq!(p.deleted(fs, "/segreta", "", 99).unwrap()[0].path, "/segreta/diario");
+    assert_eq!(p.bring_back(fs, s, "/segreta/diario"), Ok(1));
+    assert_eq!(p.read_file(fs, "/segreta/diario").unwrap(), b"caro");
+    // Cancellata la cassaforte, il suo contenuto non torna in chiaro.
+    p.unlink(fs, "/segreta/diario").unwrap();
+    p.rmdir(fs, "/segreta").unwrap();
+    assert_eq!((p.bring_back(fs, s, "/segreta"), p.bring_back(fs, s, "/segreta/diario")), (Err(Error::Invalid), Err(Error::Invalid)));
+    clean(&mut p, "cassaforte");
+}
