@@ -9,6 +9,7 @@ mod gdi;
 mod kernel;
 mod load;
 mod res;
+mod setup;
 mod ui;
 mod user;
 
@@ -36,6 +37,8 @@ pub(crate) enum Step {
     Call((u16, u16), Vec<u16>),
     /// La finestra se ne va davvero (dopo il suo `WM_DESTROY`).
     Free(u16),
+    /// L'aggancio `WH_CALLWNDPROC`: finestra, messaggio e lParam.
+    Hook(u16, u16, u32),
     /// Avvia una libreria: ingresso, maniglia, dati e mucchio.
     Init((u16, u16), u16, u16, u16),
     /// Rimette DS, ES, SI, DI, CX com'erano.
@@ -58,6 +61,7 @@ pub(crate) struct Win {
     stubs: u16,
     data: u16,
     psp: u16,
+    env: u16,
     /// Il programma è il primo, poi le librerie.
     modules: Vec<load::Module>,
     /// Librerie da avviare: ingresso, maniglia, dati, mucchio.
@@ -75,6 +79,8 @@ pub(crate) struct Win {
     order: Vec<u16>,
     queue: VecDeque<[u32; 4]>,
     /// DDE: atomi, dati preparati e gruppo del Program Manager in uso.
+    /// L'aggancio `WH_CALLWNDPROC` (MFC ci lega le finestre ai suoi oggetti).
+    hook: Option<(u16, u16)>,
     atoms: Vec<String>,
     dde_data: Vec<Vec<u8>>,
     group: String,
@@ -103,13 +109,18 @@ impl Win {
 /// Gli argomenti di ogni funzione nell'ordine in cui si scrivono: `w` una parola, `l` due (anche un puntatore).
 fn signature(module: u8, n: u16) -> Option<&'static str> {
     let table: &[(u16, &str)] = match module {
-        KERNEL => &[(3, ""), (5, "ww"), (7, "w"), (15, "wl"), (16, "wlw"), (17, "w"), (18, "w"), (19, "w"), (20, "w"),
+        KERNEL => &[(1, "w"), (3, ""), (5, "ww"), (6, "www"), (8, "w"), (9, "w"), (10, "w"), (36, ""), (55, "l"), (56, "lw"),
+            (63, "w"), (137, "wl"), (353, "llw"), (7, "w"), (15, "wl"), (16, "wlw"), (17, "w"), (18, "w"), (19, "w"), (20, "w"),
             (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (48, "w"), (49, "wlw"), (50, "wl"), (95, "l"), (96, "w"), (51, "lw"), (52, "l"), (91, ""),
             (57, "llw"), (58, "llllw"), (59, "lll"), (74, "llw"), (81, "w"), (82, "wlw"), (83, "lw"), (84, "wlw"), (85, "lw"),
             (86, "wlw"), (88, "ll"), (89, "ll"), (90, "l"), (97, "wlwl"), (102, ""), (107, "w"), (127, "llwl"), (128, "llllwl"),
             (129, "llll"), (131, ""), (132, ""), (134, "lw"), (135, "lw"), (136, "w"), (166, "lw"), (207, "w"), (349, "wll"),
             (350, "wll")],
-        USER => &[(1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
+        USER => &[(7, "lw"), (28, "wl"), (29, "wl"), (32, "wl"), (46, "w"), (67, "w"), (72, "lwwww"), (93, "wwlw"),
+            (101, "wwwwl"), (119, ""), (120, ""), (121, "wl"), (122, "lwwwl"), (150, "wl"), (152, "w"), (159, "ww"),
+            (177, "wl"), (178, "wwl"), (180, "w"), (218, "wwwl"), (219, "wlwl"), (232, "wwwwwww"), (234, "wl"),
+            (235, "wwll"), (243, ""), (250, "www"), (263, "w"), (264, "ww"), (404, "wll"), (433, "w"), (434, "w"),
+            (452, "llllwwwwwwwl"), (471, "ll"), (291, "wlww"), (292, "l"), (293, "lwwl"), (1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
             (33, "wl"), (34, "ww"), (37, "wl"), (39, "wl"), (40, "wl"), (41, "lllwwwwwwwl"), (42, "ww"), (53, "w"),
             (57, "l"), (62, "wwww"), (64, "wwwww"), (65, "wwll"), (66, "w"), (68, "ww"), (76, "ll"), (79, "lll"),
             (81, "wlw"), (82, "wl"), (84, "wwww"), (85, "wlwlw"), (87, "wlwl"), (88, "ww"), (89, "wlwl"), (90, "wl"),
@@ -118,14 +129,16 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
             (133, "ww"), (135, "ww"), (136, "wwl"), (151, ""), (154, "www"), (155, "www"), (157, "w"), (173, "wl"),
             (174, "wl"), (175, "wl"), (179, "w"), (239, "wlwll"), (262, "ww"), (268, "l"), (269, "w"), (270, "l"), (271, "wlw"), (282, "www"), (283, "w"),
             (411, "wwwl"), (414, "wwwwl"), (420, "")],
-        GDI => &[(1, "wl"), (2, "ww"), (3, "ww"), (4, "ww"), (9, "wl"), (19, "www"), (20, "www"), (27, "wwwww"), (48, "wwwwl"),
+        GDI => &[(56, "wwwwwwwwwwwwwl"), (58, "wl"), (60, "w"), (346, "ww"), (351, "wwwwllwl"), (440, "wwwwllw"), (1, "wl"), (2, "ww"), (3, "ww"), (4, "ww"), (9, "wl"), (19, "www"), (20, "www"), (27, "wwwww"), (48, "wwwwl"),
             (29, "wwwwwl"), (33, "wwwlw"), (34, "wwwwwwwwl"), (35, "wwwwwwwwwwl"), (45, "ww"), (49, "l"),
             (51, "www"), (52, "w"), (57, "l"), (61, "wwl"), (66, "l"), (67, "wlw"), (68, "w"), (69, "w"), (80, "ww"),
             (81, "w"), (82, "wwl"), (83, "www"), (87, "w"), (91, "wlw"), (93, "wl"), (100, "wwwwll"), (153, "llll"),
             (360, "l"), (442, "wllllw"), (471, "wlwl"), (483, "wwwl")],
         // Suono dell'altoparlantino, tastiera e finestre comuni: per ora non fanno niente.
         4 => &[(1, ""), (2, ""), (3, "ww"), (4, "wwww"), (5, "wwwww"), (8, "ww"), (9, ""), (10, "")],
-        3 => &[(132, "")],
+        3 => &[(5, "ll"), (6, "ll"), (132, "")],
+        9 => &[(6, "ll"), (7, "llll"), (11, "llll")],
+        11 => &[(65, "lw"), (73, "wlw"), (74, "w")],
         6 => &[(2, "llll"), (3, "l"), (7, "llll"), (8, "l"), (11, "llllwwll"), (14, "lllllww"), (19, "l"), (20, "l"),
             (21, "llw"), (22, "ll"), (27, "llww")],
         _ => &[(1, "l"), (2, "l")],
@@ -184,6 +197,10 @@ impl Pc {
     pub(crate) fn save_regs(&self) -> Step {
         Step::Regs([self.cpu.seg[DS].sel, self.cpu.seg[ES].sel], [self.cpu.r[SI], self.cpu.r[DI], self.cpu.r[CX]])
     }
+    /// I passi che l'aggancio vuole prima di un messaggio.
+    pub(crate) fn hooked(&self, hwnd: u16, m: u16, lp: u32) -> Vec<Step> {
+        self.win.hook.map(|_| Step::Hook(hwnd, m, lp)).into_iter().collect()
+    }
     fn jump(&mut self, (cs, ip): (u16, u16)) {
         let _ = self.cpu.load(&mut self.hw, CS, cs);
         self.cpu.ip = ip as u32;
@@ -203,6 +220,12 @@ impl Pc {
             match step {
                 Step::Call(proc, words) => return self.call(proc, &words),
                 Step::Free(hwnd) => self.free_window(hwnd),
+                Step::Hook(hwnd, m, lp) => if let Some(proc) = self.win.hook {
+                    // Il `CWPSTRUCT` sta nel PSP, al posto della riga di comando.
+                    let at = self.base_of(self.win.psp) + 0x90;
+                    for (k, v) in [(0, lp & 0xffff), (2, lp >> 16), (4, 0), (6, m as u32), (8, hwnd as u32)] { self.poke(at + k, 2, v); }
+                    return self.call(proc, &[0, 1, self.win.psp, 0x90]);
+                }
                 Step::Init(entry, handle, data, heap) => {
                     let back = self.save_regs();
                     if let Some(c) = self.win.cont.last_mut() { c.todo.push_front(back); }
@@ -260,6 +283,7 @@ impl Pc {
             off += size;
         }
         let a = Args(a);
+        if let Some(out) = self.extra(module, n, &a, at) { return self.finish(out, off, at, module, n); }
         let out = match module {
             KERNEL => self.kernel(n, &a),
             USER => self.user(n, &a, at),
@@ -269,10 +293,13 @@ impl Pc {
             6 => Out::Ret(self.ddeml(n, &a)),
             _ => Out::Ret(0),
         };
+        self.finish(out, off, at, module, n)
+    }
+    fn finish(&mut self, out: Out, off: u32, at: u16, module: u8, n: u16) -> bool {
         match out {
             Out::Wait => return false,
             Out::Done => {
-                if (module, n) == (KERNEL, 91) { self.ret_far(off); }
+                if module == KERNEL && matches!(n, 91 | 102) { self.ret_far(off); }
             }
             Out::Ret(v) => {
                 self.ret_far(off);

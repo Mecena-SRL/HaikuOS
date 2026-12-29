@@ -1,6 +1,6 @@
 //! Lettore del Dizionario, senza `alloc`: tiene in memoria un indice e un blocco per volta.
 //! Il file (lo scrive `fai.py`): `HDZ1`, per le due tabelle (italiano, inglese) `posto u32, byte u32,
-//! blocchi u16` dell'indice; una voce d'indice è `posto u32, compressi u16, sciolti u16, n u8, prima
+//! blocchi u16` dell'indice, poi `posto u32, byte u32` del filtro del correttore (`haiku-testo`, parole.rs); una voce d'indice è `posto u32, compressi u16, sciolti u16, n u8, prima
 //! parola piegata`; un blocco (deflate) è una fila di `n u8, byte u16, parola, testo`, in ordine di
 //! parola piegata. Il testo è a righe, la prima lettera dice cos'è: `I` pronuncia, `P` tipo, `D`
 //! significato, `E` esempio, `S` sinonimi, `A` contrari, `O` origine, `T` traduzioni.

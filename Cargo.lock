@@ -1750,6 +1750,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "x64"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "x86cpu",
+]
+
+[[package]]
 name = "x86cpu"
 version = "0.1.0"
 dependencies = [
@@ -1761,6 +1769,7 @@ name = "x86lin"
 version = "0.1.0"
 dependencies = [
  "haiku-cushion",
+ "x64",
  "x86cpu",
 ]
 

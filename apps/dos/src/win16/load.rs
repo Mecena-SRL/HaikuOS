@@ -39,13 +39,17 @@ impl Pc {
         self.cpu = Cpu::default();
         self.win = Win::default();
         self.open_ldt();
-        // PSP, riga di comando vuota e, dopo, un ambiente vuoto.
-        let psp = self.dos_alloc(32).map_err(|_| "memoria insufficiente")?;
+        // PSP, riga di comando vuota e, dopo, l'ambiente con il percorso del programma in fondo.
+        let psp = self.dos_alloc(48).map_err(|_| "memoria insufficiente")?;
         let at = (psp as usize) << 4;
-        self.hw.ram[at..at + 512].fill(0);
+        self.hw.ram[at..at + 768].fill(0);
         self.hw.ram[at..at + 2].copy_from_slice(&[0xcd, 0x20]);
-        self.hw.ram[at + 0x81] = 13;
-        self.win.psp = self.new_desc(at as u32, 0x1ff, 0xf2, false);
+        self.win.psp = self.new_desc(at as u32, 0x2ff, 0xf2, false);
+        let env = alloc::format!("PATH=C:\\WINDOWS\0TEMP=C:\\WINDOWS\\TEMP\0\0\x01\0C:\\{name}\0");
+        let n = env.len().min(511);
+        self.hw.ram[at + 0x100..at + 0x100 + n].copy_from_slice(&env.as_bytes()[..n]);
+        self.win.env = self.new_desc(at as u32 + 0x100, 0x1ff, 0xf2, false);
+        self.hw.ram[at + 0x2c..at + 0x2e].copy_from_slice(&self.win.env.to_le_bytes());
         self.win.stubs = self.new_desc(0xf0000, 0xffff, 0xfa, false);
         self.hw.ram[0xf0000 + API as usize..0xf0000 + NEXT as usize + 1].fill(0xf4);
 
@@ -243,7 +247,7 @@ impl Pc {
             // Costanti travestite da funzioni: __AHSHIFT, __AHINCR, __WINFLAGS.
             (KERNEL, 113) => (0, 3),
             (KERNEL, 114) => (0, 8),
-            (KERNEL, 178) => (0, 0x0413),
+            (KERNEL, 178) => (0, 0x0425),
             _ => self.stub(m, ordinal),
         })
     }

@@ -71,7 +71,7 @@ impl Pc {
         h
     }
     /// Dove comincia sullo schermo l'area di disegno.
-    fn origin(&self, h: u16) -> (i32, i32) {
+    pub(crate) fn origin(&self, h: u16) -> (i32, i32) {
         let Some(w) = self.win_ref(h) else { return (0, 0) };
         let [x, y, ..] = client(w);
         if w.parent == 0 { return (x, y); }
@@ -92,7 +92,7 @@ impl Pc {
         let mut s = w.surf.clone();
         for c in self.children(h) {
             let Some(child) = self.win_ref(c).filter(|c| c.shown) else { continue };
-            let p = match child.proc {
+            let p = match child.kind() {
                 Proc::Far(_) | Proc::Dialog(_) => self.picture(c),
                 _ => self.draw_control(child),
             };
@@ -106,7 +106,7 @@ impl Pc {
         let mut s = Surf::new(cw, ch, back);
         let (all, text, ink) = ([0, 0, s.w, s.h], plain(&w.title), if w.style & WS_DISABLED != 0 { GREY } else { BLACK });
         let (n, mid) = (text.len() as i32 * 8, (s.h - 16) / 2);
-        match w.proc {
+        match w.kind() {
             // Spunte e bottoni tondi, riquadri, bottoni.
             Proc::Button => match w.style & 15 {
                 k @ (2 | 3 | 4 | 5 | 6 | 9) => {
@@ -228,7 +228,7 @@ impl Pc {
             loop {
                 let (ox, oy) = self.origin(h);
                 let child = self.children(h).into_iter().rev().find(|&c| self.win_ref(c).is_some_and(|w| {
-                    w.shown && w.style & WS_DISABLED == 0 && inside(w.at, (x - ox, y - oy)) && !(w.proc == Proc::Static) && !(w.proc == Proc::Button && w.style & 15 == 7)
+                    w.shown && w.style & WS_DISABLED == 0 && inside(w.at, (x - ox, y - oy)) && !(w.kind() == Proc::Static) && !(w.kind() == Proc::Button && w.style & 15 == 7)
                 }));
                 match child { Some(c) => h = c, None => break }
             }
@@ -237,7 +237,7 @@ impl Pc {
         let at = (x - ox, y - oy);
         let lp = at.0 as u16 as u32 | (at.1 as u32) << 16;
         let Some(w) = self.win_ref(h) else { return };
-        match w.proc {
+        match w.kind() {
             Proc::Far(_) | Proc::Dialog(_) => {
                 if click { let root = self.root(h); self.raise(root); }
                 // Un movimento non ancora letto si aggiorna invece di accodarsi.
@@ -304,13 +304,13 @@ impl Pc {
     /// Un clic su un comando di serie.
     fn press(&mut self, h: u16, at: (i32, i32)) {
         let Some(w) = self.win_ref(h) else { return };
-        let (parent, id, proc, style, [_, _, cw, ch]) = (w.parent, w.id, w.proc, w.style, w.at);
+        let (parent, id, proc, style, [_, _, cw, ch]) = (w.parent, w.id, w.kind(), w.style, w.at);
         match proc {
             Proc::Button => {
                 if matches!(style & 15, 3 | 6 | 9) {
                     if style & 15 == 9 {
                         for c in self.children(parent) {
-                            if let Some(w) = self.window(c).filter(|w| w.proc == Proc::Button && w.style & 15 == 9) { w.checked = 0; }
+                            if let Some(w) = self.window(c).filter(|w| w.kind() == Proc::Button && w.style & 15 == 9) { w.checked = 0; }
                         }
                     }
                     if let Some(w) = self.window(h) { w.checked = if style & 15 == 9 { 1 } else { w.checked ^ 1 }; }
@@ -336,7 +336,7 @@ impl Pc {
             0x400 => self.win_ref(h).map_or(0, |w| w.checked as u32),
             0x401 => { if let Some(w) = self.window(h) { w.checked = wp; } self.win.dirty = true; 0 }
             0x102 => {
-                if let Some(w) = self.window(h).filter(|w| w.proc == Proc::Edit) {
+                if let Some(w) = self.window(h).filter(|w| w.kind() == Proc::Edit) {
                     match wp as u8 { 8 => { w.title.pop(); } c if c >= 32 && w.title.len() < 80 => w.title.push(c), _ => {} }
                     self.win.dirty = true;
                 }
@@ -451,10 +451,26 @@ impl Pc {
         true
     }
 
+    /// `GetSubMenu`, `GetMenuItemCount`, `GetMenuItemID`, `GetMenuState`.
+    pub(crate) fn menu_info(&mut self, n: u16, menu: u16, at: u16, flags: u16) -> u32 {
+        if n == 250 { return self.find_item(menu, at, flags, 0).map_or(0xffff, |i| i.flags as u32); }
+        let Some(m) = self.win.menus.get((menu as usize).wrapping_sub(1)) else { return 0xffff };
+        match (n, m.get(at as usize)) {
+            (263, _) => m.len() as u32,
+            (159, Some(i)) => i.sub as u32,
+            (264, Some(i)) if i.sub == 0 => i.id as u32,
+            (159, None) => 0,
+            _ => 0xffff,
+        }
+    }
+
     // ---- Dialoghi ----
     /// Crea un dialogo dal modello: rende la finestra e i passi (`WM_INITDIALOG`).
     pub(crate) fn create_dialog(&mut self, name: u32, owner: u16, proc: u32, param: u32) -> (u16, Vec<Step>) {
         let Some(data) = self.resource(DIALOG, name) else { return (0, Vec::new()) };
+        self.dialog_from(&data, owner, proc, param)
+    }
+    pub(crate) fn dialog_from(&mut self, data: &[u8], owner: u16, proc: u32, param: u32) -> (u16, Vec<Step>) {
         let at = core::cell::Cell::new(0usize);
         let byte = || { let v = data.get(at.get()).copied().unwrap_or(0); at.set(at.get() + 1); v };
         let word = || byte() as u16 | (byte() as u16) << 8;
@@ -479,7 +495,7 @@ impl Pc {
         };
         let outer = if child { [px, py, cw, ch] } else { [px, py, cw + 2, ch + extra + 2] };
         let far = (proc >> 16 != 0).then_some(((proc >> 16) as u16, proc as u16));
-        let style_shown = if child { style } else { style | 0x0080_0000 };
+        let style_shown = if child || style & 0x00c0_0000 != 0 { style } else { style | 0x0080_0000 };
         let d = self.new_window(Proc::Dialog(far), outer, title, style_shown, if child { owner } else { 0 }, if child { 0 } else { owner }, 0);
         if d == 0 { return (0, Vec::new()); }
         if let Some(w) = self.window(d) { w.shown = true; }
@@ -499,15 +515,22 @@ impl Pc {
                 if let Some(w) = self.window(c) { (w.icon, w.at[2], w.at[3]) = (icon, 32, 32); }
             }
         }
+        // Il nostro carattere è più largo di quello per cui il modello è disegnato: nessun comando resta tagliato.
+        let bottom = self.children(d).iter().filter_map(|&c| self.win_ref(c)).map(|w| w.at[1] + w.at[3]).max().unwrap_or(0).min(440);
+        let grow = bottom + 4 - ch;
+        if let Some(w) = self.window(d).filter(|_| grow > 0) { w.at[3] += grow; }
+        if grow > 0 { self.resize(d); }
         let first = self.children(d).into_iter().find(|&c| self.win_ref(c).is_some_and(|w| w.style & 0x0001_0000 != 0)).unwrap_or(d);
-        (d, alloc::vec![msg(d, WM_INITDIALOG, first, param)])
+        let mut steps = self.hooked(d, 0x81, 0);
+        steps.push(msg(d, WM_INITDIALOG, first, param));
+        (d, steps)
     }
     pub(crate) fn end_dialog(&mut self, d: u16, result: u16) {
         if let Some(m) = self.win.modals.iter_mut().find(|m| m.dialog == d) { m.end = Some(result); }
         if let Some(w) = self.window(d) { w.shown = false; }
         self.win.dirty = true;
     }
-    fn modal_entry(&self, stub: u16) -> Option<usize> {
+    pub(crate) fn modal_entry(&self, stub: u16) -> Option<usize> {
         let sp = self.cpu.r[SP] & 0xffff;
         self.win.modals.iter().rposition(|m| m.stub == stub && m.sp == sp)
     }
@@ -515,7 +538,7 @@ impl Pc {
         if let Some(w) = self.window(h) { w.style = if on { w.style & !WS_DISABLED } else { w.style | WS_DISABLED }; }
     }
     /// Un giro di un dialogo modale: la funzione resta aperta finché non si chiude.
-    fn modal(&mut self, i: usize) -> Out {
+    pub(crate) fn modal(&mut self, i: usize) -> Out {
         let (d, owner, end) = { let m = &self.win.modals[i]; (m.dialog, m.owner, m.end) };
         if let Some(result) = end.or(self.win_ref(d).is_none().then_some(0)) {
             if self.win_ref(d).is_some() {
@@ -534,7 +557,7 @@ impl Pc {
             None => Out::Wait,
         }
     }
-    fn open_modal(&mut self, d: u16, owner: u16, stub: u16) {
+    pub(crate) fn open_modal(&mut self, d: u16, owner: u16, stub: u16) {
         self.enable(owner, false);
         self.win.focus = d;
         let sp = self.cpu.r[SP] & 0xffff;
@@ -549,7 +572,7 @@ impl Pc {
     }
     pub(crate) fn message_box(&mut self, owner: u16, text: &[u8], title: &[u8], kind: u16, stub: u16) -> Out {
         if let Some(i) = self.modal_entry(stub) { return self.modal(i); }
-        let lines: Vec<&[u8]> = text.split(|&c| c == b'\n').flat_map(|l| l.chunks(70)).collect();
+        let lines: Vec<&[u8]> = text.split(|&c| c == b'\n').flat_map(|l| if l.is_empty() { alloc::vec![l] } else { l.chunks(70).collect() }).collect();
         let buttons: &[(&str, u16)] = match kind & 7 {
             1 => &[("OK", 1), ("Annulla", 2)],
             2 => &[("Termina", 3), ("Riprova", 4), ("Ignora", 5)],

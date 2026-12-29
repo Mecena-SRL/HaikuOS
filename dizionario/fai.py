@@ -87,12 +87,41 @@ def tabella(voci, out):
         chiudi()
     return b"".join(indice), len(indice)
 
-def scrivi(tabelle, dest):
-    out = bytearray(b"HDZ1" + bytes(len(tabelle) * 10))
+BIT = 1 << 23  # il filtro delle parole per il correttore: 1 MB, undici bit per parola
+
+
+def fnv(b, h):
+    for c in b:
+        h = (h ^ c) * 16777619 & 0xFFFFFFFF
+    return h
+
+
+def filtro(parole):
+    """Filtro di Bloom (lo legge haiku-testo, parole.rs)."""
+    f = bytearray(BIT // 8)
+    for w in parole:
+        b = w.encode()
+        a, d = fnv(b, 2166136261), fnv(b, 0x9747B28C) | 1
+        for i in range(11):
+            k = (a + i * d) % BIT
+            f[k >> 3] |= 1 << (k & 7)
+    return f
+
+
+def lettere(s):
+    return re.findall(r"[^\W\d_]+", s.lower())
+
+
+def scrivi(tabelle, dest, parole=None):
+    out = bytearray(b"HDZ1" + bytes(len(tabelle) * 10 + 8))
     for i, v in enumerate(tabelle):
         ind, n = tabella(v, out)
         struct.pack_into("<IIH", out, 4 + i * 10, len(out), len(ind), n)
         out.extend(ind)
+    if parole:
+        f = filtro(parole)
+        struct.pack_into("<II", out, 4 + len(tabelle) * 10, len(out), len(f))
+        out.extend(f)
     open(dest, "wb").write(out)
     print(dest, len(out), "byte,", " + ".join(str(len(t)) for t in tabelle), "voci")
 
@@ -142,7 +171,12 @@ def main():
         r = it.setdefault(w, [])
         # Dopo la pronuncia.
         r.insert(int(bool(r) and r[0].startswith("I")), "T" + ", ".join(t))
+    # Le parole buone: le voci, le inglesi e ciò che le definizioni ripetono almeno tre volte (forme che
+    # non hanno una voce loro).
+    usate = collections.Counter(w for r in it.values() for x in r if x[0] in "DE" for w in lettere(x[1:]))
+    buone = {w for k in (*it, *ei) for w in lettere(k)} | {w for w, n in usate.items() if n >= 3}
     it["Fonti e licenze"] = FONTI
-    scrivi([it, {w: ["T" + ", ".join(t)] for w, t in ei.items()}], dest)
+    scrivi([it, {w: ["T" + ", ".join(t)] for w, t in ei.items()}], dest, buone)
+    print(len(buone), "parole nel filtro")
 
 main()
