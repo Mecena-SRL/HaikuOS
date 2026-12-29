@@ -97,3 +97,37 @@ fn rotti() {
         }
     }
 }
+
+/// Un gruppo come quelli del Microsoft Store: si prende l'app per questo processore, coi file al loro posto e il registro pronto.
+#[test]
+fn msix() {
+    let b = include_bytes!("prova.msixbundle");
+    assert!(riconosci(b));
+    let d = apri(b, 1 << 20).unwrap();
+    assert_eq!((&*d.nome, &*d.versione, d.apre.join(" ")), ("Prova & C", "1.2.3.0", "prv pr2".into()));
+    assert_eq!(d.menu, ["Program Files/Prova/finestra.exe"]);
+    let nomi: Vec<&str> = d.file.iter().map(|f| &*f.0).collect();
+    let casa = "Program Files/WindowsApps/Haiku.Prova_1.2.3.0/";
+    for n in ["Program Files/Prova/finestra.exe", "Program Files/Prova/due parole.txt", "home/user/AppData/Roaming/Prova/scelte.ini", &format!("{casa}dati.txt")] { assert!(nomi.contains(&n), "{n}"); }
+    assert!(!nomi.iter().any(|n| n.contains("Appx") && !n.ends_with("AppxManifest.xml")) && d.icona.is_some_and(|i| i.len() == 69));
+    let reg = String::from_utf8(d.file.iter().find(|f| f.0 == "home/user/.registro").unwrap().1.clone()).unwrap();
+    let hex = |t: &str| t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).map(|b| format!("{b:02x}")).collect::<String>();
+    for r in [format!("=\tHKLM\\SOFTWARE\\Prova\tCartella\t1\t{}", hex("C:\\Program Files\\Prova")), "=\tHKLM\\SOFTWARE\\Prova\tNumero\t4\t07000000".into(),
+        format!("=\tHKLM\\SOFTWARE\\Prova\t\t1\t{}", hex("così 100%")), format!("=\tHKCU\\Software\\Prova\\Utente\tCasa\t2\t{}", hex(&format!("C:\\{}dati.txt", casa.replace('/', "\\")))),
+        "+\tHKLM\\SOFTWARE\\Prova\\n59".into()] {
+        assert!(reg.lines().any(|l| l == r), "{r}");
+    }
+    let lungo = reg.lines().find(|l| l.contains("\tLungo\t3\t")).unwrap();
+    assert!(lungo.len() > 40000 && lungo.ends_with(&(9998..10000).map(|i| format!("{:02x}00", i % 7 + 65)).collect::<String>()));
+    assert!(apri(b"EXBH0000", 1 << 20).unwrap_err().contains("protetta"));
+    assert!(apri(b, 5000).is_err());
+    let r = br#"<AppInstaller Uri="https://x.y/a.appinstaller" xmlns="http://schemas.microsoft.com/appx/appinstaller/2018"><MainBundle Name="A" Uri="https://x.y/a.msixbundle?a=1&amp;b=2"/></AppInstaller>"#;
+    assert_eq!((haiku_scarta::rimando(r).as_deref(), haiku_scarta::rimando(b)), (Some("https://x.y/a.msixbundle?a=1&b=2"), None));
+    // Rovinato in un punto qualunque, non ferma il sistema.
+    let mut s = 7u32;
+    for _ in 0..300 {
+        let mut b = b.to_vec();
+        for _ in 0..4 { s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); let at = (s >> 4) as usize % b.len(); b[at] = s as u8; }
+        let _ = apri(&b, 1 << 20);
+    }
+}

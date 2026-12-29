@@ -19,7 +19,7 @@ Il vecchio motore (`suite/src/moviola/`) misura il tempo in millesimi e i colori
 portano di qua nodi, LUT `.cube`, oscilloscopi e montaggio a tre punti; poi resta solo a `creative-desk`.
 
 **Dove gira.** Il programma non lo sa: chi lo ospita gli dà mano, tasti, file e altoparlanti, e prende i pixel. Gli ospiti oggi sono la
-pagina web (`apps/moviola/web`, si fa con `fai.sh`; i film restano nel browser, in due copie) e l'esempio che fa le foto; poi l'app isolata.
+pagina web (`apps/moviola/web`, si fa con `fai.sh`), che si installa anche come app, e l'esempio che fa le foto; poi l'app isolata.
 
 **Chi decodifica.** Noi fino a 1280 × 720. Le riprese più grandi, l'H.265 e ciò che non sappiamo leggere (H.264 interlacciato, 4:2:2, 10 bit)
 vanno alla scheda video, se chi ospita ne dà una (`pellicola::Scheda`). Se uno non ce la fa tocca all'altro; se non ci riesce nessuno, il
@@ -28,6 +28,11 @@ si ricomincia col nostro.
 
 **Nel browser.** Le riprese aggiunte si copiano lì accanto fino a 4 GB in tutto; oltre, alla riapertura si ridanno con la loro cartella. I
 file che escono si scrivono pezzo per pezzo nel disco privato della pagina, poi si salvano; se sono più d'uno, in uno zip senza compressione.
+
+**Sul Mac, come app.** La stessa pagina si installa dall'app di Claude: menu Moviola, «Installa come app…». Ha la sua finestra coi pallini nel
+titolo, l'icona nel Dock e i comandi nella barra in alto (`menu_di_sistema` in `sopra.rs`). Un tasto arriva sia dalla barra sia dalla
+tastiera: lo stesso comando entro 150 ms conta una volta. Il suo deposito non è quello del browser: i film le arrivano dalla copia online
+(§4), le riprese ridandole la loro cartella.
 
 **Che cosa serve dal sistema.** Un programma che disegna coi mattoni della scrivania e porta con sé tutti i decodificatori
 pesa 1 MB di codice (misurato il 28/12): ci sta. Il resto oggi non regge un film:
@@ -62,6 +67,10 @@ Non c'è «Salva». Avid tiene copie dei suoi contenitori a intervalli, nell'[At
 - **Punti fermi.** Quando i gesti pesano quanto il film, il diario ci scrive il film intero: per aprire basta leggere dall'ultimo.
 - **Se manca la corrente** si perde al più il gesto in corso: ogni voce ha misura e impronta, e una scritta a metà si salta.
 - **Due copie.** Lo stesso diario va anche in un secondo posto (un altro disco, se c'è). Se uno dei due si rovina si apre l'altro, senza chiedere.
+- **Una copia fuori dal computer** (pagina web, `web/pagina/nube.js`). Il diario va anche nello spazio privato online di chi monta, dieci
+  secondi dopo un gesto e subito quando si lascia la finestra: compresso, a pezzi, senza i filmati. Un diario cresce soltanto: se uno
+  comincia con l'altro vale il più lungo; se no il film è cambiato in due posti, e restano tutti e due.
+- **Due finestre sullo stesso film** si seguono. Se due gesti arrivano insieme ne resta uno, e la finestra che ha perso il suo lo dice.
 - **Versioni col nome** («Visto dal produttore»): un segno nel diario. Da una versione si riprende tutto, o una scena, o un pezzo solo.
 - **I filmati non si copiano**: si ricordano nome, durata, timecode e impronta, e se si spostano si ritrovano da quelli.
 - **Un film per diario.** Il progetto di un altro programma si apre come film nuovo accanto a quello aperto. Il banco (modalità, misure,

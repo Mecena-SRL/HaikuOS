@@ -28,7 +28,7 @@ use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec, vec:
 use banco::*;
 use desk::{
     geom::{rgb, Rect},
-    icons::{Icons, Sym},
+    icons::{AppIcon, Icons, Sym},
     paint::{Bitmap, Mano, Painter},
     text::Fonts,
 };
@@ -63,6 +63,8 @@ pub enum Uscita {
     Basta(u32),
     /// Salvare una consegna che è pronta.
     Prendi(u32),
+    /// Ciò che dice [`Moviola::app`].
+    App,
 }
 
 /// Come si guarda il film: è di chi monta, non sta nel film.
@@ -135,6 +137,11 @@ pub struct Moviola {
     pub dice: String,
     /// Gli altri film di questa persona: li dice il guscio, che apre quello scelto.
     pub altri: Vec<String>,
+    /// Quanti punti il titolo lascia a sinistra, ai pallini della finestra di chi ci ospita.
+    pub pallini: i32,
+    /// Due righe del menu Moviola, che dice il guscio: installarla come app, e dov'è salvato il film. Vuote non ci sono.
+    pub app: String,
+    pub salvato: String,
 
     pub px: Vec<u32>,
     pub largo: i32,
@@ -191,6 +198,11 @@ pub struct Moviola {
     pub(crate) ora: f64,
 }
 
+/// L'icona, per chi ci ospita: `lato` pixel per `lato`.
+pub fn icona(lato: i32) -> Bitmap {
+    Icons::new().app(AppIcon::Moviola, lato).clone()
+}
+
 impl Moviola {
     /// Apre il film scritto nelle `carte` (due copie dello stesso diario, o una), o ne comincia uno.
     pub fn nuova(mut carte: Vec<Box<dyn Carta>>, data: u64) -> Moviola {
@@ -244,6 +256,9 @@ impl Moviola {
             mac: false,
             dice: String::new(),
             altri: vec![],
+            pallini: 0,
+            app: String::new(),
+            salvato: String::new(),
             px: vec![],
             largo: 0,
             alto: 0,
@@ -339,6 +354,18 @@ impl Moviola {
                 self.tutto_in_vista();
             }
         }
+    }
+    /// Quanti byte ha il diario del film.
+    pub fn lungo(&mut self) -> u64 {
+        self.carte[0].lunga()
+    }
+    /// In pixel, la barra del titolo e poi ciò che dentro si tocca: altrove, chi ci ospita può spostare la finestra.
+    /// Niente finché c'è un menu, che si chiude toccando ovunque.
+    pub fn appigli(&self) -> Vec<Rect> {
+        let t = self.posto(Quale::Titolo).filter(|_| self.menu.is_none());
+        let zone = self.zone.iter().filter(|z| z.0 == Quale::Titolo).map(|z| z.1);
+        let d = |v: i32| v * self.s / 256;
+        t.into_iter().flat_map(|t| core::iter::once(t).chain(zone.clone())).map(|r| Rect::new(d(r.x), d(r.y), d(r.w), d(r.h))).collect()
     }
     /// Tutto da capo, al prossimo [`Moviola::disegna`].
     pub fn ridisegna(&mut self) {
@@ -585,7 +612,7 @@ impl Moviola {
         d.p.fill(r, if self.v.modo == 0 { FONDO } else { CARTA });
         d.p.fill(Rect::new(r.x, r.b() - 1, r.w, 1), LINEA);
         let y = r.y + 8;
-        let q = Rect::new(r.x + 10, y, 66, 28);
+        let q = Rect::new(r.x + 10 + self.pallini, y, 66, 28);
         d.p.rrect(q, if self.v.modo == 0 { 14 } else { 7 }, if self.v.modo == 0 { VIVA } else { rgb(0x242424) });
         let carta = &mut *self.carte[0];
         let (ann, rip) = (self.diario.prima(carta).is_some(), self.diario.dopo(carta).is_some());
