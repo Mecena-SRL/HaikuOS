@@ -279,9 +279,14 @@ lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup 
 `site` ([package-format.md](package-format.md) §3): parte da solo su quel sito, senza indirizzi né schede, con la sua casa e i suoi permessi. Chi ha
 già Edge non occupa il posto due volte: i pezzi uguali Kintsugi li tiene una volta sola.
 
+**Foto, film e file grandi.** Quello che non è in memoria il programma lo legge dal disco a tratti (`View::dal_disco`), con la sua misura vera; per
+cambiarlo entra in memoria, quindi solo fino a 32 MB. Una foto di cui restano solo i pixel torna prima un file (`importa::rifai`); una foto che il
+programma riscrive torna una foto quando ha smesso di scriverla, coi byte che ha scritto lui (`importa::torna_foto`).
+
 **File scaricati e allegati.** «Scegli file» Edge lo chiede da un altro suo processo, senza finestre: la domanda compare su quella che si vede e la
-risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge e WhatsApp finiscono di scaricare va in Download della persona (`Run::scarica`), con un
-nome libero; oltre 32 MB resta fra i file del programma. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
+risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge, WhatsApp e le app Linux e Mac finiscono di scaricare va in Download della persona
+(`Run::scarica`), con un nome libero; finché è a metà (`.part`, `.crdownload`, `.download`…) resta fra i file del programma. Oltre 32 MB passa dal disco
+un MB per giro (`Tree::give`, `Fs::consegna`), anche se il programma intanto si chiude, e se non ci sta il programma lo viene a sapere. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
 app, dopo un sì, e solo se è della persona (`Run::vero`). La rete ha solo TCP e i nomi: HTTP/3 e le chiamate (UDP) no, e chi li prova passa ad altro.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.

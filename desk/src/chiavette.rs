@@ -5,6 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_cushion::files::Given;
 
 use crate::fs::{Fs, Id, Kind, READ_ONLY};
 use crate::servizio::{Modo, Servizio};
@@ -16,9 +17,11 @@ enum Da {
     Byte(Vec<u8>),
     /// Un file di un'altra chiavetta (o della stessa), letto a pezzi.
     Volume(u64),
+    /// Un file grande che un programma ha finito di scaricare fra i suoi.
+    Suo(Given),
 }
 
-/// Un file in viaggio verso una chiavetta: ha già il suo nodo, in coda con gli altri `Arrivi`.
+/// Un file in viaggio verso una chiavetta, o verso la casa: ha già il suo nodo, in coda con gli altri `Arrivi`.
 pub struct Uscita {
     da: Da,
     via: String,
@@ -179,10 +182,32 @@ impl Fs {
         let name = self.free_name(dir, &n.name);
         let via = unisci(&self.via(dir).ok_or(READ_ONLY)?, &name);
         let new = self.add_remote(dir, &name, Some(u64::MAX), size, n.mtime);
-        self.arrivi.fuori.insert(new, Uscita { da, via, h: None, off: 0, size });
-        self.arrivi.fila.push_back(new);
-        (self.arrivi.quanti, self.arrivi.byte) = (self.arrivi.quanti + 1, self.arrivi.byte + size);
+        self.parte(new, Uscita { da, via, h: None, off: 0, size });
         Ok(new)
+    }
+
+    /// Un file grande di un programma va nella cartella di casa `dir`, un pezzo per giro, anche se il programma intanto si chiude.
+    /// `None`: la casa non sta su un disco, e il file resta dov'è.
+    pub(crate) fn consegna(&mut self, dir: Id, name: &str, size: u64, mtime: u32, da: impl FnOnce() -> Option<Given>) -> Option<Result<Id, &'static str>> {
+        let s = self.servizio.filter(|_| self.disco.is_some())?;
+        let via = format!("casa:/{}/{name}", self.rel(self.home, dir)?);
+        if (s.spazio)("casa:")?.0 < size {
+            return Some(Err("Sul disco non c'è abbastanza spazio"));
+        }
+        let h = (s.apri)(&via, Modo::Nuovo)?;
+        let Some(da) = da() else {
+            (s.chiudi)(h, false);
+            return None;
+        };
+        let new = self.add_remote(dir, name, Some(u64::MAX), size, mtime);
+        self.parte(new, Uscita { da: Da::Suo(da), via, h: Some(h), off: 0, size });
+        Some(Ok(new))
+    }
+
+    fn parte(&mut self, id: Id, u: Uscita) {
+        (self.arrivi.quanti, self.arrivi.byte) = (self.arrivi.quanti + 1, self.arrivi.byte + u.size);
+        self.arrivi.fuori.insert(id, u);
+        self.arrivi.fila.push_back(id);
     }
 
     /// Un pezzo del file `id`. `Ok(true)`: finito. Se fallisce non resta niente.
@@ -191,6 +216,7 @@ impl Fs {
         let r = self.pezzo_fuori(&mut u);
         match r {
             Ok(false) => _ = self.arrivi.fuori.insert(id, u),
+            Ok(true) if u.via.starts_with("casa:/") => crate::custodia::arrivato(self, id, &u.via[6..]),
             Ok(true) => {
                 let h = self.servizio.and_then(|s| (s.voce)(&u.via)).unwrap_or(u64::MAX);
                 self.casa(id, h);
@@ -212,18 +238,25 @@ impl Fs {
             Some(h) => h,
             None => *u.h.insert((s.apri)(&u.via, Modo::Nuovo).ok_or_else(s.errore)?),
         };
-        let n = (u.size - u.off).min(PEZZO as u64) as usize;
+        // Il disco del computer va più svelto di una chiavetta.
+        let pezzo = if matches!(u.da, Da::Suo(_)) { 4 * PEZZO } else { PEZZO };
+        let n = (u.size - u.off).min(pezzo as u64) as usize;
         let ok = match &u.da {
             _ if n == 0 => true,
             Da::Byte(b) => (s.scrivi)(h, u.off, &b[u.off as usize..][..n]),
+            Da::Suo(g) => {
+                let b = g.read(u.off, n);
+                b.len() == n && (s.scrivi)(h, u.off, &b)
+            }
             Da::Volume(src) => {
                 let mut buf = alloc::vec![0u8; n];
                 self.fetch_at.ok_or("Il disco non risponde")?(*src, u.off, &mut buf)?;
                 (s.scrivi)(h, u.off, &buf)
             }
         };
+        let errore = || if matches!(u.da, Da::Suo(_)) { "Il disco non risponde" } else { (s.errore)() };
         if !ok {
-            return Err((s.errore)());
+            return Err(errore());
         }
         u.off += n as u64;
         self.arrivi.fatti += n as u64;
@@ -231,7 +264,7 @@ impl Fs {
             return Ok(false);
         }
         u.h = None;
-        if (s.chiudi)(h, true) { Ok(true) } else { Err((s.errore)()) }
+        if (s.chiudi)(h, true) { Ok(true) } else { Err(errore()) }
     }
 
     /// Il file in viaggio `id` non serve più: ciò che era scritto a metà si butta.

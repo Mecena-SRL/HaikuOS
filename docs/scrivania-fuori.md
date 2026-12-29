@@ -48,3 +48,13 @@ Prima di avviare quella fuori di norma (`x86/kernel/src/desk.rs`, `run`):
 La casa su disco (cartelle, etichette, note, registrazioni, Condivisa) è fatta: `custodia` con la chiamata 0x13E.
 
 Da fare anche: le misure per Monitor attività (`misure::set`, PR 1694) e la macchina virtuale (`apps::macchina::set_ganci`, PR 1731).
+
+## Accesso (disegno, da fare)
+
+Un programma piccolo a parte, `apps/accesso`, disegna il blocco; la scrivania non vede mai la password.
+- Il kernel tiene `/Library/Accounts` (`haiku_accounts`), controlla la password, conta i tentativi e apre la casa (`kfs::home`).
+- `apps/accesso` chiede: nomi degli utenti, «entra (nome, password)», e per la casa rimasta con la password di prima «rimetti (chiave, nuova)».
+- La scrivania parte solo dopo l'accesso e riceve nome, ruolo e la lista senza impronte. Per bloccare chiama il kernel, che ferma la scrivania e riavvia `accesso`.
+- Impostazioni › Persone (aggiungi, togli, cambia password) diventa una chiamata al kernel: la conferma dell'amministratore la chiede `accesso`.
+- Passi: 1) kernel: accesso e apertura casa come chiamate; 2) `apps/accesso` con lo schermo e la tastiera; 3) blocco dalla scrivania; 4) Persone.
+- Prova: `test-accounts.sh` anche con la scrivania fuori.

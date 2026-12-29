@@ -213,7 +213,7 @@ impl Programma {
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         let mut r = Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))?;
-        if cromo(&a.entry) {
+        if !windows || cromo(&a.entry) {
             r.scarica();
         }
         Ok(r)
@@ -250,12 +250,12 @@ impl Programma {
     }
 
     /// La persona ha scelto (o no) i file per la finestra `id`: adesso il programma li vede.
-    fn risponde(&mut self, fs: &Fs, id: u32, f: &Filo) {
+    fn risponde(&mut self, fs: &mut Fs, id: u32, f: &Filo) {
         let Some(r) = &mut self.run else { return };
         let v: Vec<String> = match &f.scelto {
-            Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
-                self.cartella = Some(if fs.node(i).is_dir() { i } else { fs.node(i).parent });
-                r.mostra(fs, i)
+            Some(Scelto::File(v)) => v.iter().filter_map(|&i| {
+                self.cartella = Some(if fs.get(i)?.is_dir() { i } else { fs.node(i).parent });
+                Some(r.mostra(fs, i))
             }).collect(),
             Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {
                 self.cartella = Some(*d);
@@ -669,7 +669,7 @@ impl App for Finestra {
         let mut g = self.g.borrow_mut();
         let Some(r) = &mut g.run else { return };
         // Da adesso il programma vede questi.
-        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        r.screen().dropped = ids.iter().filter_map(|&i| cx.fs.exists(i).then(|| r.mostra(cx.fs, i))).collect();
         g.manda(id, Event::Drop { x, y });
     }
 
