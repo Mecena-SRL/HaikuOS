@@ -1747,9 +1747,15 @@ fn a_replaced_disk_still_gives_what_it_can() {
         p.sync().unwrap();
         on.set(true);
         // Il guasto si vede scrivendo; ciò che era in volo si può perdere, i file di prima no.
-        let _ = p.write_file(fs, "/dopo", &pat(60_000, 99));
+        // Il disco esce mentre parte un gruppo di scritture: quelle hanno la protezione di ciò che c'era già.
+        let _ = p.write_file(fs, "/durante", &pat(60_000, 98));
         let _ = p.sync();
         assert_eq!(p.missing(), [1], "{what}");
+        assert_eq!(p.read_file(fs, "/durante").unwrap(), pat(60_000, 98), "{what}");
+        p.unlink(fs, "/durante").unwrap();
+        // Da qui in poi protezione piena sui dischi rimasti.
+        p.write_file(fs, "/dopo", &pat(60_000, 99)).unwrap();
+        let _ = p.sync();
         let new = Shared::new(32 * 256);
         p.start_replace(1, boxed(&new)).unwrap();
         assert_eq!(p.retired().len(), 1, "{what}");

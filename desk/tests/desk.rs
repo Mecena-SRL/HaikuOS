@@ -2790,10 +2790,26 @@ fn server_panel_shares() {
 #[test]
 fn server_cartella_riservata() {
     use haiku_desk::app::App;
-    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS};
+    use haiku_desk::apps::server::{set_regole, Cancellato, Regole, Riservata, Server, CERCA_C, DACC, DIR, RIMETTI, RIS, SPAZIO, SPAZIO_U};
     use haiku_server::Access;
     static FATTE: std::sync::Mutex<Vec<(String, Riservata)>> = std::sync::Mutex::new(Vec::new());
+    static RIMESSI: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+    static LIMITI: std::sync::Mutex<Vec<(String, Option<u32>, u64)>> = std::sync::Mutex::new(Vec::new());
     static R: Regole = Regole {
+        spazio: |p, u| (700, LIMITI.lock().unwrap().iter().rev().find(|x| x.0 == p && x.1 == u).map_or(0, |x| x.2)),
+        cancellati: |p, t| {
+            assert!(p.starts_with('/'));
+            let c = |n: &str, copia| Cancellato { nome: n.into(), cartella: false, quando: 5, byte: 9, copia };
+            [c("Persi/lettera.txt", 3), c("foto.jpg", 4)].into_iter().filter(|c| c.nome.contains(t) && !RIMESSI.lock().unwrap().iter().any(|r| r.1 == c.copia)).collect()
+        },
+        rimetti: |p, c| {
+            RIMESSI.lock().unwrap().push((p.into(), c));
+            Ok(1)
+        },
+        limita: |p, u, n| {
+            LIMITI.lock().unwrap().push((p.into(), u, n));
+            true
+        },
         cartelle: |p| {
             let f = FATTE.lock().unwrap();
             ["Conti", "Vacanze"].iter().map(|n| (n.to_string(), f.iter().rev().find(|x| x.0 == format!("{p}/{n}")).and_then(|x| x.1.clone()))).collect()
@@ -2836,6 +2852,30 @@ fn server_cartella_riservata() {
         assert!(last().1.unwrap().iter().any(|x| x.1 == Access::Read));
         click(&mut d, RIS);
         assert_eq!(last().1, None);
+        // Il limite di spazio: due volte su, una giù; sotto il più piccolo, nessuno.
+        LIMITI.lock().unwrap().clear();
+        for z in [1, 1, 0, 0] {
+            click(&mut d, SPAZIO + z);
+        }
+        let conti = "/dischi/dati/foto/Conti".to_string();
+        assert_eq!(*LIMITI.lock().unwrap(), [1, 5, 1, 0].map(|g| (conti.clone(), None, g * 1_000_000_000)));
+        // Un file cancellato: si cerca per nome e torna al suo posto.
+        RIMESSI.lock().unwrap().clear();
+        click(&mut d, 35);
+        "Persi".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+        d.key(Key::Enter, Mods::NONE);
+        click(&mut d, RIMETTI);
+        assert_eq!(*RIMESSI.lock().unwrap(), [("/dischi/dati/foto/Persi/lettera.txt".to_string(), 3)]);
+        // Rimesso, non c'è più nell'elenco; senza nome si vedono tutti.
+        click(&mut d, 35);
+        (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
+        click(&mut d, CERCA_C);
+        click(&mut d, RIMETTI);
+        assert_eq!(RIMESSI.lock().unwrap()[1].1, 4);
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) }.show(8, false);
+        click(&mut d, 200);
+        click(&mut d, SPAZIO_U + 1);
+        assert_eq!(LIMITI.lock().unwrap().last().unwrap().1, Some(1000));
     }
 }
 

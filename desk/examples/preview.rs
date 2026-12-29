@@ -3188,9 +3188,12 @@ fn main() {
         }
     }
     if want("server_riservata") {
-        use haiku_desk::apps::server::{set_regole, Regole, Server};
+        use haiku_desk::apps::server::{set_regole, Cancellato, Regole, Server};
         use haiku_server::Access;
-        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true };
+        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true, spazio: |_, _| (31_400_000_000, 50_000_000_000), limita: |_, _, _| true, rimetti: |_, _| Ok(1), cancellati: |_, _| {
+            let c = |nome: &str, cartella, quando, byte| Cancellato { nome: nome.into(), cartella, quando, byte, copia: 1 };
+            vec![c("Compleanno di mamma.mp4", false, 480_000, 812_000_000), c("Estate/Grecia/Tramonto a Santorini.jpg", false, 401_000, 4_300_000), c("Vecchi conti", true, 300_000, 0)]
+        } };
         set_regole(&R);
         let mut d = new(10);
         let id = d.open(AppKind::Server, None);
@@ -3203,6 +3206,36 @@ fn main() {
             d.pointer(d.w / 2 + 60, d.h / 2);
             d.event(haiku_desk::input::Event::Wheel(-4));
             snap(&mut d, &dir, &format!("server_riservata_{k}"));
+        }
+        // I file cancellati.
+        for z in [haiku_desk::apps::server::CERCA_C, haiku_desk::apps::server::RIMETTI] {
+            for giu in 0..40 {
+                let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+                if let Some(r) = sv.hit(z) {
+                    if z == haiku_desk::apps::server::CERCA_C {
+                        d.click(r.cx(), r.cy());
+                    }
+                    break;
+                }
+                d.pointer(d.w / 2 + 60, d.h / 2);
+                d.event(haiku_desk::input::Event::Wheel(if giu < 20 { 5 } else { -1 }));
+                snap(&mut d, &dir, "server_cancellati");
+            }
+        }
+        d.event(haiku_desk::input::Event::Wheel(if h < 400 { -1 } else { -3 }));
+        snap(&mut d, &dir, "server_cancellati");
+        // Il limite di spazio di un utente.
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        sv.show(8, false);
+        snap(&mut d, &dir, "server_utenti");
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        if let Some(r) = sv.hit(200) {
+            d.click(r.cx(), r.cy());
+        }
+        for k in 0..3 {
+            snap(&mut d, &dir, &format!("server_utente_{k}"));
+            d.pointer(d.w / 2 + 60, d.h / 2);
+            d.event(haiku_desk::input::Event::Wheel(-3));
         }
     }
     if want("desktop") {
