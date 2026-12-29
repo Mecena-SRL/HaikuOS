@@ -46,6 +46,15 @@ fn main() {
     let at = pc.cpu.seg[x86cpu::CS].base + pc.cpu.ip;
     let code: Vec<u8> = pc.hw.ram.get(at as usize..at as usize + 8).map_or(Vec::new(), |c| c.to_vec());
     println!("{}\ncodice a {at:x}: {code:02x?} {:x?}", pc.text().trim_end(), pc.state);
+    for s in &pc.shortcuts { println!("icona: {s:?}"); }
+    let saved = pc.saved();
+    let mut i = 0;
+    while i < saved.len() {
+        let n = saved[i] as usize;
+        let len = u32::from_le_bytes(saved[i + 1 + n..i + 5 + n].try_into().unwrap()) as usize;
+        println!("scritto: {} ({len} byte)", String::from_utf8_lossy(&saved[i + 1..i + 1 + n]));
+        i += 5 + n + len;
+    }
     println!("suono: {} campioni, picco {}", sound.len(), sound.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
 }
 
