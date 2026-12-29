@@ -19,7 +19,7 @@ pub fn estrai(d: &[u8], pc: &mut dos::Pc, nome: &str) -> Option<String> {
         let path = core::str::from_utf8(d.get(at + 46..at + 46 + len)?).ok()?;
         at += 46 + len + u16at(d, at + 30) + u16at(d, at + 32);
         totale += size;
-        if path.ends_with('/') || totale > 2 << 20 { continue; }
+        if path.ends_with('/') || totale > 16 << 20 { continue; }
         let da = locale + 30 + u16at(d, locale + 26) + u16at(d, locale + 28);
         let raw = d.get(da..da.checked_add(csize)?)?;
         let dati = match metodo {

@@ -817,3 +817,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- DOS: mouse nella finestra (INT 33h con funzione a eventi, DPMI 0303), registro delle interruzioni in servizio, 32 MB estesi, file fino a 8 MB; si gioca il campo minato FreeBASIC a 1024x768 (apps/dos, apps/dos-finestra).
