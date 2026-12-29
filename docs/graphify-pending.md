@@ -839,3 +839,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - DOS: zip e immagini di CD (ISO 9660) di qualunque grandezza, letti a pezzi (apps/dos/src/disco.rs, op 22 anche per il DOS, gioco::intervallo); prima il limite era 8 MB.
 - DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).
 - DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
+- Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
