@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # La voce «protezione DMA, in prova» del menu di avvio, con l'immagine vera (build/haikuos.iso, mkiso.sh):
 # da GRUB fino alla scrivania con la IOMMU accesa, poi un SSD NVMe inserito e tolto a caldo.
-# Uso: test-iso-iommu.sh [bios|uefi]. UEFI richiede ovmf.
+# Uso: test-iso-iommu.sh [bios|uefi|amd] (amd: BIOS con IOMMU AMD). UEFI richiede ovmf.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 fail=0
-[ $# -gt 0 ] || set -- bios uefi
-for fw in "$@"; do
+[ $# -gt 0 ] || set -- bios uefi amd
+one() {
+  local fw=$1 L K N bios unit=intel-iommu q
+  [ $fw = amd ] && unit=amd-iommu
   L=build/iso-iommu-$fw.log; K=build/iso-iommu-$fw.sock; N=build/iso-iommu-$fw.img; rm -f $L $K
-  head -c 16M /dev/urandom >$N; before=$(sha256sum <$N)
+  head -c 16M /dev/urandom >$N; sha256sum <$N >$N.sum
   bios=(); [ $fw = uefi ] && bios=(-bios /usr/share/ovmf/OVMF.fd)
-  timeout 280 qemu-system-x86_64 -M q35 ${bios[@]+"${bios[@]}"} -device intel-iommu -smp 2 -m 1G -display none -device VGA,vgamem_mb=64 -no-reboot \
+  timeout 280 qemu-system-x86_64 -M q35 ${bios[@]+"${bios[@]}"} -device $unit -smp 2 -m 1G -display none -device VGA,vgamem_mb=64 -no-reboot \
     -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -device pcie-root-port,id=rp1,chassis=1,slot=1 \
     -blockdev driver=file,node-name=nf,filename=$N -blockdev driver=raw,node-name=nv,file=nf \
     -cdrom build/haikuos.iso -serial file:$L -qmp unix:$K,server=on,wait=off 2>build/iso-iommu-$fw.err &
@@ -54,11 +56,16 @@ if wait("installazione chiusa".encode(), 30):
 cmd("quit")
 PY
   wait $q
+}
+for fw in "$@"; do one $fw & done
+wait
+for fw in "$@"; do
+  L=build/iso-iommu-$fw.log; N=build/iso-iommu-$fw.img
   echo "--- $fw ---"; grep -aE "IOMMU|hotplug|esterno|Thunder|PANIC|ECCEZ" $L
   for p in "[ok] IOMMU: " "DMA esterno: IOMMU attiva" "[ok] installazione chiusa" "[ok] disco esterno" "driver fermo, finestre revocate 1" "slot vuoto"; do
     if grep -qaF -- "$p" $L; then echo "OK    $p"; else echo "FALLITO $p"; fail=1; fi
   done
   if grep -qaE "PANIC|ECCEZIONE\]|ancora in uso" $L; then echo "FALLITO errori nel log"; fail=1; fi
-  if [ "$before" == "$(sha256sum <$N)" ]; then echo "OK    il disco esterno non è stato scritto"; else echo "FALLITO disco esterno scritto"; fail=1; fi
+  if [ "$(cat $N.sum)" == "$(sha256sum <$N)" ]; then echo "OK    il disco esterno non è stato scritto"; else echo "FALLITO disco esterno scritto"; fail=1; fi
 done
 exit $fail

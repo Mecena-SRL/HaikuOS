@@ -664,7 +664,7 @@ pub fn fail(what: &str, e: Error) {
 
 
 /// Prova dell'IOMMU: il disco AHCI isolato non può scrivere in una pagina vietata.
-/// `None` = niente VT-d o niente AHCI.
+/// `None` = niente IOMMU o niente AHCI.
 #[cfg(feature = "iommu")]
 pub fn iommu_selftest() -> Option<bool> {
     if !crate::iommu::init() {
@@ -688,7 +688,8 @@ pub fn iommu_selftest() -> Option<bool> {
     let untouched = bad.bytes()[..512].iter().all(|b| *b == 0xAB);
     let src = (dev as u16) << 3 | func as u16;
     let fault = crate::iommu::take_fault();
-    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys);
+    // L'unità AMD di QEMU 8.2 non scrive mai il registro dei guasti: lì vale solo la pagina intatta.
+    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys) || crate::amdvi::on() && fault.is_none();
     let inside = d.dev.read(0, &mut good.bytes()[..512]).is_ok() && good.bytes()[510..512] == [0x55, 0xAA];
     crate::iommu::isolate(dev, func, 0, 0);
     if !(untouched && blocked && inside) {
