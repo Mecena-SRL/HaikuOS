@@ -23,7 +23,11 @@ pagina web (`apps/moviola/web`, si fa con `fai.sh`; i film restano nel browser, 
 
 **Chi decodifica.** Noi fino a 1280 × 720. Le riprese più grandi, l'H.265 e ciò che non sappiamo leggere (H.264 interlacciato, 4:2:2, 10 bit)
 vanno alla scheda video, se chi ospita ne dà una (`pellicola::Scheda`). Se uno non ce la fa tocca all'altro; se non ci riesce nessuno, il
-visore dice che cos'è.
+visore dice che cos'è. **Chi comprime** è la stessa storia: H.264 lo fa la scheda video se c'è (`esporta::Stampa`), e se si ferma a metà
+si ricomincia col nostro.
+
+**Nel browser.** Le riprese aggiunte si copiano lì accanto fino a 4 GB in tutto; oltre, alla riapertura si ridanno con la loro cartella. I
+file che escono si scrivono pezzo per pezzo nel disco privato della pagina, poi si salvano; se sono più d'uno, in uno zip senza compressione.
 
 **Che cosa serve dal sistema.** Un programma che disegna coi mattoni della scrivania e porta con sé tutti i decodificatori
 pesa 1 MB di codice (misurato il 28/12): ci sta. Il resto oggi non regge un film:
@@ -60,6 +64,8 @@ Non c'è «Salva». Avid tiene copie dei suoi contenitori a intervalli, nell'[At
 - **Due copie.** Lo stesso diario va anche in un secondo posto (un altro disco, se c'è). Se uno dei due si rovina si apre l'altro, senza chiedere.
 - **Versioni col nome** («Visto dal produttore»): un segno nel diario. Da una versione si riprende tutto, o una scena, o un pezzo solo.
 - **I filmati non si copiano**: si ricordano nome, durata, timecode e impronta, e se si spostano si ritrovano da quelli.
+- **Un film per diario.** Il progetto di un altro programma si apre come film nuovo accanto a quello aperto. Il banco (modalità, misure,
+  pagina, fin dove si era) si ricorda a parte, film per film: è di chi guarda, non del film (`ricorda.rs`).
 
 ## 5. I progetti degli altri
 
@@ -82,6 +88,27 @@ stato avvicinato e che cosa no: si legge prima di aprire o di consegnare.
 
 ## 6. Le consegne
 
+**Oggi escono** (`apps/moviola/src/consegna.rs`):
+
+| Consegna | Che cosa esce |
+|---|---|
+| Ovunque | MP4, lato corto fino a 1080, 10 Mb/s |
+| Il meglio | MOV DNxHR HQ, suono a 24 bit |
+| Per il web | MP4 nella misura del film, 8 Mb/s a 1080p: le [misure di YouTube](https://support.google.com/youtube/answer/1722171?hl=en) |
+| In verticale | MP4 9:16, 4:5 o 1:1, col quadro riempito |
+| Suono | un WAV a 24 bit con timecode per ogni traccia accesa, e il filmato guida |
+| Colore | MXF DNxHR HQ, EDL e XML |
+| Lista dei tagli | XML, FCPXML, EDL, OpenTimelineIO, tutti o uno |
+
+- **Come si fa** (`esporta.rs`): una richiesta è un testo, coi file da fare e il film com'è in quel momento. La esegue un secondo filo con una
+  copia sua di tutto, a pochi millisecondi per volta: chi monta non aspetta.
+- **Si scrive in fila.** Ogni scrittore di `prisma` dà prima il corpo e per ultima la testa, che va in cima: in memoria c'è un fotogramma, non il film.
+- **Versioni.** Chi chiede una consegna lascia un segno nel diario, `v3 Per il web`. Il numero sale solo se il film è cambiato; annullata o
+  andata male, il segno si ritira (`-3 …`). Da «Uscite» si torna al film com'era.
+- **Pronta e salvata sono due cose**: se si dice di no al salvataggio, il file resta «Pronto» nella coda.
+
+**Il traguardo:**
+
 | A chi | Che cosa esce |
 |---|---|
 | A chi guarda | MP4 H.264 e AAC, copia col marchio e il nome di chi la riceve |
@@ -93,7 +120,7 @@ stato avvicinato e che cosa no: si legge prima di aprire o di consegnare.
 - **DNxHR** è una norma pubblica ([SMPTE ST 2019-1](https://pub.smpte.org/pub/st2019-1/st2019-1-2016.pdf)): è il nostro master.
 - **ProRes** si legge ([SMPTE RDD 36](https://pub.smpte.org/pub/rdd36/rdd36-2022.pdf)). Per scriverlo Apple dà una licenza ai singoli prodotti e contesta chi non l'ha ([Library of Congress](https://loc.gov/preservation/digital/formats/fdd/fdd000389.shtml)): si chiede prima.
 - **H.264** ha ancora brevetti. Per leggerlo Ivan ha scelto di tenerlo ([video.md](video.md)); scriverlo segue la stessa scelta, ed è una riga da togliere se cambia idea.
-- Si consegna il film com'era quando lo si è chiesto, e intanto si continua a montare. Una consegna interrotta riprende.
+- Si consegna il film com'era quando lo si è chiesto, e intanto si continua a montare. Una consegna interrotta riprenderà (oggi si rifà).
 
 ## 7. La 0.1.0
 

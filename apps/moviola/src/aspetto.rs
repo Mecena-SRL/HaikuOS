@@ -124,8 +124,8 @@ impl Che {
     }
 }
 
-fn tondo(v: f64, cifre: u32) -> String {
-    let k = [1.0, 10.0, 100.0][cifre as usize];
+pub(crate) fn tondo(v: f64, cifre: u32) -> String {
+    let k = [1.0, 10.0, 100.0, 1000.0][cifre as usize];
     let n = libm::round(v * k) / k;
     let s = if n == libm::round(n) { (n as i64).to_string() } else { format!("{n:.*}", cifre as usize) };
     s.replace('.', ",").replace('-', "−")
