@@ -252,3 +252,9 @@ fn senza_motore_della_voce_niente_funzioni_finte_e_la_linea_si_collega() {
     assert!(t.collega);
     assert_eq!(t.conto, ["sip.it", "ada", "pw"].map(String::from));
 }
+
+#[test]
+fn un_nome_al_posto_del_numero_resta_scritto_com_e() {
+    assert_eq!(tel("~trama:ee420"), "~trama:ee420");
+    assert!(!stesso("~trama:ee420", "420"));
+}

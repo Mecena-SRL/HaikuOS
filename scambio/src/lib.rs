@@ -5,10 +5,11 @@
 extern crate alloc;
 
 mod aaf;
+pub mod aaf_scrive;
 mod ale;
 mod avb;
 mod cantiere;
-mod cfb;
+pub mod cfb;
 mod drp;
 mod edl;
 mod fcpxml;
@@ -72,7 +73,7 @@ pub enum Formato {
     Fcpxml,
     /// OpenTimelineIO.
     Otio,
-    /// AAF di Avid (e di Premiere e Resolve). Solo lettura.
+    /// AAF, per Avid e Pro Tools (e lo aprono Premiere e Resolve).
     Aaf,
     /// Il progetto di Premiere. Solo lettura.
     Prproj,
@@ -145,10 +146,18 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
     Ok(Letto { formato, film, resoconto })
 }
 
-/// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto.
-pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> Option<(Vec<u8>, Resoconto)> {
+/// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto. `ora`: i secondi dal 1970.
+///
+/// Un AAF rimanda ai file delle riprese; per metterci dentro il suono c'è [`aaf_scrive`].
+pub fn scrivi(film: &Film, serie: Id, formato: Formato, ora: u64) -> Option<(Vec<u8>, Resoconto)> {
     let (s, r) = match formato {
-        Formato::Aaf | Formato::Prproj | Formato::Avb | Formato::Drp => return None,
+        Formato::Prproj | Formato::Avb | Formato::Drp => return None,
+        Formato::Aaf => {
+            let mut n = cfb::Nastro::default();
+            let (mut b, r) = aaf_scrive::chiudi(film, serie, (0, film.lunga(serie)), ora, &mut n, None);
+            b.append(&mut n.esce);
+            return Some((b, r));
+        }
         Formato::Edl => edl::scrivi(film, serie),
         Formato::Ale => ale::scrivi(film),
         Formato::Xmeml => xmeml::scrivi(film, serie),

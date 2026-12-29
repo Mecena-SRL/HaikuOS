@@ -74,14 +74,12 @@ impl Cantiere {
             }
         }
         for (id, (video, audio)) in usi {
-            if self.film.get::<Ripresa>(id).is_some_and(|x| x.larga == 0 && x.canali == 0) {
-                if let Some(x) = self.film.cambia::<Ripresa>(id) {
-                    if video {
-                        (x.larga, x.alta) = (1920, 1080);
-                    }
-                    if audio {
-                        x.canali = 2;
-                    }
+            if let Some(x) = self.film.cambia::<Ripresa>(id) {
+                if video && x.larga == 0 {
+                    (x.larga, x.alta) = (1920, 1080);
+                }
+                if audio && x.canali == 0 {
+                    x.canali = 2;
                 }
             }
         }

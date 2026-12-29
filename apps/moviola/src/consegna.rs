@@ -17,6 +17,11 @@ use haiku_moviola::{
     film::{Pezzo, Ripresa},
     tempo::{Tempo, SECONDO},
 };
+use haiku_scambio::{
+    aaf_scrive::{chiudi, suoni},
+    cfb::{Dato, Nastro},
+    scrivi,
+};
 use prisma::video::dnx::{DnxEncoder, Profile};
 
 /// Una consegna sa già che cosa vuole chi la riceve: chi è, nome, a che serve, che file sono, segno.
@@ -25,9 +30,9 @@ pub const CONSEGNE: [(&str, &str, &str, &str, Sym); 7] = [
     ("meglio", "Il meglio", "Da tenere", "MOV, DNxHR HQ", Sym::Star),
     ("web", "Per il web", "YouTube, Vimeo, un sito", "MP4, H.264", Sym::Globo),
     ("verticale", "In verticale", "Storie e video brevi", "MP4, H.264", Sym::Telefono),
-    ("suono", "Suono", "Tracce separate e guida", "WAV a 24 bit e MP4", Sym::Onda),
+    ("suono", "Suono", "Tracce separate e guida", "AAF, WAV a 24 bit e MP4", Sym::Onda),
     ("colore", "Colore", "Filmato e lista dei tagli", "MXF, DNxHR HQ, con EDL e XML", Sym::Contagocce),
-    ("tagli", "Lista dei tagli", "Per continuare altrove", "XML, FCPXML, EDL, OTIO", Sym::List),
+    ("tagli", "Lista dei tagli", "Per continuare altrove", "XML, FCPXML, EDL, OTIO, AAF", Sym::List),
 ];
 const OVUNQUE: usize = 0;
 const MEGLIO: usize = 1;
@@ -166,6 +171,9 @@ impl Moviola {
                 let tracce = self.film.tracce(self.serie());
                 let suoni = tracce.iter().filter(|t| t.1.specie == "a" && !t.1.muta && self.film.tutti::<Pezzo>().any(|(_, p)| p.traccia == t.0 && !p.spento));
                 v.extend(suoni.enumerate().map(|(i, t)| o(format!("{nome} A{} {}.wav", i + 1, per_file(&t.1.nome)), Come::Wav(t.0))));
+                if v.len() > 1 {
+                    v.insert(1, o(format!("{nome}.aaf"), Come::Aaf));
+                }
                 v
             }
             COLORE => vec![o(format!("{nome}.mxf"), Come::Mxf), lista(2), lista(0)],
@@ -177,10 +185,12 @@ impl Moviola {
     /// Quanti byte, più o meno.
     fn pesa(&self, k: usize) -> f64 {
         let f = self.formato();
-        self.ordini(k).iter().map(|o| (o.a - o.da) as f64 / SECONDO as f64 * match o.come {
-            Come::Mp4(k) => (k + AAC) as f64 * 125.0,
-            Come::Mov | Come::Mxf => DnxEncoder::size(o.misura.0, o.misura.1, Profile::Hq) as f64 * f.fps.n as f64 / f.fps.d.max(1) as f64 + 288_000.0,
-            Come::Wav(_) => 288_000.0,
+        let secondi = |o: &Ordine| (o.a - o.da) as f64 / SECONDO as f64;
+        self.ordini(k).iter().map(|o| match o.come {
+            Come::Mp4(k) => secondi(o) * (k + AAC) as f64 * 125.0,
+            Come::Mov | Come::Mxf => secondi(o) * (DnxEncoder::size(o.misura.0, o.misura.1, Profile::Hq) as f64 * f.fps.n as f64 / f.fps.d.max(1) as f64 + 288_000.0),
+            Come::Wav(_) => secondi(o) * 288_000.0,
+            Come::Aaf => suoni(&self.film, self.serie(), (o.da, o.a)).iter().map(|s| s.campioni as f64 * 3.0).sum(),
             Come::Scambio(_) => 0.0,
         }).sum()
     }
@@ -195,6 +205,23 @@ impl Moviola {
             t = t.max(p.fine());
         }
         (t < a && self.film.strati(s, 0, t).is_empty()).then_some(t)
+    }
+    /// Che cosa non passa tale e quale nei file per gli altri programmi: si riguarda solo se il film è cambiato.
+    fn guarda_perde(&mut self) {
+        let (k, f, s) = (self.v.consegna, &self.film, self.serie());
+        let chiave = (self.diario.capo(), k, self.v.misure[k]);
+        if self.perde.0 != chiave {
+            let ordini = self.ordini(k);
+            let v = ordini.iter().filter_map(|o| match o.come {
+                Come::Scambio(i) => Some((FORMATI[i as usize].1.to_uppercase(), scrivi(f, s, FORMATI[i as usize].0, 0)?.1)),
+                Come::Aaf => {
+                    let vuoti = vec![Dato::Qui(vec![]); suoni(f, s, (o.da, o.a)).len()];
+                    Some(("AAF".into(), chiudi(f, s, (o.da, o.a), 0, &mut Nastro::default(), Some(vuoti)).1))
+                }
+                _ => None,
+            });
+            self.perde = (chiave, v.filter(|x| !x.1.voci.is_empty()).collect());
+        }
     }
     /// Che cosa guardare prima di consegnare: se va bene, che cosa si legge, e il pulsante che ci pensa.
     fn controlli(&self) -> Vec<(bool, String, Option<(&'static str, Cosa)>)> {
@@ -211,6 +238,10 @@ impl Moviola {
             Some(t) => (false, format!("Un buco nero a {}", ora(t, None)), Some(("Vai", Cosa::Cmd("vai-t", t)))),
             None => (true, "Nessun buco nero nel film".into(), None),
         });
+        if let Some(((ultimo, _), altri)) = self.perde.1.split_last().filter(|_| self.perde.0 .1 == self.v.consegna) {
+            let altri = altri.iter().map(|x| &x.0[..]).collect::<Vec<_>>().join(", ");
+            v.push((false, format!("Non tutto passa in {altri}{}{ultimo}", if altri.is_empty() { "" } else { " e " }), Some(("Vedi", Cosa::Cmd("perde", 0)))));
+        }
         v
     }
 
@@ -236,8 +267,8 @@ impl Moviola {
             let prima = (u.len() == quante).then_some((k, v));
             u.push(Uscito { k, v, capo: self.diario.capo(), ora: self.data });
             self.chieste += 1;
-            let lavoro = ordini.iter().map(|o| if matches!(o.come, Come::Wav(_) | Come::Scambio(_)) { 1.0 } else { (o.a - o.da) as f64 / SECONDO as f64 * (o.misura.0 * o.misura.1) as f64 }).sum();
-            self.uscite.push(Uscita::Esporta(self.chieste, nome.clone(), richiesta(&self.film, &self.sala, &ordini)));
+            let lavoro = ordini.iter().map(|o| if matches!(o.come, Come::Wav(_) | Come::Aaf | Come::Scambio(_)) { 1.0 } else { (o.a - o.da) as f64 / SECONDO as f64 * (o.misura.0 * o.misura.1) as f64 }).sum();
+            self.uscite.push(Uscita::Esporta(self.chieste, nome.clone(), richiesta(&self.film, &self.sala, &ordini, self.data)));
             self.coda.push(InCoda { n: self.chieste, nome, lavoro, fatto: 0.0, da: None, pronta: false, prima });
         }
         self.pareggia();
@@ -318,6 +349,7 @@ impl Moviola {
                 self.esporta((0..CONSEGNE.len()).filter(|k| v >> k & 1 == 1).collect());
             }
             "in-coda" => self.foglio(2),
+            "perde" => self.resoconto(&self.perde.1.clone()),
             "basta" => {
                 self.uscite.push(Uscita::Basta(n as u32));
                 self.ritira(n as u32);
@@ -357,7 +389,7 @@ impl Moviola {
     pub(crate) fn scelte_consegna(&self) -> Vec<(String, &'static str)> {
         let k = self.v.consegna;
         if k == TAGLI {
-            let mut v = vec![("Tutti e quattro".into(), "")];
+            let mut v = vec![("Tutti".into(), "")];
             v.extend(FORMATI.iter().map(|f| (f.2.into(), "")));
             return v;
         }
@@ -489,6 +521,7 @@ impl Moviola {
     /// La consegna che si guarda: come si chiama, com'è, che cosa controllare, la coda e ciò che è già uscito.
     pub(crate) fn disegna_dettagli(&mut self, d: &mut Penna, r: Rect) {
         self.leggi_usciti();
+        self.guarda_perde();
         d.p.fill(r, CARTA);
         let (k, (da, a)) = (self.v.consegna, self.tratto());
         let (_, nome, dice, come, _) = CONSEGNE[k];
@@ -507,13 +540,13 @@ impl Moviola {
         let i = self.v.misure[k];
         let mut righe = vec![];
         if k == TAGLI {
-            righe.push(("Formato", if i == 0 { "Tutti e quattro".into() } else { FORMATI[(i - 1).min(3)].1.to_uppercase() }, true));
+            righe.push(("Formato", if i == 0 { "Tutti".into() } else { FORMATI[(i - 1).min(FORMATI.len() - 1)].1.to_uppercase() }, true));
         } else {
             let m = self.misure_di(k);
             let m = m[i.min(m.len() - 1)];
             righe.push((if k == SUONO { "Filmato guida" } else { "Immagine" }, format!("{} × {}", m.0, m.1), true));
             righe.push(("Fotogrammi", format!("{} al secondo", crate::aspetto::tondo(f.fps.n as f64 / f.fps.d.max(1) as f64, 3)), false));
-            righe.push(("Suono", if k == SUONO { format!("{} tracce", self.ordini(k).len() - 1) } else { "Stereo, 48 kHz".into() }, false));
+            righe.push(("Suono", if k == SUONO { format!("{} tracce", self.ordini(k).iter().filter(|o| matches!(o.come, Come::Wav(_))).count()) } else { "Stereo, 48 kHz".into() }, false));
         }
         let tutto = self.v.entrata.is_none() && self.v.uscita.is_none();
         righe.push(("Tratto", format!("{}, {}", if tutto { "Tutto il film" } else { "Fra i segni" }, ora(a - da, None)), false));

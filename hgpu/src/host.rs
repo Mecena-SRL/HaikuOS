@@ -28,6 +28,13 @@ impl Dma {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Stacca i primi `n` byte, se ci sono: da qui in poi sono di chi li riceve.
+    pub fn cut(&mut self, n: usize) -> Option<Dma> {
+        self.len = self.len.checked_sub(n)?;
+        let head = Dma { at: self.at, len: n, bus: self.bus };
+        (self.at, self.bus) = (self.at + n, self.bus + n as u64);
+        Some(head)
+    }
     pub fn bytes(&mut self) -> &mut [u8] {
         // SAFETY: promesso a `new`.
         unsafe { from_raw_parts_mut(self.at as *mut u8, self.len) }

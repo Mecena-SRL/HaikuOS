@@ -1,5 +1,5 @@
 //! Il DSP dei portatili Intel contro uno finto: controller HDA con un codec da due altoparlanti, ROM, firmware che risponde ai
-//! messaggi, microfoni digitali. È severo dove lo è quello vero (l'ordine dell'accensione, il risparmio di energia, le conferme) e
+//! messaggi, microfoni digitali, chip sul bus SoundWire. È severo dove lo è quello vero (l'ordine dell'accensione, il risparmio di energia, le conferme) e
 //! diverso per ognuna delle quattro generazioni. I fatti vengono da Linux `sound/soc/sof/intel`.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,16 @@ use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Kind, Mem};
 use haudio::nhlt::Mics;
 use haudio::pipe::Pipe;
+use haudio::sdw::Line;
 use haudio::sof::{card, Gen, Kit};
+
+mod soundwire;
+use soundwire::{Chip, Crystal, Wire};
+
+thread_local! {
+    /// Ciò che il driver scrive nel registro del sistema.
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
 
 const INPUTS: usize = 7;
 const FULL: u32 = 1 << 31;
@@ -18,6 +27,12 @@ const SETUP: [u32; 5] = [1, 0xFFFF_3210, 3, 0x0038_0003, 0x1234_5678];
 
 // Le parti facoltative del controller, in un ordine qualunque.
 const ML: usize = 0xC00;
+/// Nell'elenco dei collegamenti: prima i microfoni, poi SoundWire (e i registri che contano).
+const DM: usize = 0xC80;
+const DM20: usize = DM + 0x20;
+const SW: usize = 0xCC0;
+const SW4: usize = SW + 4;
+const SW1C: usize = SW + 0x1C;
 const PP: usize = 0x800;
 const SPIB: usize = 0x700;
 
@@ -86,12 +101,16 @@ struct Model {
     out: VecDeque<u32>,
     unread: bool,
     chains: HashMap<u32, Chain>,
-    bound: bool,
-    /// Fotogrammi già scritti nell'anello, e da quando.
-    flowing: Option<u64>,
-    wrote: u64,
+    /// Da una catena a un'altra.
+    bound: Vec<(u32, u32)>,
+    /// Da quando si muove il suono di una coppia di catene, e quanti fotogrammi sono passati in ogni flusso.
+    flowing: HashMap<u32, u64>,
+    passed: HashMap<usize, u64>,
+    wire: Wire,
     /// Guasti da provare: la ROM non risponde, il firmware non parte.
     deaf: bool,
+    /// Niente codec HDA: come i portatili che hanno solo SoundWire.
+    bare: bool,
     stuck: bool,
     log: Vec<&'static str>,
 }
@@ -100,7 +119,7 @@ impl Model {
     fn new(gen: Gen) -> Model {
         Model {
             gen, outs: 9, now: 0, hda: HashMap::from([(0x1030, 1 << 13), (0x1048, 0x9A)]), dsp: HashMap::new(), pci: HashMap::from([(0x48, 0x42), (0x44, 0x100)]), pages: vec![], code: vec![], rp: 0, said: vec![],
-            started: HashMap::new(), asked: HashMap::new(), rom: Rom::Off, out: VecDeque::new(), unread: false, chains: HashMap::new(), bound: false, flowing: None, wrote: 0, deaf: false, stuck: false, log: vec![],
+            started: HashMap::new(), asked: HashMap::new(), rom: Rom::Off, out: VecDeque::new(), unread: false, chains: HashMap::new(), bound: vec![], flowing: HashMap::new(), passed: HashMap::new(), wire: Wire::new(gen), deaf: false, bare: false, stuck: false, log: vec![],
         }
     }
     fn old(&self) -> bool {
@@ -164,7 +183,9 @@ impl Model {
         let lit = if self.old() { self.d(4) & 0x0001_0101 == 1 << 16 } else { self.d(0x17_8D04) & 1 == 1 && self.d(0x17_8D04) >> 24 & 3 == 2 };
         if !lit {
             if self.rom != Rom::Off {
-                (self.rom, self.unread, self.bound, self.flowing) = (Rom::Off, false, false, None);
+                (self.rom, self.unread) = (Rom::Off, false);
+                self.bound.clear();
+                self.flowing.clear();
                 self.out.clear();
                 self.chains.clear();
                 [from[0], to[1], to[0]].iter().for_each(|r| _ = self.dsp.remove(r));
@@ -223,33 +244,73 @@ impl Model {
         self.flow();
     }
 
-    /// I microfoni: un seno piano su un fondo fisso, un millesimo di secondo per volta.
+    /// Il suono che attraversa il DSP, un millesimo di secondo per volta. I microfoni danno un seno piano su un fondo fisso.
     fn flow(&mut self) {
-        let ear = INPUTS - 1;
-        let live = self.bound && (0..2).all(|n| self.chains.get(&n).is_some_and(|c| c.state == 4)) && self.dsp_stream(ear);
-        if !live {
-            self.flowing = None;
-            return;
-        }
-        let since = *self.flowing.get_or_insert(self.now);
-        let frame = self.frame(0x80 + 0x20 * ear) as usize;
-        let ch = self.h(0x80 + 0x20 * ear + 0x12) as usize % 16 + 1;
-        let wide = frame == 4 * ch;
-        assert_eq!(self.chains[&0].module.as_ref().unwrap()[1] as usize, 48 * frame, "il flusso ha un altro formato");
-        while self.wrote < (self.now - since) / 1000 * 48 {
-            let size = self.h(0x80 + 0x20 * ear + 8) as usize;
-            let mut at = self.wrote as usize * frame % size;
-            let v = 0.05 + 0.02 * (self.wrote as f64 * std::f64::consts::TAU / 48.0).sin();
-            let b = ((v * 2f64.powi(31)) as i32).to_le_bytes();
-            let mut ring = self.pieces(ear);
-            let half = ring[0].len();
-            for _ in 0..ch {
-                let s = if wide { &b[..] } else { &b[2..] };
-                ring[at / half][at % half..][..s.len()].copy_from_slice(s);
-                at += s.len();
+        for k in 0..8 {
+            let (near, far) = (2 * k, 2 * k + 1);
+            let live = [near, far].iter().all(|n| self.chains.get(n).is_some_and(|c| c.state == 4));
+            let node = |m: &Model, n| m.chains.get(&n).and_then(|c| c.module.as_ref()).map_or(0, |p| p[17]);
+            let (host, other) = (node(self, near), node(self, far));
+            let input = host >> 8 == 1;
+            let index = (host & 0xFF) as usize + if input { 0 } else { INPUTS };
+            let tied = self.bound.contains(&if input { (far, near) } else { (near, far) });
+            if !live || !tied || !self.dsp_stream(index) {
+                self.flowing.remove(&k);
+                continue;
             }
-            self.wrote += 1;
+            let sd = 0x80 + 0x20 * index;
+            let frame = self.frame(sd) as usize;
+            let ch = self.h(sd + 0x12) as usize % 16 + 1;
+            assert_eq!(self.chains[&near].module.as_ref().unwrap()[1] as usize, 48 * frame, "il flusso ha un altro formato");
+            // Chi suona si riempie subito la pancia: quattro millesimi.
+            let ahead = if input { 0 } else { 4 };
+            let since = *self.flowing.entry(k).or_insert(self.now);
+            let gates = self.gates(far);
+            let mut done = *self.passed.get(&index).unwrap_or(&0);
+            while done < ((self.now - since) / 1000 + ahead) * 48 {
+                let size = self.h(sd + 8) as usize;
+                let mut at = done as usize * frame % size;
+                let mut ring = self.pieces(index);
+                let half = ring[0].len();
+                let v = (done as f64 * std::f64::consts::TAU / 48.0).sin();
+                if input {
+                    let v = if other >> 8 == 0xB { ((0.05 + 0.02 * v) * 2f64.powi(31)) as i32 } else { self.wire.hear(gates[0], index as u32 + 1, (0.2 * v * 2f64.powi(31)) as i32) };
+                    let b = v.to_le_bytes();
+                    for _ in 0..ch {
+                        let s = if frame == 4 * ch { &b[..] } else { &b[2..] };
+                        ring[at / half][at % half..][..s.len()].copy_from_slice(s);
+                        at += s.len();
+                    }
+                } else {
+                    let mut s = [0; 2];
+                    for v in &mut s {
+                        *v = i32::from_le_bytes(ring[at / half][at % half..][..4].try_into().unwrap());
+                        at += 4;
+                    }
+                    drop(ring);
+                    gates.iter().for_each(|g| self.wire.play(*g, (index - INPUTS) as u32 + 1, s));
+                }
+                done += 1;
+            }
+            self.passed.insert(index, done);
         }
+    }
+
+    /// Le porte del bus a cui è legata una catena: collegamento e porta.
+    fn gates(&self, far: u32) -> Vec<(usize, usize)> {
+        let p = self.chains[&far].module.as_ref().unwrap();
+        if p[17] >> 8 == 0xB {
+            return vec![];
+        }
+        p[22..].chunks(2).take(p[21] as usize).map(|d| {
+            if self.gen >= Gen::Ace2 {
+                ((d[0] >> 8) as usize, (d[0] & 0xFF) as usize)
+            } else {
+                assert_eq!(d[0] >> 8, p[17] >> 8);
+                let (k, i) = ((d[0] & 0xF0) as usize >> 4, (d[0] & 15) as usize);
+                (k, if i >= 7 { i - 5 } else { i - 3 })
+            }
+        }).collect()
     }
 
     /// Un messaggio del computer al firmware. Ritorna l'esito.
@@ -270,13 +331,13 @@ impl Model {
                 0
             }
             (0, 19) => {
-                let dai = n == 1;
-                let sink = self.chains.get(&0).map_or(0, |c| c.state);
-                let mics_ok = self.mics_wired();
+                // Prima di chi manda parte chi riceve, e dalla parte del collegamento il suo flusso.
+                let after = self.bound.iter().filter(|b| b.0 == n).all(|b| self.chains[&b.1].state == 4);
+                let ready = n % 2 == 0 || self.linked(n);
                 let Some(c) = self.chains.get_mut(&n) else { return 12 };
                 let ok = match m & 0xFFFF {
                     3 => c.module.is_some(),
-                    4 => c.state == 3 && (!dai || sink == 4 && mics_ok),
+                    4 => c.state == 3 && after && ready,
                     2 => c.state == 3,
                     _ => false,
                 };
@@ -291,25 +352,42 @@ impl Model {
                 let (len, on) = (more as usize & 0xFFFF, more >> 16 & 0xFF);
                 let p = &mail[..len];
                 let (block, ch) = (p[1], p[9] & 0xFF);
-                assert_eq!((p[2], p[3], &p[4..10]), (block, 1, &p[10..16]));
-                assert_eq!((p[4], p[8], p[9] >> 8), (48_000, 0, 0x100 | p[5]));
-                assert_eq!(block, 48 * ch * p[5] / 8);
-                assert_eq!((p[6], p[7]), match ch { 2 => (0xFFFF_FF10, 1), 4 => (0xFFFF_3210, 4), _ => panic!() });
+                assert_eq!((p[2], p[3], block), (block, 1, 48 * ch * p[5] / 8));
+                for w in [4, 10] {
+                    assert_eq!((p[w], p[w + 1], p[w + 4], p[w + 5] & 0xFF), (48_000, p[5], 0, ch));
+                    assert_eq!((p[w + 2], p[w + 3]), match ch { 2 => (0xFFFF_FF10, 1), 4 => (0xFFFF_3210, 4), _ => panic!() });
+                }
                 assert_eq!(p[0], match block { 0x180 => 777, 0x300 => 888, _ => 0 }, "cicli");
                 assert_eq!((p[16], p[18], p[19] as usize, len), (0, 4 * block, len - 20, len));
                 assert!(self.chains[&on].state * 4096 >= 697 + 8 * (128 + block.next_multiple_of(64)), "catena troppo piccola");
-                match p[17] >> 8 {
-                    1 => assert_eq!((p[17] & 0xFF, len), (INPUTS as u32 - 1, 20), "flusso verso il computer"),
+                // Tutti i 32 bit contano, o i 24 in alto: dalla parte dei chip.
+                let (full, top) = (0x1_0000 | p[5] << 8 | ch, 0x1800 | ch);
+                let (new, kind, node) = (self.gen >= Gen::Ace2, p[17] >> 8, p[17] & 0xFF);
+                match kind {
+                    0 | 1 => {
+                        let last = if kind == 1 { INPUTS } else { self.outs } as u32 - 1;
+                        assert!(on.is_multiple_of(2) && len == 20 && (last - 1..=last).contains(&node), "flusso verso il computer");
+                        assert_eq!((p[9], p[15]), (full, full));
+                    }
                     0xB => {
-                        assert_eq!((p[17] & 0xFF, &p[20..25]), (0, &SETUP[..]), "microfoni");
-                        let tag = INPUTS as u32;
-                        if self.gen >= Gen::Ace2 {
-                            assert_eq!((len, &p[25..31]), (64, &[0x1000, 148, 0x0101, tag - 1, tag, 1][..]), "flusso dal collegamento");
-                        } else {
-                            assert_eq!(len, 25);
-                        }
+                        assert_eq!((on % 2, node, &p[20..25], p[9], p[15]), (1, 0, &SETUP[..], full, full), "microfoni");
+                        assert_eq!(len, if new { 64 } else { 25 });
+                    }
+                    0x10 | 0x11 => {
+                        let n = p[21] as usize;
+                        assert_eq!((on % 2, p[20], len), (1, 0, 54 + if new { 39 * n } else { 0 }));
+                        assert_eq!((p[9], p[15]), if kind == 0x10 { (full, top) } else { (top, full) }, "24 bit dalla parte del chip");
+                        assert!(p[22..22 + 2 * n].chunks(2).all(|d| d[1] == 3) && p[22 + 2 * n..54].iter().all(|v| *v == 0));
+                        assert_eq!(node, if n > 1 { 0x50 } else if new { p[22] / 256 * 16 + p[22] % 256 + 5 } else { p[22] & 0xFF }, "numero della porta");
                     }
                     n => panic!("collegamento {n:x}"),
+                }
+                // Dai Core Ultra 200 V: da quale flusso passa ogni collegamento.
+                if new && kind >= 0xB {
+                    let (from, devices) = if kind == 0xB { (25, vec![0, 0]) } else { (54, p[22..22 + 2 * p[21] as usize].to_vec()) };
+                    for (t, d) in p[from..].chunks(39).zip(devices.chunks(2)) {
+                        assert_eq!((t.len(), &t[..3], t[4], t[5], &t[6..8]), (39, &[0x1000, 148, 0x0101][..], t[3] + 1, 1, d), "flusso dal collegamento");
+                    }
                 }
                 let c = self.chains.get_mut(&on).unwrap();
                 assert!(c.module.is_none() && n == on);
@@ -317,25 +395,35 @@ impl Model {
                 0
             }
             (1, 5) => {
-                assert_eq!((n, id, more), (1, 1, 1), "dai microfoni al computer");
-                self.bound = self.chains.values().filter(|c| c.module.is_some()).count() == 2 && !self.bound;
-                !self.bound as u32
+                let to = more >> 16 & 0xFF;
+                assert_eq!((id, more & 0xFFFF, n / 2), (1, 1, to / 2), "da una catena alla sua compagna");
+                let near = self.chains.get(&(n & !1)).and_then(|c| c.module.as_ref()).map(|p| p[17] >> 8);
+                let ok = near == Some(n % 2) && self.chains.get(&to).is_some_and(|c| c.module.is_some()) && !self.bound.contains(&(n, to));
+                self.bound.extend(ok.then_some((n, to)));
+                !ok as u32
             }
-            (1, 6) if self.bound => {
-                assert!(self.chains.values().all(|c| c.state == 2), "separati in corsa");
-                self.bound = false;
+            (1, 6) if self.bound.contains(&(n, more >> 16 & 0xFF)) => {
+                let to = more >> 16 & 0xFF;
+                assert!([n, to].iter().all(|n| self.chains[n].state == 2), "separati in corsa");
+                self.bound.retain(|b| *b != (n, to));
                 0
             }
             _ => 9,
         }
     }
 
-    /// Dai Core Ultra 200 V: i microfoni sono lasciati al DSP e il loro flusso gira già.
-    fn mics_wired(&self) -> bool {
-        let far = PP + 0x10 + 0x10 * (INPUTS + self.outs + INPUTS - 1);
-        let ch = self.chains.get(&1).and_then(|c| c.module.as_ref()).map_or(0, |m| m[9]);
-        let link = if ch >> 8 & 0xFF == 16 { ch % 256 / 2 } else { ch % 256 };
-        self.gen < Gen::Ace2 || self.h(ML + 0xC4) >> 4 & 1 == 1 && self.h(far) == (INPUTS as u32) << 20 | 2 && self.h(far + 4) == 4 << 4 | (link - 1)
+    /// Dai Core Ultra 200 V: il flusso dalla parte del collegamento gira già, e i microfoni sono lasciati al DSP.
+    fn linked(&self, n: u32) -> bool {
+        if self.gen < Gen::Ace2 {
+            return true;
+        }
+        let Some(p) = self.chains.get(&n).and_then(|c| c.module.as_ref()) else { return false };
+        let mics = p[17] >> 8 == 0xB;
+        let tag = p[if mics { 25 } else { 54 } + 4];
+        let index = tag as usize - 1 + if p[17] >> 8 == 0x10 { INPUTS } else { 0 };
+        let far = PP + 0x10 + 0x10 * (INPUTS + self.outs + index);
+        let ch = if p[5] == 16 { p[9] % 256 / 2 } else { p[9] % 256 };
+        (!mics || self.h(DM + 4) >> 4 & 1 == 1) && self.h(far) == tag << 20 | 2 && self.h(far + 4) == 4 << 4 | (ch - 1)
     }
 
     fn codec(&mut self, v: u32) -> u32 {
@@ -365,7 +453,10 @@ impl Model {
         assert!(self.chains.is_empty() && self.started.is_empty(), "si dorme coi flussi accesi");
         (self.hda, self.started, self.rp) = (HashMap::from([(0x1030, 1 << 13), (0x1048, 0x9A)]), HashMap::new(), 0);
         self.dsp.clear();
-        (self.rom, self.unread, self.flowing, self.wrote) = (Rom::Off, false, None, 0);
+        (self.rom, self.unread) = (Rom::Off, false);
+        self.flowing.clear();
+        self.passed.clear();
+        self.wire.off();
         self.out.clear();
     }
 }
@@ -399,12 +490,16 @@ impl Bus for Ctl {
             PP => 3 << 16 | SPIB as u32,
             SPIB => 4 << 16 | 0x500,
             0x500 => 1 << 16,
-            // Collegamenti: codec, SoundWire, microfoni.
+            // Collegamenti: codec, microfoni, SoundWire.
             0xC04 => 2,
-            0xC80 => 1 << 28,
-            0xCC0 => 1 << 28 | (m.gen >= Gen::Ace2) as u32 * (1 << 26),
-            0xCE0 => 0xC100_0000,
-            0x0E => 1,
+            SW => 1 << 28,
+            SW4 | SW1C if m.gen >= Gen::Ace2 => {
+                m.wire.now = m.now;
+                m.wire.ml_read(off - SW)
+            }
+            DM => 1 << 28 | (m.gen >= Gen::Ace2) as u32 * (1 << 26),
+            DM20 => 0xC100_0000,
+            0x0E => !m.bare as u32,
             0x58 => m.rp as u32,
             0x5C => m.h(0x5C) & 1,
             _ if (0x80..0x80 + 0x20 * 16).contains(&off) && off % 0x20 == 4 => {
@@ -418,7 +513,7 @@ impl Bus for Ctl {
             _ if (0x1084..0x1084 + 0x200).contains(&off) && (off - 0x1084).is_multiple_of(0x20) => {
                 let i = (off - 0x1084) / 0x20;
                 let sd = 0x80 + 0x20 * i;
-                if i == INPUTS - 1 && m.flowing.is_some() { (m.wrote * m.frame(sd) % m.h(sd + 8) as u64) as u32 } else { 0 }
+                (m.passed.get(&i).unwrap_or(&0) * m.frame(sd) % m.h(sd + 8).max(1) as u64) as u32
             }
             _ => m.h(off) & if size == 1 { 0xFF } else { !0 },
         }
@@ -439,6 +534,10 @@ impl Bus for Ctl {
             }
         }
         m.hda.insert(off, v);
+        if m.gen >= Gen::Ace2 && (off == SW4 || off == SW1C) {
+            m.wire.now = m.now;
+            m.wire.ml_write(off - SW, v);
+        }
         if off == 0x48 && v != 0 {
             let base = m.h(0x40) as u64 | (m.h(0x44) as u64) << 32;
             let cmd = u32::from_le_bytes(m.memory(base + 4 * v as u64, 4).try_into().unwrap());
@@ -453,9 +552,7 @@ impl Bus for Ctl {
             } else {
                 let i = (off - 0x80) / 0x20;
                 assert!(m.h(off + 2) >> 4 != 0, "flusso senza numero");
-                if m.h(PP + 4) >> i & 1 == 1 && i == INPUTS - 1 {
-                    m.wrote = 0;
-                }
+                m.passed.remove(&i);
                 let now = m.now;
                 m.started.insert(off, now);
             }
@@ -491,6 +588,10 @@ impl Bus for Dsp {
         if !m.awake(off) {
             return !0;
         }
+        m.wire.now = m.now;
+        if let Some(v) = m.wire.read(off) {
+            return v;
+        }
         let v = m.d(off);
         match off {
             // Il reset del nucleo ci mette un po' a farsi vedere.
@@ -504,7 +605,14 @@ impl Bus for Dsp {
     }
     fn write(&self, off: usize, size: u8, v: u32) {
         let mut m = self.0.m();
-        assert!(size == 4 && m.awake(off), "scritto a {off:x} col DSP spento");
+        m.now += 1;
+        assert!(m.awake(off), "scritto a {off:x} col DSP spento");
+        m.wire.now = m.now;
+        if m.wire.write(off, size, v) {
+            assert!(m.old() || m.d(0x1D18) >> 9 & 1 == 1, "la parte di SoundWire può spegnersi");
+            return;
+        }
+        assert_eq!(size, 4);
         let (from, to, mail) = m.doors();
         if off == 4 && m.old() {
             let (was, now) = (m.d(4), m.now);
@@ -572,8 +680,13 @@ fn build(gen: Gen, ch: u8, bits: u8, spoil: impl Fn(&mut Model)) -> (Fake, Box<d
         let v = m.pci[&r] & !off | on;
         m.pci.insert(r, v);
     });
-    let mics = Mics { ch, bits, index: 0, setup: SETUP.to_vec() };
-    let c = card(Box::new(Ctl(f.clone())), Kit { gen, dsp: Box::new(Dsp(f.clone())), pci, firmware: fw, mics }).expect("scheda");
+    let mics = (ch != 0).then(|| Mics { ch, bits, index: 0, setup: SETUP.to_vec() });
+    let mut n: Vec<usize> = f.m().wire.chips.iter().map(|c| c.link).collect();
+    n.dedup();
+    let line = if f.m().wire.crystal == Crystal::Fast { Line { mclk: 24_000_000, clock: 6_000_000, rows: 125, ..Line::new(0) } } else { Line::new(0) };
+    let dell = f.m().wire.dell;
+    let lines = n.into_iter().map(|n| Line { n: n as u8, ..line }).collect();
+    let c = card(Box::new(Ctl(f.clone())), Kit { gen, dsp: Box::new(Dsp(f.clone())), pci, firmware: fw, mics, lines, dell, log: |s| SAID.with(|l| l.borrow_mut().push(s.into())) }).expect("scheda");
     (f, c)
 }
 
@@ -623,7 +736,7 @@ fn passa_la_prova_dei_driver() {
             assert!(r.tried >= 1 && r.ppm < 10_000, "{r:?}");
         }
         tidy(&f);
-        assert!(f.m().chains.is_empty() && !f.m().bound, "il DSP resta vuoto");
+        assert!(f.m().chains.is_empty() && f.m().bound.is_empty(), "il DSP resta vuoto");
     }
 }
 
@@ -724,7 +837,396 @@ fn firmware_rotto() {
     for n in [0, 3, 8, 0x400, 0x2400, 0x2424, 0x2440, 0x24F0] {
         let f = Fake(Arc::new(Mutex::new(Model { deaf: true, ..Model::new(Gen::Ace1) })));
         f.m().pci.insert(0x48, 0);
-        let kit = Kit { gen: Gen::Ace1, dsp: Box::new(Dsp(f.clone())), pci: Box::new(|_, _, _| ()), firmware: whole[..n].to_vec(), mics: mics.clone() };
+        let kit = Kit { gen: Gen::Ace1, dsp: Box::new(Dsp(f.clone())), pci: Box::new(|_, _, _| ()), firmware: whole[..n].to_vec(), mics: Some(mics.clone()), lines: vec![], dell: false, log: |_| () };
         assert_eq!(card(Box::new(Ctl(f)), kit).unwrap().ports().len(), 2, "{n}");
+    }
+}
+
+// Da qui in poi i chip sul bus SoundWire.
+
+/// Aspetta che i chip abbiano finito e la presa sia stata guardata.
+fn awake(f: &Fake, c: &mut dyn Card, ports: usize) {
+    for _ in 0..4000 {
+        f.later(1000);
+        c.poll();
+    }
+    assert_eq!(c.ports().len(), 2 + ports, "{:?}", c.ports());
+}
+
+fn kinds(c: &dyn Card) -> Vec<(bool, Kind, bool)> {
+    c.ports()[2..].iter().map(|p| (p.input, p.kind, p.plugged)).collect()
+}
+
+/// I computer da provare: chip e che cosa ne esce.
+fn boards() -> Vec<(&'static str, Vec<Chip>)> {
+    vec![
+        ("ALC722", vec![Chip::new(0, 0x722, 0, 0x100)]),
+        ("ALC722 prima versione", vec![Chip::new(3, 0x722, 0, 0)]),
+        ("ALC721 S", vec![Chip::new(3, 0x721, 0, 0x03)]),
+        ("ALC721 U", vec![Chip::new(1, 0x721, 0, 0x11)]),
+        ("ALC712 B", vec![Chip::new(0, 0x712, 0, 0x7100)]),
+        ("ALC711 e due ALC1316", vec![Chip::new(0, 0x711, 0, 1), Chip::new(1, 0x1316, 1, 0), Chip::new(2, 0x1316, 1, 0)]),
+        ("ALC711 e due ALC1318 sullo stesso filo", vec![Chip::new(0, 0x711, 0, 0), Chip::new(1, 0x1318, 1, 0), Chip::new(1, 0x1318, 0, 0)]),
+    ]
+}
+
+#[test]
+fn soundwire_ogni_chip_su_ogni_generazione() {
+    for gen in ALL {
+        for (name, chips) in boards() {
+            let amps = chips.len() > 1;
+            let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = chips.clone());
+            let mut want = vec![(false, Kind::Speaker, true), (false, Kind::Headphones, false), (true, Kind::Mic, false)];
+            if !amps {
+                want.push((true, Kind::Mic, true));
+            }
+            awake(&f, &mut *c, want.len());
+            assert_eq!(kinds(&*c), want, "{gen:?} {name}");
+            // Si infilano le cuffie col microfono, poi quelle senza, poi si tolgono.
+            for (jack, on) in [(5, (true, true)), (3, (true, false)), (0, (false, false))] {
+                f.m().wire.chips[0].jack = jack;
+                let news = (0..60).filter(|_| { f.later(10_000); c.poll() }).count();
+                assert_eq!((news, c.ports()[3].plugged, c.ports()[4].plugged), (1, on.0, on.1), "{gen:?} {name} {jack}");
+            }
+        }
+    }
+}
+
+/// Ogni versione ha le sue parti: chi non ha altoparlanti, chi non ha microfoni, chi li lascia fare a un altro chip. E ognuna ha il
+/// suo avvio: chi dice al chip che è pronto lo dice una volta sola.
+#[test]
+fn soundwire_ogni_versione() {
+    let [speaker, phones, mic, lid] = [(false, Kind::Speaker, true), (false, Kind::Headphones, false), (true, Kind::Mic, false), (true, Kind::Mic, true)];
+    let amp = |link| Chip::new(link, 0x1316, link as u8, 0);
+    let cases = [
+        (vec![Chip::new(0, 0x712, 0, 0x7000)], vec![speaker, phones, mic]),
+        (vec![Chip::new(0, 0x713, 0, 0x7000)], vec![phones, mic]),
+        (vec![Chip::new(0, 0x713, 0, 0x7100), amp(1), amp(2)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x722, 0, 0x100), amp(1)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x721, 0, 0x10)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x721, 0, 0x03)], vec![speaker, phones, mic, lid]),
+        (vec![amp(3)], vec![speaker]),
+        (vec![Chip::new(2, 0x711, 0, 1)], vec![phones, mic]),
+    ];
+    for dell in [false, true] {
+        for (chips, want) in &cases {
+            let (f, mut c) = build(Gen::Ace1, 0, 32, |m| (m.wire.chips, m.wire.dell) = (chips.clone(), dell));
+            awake(&f, &mut *c, want.len());
+            assert_eq!(kinds(&*c), *want);
+            for chip in &f.m().wire.chips {
+                let part = u16::from_be_bytes([chip.id[3], chip.id[4]]);
+                let times = [0x4048_0000, 0x4088_0000, 0x4108_0000].map(|at| chip.log.iter().filter(|l| l.0 == at).count());
+                let old = chip.version == 0x7000;
+                assert_eq!(times, match part { 0x721 | 0x722 => [1; 3], 0x712 | 0x713 if !old => [1; 3], _ => [0; 3] }, "{part:x} {:x}", chip.version);
+                // Si cambiano solo i bit che contano.
+                assert!(part != 0x722 || chip.words[&0x0610_0000] == 0x8FEE);
+                // La presa dei Dell è sul secondo filo.
+                assert_eq!(chip.words.get(&0x0200_0011).is_some(), dell && part == 0x711);
+            }
+            if want[0] == speaker {
+                c.open(2, Config::new(48_000, 2, Fmt::S32)).unwrap();
+                f.later(50_000);
+                c.poll();
+                let m = f.m();
+                let who: Vec<bool> = m.wire.chips.iter().map(|c| !c.heard[0].is_empty()).collect();
+                let amps = chips.iter().any(|c| c.id[3] == 0x13);
+                assert_eq!(who, chips.iter().map(|c| (c.id[3] == 0x13) == amps).collect::<Vec<_>>());
+                if let [alone] = &m.wire.chips.iter().filter(|c| c.id[3] == 0x13).collect::<Vec<_>>()[..] {
+                    assert_eq!(alone.b(0x4100_0100 | 0x8_0000), 9, "da solo suona i due canali");
+                }
+            }
+        }
+    }
+    assert!(SAID.take().contains(&"[audio] SoundWire 0: chip 025d:0712, versione 7000".into()));
+}
+
+/// Il volume con cui un canale è arrivato, se è lo stesso suono senza buchi: 1 kHz a sinistra, 500 Hz a destra.
+fn clean(v: &[[i32; 2]], ch: usize, period: usize, what: &str) -> f64 {
+    let v: Vec<f64> = v[v.len() - 4800..].iter().map(|s| s[ch] as f64 / 2f64.powi(31)).collect();
+    let gap = (0..v.len() - period).map(|i| (v[i + period] - v[i]).abs()).fold(0.0, f64::max);
+    let at = (0..v.len() - period).find(|i| (v[i + period] - v[*i]).abs() > 0.001);
+    assert!(gap < 0.001, "{what}: un buco nel suono: {gap} a {at:?}");
+    // Deve muoversi: mezzo periodo dopo è il contrario.
+    let turn = (0..v.len() - period).map(|i| (v[i + period / 2] + v[i]).abs()).fold(0.0, f64::max);
+    assert!(turn < 0.001, "{what}: non è il suono di prima: {turn}");
+    v.iter().fold(0.0, |m, x| x.abs().max(m))
+}
+
+fn tone(e: &mut Engine, to: To) -> u32 {
+    struct Two(usize);
+    impl Play for Two {
+        fn play(&mut self, out: &mut [i32], ch: usize) -> bool {
+            for f in out.chunks_mut(ch) {
+                let v = |p: f64, a: f64| (a * (self.0 as f64 * std::f64::consts::TAU / p).sin() * 2f64.powi(31)) as i32;
+                (f[0], f[1]) = (v(48.0, 0.25), v(96.0, 0.125));
+                self.0 += 1;
+            }
+            true
+        }
+    }
+    e.attach(1, to, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Two(0)))).unwrap()
+}
+
+fn spin(f: &Fake, e: &mut Engine, ms: usize) {
+    for i in 0..ms {
+        f.later(1000);
+        e.tick(1000);
+        if i % 5 == 0 {
+            e.rest();
+        }
+    }
+}
+
+fn close_to(a: f64, b: f64, what: &str) {
+    assert!((a - b).abs() < 0.001, "{what}: {a} invece di {b}");
+}
+
+/// Dal motore al chip: ogni campione, senza buchi, ognuno dal suo lato. Con due amplificatori il primo fa la sinistra e il
+/// secondo la destra. Infilate le cuffie il suono si sposta lì, e chi parla nel loro microfono si sente. Poi si dorme e si riprende.
+#[test]
+fn soundwire_suona_e_registra() {
+    for gen in ALL {
+        for (name, chips) in boards() {
+            let amps = chips.len() > 1;
+            let (f, c) = build(gen, 0, 32, |m| (m.wire.chips, m.bare) = (chips.clone(), true));
+            assert_eq!((c.ports().len(), c.name()), (0, "Intel Smart Sound"));
+            let mut e = Engine::new();
+            e.add_card(c);
+            spin(&f, &mut e, 5000);
+            tone(&mut e, To::Out);
+            spin(&f, &mut e, 300);
+            for round in 0..2 {
+                let at = |s: &str| format!("{gen:?} {name} {round} {s}");
+                f.m().wire.chips.iter_mut().for_each(|c| c.heard = Default::default());
+                spin(&f, &mut e, 300);
+                if amps {
+                    // Sullo stesso filo il primo è quello col numero più basso.
+                    let (l, r) = if chips[1].link == chips[2].link { (2, 1) } else { (1, 2) };
+                    let m = f.m();
+                    let v = |i: usize| &m.wire.chips[i].heard[0][..];
+                    for ch in 0..2 {
+                        close_to(clean(v(l), ch, 48, &at("sinistra")), 0.25, &at("sinistra"));
+                        close_to(clean(v(r), ch, 96, &at("destra")), 0.125, &at("destra"));
+                    }
+                    assert!(m.wire.chips[0].heard[1].is_empty(), "le cuffie non ci sono");
+                } else {
+                    let m = f.m();
+                    let v = &m.wire.chips[0].heard[0];
+                    close_to(clean(v, 0, 48, &at("sinistra")), 0.25, &at("sinistra"));
+                    close_to(clean(v, 1, 96, &at("destra")), 0.125, &at("destra"));
+                }
+                // Cuffie col microfono.
+                f.m().wire.chips[0].jack = 5;
+                spin(&f, &mut e, 900);
+                f.m().wire.chips.iter_mut().for_each(|c| c.heard = Default::default());
+                let pipe = Pipe::new(48_000 * 4);
+                let phone = e.ports().find(|p| p.2.input && p.2.plugged && p.0.port == 2).unwrap().0;
+                let ear = e.attach(1, To::Port(phone), Config::new(48_000, 2, Fmt::S32), Source::Pipe(pipe.clone())).unwrap();
+                spin(&f, &mut e, 400);
+                {
+                    let m = f.m();
+                    close_to(clean(&m.wire.chips[0].heard[1], 0, 48, &at("cuffie")), 0.25, &at("cuffie"));
+                    close_to(clean(&m.wire.chips[0].heard[1], 1, 96, &at("cuffie")), 0.125, &at("cuffie"));
+                    assert!(m.wire.chips.iter().all(|c| c.heard[0].iter().all(|v| *v == [0; 2])), "altoparlanti ancora accesi");
+                }
+                let mut b = vec![0; 9600 * 8];
+                assert_eq!(pipe.read(&mut b), b.len(), "{}", at("microfono"));
+                let v: Vec<[i32; 2]> = b.chunks(8).map(|b| [0, 4].map(|i| i32::from_le_bytes(b[i..i + 4].try_into().unwrap()))).collect();
+                close_to(clean(&v, 0, 48, &at("microfono")), 0.2, &at("microfono"));
+                close_to(clean(&v, 1, 48, &at("microfono")), 0.2, &at("microfono"));
+                e.detach(ear);
+                f.m().wire.chips[0].jack = 0;
+                spin(&f, &mut e, 900);
+                if round == 0 {
+                    e.sleep();
+                    f.m().s3();
+                    e.wake();
+                    spin(&f, &mut e, 5000);
+                }
+            }
+        }
+    }
+}
+
+/// La prova di ogni scheda su ogni porta.
+#[test]
+fn soundwire_passa_la_prova_dei_driver() {
+    for gen in ALL {
+        for (name, chips) in boards() {
+            let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = chips.clone());
+            f.m().wire.chips[0].jack = 5;
+            awake(&f, &mut *c, if chips.len() > 1 { 3 } else { 4 });
+            for port in 2..c.ports().len() {
+                let clock = || f.m().now;
+                let r = haudio::conform::run(&mut *c, port, 20, &clock).unwrap_or_else(|e| panic!("{gen:?} {name} {port}: {e:?}"));
+                assert!(r.tried == 1 && r.ppm < 10_000, "{r:?}");
+            }
+            tidy(&f);
+            let m = f.m();
+            assert!(m.chains.is_empty() && m.bound.is_empty() && m.wire.loose(), "il DSP resta vuoto");
+            for c in &m.wire.chips {
+                assert!(!c.speaks(), "{gen:?} {name}: il chip resta acceso");
+            }
+        }
+    }
+}
+
+/// Altoparlanti, cuffie e microfono delle cuffie insieme; di più, coi flussi e i bit che ci sono, no. Chi c'era non se ne accorge.
+#[test]
+fn soundwire_tutto_insieme() {
+    for gen in ALL {
+        let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+        f.m().wire.chips[0].jack = 5;
+        awake(&f, &mut *c, 4);
+        let cfg = Config::new(48_000, 2, Fmt::S32);
+        for p in 2..5 {
+            c.open(p, cfg).unwrap();
+        }
+        assert!(c.open(5, cfg).is_err(), "{gen:?}: non ci sta");
+        f.m().wire.chips[0].heard = Default::default();
+        f.later(100_000);
+        c.poll();
+        for v in &f.m().wire.chips[0].heard {
+            assert!((4500..5000).contains(&v.len()), "{gen:?}: {}", v.len());
+        }
+        c.close(2);
+        c.open(5, cfg).unwrap();
+        (3..6).for_each(|p| c.close(p));
+        tidy(&f);
+    }
+}
+
+/// Coi microfoni attaccati al DSP quelli del chip non si mostrano. E ogni cosa si apre insieme alle altre.
+#[test]
+fn soundwire_e_microfoni_del_dsp() {
+    for gen in ALL {
+        let (f, mut c) = build(gen, 2, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+        f.m().wire.chips[0].jack = 5;
+        awake(&f, &mut *c, 4);
+        assert_eq!(kinds(&*c), [(true, Kind::Mic, true), (false, Kind::Speaker, true), (false, Kind::Headphones, true), (true, Kind::Mic, true)]);
+        assert_eq!([2, 3, 4, 5].map(|p| c.raw_mic(p)), [true, false, false, false]);
+        for p in 2..6 {
+            c.open(p, Config::new(48_000, 2, Fmt::S32)).unwrap();
+        }
+        c.open(0, Config::new(48_000, 2, Fmt::S16)).unwrap();
+        f.later(50_000);
+        for p in [0, 2, 3, 4, 5] {
+            assert!(c.pos(p).unwrap() > 2000, "{gen:?} {p}");
+            c.close(p);
+        }
+        tidy(&f);
+    }
+}
+
+/// Un altro cristallo: altri orologi, altra forma del fotogramma, e ci sta un suono in meno.
+#[test]
+fn soundwire_col_cristallo_a_24() {
+    for gen in ALL {
+        let (f, mut c) = build(gen, 0, 32, |m| (m.wire.chips, m.wire.crystal) = (vec![Chip::new(0, 0x722, 0, 0x100)], Crystal::Fast));
+        f.m().wire.chips[0].jack = 5;
+        awake(&f, &mut *c, 4);
+        let cfg = Config::new(48_000, 2, Fmt::S32);
+        c.open(2, cfg).unwrap();
+        c.open(4, cfg).unwrap();
+        assert!(c.open(3, cfg).is_err());
+        f.later(100_000);
+        c.poll();
+        assert!((4500..5500).contains(&f.m().wire.chips[0].heard[0].len()), "{gen:?}");
+        (2..5).for_each(|p| c.close(p));
+        tidy(&f);
+    }
+}
+
+/// Un chip che perde il passo si ripresenta senza numero: si ricomincia da capo e chi suonava torna a suonare.
+#[test]
+fn soundwire_un_chip_che_si_perde() {
+    for gen in ALL {
+        let (f, c) = build(gen, 0, 32, |m| (m.wire.chips, m.bare) = (vec![Chip::new(0, 0x722, 0, 0x100)], true));
+        let mut e = Engine::new();
+        e.add_card(c);
+        spin(&f, &mut e, 5000);
+        tone(&mut e, To::Out);
+        spin(&f, &mut e, 300);
+        f.m().wire.chips[0].lose();
+        spin(&f, &mut e, 5000);
+        f.m().wire.chips[0].heard = Default::default();
+        spin(&f, &mut e, 300);
+        close_to(clean(&f.m().wire.chips[0].heard[0], 0, 48, "dopo"), 0.25, "dopo");
+        // Se non torna più, le sue porte si spengono e chi c'era si ferma lì.
+        f.m().wire.chips[0].slow = u64::MAX / 2;
+        f.m().wire.chips[0].lose();
+        spin(&f, &mut e, 5000);
+        assert!(e.ports().all(|p| !p.2.plugged), "{gen:?}");
+        // Chi apre mentre il chip non c'è lo sa subito.
+        let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+        awake(&f, &mut *c, 4);
+        f.m().wire.chips[0].lose();
+        assert_eq!(c.open(2, Config::new(48_000, 2, Fmt::S32)), Err(haudio::hal::Error::Lost));
+        tidy(&f);
+    }
+}
+
+/// Un portatile senza codec HDA non ha porte finché i chip non si presentano: un'altra scheda, intanto, non gli prende il posto.
+#[test]
+fn soundwire_il_posto_resta_suo() {
+    let (f, c) = build(Gen::Ace2, 0, 32, |m| (m.wire.chips, m.bare) = (vec![Chip::new(0, 0x722, 0, 0x100)], true));
+    let mut e = Engine::new();
+    e.add_card(c);
+    e.add_card(build(Gen::Ace2, 2, 32, |_| ()).1);
+    spin(&f, &mut e, 5000);
+    assert!(e.ports().any(|p| p.2.kind == Kind::Speaker && p.2.plugged) && e.ports().count() == 4 + 3);
+}
+
+/// Un contatto che balla nella presa non sposta il suono, e un chip che non finisce mai di tararsi si usa com'è.
+#[test]
+fn soundwire_presa_e_taratura() {
+    for (name, mut chips) in boards() {
+        chips[0].stuck = true;
+        let (f, mut c) = build(Gen::Ace1, 0, 32, |m| m.wire.chips = chips.clone());
+        for _ in 0..12_000 {
+            f.later(1000);
+            c.poll();
+        }
+        assert!(c.ports().len() > 4, "{name}");
+        let mut news = 0;
+        for i in 0..200 {
+            f.m().wire.chips[0].jack = if i % 50 < 25 { 5 } else { 0 };
+            f.later(10_000);
+            news += c.poll() as u32;
+        }
+        assert_eq!(news, 0, "{name}");
+    }
+}
+
+/// Il bus che tace, o nessun chip: restano i codec, e nessuno aspetta a lungo.
+#[test]
+fn soundwire_rotto() {
+    for gen in ALL {
+        let (f, mut c) = build(gen, 0, 32, |m| (m.wire.chips, m.wire.jam) = (vec![Chip::new(0, 0x722, 0, 0x100)], true));
+        awake(&f, &mut *c, 0);
+        // Sconosciuto: si vede e basta.
+        SAID.take();
+        let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x700, 0, 0)]);
+        awake(&f, &mut *c, 0);
+        assert_eq!(f.m().wire.chips[0].n, 1);
+        assert_eq!(SAID.take(), ["[avviso] SoundWire 0: chip 025d:0700, versione 0: manca il driver"]);
+        // Il bus che si ferma mentre si suona, e il firmware che cade.
+        for firmware in [false, true] {
+            let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+            f.m().wire.chips[0].jack = 5;
+            awake(&f, &mut *c, 4);
+            c.open(2, Config::new(48_000, 2, Fmt::S32)).unwrap();
+            if firmware {
+                f.m().out.push_back(27 << 24 | 10 << 16);
+            } else {
+                f.m().wire.jam = true;
+            }
+            f.later(300_000);
+            assert!(c.poll() && c.ports()[2..].iter().all(|p| !p.plugged), "{gen:?} {firmware}");
+            let t = f.m().now;
+            c.close(2);
+            assert!(f.m().now - t < 100_000, "{gen:?}: chi chiude non aspetta un morto");
+            tidy(&f);
+        }
     }
 }
