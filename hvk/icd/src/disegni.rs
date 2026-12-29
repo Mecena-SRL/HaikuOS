@@ -246,6 +246,10 @@ fn peso(v: VkBlendFactor) -> Result<Peso, Errore> {
         VK_BLEND_FACTOR_CONSTANT_ALPHA => Peso::Alfa(Fisso),
         VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA => Peso::MenoAlfa(Fisso),
         VK_BLEND_FACTOR_SRC_ALPHA_SATURATE => Peso::Satura,
+        VK_BLEND_FACTOR_SRC1_COLOR => Peso::Colore(Secondo),
+        VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR => Peso::MenoColore(Secondo),
+        VK_BLEND_FACTOR_SRC1_ALPHA => Peso::Alfa(Secondo),
+        VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA => Peso::MenoAlfa(Secondo),
         _ => return Err(Errore::Manca("un peso per mescolare", v as u32)),
     })
 }

@@ -28,12 +28,18 @@ cp ciao/target/i686-unknown-linux-gnu/release/ciao bin/ciao-i686.elf
 # App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
 (cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
+# Monitor attività: solo x86-64, dove il kernel misura.
+(cd monitor && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp monitor/target/x86_64-unknown-none/release/monitor bin/monitor-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 # App di prova per i thread chiesti dall'app (`thread.rs`): solo x86-64.
 (cd fili && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp fili/target/x86_64-unknown-none/release/fili bin/fili-x86_64.elf
+# Il gestore della macchina virtuale: solo x86-64, processo grande del kernel.
+(cd vm && RUSTC_BOOTSTRAP=1 cargo build -q --release)
+cp vm/target/x86_64-scrivania/release/vm bin/vm-x86_64.elf
 # App di prova per il suono (`kit.rs`): solo x86-64.
 (cd suono && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp suono/target/x86_64-unknown-none/release/suono bin/suono-x86_64.elf
@@ -53,7 +59,7 @@ cp pagine/target/x86_64-scrivania/release/pagine bin/pagine-x86_64.elf
 (cd studio && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp studio/target/x86_64-unknown-none/release/studio bin/studio-x86_64.elf
 # I giochi in finestra: con la virgola mobile vera, come la scrivania.
-for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos-finestra; do
+for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos-finestra console; do
     (cd $g && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
     n=${g%-finestra} # dos-finestra si chiama dos
     cp $g/target/x86_64-scrivania/release/$n bin/$n-x86_64.elf
@@ -75,10 +81,13 @@ as linux/vdso.s -o linux/p.o
 ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
 objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
 rm linux/p.o
-# La libreria C dei programmi Windows e quella delle finestre (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+# La libreria C dei programmi Windows e quella delle finestre, a 64 e a 32 bit (`rustup target add x86_64-pc-windows-gnu
+# i686-pc-windows-gnu`, pacchetto `gcc-mingw-w64`).
 for l in hcrt huser; do
     (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
     cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
+    (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no -C link-args=-Wl,--kill-at,--enable-stdcall-fixup" cargo build -q --release --target i686-pc-windows-gnu)
+    cp $l/target/i686-pc-windows-gnu/release/$l.dll bin/$l-i686.dll
 done
 # Caricatore e libreria di sistema dei programmi del Mac: un programma Linux nostro senza libc.
 (cd hmac && RUSTFLAGS="-C relocation-model=pie -C target-feature=+crt-static -C link-args=-nostartfiles -C link-args=-nostdlib -C link-args=-static-pie" cargo build -q --release --target x86_64-unknown-linux-gnu)
@@ -92,22 +101,26 @@ at = [8 + 4 * len(p)]
 for x in p: at.append(at[-1] + len(x))
 open(sys.argv[2], 'wb').write(struct.pack('<%dI' % (len(at) + 1), len(d), *at) + b''.join(p))
 PY
-# I programmi di prova del Mac (pacchetti `clang` e `lld`): gli header sono nostri (`mac/mac.h`), uno solo con tutti i nomi.
+# I programmi di prova del Mac (pacchetti `clang` e `lld`), per Intel e per Apple Silicon: gli header sono nostri (`mac/mac.h`),
+# uno solo con tutti i nomi.
 h=$(mktemp -d)
 for n in ctype errno locale math setjmp signal stdio stdlib string time wchar; do echo '#include "mac.h"' > "$h/$n.h"; done
-# Al linker basta sapere come si chiamano le librerie.
-tbd() { printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: %s\n...\n' "$1"; }
-tbd /usr/lib/libc++.1.dylib > "$h/libc++.tbd"; tbd /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit > "$h/AppKit.tbd"
-for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c" "oggetti mac/oggetti.m" "foundation mac/foundation.m" "comandi mac/comandi.m $h/AppKit.tbd"; do
-    set -- $p
-    clang -target x86_64-apple-macos11 -fblocks -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
-    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $3 "$h/p.o" -o "bin/mac-$1-x86_64"
-done
-# Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra.
 for n in cstdio cstring exception typeinfo windows.h; do echo '#include "cpp.h"' > "$h/$n"; done
-for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
-    set -- $p
-    clang++ -target x86_64-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
-    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x -fixup_chains "$h/p.o" "$h/libc++.tbd" -o "bin/mac-$1-x86_64"
+# Al linker basta sapere come si chiamano le librerie.
+tbd() { printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\ninstall-name: %s\n...\n' "$1"; }
+tbd /usr/lib/libc++.1.dylib > "$h/libc++.tbd"; tbd /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit > "$h/AppKit.tbd"
+for a in x86_64 arm64; do
+    lega() { ld64.lld -arch $a -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $2 "$h/p.o" -o "bin/mac-$1-$a"; }
+    for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c" "oggetti mac/oggetti.m" "foundation mac/foundation.m" "comandi mac/comandi.m $h/AppKit.tbd"; do
+        set -- $p
+        clang -target $a-apple-macos11 -fblocks -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+        lega "$1" "$3"
+    done
+    # Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra.
+    for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
+        set -- $p
+        clang++ -target $a-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+        lega "$1" "-fixup_chains $h/libc++.tbd"
+    done
 done
 rm -r "$h"

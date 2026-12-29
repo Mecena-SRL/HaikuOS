@@ -14,7 +14,8 @@ pub(crate) const BASE: [[u8; 3]; 16] = [
 /// Dove sta la memoria video tutta in fila (indirizzo fisico).
 pub const LFB: u32 = 0xe000_0000;
 /// I modi VESA che ci sono: numero, larghezza, altezza, bit per punto.
-pub const VESA: [(u16, u16, u16, u8); 7] = [(0x100, 640, 400, 8), (0x101, 640, 480, 8), (0x103, 800, 600, 8), (0x114, 800, 600, 16), (0x111, 640, 480, 16), (0x112, 640, 480, 32), (0x12f, 640, 480, 24)];
+pub const VESA: [(u16, u16, u16, u8); 12] = [(0x100, 640, 400, 8), (0x101, 640, 480, 8), (0x103, 800, 600, 8), (0x114, 800, 600, 16), (0x111, 640, 480, 16), (0x112, 640, 480, 32), (0x12f, 640, 480, 24),
+    (0x115, 800, 600, 32), (0x105, 1024, 768, 8), (0x117, 1024, 768, 16), (0x118, 1024, 768, 32), (0x107, 1280, 1024, 8)];
 
 #[derive(Default)]
 pub struct Svga {

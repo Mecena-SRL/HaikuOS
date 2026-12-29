@@ -18,15 +18,16 @@ pub mod conform;
 pub mod eld;
 pub mod engine;
 pub mod fmt;
-#[cfg(feature = "gm")]
 pub mod gm;
 pub mod hal;
 pub mod hda;
 pub mod midi;
+pub mod nhlt;
 pub mod pipe;
 pub mod rate;
 pub mod sbc;
 pub mod smf;
+pub mod sof;
 #[cfg(target_has_atomic = "64")]
 pub mod soft;
 pub mod speaker;

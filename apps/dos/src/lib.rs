@@ -6,6 +6,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod disco;
 mod bios;
 mod dos;
 mod dpmi;
@@ -25,6 +26,8 @@ pub struct File {
     pub data: Vec<u8>,
     /// Il programma l'ha scritto: va salvato.
     pub dirty: bool,
+    /// Non ancora in memoria: dove sta sul disco di chi ospita.
+    pub far: Option<disco::Far>,
 }
 
 /// Quello che sta sul bus: memoria, scheda video, porte.
@@ -40,6 +43,10 @@ pub struct Hw {
     /// Canale 0 del temporizzatore: divisore e quando scatta di nuovo (in 1/1193182 di secondo).
     pit_div: u32,
     pit_next: u64,
+    /// Modo 0 (un colpo solo): 1 armato, 2 scattato; 0 periodico.
+    pit_once: u8,
+    /// Il controllore delle interruzioni risponde con quelle in servizio (OCW3 = 0Bh) invece di quelle in attesa.
+    pic_isr: bool,
     pit_half: Option<u8>,
     pit_latch: Option<u16>,
     pit_read_high: bool,
@@ -55,6 +62,12 @@ pub struct Hw {
 
 impl Hw {
     fn ticks(&self) -> u64 { self.time * 1_193_182 / 1_000_000 }
+    /// Quanto resta al contatore 0: in modo 0 dopo lo scatto continua a scendere da FFFF.
+    fn counter(&self) -> u16 {
+        let left = self.pit_next.wrapping_sub(self.ticks());
+        // Periodico: tra lo scatto e il giro dopo riparte dal divisore.
+        (if self.pit_once == 0 && left > self.pit_div as u64 { left.wrapping_add(self.pit_div as u64) } else { left }) as u16
+    }
     /// Scrive una parola di `size` byte come farebbe il programma.
     fn ram_put(&mut self, a: u32, size: u32, v: u32) {
         for i in 0..size { Bus::write(self, a + i, (v >> (8 * i)) as u8); }
@@ -78,13 +91,36 @@ impl Bus for Hw {
             if let Some(x) = self.ram.get_mut(a) { *x = v }
         }
     }
+    // La memoria semplice si prende a parole intere: fuori dalla finestra della scheda video e dalla ROM.
+    #[inline]
+    fn load(&mut self, a: u32, size: u32) -> u32 {
+        let at = a as usize;
+        if a < 0x9_fffc || a >= 0x10_0000 {
+            if let Some(&[x, y, z, w]) = self.ram.get(at..at.wrapping_add(4)) {
+                let v = u32::from_le_bytes([x, y, z, w]);
+                return match size { 1 => x as u32, 2 => v & 0xffff, _ => v };
+            }
+        }
+        (0..size).fold(0, |v, i| v | (self.read(a.wrapping_add(i)) as u32) << (8 * i))
+    }
+    #[inline]
+    fn store(&mut self, a: u32, size: u32, v: u32) {
+        let at = a as usize;
+        if a < 0x9_fffc || a >= 0x10_0000 {
+            if let Some(x) = self.ram.get_mut(at..at.wrapping_add(size as usize)) {
+                match size { 1 => x[0] = v as u8, 2 => x.copy_from_slice(&(v as u16).to_le_bytes()), _ => x.copy_from_slice(&v.to_le_bytes()) }
+                return;
+            }
+        }
+        for i in 0..size { self.write(a.wrapping_add(i), (v >> (8 * i)) as u8); }
+    }
     fn input(&mut self, port: u16, size: u32) -> u32 {
         if size > 1 { return self.input(port, 1) | self.input(port + 1, 1) << 8; }
         (match port {
-            0x20 => self.irr,
+            0x20 => if self.pic_isr { self.isr } else { self.irr },
             0x21 => self.imr,
             0x40 => {
-                let v = self.pit_latch.unwrap_or_else(|| (self.pit_div as u64 - self.ticks() % self.pit_div as u64) as u16);
+                let v = self.pit_latch.unwrap_or_else(|| self.counter());
                 self.pit_read_high = !self.pit_read_high;
                 if !self.pit_read_high { self.pit_latch = None; }
                 if self.pit_read_high { v as u8 } else { (v >> 8) as u8 }
@@ -105,10 +141,13 @@ impl Bus for Hw {
         match port {
             // Fine interruzione: si chiude quella più urgente.
             0x20 if v & 0x20 != 0 => self.isr &= self.isr.wrapping_sub(1),
+            0x20 if v & 0x1a == 0x0a => self.pic_isr = v & 1 != 0,
             0x21 => self.imr = v,
             0x43 if v >> 6 == 0 => {
                 if v & 0x30 == 0 {
-                    self.pit_latch = Some((self.pit_div as u64 - self.ticks() % self.pit_div as u64) as u16);
+                    self.pit_latch = Some(self.counter());
+                } else {
+                    self.pit_once = (v & 0x0e == 0) as u8;
                 }
                 self.pit_half = None;
                 self.pit_read_high = false;
@@ -119,6 +158,7 @@ impl Bus for Hw {
                     let d = low as u32 | (v as u32) << 8;
                     self.pit_div = if d == 0 { 0x10000 } else { d };
                     self.pit_next = self.ticks() + self.pit_div as u64;
+                    self.pit_once = self.pit_once.min(1);
                 }
             },
             0x43 if v >> 6 == 2 => {}
@@ -154,6 +194,7 @@ pub struct Pc {
     dpmi: dpmi::Dpmi,
     win: win16::Win,
     mouse: bios::Mouse,
+    lettore: disco::Lettore,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
     pen: u8,
@@ -170,7 +211,7 @@ impl Pc {
     pub fn new() -> Pc {
         let mut hw = Hw {
             ram: alloc::vec![0; 0x11_0000], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
-            pit_div: 0x10000, pit_next: 0x10000, pit_half: None, pit_latch: None, pit_read_high: false,
+            pit_div: 0x10000, pit_next: 0x10000, pit_once: 0, pic_isr: false, pit_half: None, pit_latch: None, pit_read_high: false,
             scans: VecDeque::new(), port61: 0, port60: 0, ascii: 0, sound: sound::Sound::new(),
         };
         // Ogni vettore ha il suo tappo di 8 byte: HLT, IRET. Quello dell'orologio chiama anche INT 1Ch.
@@ -181,7 +222,7 @@ impl Pc {
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
         // Ritorno in modo protetto, ingresso DPMI, XMS (HLT, RETF) e un RETF per chi salva lo stato.
-        for (at, stub) in [(dpmi::BACK, &[0xf4][..]), (dpmi::ENTER, &[0xf4]), (dpmi::XMS, &[0xf4, 0xcb]), (0x930, &[0xcb])] {
+        for (at, stub) in [(dpmi::BACK, &[0xf4][..]), (dpmi::ENTER, &[0xf4]), (dpmi::XMS, &[0xf4, 0xcb]), (0x930, &[0xcb]), (dpmi::CALLED, &[0xf4])] {
             let at = 0xf0000 + at as usize;
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
@@ -201,7 +242,7 @@ impl Pc {
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(),
         };
         pc.set_mode(3);
         pc
@@ -211,8 +252,8 @@ impl Pc {
     pub fn add(&mut self, name: &str, data: Vec<u8>) {
         let name = name.to_ascii_uppercase().replace('/', "\\");
         match self.files.iter_mut().find(|f| f.name == name) {
-            Some(f) => f.data = data,
-            None => self.files.push(File { name, data, dirty: false }),
+            Some(f) => (f.data, f.far) = (data, None),
+            None => self.files.push(File { name, data, dirty: false, far: None }),
         }
     }
 
@@ -259,6 +300,14 @@ impl Pc {
         self.mouse.moved(dx, dy, buttons);
     }
 
+    /// Il puntatore in punti dello schermo di Windows (640×480) e se il tasto sinistro è giù.
+    pub fn pointer(&mut self, x: i32, y: i32, down: bool) {
+        if self.windows() { self.win_pointer(x, y, down); } else { self.dos_pointer(x, y, down); }
+    }
+
+    /// Sta girando un programma di Windows.
+    pub fn windows(&self) -> bool { self.state == State::Running && !self.win.path_empty() }
+
     /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
     pub fn audio(&mut self) -> Vec<i16> {
         core::mem::take(&mut self.hw.sound.out)
@@ -300,6 +349,7 @@ impl Pc {
                             dpmi::BACK => self.back_protected(),
                             dpmi::ENTER => self.enter_protected(),
                             dpmi::XMS => self.xms(),
+                            dpmi::CALLED => self.mouse_return(),
                             at if at >= win16::API => {
                                 if !self.win16(at) {
                                     self.cpu.ip -= 1;
@@ -330,20 +380,25 @@ impl Pc {
             }
             self.hw.time += 20;
             let now = self.hw.ticks();
-            if now >= self.hw.pit_next {
+            if now >= self.hw.pit_next && self.hw.pit_once < 2 {
                 self.hw.irr |= 1;
-                self.hw.pit_next = (self.hw.pit_next + self.hw.pit_div as u64).max(now);
+                match self.hw.pit_once {
+                    0 => self.hw.pit_next = (self.hw.pit_next + self.hw.pit_div as u64).max(now),
+                    _ => self.hw.pit_once = 2,
+                }
             }
             if !self.hw.scans.is_empty() { self.hw.irr |= 2; }
             while self.hw.sound.done < self.hw.time * RATE as u64 / 1_000_000 {
                 if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
             }
         }
+        if self.win.dirty { self.compose(); }
         self.state
     }
 
     /// Porta al processore l'interruzione più urgente, se le ascolta.
     fn interrupts(&mut self) {
+        self.mouse_call();
         let ready = self.hw.irr & !self.hw.imr;
         if ready == 0 || self.cpu.flags & IF == 0 { return; }
         let line = ready.trailing_zeros() as u8;

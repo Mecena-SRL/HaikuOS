@@ -208,13 +208,14 @@ unsafe fn ended(h: Hwnd, why: u32) -> isize {
     let mut t = alloc::vec![0u16; 260];
     send(edit, 0xD, 260, t.as_mut_ptr() as isize);
     let at = if changed { send(combo, 0x158, usize::MAX, t.as_ptr() as isize) } else { send(combo, 0x147, 0, 0) };
-    let mut p = packet(h, 0, &[changed as usize | (at as u32 as usize) << 32]);
-    p.resize(80, 0);
+    let mut p = packet(h, 0, &pack(&[D(changed as u32), D(at as u32)]));
+    let text = 3 * P + 8;
+    p.resize(640 / P, 0);
     let (big, q) = (!thin(h), p.as_mut_ptr() as *mut u8);
     p[2] = if big { -806i32 } else { -805 } as u32 as usize;
     t.push(0);
-    give(units(t.as_ptr()), q as usize + 32, 260, big);
-    *(q.add(32 + if big { 520 } else { 260 }) as *mut u32) = why;
+    give(units(t.as_ptr()), q as usize + text, 260, big);
+    *(q.add(text + if big { 520 } else { 260 }) as *mut u32) = why;
     send(GetParent(h), 0x4E, p[1], q as isize)
 }
 /// I tasti del campo: Invio e Esc sono la fine di quello che si scrive.
@@ -243,9 +244,9 @@ pub unsafe extern "system" fn comboex(h: Hwnd, m: u32, w: usize, l: isize) -> is
             // Le voci le disegniamo noi, ma i testi stanno nell'elenco.
             let s = style(h) & (3 | 0x40 | 0x80 | 0x400 | 0x800 | 0x2000 | 0x4000 | WS_DISABLED) | 0x210 | WS_CHILD | WS_VISIBLE;
             let k = CreateWindowExW(0, wide(b"combobox").as_ptr(), c.name as *const u16, s | WS_VSCROLL, 0, 0, c.w, c.h, h, c.menu & 0xFFFF, c.inst, 0);
-            let mut b = [0usize; 8];
+            let mut b = [0usize; 13];
             send(k, 0x164, 0, b.as_mut_ptr() as isize);
-            let e = b[6];
+            let e = b[off(6, 11)];
             with(h, |_, x: &mut Ex| (x.combo, x.edit) = (k, e));
             if e != 0 { common::SetWindowSubclass(e, typing as *const () as usize, 0, h); }
             fit(h, k);

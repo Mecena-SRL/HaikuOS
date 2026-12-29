@@ -16,7 +16,7 @@ use desk::{
 use haiku_moviola::film::{Id, Pezzo, FUSIONI};
 use haiku_scambio::{Formato, Resoconto, Sorte};
 
-struct Voce {
+pub(crate) struct Voce {
     /// Vuoto = una riga che separa.
     nome: String,
     tasto: String,
@@ -26,8 +26,10 @@ struct Voce {
 }
 pub(crate) struct Menu {
     /// Si apre sotto qui.
-    r: Rect,
-    voci: Vec<Voce>,
+    pub r: Rect,
+    pub voci: Vec<Voce>,
+    /// Non un elenco ma un foglio: 1 esportare in Semplice, 2 la coda.
+    pub foglio: u8,
 }
 /// La casella dove si sta scrivendo.
 pub(crate) struct Campo {
@@ -44,7 +46,7 @@ fn voce(nome: &str, cosa: Cosa, su: bool) -> Voce {
 }
 
 /// Dove si può mandare il film: comando e nome.
-const FORMATI: [(Formato, &str, &str); 4] = [
+pub(crate) const FORMATI: [(Formato, &str, &str); 4] = [
     (Formato::Xmeml, "xml", "XML per Premiere e DaVinci Resolve"),
     (Formato::Fcpxml, "fcpxml", "FCPXML per Final Cut"),
     (Formato::Edl, "edl", "EDL, la lista dei tagli"),
@@ -57,7 +59,7 @@ impl Moviola {
         let mac = |t: &str| if self.mac { t.replace("Maiusc+", "⇧").replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Canc", "⌫") } else { t.into() };
         v.iter().map(|c| Voce { nome: nome_di(c).into(), tasto: mac(crate::comandi::tasto_di(c)), cosa: Cosa::Cmd(c, 0), su: false }).collect()
     }
-    /// 0 modalità, 1 vedute, 2 fusioni.
+    /// 0 modalità, 1 vedute, 2 fusioni, 3 le misure di una consegna.
     pub(crate) fn apri_menu(&mut self, n: i64, r: Rect) {
         let v = &self.v;
         let voci = match n {
@@ -67,18 +69,17 @@ impl Moviola {
                 m.push(voce("Film nuovo", Cosa::Cmd("film", 0), false));
                 m.extend(self.altri.iter().take(8).zip(1..).map(|(s, i)| voce(&format!("Apri «{s}»"), Cosa::Cmd("film", i), false)));
                 m.push(voce("", Cosa::Niente, false));
-                m.extend(self.comandi(&["importa", "salva"]));
-                m.push(voce("", Cosa::Niente, false));
-                m.extend(FORMATI.iter().enumerate().map(|(i, f)| voce(f.2, Cosa::Cmd("scambia", i as i64), false)));
+                m.extend(self.comandi(&["importa", "esporta", "salva"]));
                 m
             }
+            3 => self.scelte_consegna().into_iter().zip(0..).map(|((s, x), i)| Voce { tasto: x.into(), ..voce(&s, Cosa::Cmd("misura", i as i64), v.misure[v.consegna] == i) }).collect(),
             1 => VEDUTE.iter().enumerate().map(|(i, x)| voce(x.nome, Cosa::Cmd("veduta", i as i64), v.veduta[v.modo] == i)).collect(),
             _ => {
                 let ora = self.bersagli().first().and_then(|i| self.film.get::<Pezzo>(*i)).map_or(String::new(), |p| p.fonde.clone());
                 NOMI_FUSIONI.iter().enumerate().map(|(i, s)| voce(s, Cosa::Cmd("fonde", i as i64), if i == 0 { ora.is_empty() } else { FUSIONI[i - 1] == ora })).collect()
             }
         };
-        self.menu = Some(Menu { r, voci });
+        self.menu = Some(Menu { r, voci, foglio: 0 });
         self.rifai = TUTTE;
     }
     /// Il menu di ciò che sta sotto la mano.
@@ -114,7 +115,7 @@ impl Moviola {
             Cosa::Righello | Cosa::Riga(_) => self.comandi(&["entrata", "uscita", "senza-segni", "", "segnalibro", "incolla", "", "tutto"]),
             _ => return,
         };
-        self.menu = Some(Menu { r: Rect::new(dove.0, dove.1, 0, 0), voci });
+        self.menu = Some(Menu { r: Rect::new(dove.0, dove.1, 0, 0), voci, foglio: 0 });
         self.rifai = TUTTE;
     }
     /// Che cosa non è passato tale e quale da un altro programma.
@@ -127,11 +128,14 @@ impl Moviola {
         voci.push(voce("", Cosa::Niente, false));
         voci.push(voce("Va bene", Cosa::Cmd("scegli", 0), false));
         let w = self.largo * 256 / self.s;
-        self.menu = Some(Menu { r: Rect::new(w / 2 - 170, 80, 0, 0), voci });
+        self.menu = Some(Menu { r: Rect::new(w / 2 - 170, 80, 0, 0), voci, foglio: 0 });
     }
 
     pub(crate) fn disegna_menu(&mut self, d: &mut Penna) {
         let Some(m) = &self.menu else { return };
+        if m.foglio > 0 {
+            return self.disegna_foglio(d, m.foglio);
+        }
         let (w, h) = (self.largo * 256 / self.s, self.alto * 256 / self.s);
         let largo = |d: &mut Penna, s: &str| d.p.width_raw(13, s, Face::Ui, Weight::Regular);
         let l = m.voci.iter().map(|v| largo(d, &v.nome) + if v.tasto.is_empty() { 0 } else { largo(d, &v.tasto) + 24 }).max().unwrap_or(0) + 52;
@@ -298,18 +302,7 @@ impl Moviola {
                     m.film.togli(id);
                 });
             }
-            "scambia" => {
-                let (f, est, _) = FORMATI[n as usize];
-                if let Some((b, r)) = haiku_scambio::scrivi(&self.film, self.serie(), f) {
-                    let nome = format!("{}.{est}", self.film.titolo().nome);
-                    self.dice = format!("{nome}: {} pezzi", r.pezzi);
-                    if !r.voci.is_empty() {
-                        self.resoconto(&nome, &r);
-                    }
-                    self.uscite.push(Uscita::Salva(nome, b));
-                }
-            }
-            _ => {}
+            _ => self.fai_consegna(c, n),
         }
     }
     /// I dati con cui nasce un titolo dello stile `n`.

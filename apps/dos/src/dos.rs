@@ -85,7 +85,17 @@ impl Pc {
                 p => parts.push(p),
             }
         }
-        parts.join("\\")
+        // Come il DOS vero: i nomi lunghi si tagliano a 8+3.
+        let breve = |p: &str| {
+            let (base, ext) = p.split_once('.').map_or((p, None), |(b, e)| (b, Some(e)));
+            let mut out: String = base.chars().take(8).collect();
+            if let Some(e) = ext {
+                out.push('.');
+                out.extend(e.chars().take_while(|&c| c != '.').take(3));
+            }
+            out
+        };
+        parts.into_iter().map(breve).collect::<Vec<_>>().join("\\")
     }
     /// La stringa a DS:DX, chiusa da zero.
     fn name(&mut self, seg: usize, off: u16) -> String {
@@ -101,7 +111,9 @@ impl Pc {
     /// Carica il programma e lo prepara a partire, con la sua riga di comando.
     pub fn start(&mut self, name: &str, args: &str) -> Result<(), &'static str> {
         let path = self.path(name);
-        let image = self.find_file(&path).map(|i| self.files[i].data.clone()).ok_or("il programma non c'è")?;
+        let i = self.find_file(&path).ok_or("il programma non c'è")?;
+        if !self.bring(i) { return Err("il programma è troppo grande"); }
+        let image = self.files[i].data.clone();
         let dir = path.rsplit_once('\\').map_or("", |p| p.0);
         self.esc.clear();
         self.dos = Dos { cwd: dir.into(), ..Dos::new() };
@@ -117,7 +129,7 @@ impl Pc {
         if image.starts_with(b"MZ") {
             let ne = image.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             if ne != 0 && image.get(ne..ne.saturating_add(2)) == Some(b"NE") {
-                self.start_ne(&image, ne)?;
+                self.start_ne(&image, ne, name)?;
                 return Ok(());
             }
         }
@@ -286,9 +298,13 @@ impl Pc {
                 let i = match (f, found) {
                     (0x3d, None) => { self.fail(NO_FILE); return true; }
                     (0x5b, Some(_)) => { self.fail(80); return true; }
-                    (0x3d, Some(i)) => i,
-                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
-                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.changed = true; self.files.len() - 1 }
+                    (0x3d, Some(i)) => {
+                        // Un file compresso si scompatta intero; gli altri si leggono dove stanno.
+                        if self.files[i].far.is_some_and(|f| f.packed != 0) && !self.bring(i) { self.fail(5); return true; }
+                        i
+                    }
+                    (_, Some(i)) => { self.files[i].far = None; self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
+                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true, far: None }); self.changed = true; self.files.len() - 1 }
                 };
                 let slot = self.dos.open.iter().position(Option::is_none).unwrap_or(self.dos.open.len());
                 if slot >= 32 { self.fail(4); return true; }
@@ -300,10 +316,11 @@ impl Pc {
             0x3f => {
                 let n = match self.handle(bx) {
                     Some((i, pos)) => {
-                        let n = (cx as usize).min(self.files[i].data.len().saturating_sub(pos));
-                        for k in 0..n {
+                        let mut buf = alloc::vec![0; (cx as usize).min(self.size_of(i).saturating_sub(pos))];
+                        let n = self.read_file(i, pos, &mut buf);
+                        for (k, &b) in buf[..n].iter().enumerate() {
                             let a = self.at(DS, dx.wrapping_add(k as u16));
-                            self.poke(a, 1, self.files[i].data[pos + k] as u32);
+                            self.poke(a, 1, b as u32);
                         }
                         self.dos.open[bx as usize - 5] = Some((i, pos + n));
                         n
@@ -323,6 +340,7 @@ impl Pc {
                 let bytes: Vec<u8> = (0..cx).map(|k| { let a = self.at(DS, dx.wrapping_add(k)); self.peek(a, 1) as u8 }).collect();
                 match self.handle(bx) {
                     Some((i, pos)) => {
+                        if !self.bring(i) { self.fail(5); return true; }
                         let file = &mut self.files[i];
                         // Scrivere zero byte taglia il file lì. Un disco più grande di 64 MB non serve.
                         if pos + bytes.len() > 64 << 20 { self.fail(5); return true; }
@@ -342,15 +360,15 @@ impl Pc {
                 let p = self.name(DS, dx);
                 match self.find_file(&p) {
                     // Si svuota e perde il nome: i numeri aperti restano validi.
-                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
+                    Some(i) => { self.files[i].far = None; self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
                     None => self.fail(NO_FILE),
                 }
             }
             0x42 => {
                 let Some((i, pos)) = self.handle(bx) else { self.fail(NO_HANDLE); return true };
                 let off = ((cx as u32) << 16 | dx as u32) as i32 as i64;
-                let from = match al { 0 => 0, 1 => pos as i64, _ => self.files[i].data.len() as i64 };
-                let to = (from + off).clamp(0, 64 << 20) as usize;
+                let from = match al { 0 => 0, 1 => pos as i64, _ => self.size_of(i) as i64 };
+                let to = (from + off).clamp(0, i32::MAX as i64) as usize;
                 self.dos.open[bx as usize - 5] = Some((i, to));
                 self.set(AX, to as u16);
                 self.set(DX, (to >> 16) as u16);
@@ -390,7 +408,7 @@ impl Pc {
                 let (dir, pat) = pattern.rsplit_once('\\').unwrap_or(("", &pattern));
                 let found = self.files.iter().enumerate().skip(seen).find_map(|(i, file)| {
                     let (d, n) = file.name.rsplit_once('\\').unwrap_or(("", &file.name));
-                    if d == dir { return (!n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), file.data.len(), 0x20)); }
+                    if d == dir { return (!n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), self.size_of(i), 0x20)); }
                     // Una cartella è il primo pezzo del percorso di chi ci sta dentro: si conta una volta.
                     let under = |name: &str| {
                         let rest = if dir.is_empty() { name } else { name.strip_prefix(dir)?.strip_prefix('\\')? };

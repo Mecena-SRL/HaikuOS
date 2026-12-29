@@ -1,6 +1,7 @@
 //! Fa girare un programma vero e salva le immagini (PPM) e il suono.
 //! `cargo run --release --example gira -- CARTELLA PROGRAMMA USCITA PASSO...`
 //! Passi: un numero = millisecondi da far passare (poi una foto); `k:SCAN:ASCII` un tasto premuto e lasciato;
+//! `m:X:Y` un clic in un programma di Windows;
 //! `g:SCAN` / `s:SCAN` tasto giù / su. Scansioni in esadecimale.
 use std::io::Write;
 
@@ -19,6 +20,13 @@ fn main() {
                 pc.key(hex(scan), hex(ascii), true);
                 pc.run(80_000);
                 pc.key(hex(scan), 0, false);
+                pc.run(80_000);
+            }
+            ["m", x, y] => {
+                let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
+                pc.pointer(x, y, true);
+                pc.run(80_000);
+                pc.pointer(x, y, false);
                 pc.run(80_000);
             }
             ["g", scan] => pc.key(hex(scan), 0, true),

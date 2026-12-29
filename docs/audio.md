@@ -12,13 +12,14 @@
 | Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
+| Portatili Intel dal 2020 | `haudio/src/{sof,nhlt}.rs`, `firmware/sof` | Il processore audio dentro il controller HDA, dall'11ª generazione ai Core Ultra: lo accende, gli dà il firmware di Intel e ne prende i microfoni del coperchio (§5). |
 | Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | virtio-sound | `haudio/src/virtio.rs` | Macchine virtuali, su PCI o su indirizzi fissi (ARM): fino a 384 kHz e 32 bit. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
-| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/{classic,voice}.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, microfono, tasti e volume (§2 quater). |
+| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/{classic,voice}.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec AAC e SBC, collegamento, microfono, tasti e volume (§2 quater). |
 | Nel kernel | `x86/kernel/src/snd.rs`, `sndhw.rs` | Lo stesso `snd.rs` per i PC e per ARM64: ognuno dei due kernel ha il suo `sndhw.rs`, con ciò che è solo suo e il modo di far dormire i core. Le schede sul PCI le trova `sndpci.rs`, in comune anche lui. Fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
@@ -94,9 +95,11 @@ Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 
 
 Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in poi sono una scheda come le altre: appena ci sono, il suono si sposta su di loro.
 
-- **Il suono non passa dalla scrivania.** Il giro del motore codifica in SBC e scrive pacchetti già pronti in un tubo (`blue.rs`); a mandarli è ancora il giro (`btusb::kick`). Se il ciclo principale si ferma per un secondo, alle cuffie non manca niente.
-- **Qualità:** SBC al massimo che le cuffie accettano, di solito 328 kbit/s a 44,1 kHz. Il codificatore è nostro, a interi, e a parità di bit è un po' più fedele di quello di ffmpeg. AAC, aptX e LDAC non ci sono ancora: senza, ogni cuffia ascolta comunque, perché SBC è obbligatorio.
-- **Il ritardo c'è e si sa:** 0,2 secondi circa, tra la scorta in aria e ciò che le cuffie dicono di tenersi (`Card::after`). Musica e video ne tengono conto, quindi le labbra vanno a tempo. Per suonare dal vivo servono cuffie col filo.
+- **Il suono non passa dalla scrivania.** Il giro del motore codifica in AAC o SBC e scrive pacchetti già pronti in un tubo (`blue.rs`); a mandarli è ancora il giro (`btusb::kick`). Se il ciclo principale si ferma per un secondo, alle cuffie non manca niente.
+- **Il codec lo scelgono le cuffie:** AAC se lo leggono (gli AirPods e molte altre), se no SBC, che è obbligatorio per tutte. Se rifiutano l'AAC si passa a SBC da soli. aptX e LDAC non ci sono ancora.
+- **AAC** (`prisma::audio::aac::enc`, lo stesso dei filmati): in media 225 kbit/s a 44,1 kHz, così un blocco sta in una trasmissione sola; un colpo secco può prendersi più posto. Un blocco (23 ms di musica) costa 0,07 ms di processore, divisi in una decina di pezzetti, uno per giro, e senza prendere memoria. Viaggia in LATM (RFC 6416), che anche ffmpeg legge.
+- **SBC** al massimo che le cuffie accettano, di solito 328 kbit/s. È nostro, a interi, e a parità di bit è un po' più fedele di quello di ffmpeg.
+- **Il ritardo c'è e si sa:** 0,2 secondi circa (0,05 in più con l'AAC), tra la scorta in aria e ciò che le cuffie dicono di tenersi (`Card::after`). Musica e video ne tengono conto, quindi le labbra vanno a tempo. Per suonare dal vivo servono cuffie col filo.
 - **Il volume è uno solo:** se le cuffie sanno regolarsi, il cursore del computer muove il loro e i loro tasti muovono il cursore (`Card::own_volume`). Quando se ne vanno torna il volume di prima.
 - **I tasti** (suona, pausa, avanti, indietro, muto) comandano ciò che si sente.
 - **Riposo:** tre secondi dopo l'ultimo suono la radio smette di trasmettere, e al prossimo le cuffie si svegliano.
@@ -111,7 +114,7 @@ Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in
 - **Sul filo USB** la voce ha due pipe isocrone sue: il pezzo intero in un pacchetto se il controller lo permette (63 byte), se no a pezzetti da 9. Accese solo finché qualcuno ascolta.
 - **La batteria** delle cuffie arriva da qui, e si legge in Impostazioni › Bluetooth.
 
-Manca: le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+Manca: le cuffie con la sola voce (senza musica), le telefonate vere, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
 
 ## 2 quinquies. Quale uscita e quale microfono
 
@@ -177,14 +180,24 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | Scheda finta | tutto | host |
 | Intel HDA | uscite e ingressi, fino a 8 canali e 192 kHz, 16-32 bit, prese che si collegano e si tolgono | codec finto tipo Realtek ALC892 sull'host, QEMU, sui PC e su ARM64 (`hda-output`, `hda-micro`, `hda-duplex`); mai su un PC vero |
 | Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
+| Processore audio Intel | microfoni interni digitali, 2 o 4, a 48 kHz e 16 o 32 bit, anche dopo la sospensione | processore finto e severo sull'host, per quattro generazioni; in QEMU non esiste e il collegamento nel kernel è solo compilato; mai su un portatile vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0, anche dietro un hub) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
-| Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
+| Cuffie Bluetooth | AAC e SBC, stereo o un canale, a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
 
-**Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
+**Processore audio Intel** (`haudio/src/sof.rs`): dal 2020 i microfoni di quasi tutti i portatili Intel non passano dal codec ma da un processore dentro il controller.
+
+- *Quando si accende:* solo se la tabella ACPI «NHLT» (`nhlt.rs`) dice che ci sono microfoni collegati a lui. Da lì viene anche il blocco di regolazioni di quel portatile, che si passa intatto.
+- *Avvio in due tempi:* fino alla consegna del firmware subito; il resto lo fa `poll`, senza fermare la scrivania. Il microfono compare come non collegato e si collega quando il firmware si presenta. Se qualcosa non risponde il processore si spegne e restano le porte del codec.
+- *I codec non lo attraversano:* altoparlanti e cuffie restano come prima, senza ritardo in più. Il processore usa un flusso d'ingresso e uno d'uscita, che ai codec non si danno.
+- *Registrare:* due moduli copiatori, dai microfoni al computer, costruiti quando qualcuno ascolta e tolti dopo. Il ritardo dichiarato è 4 ms, non misurato.
+- *Il suono:* quei microfoni sono deboli e con un fondo fisso. Il motore (`Card::raw_mic`) toglie sotto i 40 Hz e alza di 20 dB, i valori che Intel dà ai suoi.
+- *Mancano:* altoparlanti e cuffie su SoundWire, i portatili prima dell'11ª generazione, i microfoni dei portatili AMD.
+
+**Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
 

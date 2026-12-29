@@ -20,6 +20,8 @@ mod vmx;
 /// Spazio del processo del gestore fra quelli grandi (`paging::big_space`).
 const QUALE: usize = 3;
 const EFER: u32 = 0xC000_0080;
+/// Il gestore in ring 3 (`apps/vm`, rifatto da `apps/build.sh`).
+const GESTORE: &[u8] = include_bytes!("../../../apps/bin/vm-x86_64.elf");
 
 #[repr(C, align(4096))]
 struct Pagina([u64; 512]);
@@ -117,36 +119,29 @@ fn prendi(n: usize, pagine: &mut Vec<Box<Pagina>>) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Prepara una macchina con `mb` di memoria per il Linux `kernel` + `initrd`; `gestore` è `apps/vm`.
-pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usize) -> Result<(), &'static str> {
+/// Prepara una macchina con `mb` di memoria che parte dall'immagine `iso`.
+pub fn avvia(iso: &[u8], mb: usize) -> Result<(), &'static str> {
     const POCA: &str = "memoria insufficiente";
     let amd = svm::c_e();
     if !amd && !vmx::c_e() {
         return Err("il processore non ha AMD-V o VT-x con tabelle annidate (o è spento nel firmware)");
     }
-    let p = Processo::carica(QUALE, gestore, (0, 0), &[], &[]).ok_or("il gestore non si carica")?;
+    let p = Processo::carica(QUALE, GESTORE, (0, 0), &[], &[]).ok_or("il gestore non si carica")?;
     // Le tabelle si sanno solo dopo aver preso la memoria: la CPU si prepara in fondo.
     let cpu = Cpu::Niente;
     // SAFETY: stato di partenza valido per `xrstor`.
     let fpu = Box::new(unsafe { core::mem::transmute::<[u8; 832], Fpu>(clean()) });
     let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
-    // File del gestore, di seguito: kernel, initrd, riga di comando.
-    let file = [kernel, initrd, riga];
-    let mut da = [0usize; 4];
-    for i in 0..3 {
-        da[i + 1] = da[i] + file[i].len().next_multiple_of(4096);
-    }
     // 16 MB restano agli altri.
-    if crate::mem::frames_free() < da[3] / 4096 + (mb << 8) + 4096 {
+    let quante = iso.len().div_ceil(4096);
+    if crate::mem::frames_free() < quante + (mb << 8) + 4096 {
         return Err(POCA);
     }
-    let copie = prendi(da[3] / 4096, &mut v._pagine).ok_or(POCA)?;
-    for (i, f) in file.iter().enumerate() {
-        for (k, pezzo) in f.chunks(4096).enumerate() {
-            let dst = v._pagine[da[i] / 4096 + k].0.as_mut_ptr().cast::<u8>();
-            // SAFETY: pagina intera, `pezzo` non la supera.
-            unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
-        }
+    let copie = prendi(quante, &mut v._pagine).ok_or(POCA)?;
+    for (k, pezzo) in iso.chunks(4096).enumerate() {
+        let dst = v._pagine[k].0.as_mut_ptr().cast::<u8>();
+        // SAFETY: pagina intera, `pezzo` non la supera.
+        unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
     }
     let ram = prendi(mb << 8, &mut v._pagine).ok_or(POCA)?;
     let (su_ram, su_file) = (paging::USER_BASE + (1 << 30), paging::USER_BASE + (2 << 30));
@@ -154,8 +149,7 @@ pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usiz
     v._tabelle.extend(paging::big_lent(QUALE, 2, &copie, false).ok_or(POCA)?);
     let (radice, annidate) = annida(&ram, if amd { svm::FOGLIA } else { vmx::FOGLIA });
     v._annidate = annidate;
-    let zona = |i: usize| (su_file + da[i] as u64, file[i].len() as u64);
-    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), kernel: zona(0), initrd: zona(1), riga: zona(2) };
+    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), disco: (su_file, iso.len() as u64) };
 
     v.cpu = if amd { Cpu::Amd(svm::Cpu::new(radice)) } else { Cpu::Intel(vmx::Cpu::new(radice).ok_or("VT-x non si accende")?) };
     // SAFETY: nessuna macchina in corso.
@@ -175,11 +169,11 @@ pub fn spegni() {
     unsafe { *core::ptr::addr_of_mut!(VM) = None };
 }
 
-/// Un giro della macchina (circa 10 ms); `tasto` va nella seriale dell'ospite. `None` = non c'è o si è
+/// Un giro della macchina (circa 10 ms); `tasto` come `Concessione::tasto`. `None` = non c'è o si è
 /// spenta, e non c'è più.
-pub fn passo(tasto: Option<u8>) -> Option<u64> {
+pub fn passo(tasto: Option<u64>) -> Option<u64> {
     let v = vm()?;
-    v.info.tasto = tasto.map_or(u64::MAX, u64::from);
+    v.info.tasto = tasto.unwrap_or(u64::MAX);
     let size = core::mem::size_of::<Concessione>() as u64;
     let at = (v.p.rsp + 8 - size) & !15;
     let dst = v.p.bytes(at, size)?.as_ptr() as *mut Concessione;
@@ -195,6 +189,35 @@ pub fn passo(tasto: Option<u8>) -> Option<u64> {
     }
     esito
 }
+
+/// Copia lo schermo dell'ospite (`FB_W` × `FB_H`) in `dst`; vero se è cambiato.
+pub fn schermo(dst: &mut [u32]) -> bool {
+    let Some(v) = vm() else { return false };
+    // La memoria dell'ospite sono le ultime pagine prese.
+    let ram = (v.info.ram.1 >> 12) as usize;
+    let da = v._pagine.len() - ram + (ram - (FB_SPAZIO >> 12));
+    let mut cambiato = false;
+    for (pagina, pezzo) in v._pagine[da..].iter().zip(dst.chunks_mut(1024)) {
+        // SAFETY: una pagina intera, letta come pixel.
+        let px = unsafe { core::slice::from_raw_parts(pagina.0.as_ptr().cast::<u32>(), pezzo.len()) };
+        // L'ospite scrive XRGB: alla scrivania serve l'opacità piena.
+        for (d, &s) in pezzo.iter_mut().zip(px) {
+            cambiato |= *d != s | 0xFF00_0000;
+            *d = s | 0xFF00_0000;
+        }
+    }
+    cambiato
+}
+
+/// La scrivania apre un'immagine: tutta la memoria che si può, fino a 512 MB.
+fn apri(iso: &[u8]) -> Result<(), &'static str> {
+    spegni();
+    let libere = crate::mem::frames_free().saturating_sub(iso.len() / 4096 + 8192) >> 8;
+    avvia(iso, libere.clamp(96, 512))
+}
+
+/// Ciò che la finestra «Macchina virtuale» chiede al kernel.
+pub static GANCI: haiku_desk::apps::macchina::Ganci = haiku_desk::apps::macchina::Ganci { apri, giro: |t| passo(t.map(u64::from)).is_some(), schermo, chiudi: spegni };
 
 /// Le chiamate del gestore, tranne `RITORNA` (la gestisce `user`).
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
@@ -233,7 +256,7 @@ fn gira(v: &mut Vm, va: u64) -> bool {
     true
 }
 
-/// Dove non c'è `fw_cfg` (Bochs): i quattro file sul secondo disco ATA, dopo un settore con «HVDISCO1» e le
+/// Dove non c'è `fw_cfg` (Bochs): i due file sul secondo disco ATA, dopo un settore con «HVDISCO1» e le
 /// lunghezze.
 #[cfg(feature = "vm-prova")]
 fn dal_disco() -> Vec<Vec<u8>> {
@@ -242,7 +265,7 @@ fn dal_disco() -> Vec<Vec<u8>> {
         return Vec::new();
     }
     let mut lba = 1;
-    (0..4)
+    (0..2)
         .map(|i| {
             let n = u32::from_le_bytes(core::array::from_fn(|k| testa[8 + 4 * i + k])) as usize;
             let mut f = alloc::vec![0; n.next_multiple_of(512)];
@@ -258,27 +281,26 @@ fn dal_disco() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Prova (`scripts/test-vm.sh`): gestore, kernel e initrd arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
+/// Prova (`scripts/test-vm.sh`): immagine ISO e comando arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
 /// ha la shell le si scrive un comando.
 #[cfg(feature = "vm-prova")]
 pub fn prova() {
     let mut disco = dal_disco();
     let mut file = |i: usize, n| crate::fwcfg::file(n).into_iter().next().map(|f| f.1).or_else(|| disco.get_mut(i).map(core::mem::take).filter(|f| !f.is_empty()));
-    let (Some(g), Some(k), Some(r)) = (file(0, "vm-gestore"), file(1, "vm-kernel"), file(2, "vm-initrd")) else { return };
-    let riga = b"console=ttyS0 acpi=off noapic nolapic pci=off nokaslr reboot=k panic=-1 rdinit=/init";
-    if let Err(e) = avvia(&g, &k, &r, riga, 256) {
+    let Some(iso) = file(0, "vm-iso") else { return };
+    if let Err(e) = avvia(&iso, 256) {
         console::puts("[vm] non parte: ");
         console::puts(e);
         console::puts("\n[vm] prova finita\n");
         return;
     }
-    drop((g, k, r));
-    let comando = file(3, "vm-comando").unwrap_or_default();
+    drop(iso);
+    let comando = file(1, "vm-comando").unwrap_or_default();
     let (mut scritti, inizio) = (0, timer::now_us());
     let mut dopo = 0;
     while timer::now_us() - inizio < 240_000_000 {
         // La shell è pronta quando l'ospite aspetta per un po'.
-        let tasto = comando.get(scritti).copied().filter(|_| dopo > 50);
+        let tasto = comando.get(scritti).map(|&b| SERIALE | u64::from(b)).filter(|_| dopo > 50);
         match passo(tasto) {
             Some(e) => {
                 scritti += usize::from(tasto.is_some());

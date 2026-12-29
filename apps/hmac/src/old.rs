@@ -1,6 +1,6 @@
 //! Le cose che i programmi per Mac di una volta usano ancora: griglie di celle (`NSMatrix`), caselle con l'elenco (`NSComboBox`), avvisi in
 //! una riga (`NSRunAlertPanel`), foglietti che rispondono con un metodo e non con un blocco, `Gestalt`.
-use crate::app::{self, NSApp};
+use crate::app;
 use crate::cf::string;
 use crate::coll::{self, field, listing, things};
 use crate::found::{auto, words, Point, Rect, Size};
@@ -132,7 +132,7 @@ unsafe fn said(f: Ref, va: fmt::Va) -> Ref { if f == 0 { 0 } else { auto(send!(s
 unsafe extern "C" fn v_run(t: Ref, m: Ref, a: Ref, b: Ref, c: Ref, va: fmt::Va) -> i32 { send!(panel(t, said(m, va), [a, b, c]), "runModal" => isize) as i32 }
 /// Qui i registri sono finiti: il terzo bottone e il testo da comporre si leggono con gli altri.
 unsafe extern "C" fn v_alert(_c: Ref, _s: Sel, t: Ref, a: Ref, b: Ref, va: fmt::Va) -> Ref { let (c, m) = (fmt::next(va) as Ref, fmt::next(va) as Ref); panel(t, said(m, va), [a, b, c]) }
-found::loose! { NSAlert; + "alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:" "Ref;Ref;Ref;Ref;Ref" _hmac_alert; }
+found::loose! { NSAlert; + "alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:" "Ref|Ref|Sel|Ref|Ref|Ref|Ref" _hmac_alert; }
 variadic! { _hmac_alert 5 v_alert; NSRunAlertPanel 5 v_run; NSRunInformationalAlertPanel 5 v_run; NSRunCriticalAlertPanel 5 v_run; }
 c! {
     // Gli argomenti dopo il testo arrivano sullo stack: se ne prendono sei, di più non ne usa nessuno.

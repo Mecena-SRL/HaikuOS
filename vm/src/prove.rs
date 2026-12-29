@@ -20,7 +20,8 @@ impl Casa for Finta {
 fn io(m: &mut Macchina, f: &mut Finta, porta: u16, entra: bool, v: u8) -> u8 {
     let mut s = Stato { uscita: U_IO, info: u64::from(porta) | 1 << 16 | u64::from(entra) << 24, lunga: 1, ..Stato::default() };
     s.r[RAX] = v.into();
-    m.esce(&mut s, f);
+    let mut disco: &[u8] = &[];
+    m.esce(&mut s, f, &mut [], &mut disco);
     s.r[RAX] as u8
 }
 
@@ -55,16 +56,59 @@ fn orologio_e_seriale_interrompono() {
 }
 
 #[test]
+fn la_tastiera_risponde_e_interrompe() {
+    let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
+    for (p, v) in [(0x20, 0x11), (0x21, 0x30), (0x21, 4), (0x21, 1), (0x21, 0), (0x64, 0x60), (0x60, 0x47)] {
+        io(&mut m, &mut f, p, false, v);
+    }
+    io(&mut m, &mut f, 0x64, false, 0xAA);
+    assert_eq!((io(&mut m, &mut f, 0x64, true, 0) & 1, io(&mut m, &mut f, 0x60, true, 0)), (1, 0x55));
+    io(&mut m, &mut f, 0x20, false, 0x20);
+    m.d.tasto(0x1E);
+    let mut s = Stato { accetta: 1, ..Stato::default() };
+    m.prepara(&mut s, &mut f);
+    assert_eq!((s.inietta, io(&mut m, &mut f, 0x60, true, 0)), (1 << 31 | 0x31, 0x1E));
+}
+
+#[test]
 fn niente_virtualizzazione_nell_ospite() {
     let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
     let mut s = Stato { uscita: U_CPUID, lunga: 2, ..Stato::default() };
     s.r[RAX] = 0x8000_0001;
-    m.esce(&mut s, &mut f);
+    let mut disco: &[u8] = &[];
+    m.esce(&mut s, &mut f, &mut [], &mut disco);
     assert_eq!((s.r[RCX] & 4, s.rip), (0, 2));
 }
 
+/// Un'ISO minima: descrittore, radice con `boot/grub/grub.cfg`, kernel e initrd.
+fn iso(cfg: &[u8], kernel: &[u8]) -> Vec<u8> {
+    let mut d = vec![0u8; 64 * 2048];
+    let voce = |nome: &str, lba: u32, lungo: u32| {
+        let mut v = vec![0u8; (33 + nome.len() + 1) & !1];
+        v[0] = v.len() as u8;
+        v[2..6].copy_from_slice(&lba.to_le_bytes());
+        v[10..14].copy_from_slice(&lungo.to_le_bytes());
+        v[32] = nome.len() as u8;
+        v[33..33 + nome.len()].copy_from_slice(nome.as_bytes());
+        v
+    };
+    let p = 16 * 2048;
+    d[p] = 1;
+    d[p + 1..p + 6].copy_from_slice(b"CD001");
+    d[p + 156..p + 190].copy_from_slice(&voce("\0", 18, 2048)[..34]);
+    let metti = |d: &mut Vec<u8>, lba: usize, b: &[u8]| d[lba * 2048..lba * 2048 + b.len()].copy_from_slice(b);
+    let radice = [voce("BOOT", 19, 2048), voce("VMLINUZ.;1", 22, kernel.len() as u32), voce("INITRD.;1", 30, 2)].concat();
+    metti(&mut d, 18, &radice);
+    metti(&mut d, 19, &voce("GRUB", 20, 2048));
+    metti(&mut d, 20, &voce("GRUB.CFG;1", 21, cfg.len() as u32));
+    metti(&mut d, 21, cfg);
+    metti(&mut d, 22, kernel);
+    metti(&mut d, 30, b"rd");
+    d
+}
+
 #[test]
-fn carica_un_bzimage() {
+fn avvia_da_una_iso() {
     let mut k = vec![0u8; 4096];
     k[0x1F1] = 1;
     k[0x201] = 0x66;
@@ -74,8 +118,37 @@ fn carica_un_bzimage() {
     k[0x22C..0x230].copy_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
     k[0x238] = 255;
     k[1024] = 0xAA;
+    let img = iso(b"menuentry x {\n linux /vmlinuz boot=live quiet ---\n initrd /initrd\n}\nmenuentry y {\n linux /no\n}\n", &k);
+    let mut d: &[u8] = &img;
+    let a = iso::avvio(&mut d).unwrap();
+    assert_eq!((a.riga(), a.initrd.lungo), (&b"boot=live "[..], 2));
     let mut ram = vec![0u8; 64 << 20];
-    let s = carica::linux(&mut ram, &k, b"rd", b"console=ttyS0").unwrap();
-    assert_eq!((s.rip, ram[0x100_0000], &ram[0x2_0000..0x2_0007]), (0x100_0200, 0xAA, &b"console"[..]));
-    assert!(carica::linux(&mut ram, &[0; 4096], b"", b"").is_err());
+    let s = carica::linux(&mut ram, &mut d, &a).unwrap();
+    assert_eq!((s.rip, ram[0x100_0000]), (0x100_0200, 0xAA));
+    assert!(ram[0x2_0000..].starts_with(b"console=ttyS0"));
+}
+
+#[test]
+fn il_disco_serve_una_lettura() {
+    let img: Vec<u8> = (0..2048u32).map(|i| (i / 7) as u8).collect();
+    let mut d: &[u8] = &img;
+    let mut ram = vec![0u8; 1 << 16];
+    let mut b = virtio::Blocco::new();
+    // Coda alla pagina 1: intestazione (settore 2), 512 byte di dati, esito.
+    let desc = |ram: &mut [u8], i: usize, a: u64, n: u32, flag: u16, poi: u16| {
+        let v = &mut ram[0x1000 + 16 * i..][..16];
+        v[..8].copy_from_slice(&a.to_le_bytes());
+        v[8..12].copy_from_slice(&n.to_le_bytes());
+        v[12..14].copy_from_slice(&flag.to_le_bytes());
+        v[14..].copy_from_slice(&poi.to_le_bytes());
+    };
+    desc(&mut ram, 0, 0x8000, 16, 1, 1);
+    desc(&mut ram, 1, 0x9000, 512, 3, 2);
+    desc(&mut ram, 2, 0x8800, 1, 2, 0);
+    ram[0x8008] = 2;
+    ram[0x8800] = 9;
+    ram[0x1000 + 16 * 128 + 2] = 1; // una richiesta disponibile, la testa è il descrittore 0
+    b.porta_scrivi(virtio::BASE + 8, 1, &mut ram, &mut d);
+    assert_eq!(b.porta_scrivi(virtio::BASE + 16, 0, &mut ram, &mut d), Some(11));
+    assert_eq!((ram[0x8800], &ram[0x9000..0x9200]), (0, &img[1024..1536]));
 }

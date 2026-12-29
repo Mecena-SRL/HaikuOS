@@ -60,6 +60,8 @@ pub trait Gioco {
     }
     /// Il tasto sinistro premuto in (x, y) del disegno.
     fn clic(&mut self, x: i32, y: i32, w: i32, h: i32);
+    /// Il puntatore nel disegno, a ogni movimento, e se il tasto sinistro è giù.
+    fn punta(&mut self, _x: i32, _y: i32, _w: i32, _h: i32, _giu: bool) {}
     /// Un giro: ridisegna `px` se qualcosa è cambiato (`nuovo`: la bitmap va rifatta comunque).
     fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool;
 }
@@ -114,6 +116,22 @@ pub fn ms() -> u32 {
     let mut r = [0u8; 16];
     call(&TIME, &mut r);
     u32_at(&r, 1)
+}
+
+/// I byte `[at, at + cap)` del file `h` dritti in `va` (op 22 di Archivi); con `cap` 0 risponde la misura. Torna i primi
+/// otto byte della risposta. Si chiama quando la pagina dei comandi è libera.
+#[allow(dead_code)]
+pub fn intervallo(h: u8, va: u64, cap: u32, at: u64) -> Option<[u8; 8]> {
+    let mut p = [0; 20];
+    p[..8].copy_from_slice(&va.to_le_bytes());
+    p[8..12].copy_from_slice(&cap.to_le_bytes());
+    p[12..].copy_from_slice(&at.to_le_bytes());
+    // SAFETY: un solo thread; le richieste partono dall'inizio della pagina dati, che qui nessuno sta usando.
+    let m = unsafe { &mut *core::ptr::addr_of_mut!(MAIL) };
+    let mut d = Cmds { b: &mut m.cmds, n: 0 };
+    d.req(22, h, b"", 0, &p, &mut m.reply);
+    d.file_wait(&mut m.reply)?;
+    m.cmds[..8].try_into().ok()
 }
 
 pub fn gira(g: &mut dyn Gioco) -> ! {
@@ -173,6 +191,9 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                     g.clic(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1);
                 }
                 premuto = giu;
+                if area.0 > 0 {
+                    g.punta(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1, giu);
+                }
             }
         }
         if detto != Some(g.stato()) {

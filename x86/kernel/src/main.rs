@@ -42,7 +42,6 @@ mod desk;
 mod scrivania;
 mod driver;
 mod ia;
-#[cfg(feature = "vm-prova")]
 mod hv;
 mod processo;
 mod kfs;
@@ -108,6 +107,7 @@ mod kpti;
 mod spectre;
 mod linux;
 mod linuxnet;
+mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -255,6 +255,7 @@ pub extern "C" fn kmain() -> ! {
     }
     snd::init();
     let cores = smp::start();
+    misure::parti();
     microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -500,6 +501,8 @@ pub extern "C" fn kmain() -> ! {
     });
     // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
     pcie::init();
+    #[cfg(feature = "android-test")]
+    linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());

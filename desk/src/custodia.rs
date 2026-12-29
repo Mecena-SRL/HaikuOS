@@ -1,7 +1,7 @@
-//! La casa su disco: Scrivania, Download, Filmati, il Cestino e ogni cartella di chi usa il computer restano dopo
+//! La casa su disco: Scrivania, Download, Filmati, il Cestino, Condivisa e ogni cartella di chi usa il computer restano dopo
 //! il riavvio. All'accesso `carica` mette in casa ciò che sta sul disco; poi `custodisci` porta sul disco quello
 //! che è cambiato (creato, scritto, rinominato, spostato, eliminato). Il disco vero lo dà il kernel (`Disco`).
-//! Nomi, etichette e stelle no: solo cartelle e contenuti.
+//! Etichette, stelle, preferiti e note dei file stanno in `Library/Segni`, una riga per file.
 use crate::fs::{Fs, Id, Kind};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -63,6 +63,8 @@ pub struct Custodia {
     casa: String,
     tenuti: BTreeMap<Id, Tenuto>,
     gen: u32,
+    /// Il testo di `SEGNI` com'è sul disco (o com'era in casa senza: gli esempi intatti non si scrivono).
+    segni: String,
 }
 
 /// Fino a qui un file si legge subito all'accesso (in tutto `SUBITO_TUTTI`); gli altri quando si aprono.
@@ -71,6 +73,86 @@ const SUBITO_TUTTI: u64 = 32 << 20;
 /// Immagini aperte subito (per la miniatura): ognuna tiene qualche MB, le altre quando si aprono.
 const IMMAGINI: usize = 8;
 const TESTA: usize = 192 << 10;
+const SEGNI: &str = "Library/Segni";
+
+/// La cartella Condivisa: di tutti, fuori dalle case. Qui ha il nome `.Shared`.
+fn condivisa(fs: &Fs) -> Option<Id> {
+    fs.resolve(crate::fs::ROOT, "Users/Shared")
+}
+
+/// La radice di un percorso custodito e il resto.
+fn base<'a>(fs: &Fs, rel: &'a str) -> (Id, &'a str) {
+    let sotto = |p: &str| rel.strip_prefix(p).filter(|r| r.is_empty() || r.starts_with('/')).map(|r| r.trim_start_matches('/'));
+    match (sotto(".Trash"), sotto(".Shared"), condivisa(fs)) {
+        (Some(r), ..) => (fs.trash, r),
+        (_, Some(r), Some(s)) => (s, r),
+        _ => (fs.home, rel),
+    }
+}
+
+/// Etichette, stelle, preferiti e note di ciò che si custodisce.
+fn segni(fs: &Fs) -> String {
+    let mut out = String::new();
+    for id in 0..fs.len() {
+        if !fs.exists(id) {
+            continue;
+        }
+        let n = fs.node(id);
+        if n.tags == 0 && n.rating == 0 && !n.fav && n.note.is_empty() {
+            continue;
+        }
+        let Some(r) = rel(fs, id) else { continue };
+        let nota = n.note.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+        out += &format!("{r}\t{}\t{}\t{}\t{nota}\n", n.tags, n.rating, n.fav as u8);
+    }
+    out
+}
+
+/// Rimette in casa i segni scritti: valgono loro, anche al posto di quelli degli esempi.
+fn rimetti_segni(fs: &mut Fs, testo: &str) {
+    for id in 0..fs.len() {
+        if fs.exists(id) && rel(fs, id).is_some() {
+            let n = fs.node_mut(id);
+            (n.tags, n.rating, n.fav, n.note) = (0, 0, false, String::new());
+        }
+    }
+    for riga in testo.lines() {
+        let mut c = riga.split('\t');
+        let (Some(r), Some(tags), Some(rating), Some(fav), Some(nota)) = (c.next(), c.next(), c.next(), c.next(), c.next()) else { continue };
+        let (dir, r) = base(fs, r);
+        let Some(id) = fs.resolve(dir, r) else { continue };
+        let mut note = String::new();
+        let mut lettere = nota.chars();
+        while let Some(x) = lettere.next() {
+            note.push(match x {
+                '\\' => match lettere.next() {
+                    Some('n') => '\n',
+                    Some('t') => '\t',
+                    y => y.unwrap_or('\\'),
+                },
+                x => x,
+            });
+        }
+        let n = fs.node_mut(id);
+        (n.tags, n.rating, n.fav, n.note) = (tags.parse().unwrap_or(0), rating.parse().unwrap_or(0), fav == "1", note);
+    }
+}
+
+/// La registrazione dello schermo come filmato AVI (Motion JPEG, 5 fotogrammi al secondo).
+fn filmato(fotogrammi: &[crate::paint::Bitmap]) -> Option<Vec<u8>> {
+    use prisma::container::{avi, Codec, Meta, Packet, Track};
+    let primo = fotogrammi.first()?;
+    let pacchetti: Vec<Packet> = fotogrammi
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let data = prisma::image::jpeg::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.to_vec() }, 80).ok()?;
+            Some(Packet { track: 0, pts: i as i64, dts: i as i64, key: true, data })
+        })
+        .collect::<Option<_>>()?;
+    let t = Track { codec: Codec::Mjpeg, video: true, w: primo.w as u32, h: primo.h as u32, timescale: 5, duration_ms: fotogrammi.len() as u64 * 200, ..Default::default() };
+    avi::mux(&[t], &pacchetti, &Meta::default()).ok()
+}
 
 fn impronta(b: &[u8]) -> Segno {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -97,27 +179,29 @@ fn segno(fs: &Fs, id: Id) -> Segno {
     match fs.node(id).kind {
         Kind::Folder => Segno::Cartella,
         Kind::Image { cap, .. } if cap > 0 && !fs.is_remote(id) && cap != crate::foto_casa::IN_CASA => Segno::Scatto(cap),
+        Kind::Video { cap, .. } if cap > 0 => Segno::Scatto(cap),
         _ => byte(fs, id).map_or(Segno::Niente, impronta),
     }
 }
 
 /// Il percorso di `id` in casa; `None` se non è da custodire (fuori casa, nascosto, `Library`, ancora in viaggio).
 fn rel(fs: &Fs, id: Id) -> Option<String> {
-    if id == fs.home || !fs.exists(id) || !fs.is_within(id, fs.home) || fs.in_arrivo(id) {
+    if id == fs.home || !fs.exists(id) || fs.in_arrivo(id) {
         return None;
     }
-    let r = fs.rel(fs.home, id)?;
-    let nascosto = r.split('/').enumerate().any(|(i, p)| p.starts_with('.') && !(i == 0 && p == ".Trash"));
+    let r = match condivisa(fs) {
+        _ if fs.is_within(id, fs.home) => fs.rel(fs.home, id)?,
+        Some(s) if s != id && fs.is_within(id, s) => format!(".Shared/{}", fs.rel(s, id)?),
+        _ => return None,
+    };
+    let nascosto = r.split('/').enumerate().any(|(i, p)| p.starts_with('.') && !(i == 0 && (p == ".Trash" || p == ".Shared")));
     (!nascosto && r != ".Trash" && r.split('/').next() != Some("Library")).then_some(r)
 }
 
 /// La cartella di un percorso in casa (creata se manca) e il nome.
 fn posto<'a>(fs: &mut Fs, rel: &'a str) -> (Id, &'a str) {
     let (dir, nome) = rel.rsplit_once('/').unwrap_or(("", rel));
-    let (base, dir) = match dir.strip_prefix(".Trash").filter(|d| d.is_empty() || d.starts_with('/')) {
-        Some(d) if rel.starts_with(".Trash/") => (fs.trash, d),
-        _ => (fs.home, dir),
-    };
+    let (base, dir) = base(fs, dir);
     (fs.mkdirs(base, dir, 0), nome)
 }
 
@@ -175,8 +259,12 @@ pub fn carica(fs: &mut Fs, mut disco: Box<dyn Disco>) {
             tenuti.insert(id, Tenuto { rel: r, su_disco: false, segno: segno(fs, id) });
         }
     }
-    let gen = fs.gen;
-    fs.disco = Some(Custodia { disco, casa, tenuti, gen });
+    match disco.leggi(SEGNI, 1 << 20) {
+        Some(b) => rimetti_segni(fs, &String::from_utf8_lossy(&b)),
+        None => {}
+    }
+    let (gen, segni) = (fs.gen, segni(fs));
+    fs.disco = Some(Custodia { disco, casa, tenuti, gen, segni });
 }
 
 /// Porta sul disco ciò che è cambiato dall'ultima volta. `Err` col nome di ciò che non si è salvato (si riprova al
@@ -197,7 +285,7 @@ pub fn custodisci(fs: &mut Fs) -> Result<(), String> {
 fn passo(fs: &mut Fs, c: &mut Custodia) -> Result<(), String> {
     let mut male = Ok(());
     let fondo = |r: &str| r.matches('/').count();
-    // Eliminati: prima il contenuto, poi la cartella. Chi esce di casa (chiavetta, Condivisa) sul disco resta.
+    // Eliminati: prima il contenuto, poi la cartella. Chi esce di casa (su una chiavetta) sul disco resta.
     let mut via: Vec<(Id, usize)> = c.tenuti.iter().filter(|(&i, _)| !fs.exists(i)).map(|(&i, t)| (i, fondo(&t.rel))).collect();
     via.sort_by_key(|v| core::cmp::Reverse(v.1));
     for (id, _) in via {
@@ -247,6 +335,19 @@ fn passo(fs: &mut Fs, c: &mut Custodia) -> Result<(), String> {
                 Some(o) => Some(Cow::Borrowed(&o[..])),
                 // La Fotocamera scrive da sé: ciò che c'è già non si ricomprime.
                 None if c.disco.leggi(&r, 1).is_some() => None,
+                // Le registrazioni: un filmato AVI.
+                None if matches!(fs.node(id).kind, Kind::Video { .. }) => {
+                    let fotogrammi = match fs.node(id).kind {
+                        Kind::Video { frames, .. } => fs.captures.get((cap as usize).wrapping_sub(1)..(cap as usize - 1 + frames as usize)),
+                        _ => None,
+                    };
+                    let peso: usize = fotogrammi.map_or(0, |f| f.iter().map(|b| b.px.len()).sum());
+                    if c.disco.memoria() / 2 < peso {
+                        male = Err(r);
+                        continue;
+                    }
+                    fotogrammi.and_then(filmato).map(Cow::Owned)
+                }
                 // Le istantanee: PNG. Senza memoria per comprimerle si riprova più tardi.
                 None => match fs.captures.get((cap as usize).wrapping_sub(1)).filter(|_| r.ends_with(".png")) {
                     Some(b) if c.disco.memoria() < 6 * b.px.len() => {
@@ -276,6 +377,14 @@ fn passo(fs: &mut Fs, c: &mut Custodia) -> Result<(), String> {
         // Dopo `casa` il segno è quello di un file sul disco.
         let s = segno(fs, id);
         c.tenuti.insert(id, Tenuto { rel: r, su_disco: su_disco || scritto, segno: s });
+    }
+    let s = segni(fs);
+    if s != c.segni {
+        if c.disco.scrivi(SEGNI, s.as_bytes()) {
+            c.segni = s;
+        } else {
+            male = Err(SEGNI.into());
+        }
     }
     male
 }
@@ -373,9 +482,21 @@ mod prove {
         fs.mkdir(mia, "Vuota", 0);
         let esempio = fs.lookup(desk, "Benvenuto.txt").unwrap();
         fs.node_mut(esempio).kind = Kind::Text("mio".into());
+        let a = fs.resolve(giu, "a.zip").unwrap();
+        let n = fs.node_mut(a);
+        (n.tags, n.rating, n.fav, n.note) = (5, 4, true, "due\nrighe \\ e\ttab".into());
+        let insieme = condivisa(&fs).unwrap();
+        fs.add(insieme, "c.txt", Kind::Text("tutti".into()), 5, 0);
+        fs.captures.push(crate::paint::Bitmap::new(64, 48, 0xFF20_4060));
+        let cap = fs.captures.len() as u32;
+        fs.add(desk, "r.avi", Kind::Video { scene: crate::art::Scene::City, seed: 0, secs: 1, cap, frames: 1 }, 1, 0);
         custodisci(&mut fs).unwrap();
 
         let mut fs = avvia(&d);
+        let n = fs.node(fs.resolve(fs.home, "Downloads/a.zip").unwrap());
+        assert_eq!((n.tags, n.rating, n.fav, n.note.as_str()), (5, 4, true, "due\nrighe \\ e\ttab"));
+        assert_eq!(fs.testo(fs.resolve(condivisa(&fs).unwrap(), "c.txt").unwrap()), b"tutti");
+        assert!(d.borrow()["Desktop/r.avi"].as_ref().unwrap().starts_with(b"RIFF"));
         let leggi = |fs: &Fs, p: &str| fs.resolve(fs.home, p).map(|i| fs.testo(i).to_vec());
         assert_eq!(leggi(&fs, "Downloads/a.zip").unwrap(), b"PK1");
         assert_eq!(leggi(&fs, "Lavoro/b.txt").unwrap(), b"uno");

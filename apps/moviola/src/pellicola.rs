@@ -22,6 +22,10 @@ pub trait File {
     fn lungo(&self) -> u64;
     /// Riempie `b` da `da`; dice quanti byte ha letto.
     fn leggi(&self, da: u64, b: &mut [u8]) -> usize;
+    /// Il numero che gli ha dato il guscio: chi esporta lo riapre altrove.
+    fn chi(&self) -> u32 {
+        0
+    }
 }
 
 impl File for Vec<u8> {
@@ -221,6 +225,10 @@ impl Filmato {
     }
     pub fn byte(&self) -> u64 {
         self.file.lungo()
+    }
+    /// Il numero del suo file.
+    pub fn chi(&self) -> u32 {
+        self.file.chi()
     }
 }
 

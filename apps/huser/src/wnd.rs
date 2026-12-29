@@ -188,7 +188,7 @@ fn moved(s: &mut State, h: Hwnd) {
         w.dirty = Rect::size(r.w(), r.h());
         if w.open {
             // SAFETY: solo numeri.
-            unsafe { HaikuWindow(h as u32, 3, (r.l as u32 as usize) | (r.t as u32 as usize) << 32, (r.w() as u32 as usize) | (r.h() as u32 as usize) << 32) };
+            unsafe { HaikuPair(h as u32, 3, two(r.l, r.t), two(r.w(), r.h())) };
             // Senza titolo e grande come lo schermo: lo vuole tutto.
             let (sw, sh) = msg::screen();
             let full = w.style & 0xC0_0000 != 0xC0_0000 && w.owner == 0 && r.l <= 0 && r.t <= 0 && r.r >= sw && r.b >= sh;
@@ -218,7 +218,7 @@ unsafe fn screen(h: Hwnd) {
     }
     if on {
         let owner = st(|s| paint::top(s, owner));
-        HaikuWindow(h as u32, 0, wake, owner | (flags as usize) << 32);
+        HaikuPair(h as u32, 0, wake as u64, two(owner as i32, flags as i32));
         HaikuWindow(h as u32, 2, text.as_ptr() as usize, text.len());
         st(|s| { if let Some(w) = s.wnds.get_mut(h) { w.open = true; } moved(s, h) });
         menu::bar(h);
@@ -406,11 +406,12 @@ unsafe fn dying(h: Hwnd) {
 
 /// Un valore a 4 o 8 byte fra quelli in più di una finestra o di una classe.
 unsafe fn in_extra(v: &mut [u8], at: i32, n: usize, set: Option<isize>) -> isize {
+    let n = n.min(P);
     let Some(b) = v.get_mut(at as usize..(at as usize).wrapping_add(n)) else {
         SetLastError(1413);
         return 0;
     };
-    let mut old = [0u8; 8];
+    let mut old = [0u8; P];
     old[..n].copy_from_slice(b);
     if let Some(x) = set {
         b.copy_from_slice(&x.to_le_bytes()[..n]);
@@ -544,8 +545,8 @@ w! {
     /// Le scorciatoie da ogni programma: qui no, si dice che il posto è preso.
     fn RegisterHotKey(_h: Hwnd, _i: i32, _m: u32, _k: u32) -> i32 { SetLastError(1409); 0 }
     fn UnregisterHotKey(_h: Hwnd, _i: i32) -> i32 { 1 }
-    fn RegisterClassExW(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); register(&c.get(), units(c.get().name as *const u16), *(p.add(18) as *const usize), true) }
-    fn RegisterClassExA(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); let mut n = wide_ptr(c.get().name as *const u8); n.pop(); register(&c.get(), &n, *(p.add(18) as *const usize), false) }
+    fn RegisterClassExW(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); register(&c.get(), units(c.get().name as *const u16), *(p.add(off(18, 11)) as *const usize), true) }
+    fn RegisterClassExA(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); let mut n = wide_ptr(c.get().name as *const u8); n.pop(); register(&c.get(), &n, *(p.add(off(18, 11)) as *const usize), false) }
     fn RegisterClassW(c: *const ClassArgs) -> u16 { register(&*c, units((*c).name as *const u16), 0, true) }
     fn RegisterClassA(c: *const ClassArgs) -> u16 { let mut n = wide_ptr((*c).name as *const u8); n.pop(); register(&*c, &n, 0, false) }
     fn UnregisterClassW(n: *const u16, inst: usize) -> i32 {
@@ -559,9 +560,8 @@ w! {
         let name = name_of(n as usize);
         st(|s| class(s, &name, inst).map_or(0, |i| {
             let c = &s.classes[i];
-            let v = [c.style as usize, c.proc, c.data.len() | c.extra << 32, c.inst, c.icon, c.cursor, c.brush, c.menu, n as usize, c.small];
-            *p.add(1) = v[0] as u32;
-            (1..10).for_each(|k| (p.add(2 * k) as *mut usize).write_unaligned(v[k]));
+            let v = pack(&[D(*p), D(c.style), Q(c.proc), D(c.data.len() as u32), D(c.extra as u32), Q(c.inst), Q(c.icon), Q(c.cursor), Q(c.brush), Q(c.menu), Q(n as usize), Q(c.small)]);
+            core::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, p as *mut u8, P * v.len());
             1
         }))
     }
@@ -569,7 +569,8 @@ w! {
         let mut b = [0u32; 20];
         let r = GetClassInfoExW(inst, n, b.as_mut_ptr());
         *p = b[1];
-        core::ptr::copy_nonoverlapping(b.as_ptr().add(2), p.add(2), 16);
+        // La stessa senza misura né icona piccola: a 32 bit comincia subito dopo.
+        core::ptr::copy_nonoverlapping(b.as_ptr().add(2), p.add(off(2, 1)), off(16, 9));
         r
     }
     fn GetClassInfoExA(inst: usize, n: *const u8, p: *mut u32) -> i32 { if is_num(n as usize) { GetClassInfoExW(inst, n as *const u16, p) } else { GetClassInfoExW(inst, wide_ptr(n).as_ptr(), p) } }
@@ -906,6 +907,8 @@ w! {
     fn SetClassLongPtrA(h: Hwnd, i: i32, v: isize) -> isize { class_long(h, i, 8, Some(v)) }
     fn GetClassLongW(h: Hwnd, i: i32) -> u32 { class_long(h, i, 4, None) as u32 }
     fn GetClassLongA(h: Hwnd, i: i32) -> u32 { class_long(h, i, 4, None) as u32 }
+    fn SetClassLongW(h: Hwnd, i: i32, v: u32) -> u32 { class_long(h, i, 4, Some(v as isize)) as u32 }
+    fn SetClassLongA(h: Hwnd, i: i32, v: u32) -> u32 { class_long(h, i, 4, Some(v as isize)) as u32 }
     fn SetPropW(h: Hwnd, n: *const u16, v: usize) -> i32 { let k = prop(n as usize); st(|s| s.wnds.get_mut(h).map_or(0, |w| { w.props.retain(|p| p.0 != k); w.props.push((k, v)); 1 })) }
     fn GetPropW(h: Hwnd, n: *const u16) -> usize { let k = prop(n as usize); st(|s| s.wnds.get(h).and_then(|w| w.props.iter().find(|p| p.0 == k)).map_or(0, |p| p.1)) }
     fn RemovePropW(h: Hwnd, n: *const u16) -> usize { let k = prop(n as usize); st(|s| s.wnds.get_mut(h).and_then(|w| w.props.iter().position(|p| p.0 == k).map(|i| w.props.remove(i).1)).unwrap_or(0)) }

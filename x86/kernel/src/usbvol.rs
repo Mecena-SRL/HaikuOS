@@ -357,6 +357,7 @@ pub fn reset(fs: &mut Fs) {
 /// Un passo per giro: una chiavetta staccata o nuova, le sue partizioni, o una cartella. Rende il
 /// testo di un avviso (titolo, corpo) quando c'è qualcosa da dire.
 pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
+    let _t = crate::misure::qui(crate::misure::USB);
     let s = state();
     let here = crate::usbhid::disks();
     let gone = |u: &Usb| here.iter().all(|h| h.0 != u.disk.blocks.id);

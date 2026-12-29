@@ -18,5 +18,12 @@ panic = "abort"
 haiku-memcore = { path = "../../memcore" }
 haiku-mk = { path = "../../mk" }
 haiku-blk = { path = "../../blk" }
+haiku-profile = { path = "../../profile" }
+haiku-accounts = { path = "../../accounts" }
+blake2 = { version = "0.10", default-features = false }
 kintsugi = { path = "../../kintsugi" }
+haiku-disks = { path = "../../apps/disks" }
+haiku-gui = { path = "../../gui" }
+haiku-engine = { path = "../../engine" }
+web = { path = "../../web" }
 haiku-desk = { path = "../../desk", default-features = false, features = ["snella"] }

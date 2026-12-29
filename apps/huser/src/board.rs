@@ -26,11 +26,12 @@ pub fn holding(kind: u32, v: Vec<u16>) -> Ref<impl Sized> { Ref::new(&HOLDS_T, &
 /// I formati che ci sono, e a quale si è arrivati.
 struct Forms { v: Vec<u32>, at: AtomicU32 }
 
-static BOARD_T: Table<12> = table!(ask::<()> add::<()> release::<()> get none has canon none forms none_long none_1 none_1);
+static BOARD_T: Table<12> = table!(ask::<()> add::<()> release::<()> get none(3) has canon none(4) forms none_long com::mute::<NO_NEWS>(2) com::mute::<NO_NEWS>(2));
 static BOARD: Com<()> = Com::fixed(&BOARD_T, &[(0x10e, 0x46)], ());
 static FORMS_T: Table<7> = table!(ask::<Forms> add::<Forms> release::<Forms> next skip again twin);
 
-static HOLDS_T: Table<12> = table!(ask::<Held> add::<Held> release::<Held> held_get none held_has canon none held_forms none_long none_1 none_1);
+static HOLDS_T: Table<12> = table!(ask::<Held> add::<Held> release::<Held> held_get none(3) held_has canon none(4) held_forms none_long com::mute::<NO_NEWS>(2) com::mute::<NO_NEWS>(2));
+const fn none(n: usize) -> *const () { com::mute::<NOT_DONE>(n) }
 
 fn list(v: Vec<u32>, at: u32) -> Ref<Forms> { Ref::new(&FORMS_T, &[(0x103, 0x46)], Forms { v, at: AtomicU32::new(at) }) }
 
@@ -51,8 +52,6 @@ com! {
         if way != 1 { return NOT_DONE; }
         list(formats(), 0).give(o)
     }
-    fn none() -> u32 { NOT_DONE }
-    fn none_1() -> u32 { NO_NEWS }
     fn none_long(_t: usize, _f: usize, _k: u32, _s: usize, n: *mut u32) -> u32 { if !n.is_null() { *n = 0; } NO_NEWS }
 
     fn held_get(t: &Com<Held>, f: *const Form, m: *mut Medium) -> u32 {

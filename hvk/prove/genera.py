@@ -215,7 +215,13 @@ class Gen:
         env = [e[:3] for e in env] + s.glob
         ret = (lambda e: 'return;') if rt == 'void' else (lambda e: f"return {s.expr(rt, e, 2)};")
         s.block(env, 2, r.randint(2, 6), None, ret)
-        if rt != 'void': s.p(f"return {s.expr(rt, env, 2)};")
+        def torna(d):
+            """in fondo, o in tutte e due le strade di un ramo: allora in fondo non si arriva mai"""
+            if d == 0 or r.random() < .7: return s.p(ret(env))
+            for k, testa in enumerate([f"if ({s.cond(env)}) {{", "} else {"]):
+                s.p(testa); s.ind += 1; s.block(env, 1, r.randint(0, 2), None, ret); torna(d - 1); s.ind -= 1
+            s.p("}")
+        torna(2)
         s.ind = 0; s.p("}"); s.funs.append((n, rt, ps))
     MAT = ['mat2', 'mat3', 'mat4', 'mat2x3', 'mat3x2', 'mat4x3', 'mat3x4', 'mat2x4', 'mat4x2']
     def dim(s, m): return (int(m[3]), int(m[5]) if len(m) > 4 else int(m[3]))
