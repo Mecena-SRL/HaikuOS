@@ -25,7 +25,7 @@ fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
 }
 
 fn now_time() -> Time {
-    let (year, month, day, hour, min, sec) = rtc::datetime();
+    let (year, month, day, hour, min, sec) = rtc::datetime_a(timer::now_us() / 1000);
     Time { year, month, day, hour, min, sec }
 }
 
