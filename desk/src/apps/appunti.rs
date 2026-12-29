@@ -15,6 +15,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA};
 
+/// Riga del promemoria: elenco per nome.
+const PER_NOME: &str = "appunti-per-nome";
+
 pub struct Appunti {
     pub c: Core,
     /// File di ogni nota (stesso ordine di `c.notes`; `None` = nuova, ancora senza file).
@@ -321,7 +324,9 @@ impl Appunti {
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
         let form = v.iter().map(|x| plain(x.1).1).collect();
-        let c = Core::new(v.into_iter().map(|x| (x.0, plain(x.1).0.into_owned())).collect(), "");
+        let when = v.iter().map(|x| fs.node(x.2).mtime).collect();
+        let mut c = Core::new(v.into_iter().map(|x| (x.0, plain(x.1).0.into_owned())).collect(), "");
+        c.dated(when);
         let mut a = Appunti { form, seen: fs.gen, c, files, want: file, dated: false, at: (0, 0), area: Rect::default(), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
@@ -440,6 +445,8 @@ impl Appunti {
             n.size = text.len() as u64;
             n.mtime = cx.now_min;
             n.kind = Kind::Text(text);
+            self.c.when.resize(self.c.notes.len(), u32::MAX);
+            self.c.when[i] = cx.now_min;
         }
         if let Some(f) = self.c.want_trash.take().and_then(|i| self.files.get(i).copied().flatten()) {
             match cx.fs.trash_it(f) {
@@ -471,6 +478,7 @@ impl Appunti {
         self.form = v.iter().map(|x| plain(x.1).1).collect();
         self.files = v.iter().map(|x| Some(x.2)).collect();
         self.keys = keys;
+        self.c.when = v.iter().map(|x| fs.node(x.2).mtime).collect();
         let unlocked = open.into_iter().map(|(j, t)| {
             notes[j].1 = t;
             j
@@ -551,6 +559,9 @@ impl App for Appunti {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
+        if !self.dated {
+            self.c.by_name = cx.memo.lines().any(|l| l == PER_NOME);
+        }
         if !self.dated {
             self.dated = true;
             let t = cx.time;
@@ -663,6 +674,14 @@ impl App for Appunti {
             let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
             self.d.segui(f, cx.reqs);
+            if id == 17 {
+                let mut m: String = cx.memo.lines().filter(|&l| l != PER_NOME).flat_map(|l| [l, "\n"]).collect();
+                if self.c.by_name {
+                    m += PER_NOME;
+                    m.push('\n');
+                }
+                *cx.memo = m;
+            }
             self.save(cx);
         }
     }
