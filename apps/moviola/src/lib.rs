@@ -185,6 +185,8 @@ pub struct Moviola {
     pub(crate) coda: Vec<consegna::InCoda>,
     pub(crate) chieste: u32,
     pub(crate) usciti: Option<Vec<consegna::Uscito>>,
+    /// Che cosa non passa agli altri programmi, file per file; e com'erano il film e la consegna quando si è guardato.
+    pub(crate) perde: ((u32, usize, usize), Vec<(String, haiku_scambio::Resoconto)>),
     pub(crate) pillola: String,
     pub(crate) ora: f64,
 }
@@ -279,6 +281,7 @@ impl Moviola {
             coda: vec![],
             chieste: 0,
             usciti: None,
+            perde: Default::default(),
             pillola: String::new(),
             ora: 0.0,
         };

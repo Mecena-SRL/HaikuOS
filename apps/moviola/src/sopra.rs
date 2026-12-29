@@ -46,11 +46,12 @@ fn voce(nome: &str, cosa: Cosa, su: bool) -> Voce {
 }
 
 /// Dove si può mandare il film: comando e nome.
-pub(crate) const FORMATI: [(Formato, &str, &str); 4] = [
+pub(crate) const FORMATI: [(Formato, &str, &str); 5] = [
     (Formato::Xmeml, "xml", "XML per Premiere e DaVinci Resolve"),
     (Formato::Fcpxml, "fcpxml", "FCPXML per Final Cut"),
     (Formato::Edl, "edl", "EDL, la lista dei tagli"),
     (Formato::Otio, "otio", "OpenTimelineIO"),
+    (Formato::Aaf, "aaf", "AAF per Avid Media Composer"),
 ];
 
 impl Moviola {
@@ -118,14 +119,17 @@ impl Moviola {
         self.menu = Some(Menu { r: Rect::new(dove.0, dove.1, 0, 0), voci, foglio: 0 });
         self.rifai = TUTTE;
     }
-    /// Che cosa non è passato tale e quale da un altro programma.
-    pub(crate) fn resoconto(&mut self, nome: &str, r: &Resoconto) {
-        let mut voci = vec![voce(&format!("{nome}: {} pezzi", r.pezzi), Cosa::Niente, false), voce("", Cosa::Niente, false)];
-        for v in r.voci.iter().take(14) {
-            let come = if v.sorte == Sorte::Perso { "non passa" } else { "ci va vicino" };
-            voci.push(voce(&format!("{} ({}): {come}", v.cosa, v.quante), Cosa::Niente, false));
+    /// Che cosa non passa tale e quale da un programma all'altro, file per file.
+    pub(crate) fn resoconto(&mut self, file: &[(String, Resoconto)]) {
+        let mut voci = vec![];
+        for (nome, r) in file {
+            voci.push(Voce { tasto: format!("{} pezzi", r.pezzi), ..voce(nome, Cosa::Niente, false) });
+            for v in r.voci.iter().take(if file.len() > 2 { 4 } else { 14 }) {
+                let come = match (v.sorte, v.quante) { (Sorte::Perso, 1) => "non passa", (Sorte::Perso, _) => "non passano", (_, 1) => "ci va vicino", _ => "ci vanno vicino" };
+                voci.push(Voce { tasto: format!("{} {come}", v.quante), ..voce(&v.cosa, Cosa::Niente, false) });
+            }
+            voci.push(voce("", Cosa::Niente, false));
         }
-        voci.push(voce("", Cosa::Niente, false));
         voci.push(voce("Va bene", Cosa::Cmd("scegli", 0), false));
         let w = self.largo * 256 / self.s;
         self.menu = Some(Menu { r: Rect::new(w / 2 - 170, 80, 0, 0), voci, foglio: 0 });

@@ -186,7 +186,7 @@ impl Moviola {
             self.dice = format!("{nome}: aperto");
         }
         if let Some(r) = resoconto.filter(|r| !r.voci.is_empty()) {
-            self.resoconto(nome, &r);
+            self.resoconto(&[(nome.into(), r)]);
         }
         Arrivo::Progetto
     }
