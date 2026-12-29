@@ -1,4 +1,4 @@
-//! La grafica dentro i processori Intel (docs/gpu-intel.md): microkernel di risorsa `gpu-intel`. Qui
+//! Le GPU Intel, dentro i processori e sulle schede Arc (docs/gpu-intel.md): microkernel di risorsa `gpu-intel`. Qui
 //! solo PCI e registri; il driver è `haiku_gpudrv::intel`, e da lì in poi è una scheda come le altre
 //! (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
 
@@ -13,7 +13,8 @@ use haiku_mk::{Arch, Kind, Manifest};
 use crate::gpus::{self, Kern};
 use crate::{blkdev, pci};
 
-/// Otto invii in volo (36 KB l'uno), anello, contesto e tabelle delle pagine, presi all'avvio.
+/// Otto invii in volo (36 KB l'uno), anello, contesto e tabelle delle pagine, presi all'avvio. In una Arc stanno
+/// quasi tutti nella memoria della scheda.
 pub const MANIFEST: Manifest = Manifest {
     name: "gpu-intel",
     kind: Kind::Gpu,
@@ -24,8 +25,9 @@ pub const MANIFEST: Manifest = Manifest {
     deps: &[Kind::Memory],
 };
 
-/// I registri, nella BAR 0.
-pub struct Mmio(usize);
+/// I registri, nella BAR 0, e la finestra sulla memoria della scheda, se ne ha (BAR 2, coi byte).
+#[derive(Clone, Copy)]
+pub struct Mmio(usize, (u64, u64));
 
 impl Regs for Mmio {
     fn r32(&self, at: u32) -> u32 {
@@ -35,6 +37,10 @@ impl Regs for Mmio {
     fn w32(&mut self, at: u32, v: u32) {
         // SAFETY: come sopra.
         unsafe { write_volatile((self.0 + at as usize) as *mut u32, v) }
+    }
+    fn reach(&mut self, at: u64, len: usize) -> Option<usize> {
+        let (window, span) = self.1;
+        if at + len as u64 <= span { blkdev::window(window + at, len as u64) } else { None }
     }
     fn note(&self, line: Arguments) {
         kprintln!(&format!("[intel] {line}"));
@@ -67,16 +73,16 @@ fn beat(pace: [u16; 2]) {
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x8086, "intel", |d, name| {
-        let (regs, bytes) = pci::bar(d, 0);
-        let regs = blkdev::window(regs, bytes).ok_or(Error::Unsupported)?;
+        let ((regs, bytes), ram) = (pci::bar(d, 0), pci::bar(d, 2));
+        let io = Mmio(blkdev::window(regs, bytes).ok_or(Error::Unsupported)?, ram);
         pci::wake(d);
         let cfg = |at| pci::read(d.bus, d.dev, d.func, at);
-        let card = Card { name, device: (cfg(0) >> 16) as u16, gmch: cfg(0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
+        let card = Card { name, device: (cfg(0) >> 16) as u16, gmch: cfg(0x50), bar: bytes as u32, screen: gpus::screen(ram) };
         // Il chipset sta sempre lì, e dice come sono numerati i fili dei monitor.
-        if let (_, Some(pace)) = sound(Kern, Mmio(regs), card, (pci::read(0, 0x1f, 0, 0) >> 16) as u16) {
+        if let (_, Some(pace)) = sound(Kern, io, card, (pci::read(0, 0x1f, 0, 0) >> 16) as u16) {
             beat(pace);
         }
-        *panel() = panel().take().or_else(|| Panel::find(Kern, Mmio(regs), card));
-        Ok(Box::new(Intel::new(Kern, Mmio(regs), &gpus::LINES, card)?))
+        *panel() = panel().take().or_else(|| Panel::find(Kern, io, card));
+        Ok(Box::new(Intel::new(Kern, io, &gpus::LINES, card)?))
     })
 }

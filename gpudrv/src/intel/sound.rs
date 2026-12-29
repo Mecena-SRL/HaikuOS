@@ -44,7 +44,7 @@ struct Out {
 /// Haswell e Broadwell anche i due numeri con cui la loro scheda audio fa 24 MHz dall'orologio dello schermo.
 pub fn sound<H: Host, R: Regs>(host: H, io: R, card: Card, pch: u16) -> (usize, Option<[u16; 2]>) {
     const OLD: [u16; 10] = [0x1c00, 0x1e00, 0x8c00, 0x9c00, 0x8c80, 0x9c80, 0xa100, 0x9d00, 0xa280, 0xa380];
-    let Some(model) = Model::find(card.name).filter(|m| !m.is(CHV)) else { return (0, None) };
+    let Some(model) = Model::find(card.name).filter(|m| !m.is(CHV) && m.ver < 13) else { return (0, None) };
     let mut m = Monitors { hw: Hw { host, io, model, table: 0 }, card, old: OLD.contains(&(pch & 0xff80)), used: Vec::new() };
     let outs = if model.ivy() { m.chipset() } else { m.outs() };
     let on: Vec<_> = outs.into_iter().filter_map(|o| Some((o, m.eld(o)?))).collect();

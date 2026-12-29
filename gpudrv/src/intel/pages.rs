@@ -2,31 +2,35 @@
 //! tabella globale, che è una fila sola. Formato da i915 (`gt/gen8_ppgtt.c`, `gt/intel_ggtt.c`,
 //! Copyright © Intel Corporation, licenza MIT).
 //!
-//! In fondo i comandi, poi i programmi (sotto i 4 GB, dove arrivano i loro puntatori), poi le memorie.
+//! In fondo i comandi, poi i programmi (sotto i 4 GB, dove arrivano i loro puntatori), poi le memorie. Le Arc
+//! tengono le tabelle nella loro memoria, e quella si vede dai 64 GB in su, tutta a pagine da 2 MB.
 
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::ops::Range;
 use core::ptr::write_volatile;
 
 use haiku_gpu::hal::{Error, Space};
 use haiku_gpu::host::{Dma, Host};
 
-use super::chip::Hw;
+use super::chip::{Hw, Model};
 use super::Regs;
 use crate::board::{MEMS, PAGE, PIPES};
 
-/// Voce di una pagina: presente, scrivibile, con la cache.
-pub const CACHED: u64 = 0x83;
-/// Senza cache: la legge lo schermo, che guarda solo la RAM.
-pub const PLAIN: u64 = 0x1b;
-/// Voce di una tabella.
+/// Voce di una tabella; di una pagina grande, con la cache; nella memoria della scheda, non nella RAM. Quelle delle
+/// pagine normali le dice `Model`.
 const TABLE: u64 = 3;
+const WIDE: u64 = 0x83;
+pub const LOCAL: u64 = 1 << 11;
+/// Una pagina grande.
+pub const BIG: u64 = 2 << 20;
 
 /// Dove cominciano i programmi, dopo i comandi, e le memorie: quelle della 7ª sono più vicine.
 const CODE: u64 = 1 << 20;
 const DATA: u64 = 1 << 32;
 const NEAR: u64 = 32 << 20;
-/// Alcune schede vedono solo 64 GB.
+/// Alcune schede vedono solo 64 GB. Da qui in su le altre vedono la loro memoria.
 const END: u64 = 1 << 36;
+pub const OWN: u64 = END;
 
 struct Table {
     page: Dma,
@@ -43,6 +47,8 @@ struct Tree {
 pub struct Pages {
     /// Niente sulla 7ª.
     tree: Option<Tree>,
+    /// Dove prendere le tabelle nuove, se non dalla RAM.
+    shelf: Option<Dma>,
     /// Ciò che si trova dove non c'è niente, una pagina a zero: la scheda legge sempre un po' oltre la
     /// fine dei comandi e dei programmi.
     blank: Dma,
@@ -54,8 +60,11 @@ pub struct Pages {
 }
 
 /// Una tabella con tutte le voci uguali.
-fn table<H: Host, R: Regs>(hw: &mut Hw<H, R>, empty: u64) -> Option<Dma> {
-    let mut page = hw.host.dma(PAGE as usize)?;
+fn table<H: Host, R: Regs>(hw: &mut Hw<H, R>, shelf: &mut Option<Dma>, empty: u64) -> Option<Dma> {
+    let mut page = match shelf {
+        Some(s) => s.cut(PAGE as usize)?,
+        None => hw.host.dma(PAGE as usize)?,
+    };
     for w in page.words().chunks_exact_mut(2) {
         w.copy_from_slice(&[empty as u32, (empty >> 32) as u32]);
     }
@@ -76,19 +85,19 @@ fn below(level: u32) -> Vec<Option<Box<Table>>> {
 }
 
 impl Pages {
-    /// Lo spazio da `base` in poi; sulla 7ª fino a `end`.
-    pub fn new<H: Host, R: Regs>(hw: &mut Hw<H, R>, base: u64, end: u64) -> Option<Pages> {
-        let blank = table(hw, 0)?;
+    /// Lo spazio da `base` in poi; sulla 7ª fino a `end`. Le tabelle stanno in `shelf`, o nella RAM.
+    pub fn new<H: Host, R: Regs>(hw: &mut Hw<H, R>, base: u64, end: u64, mut shelf: Option<Dma>) -> Option<Pages> {
+        let blank = table(hw, &mut None, 0)?;
         let near = hw.model.ver == 7;
         let tree = if near { None } else {
-            let last = table(hw, blank.bus | CACHED)?;
-            let mid = table(hw, last.bus | TABLE)?;
-            let high = table(hw, mid.bus | TABLE)?;
-            Some(Tree { top: Table { page: table(hw, high.bus | TABLE)?, sub: below(3) }, blank: [last, mid, high] })
+            let last = table(hw, &mut shelf, blank.bus | hw.model.cached())?;
+            let mid = table(hw, &mut shelf, last.bus | TABLE)?;
+            let high = table(hw, &mut shelf, mid.bus | TABLE)?;
+            Some(Tree { top: Table { page: table(hw, &mut shelf, high.bus | TABLE)?, sub: below(3) }, blank: [last, mid, high] })
         };
         let (data, end) = if near { (base + NEAR, end) } else { (DATA, END) };
         let from = [base + CODE, data];
-        Some(Pages { tree, blank, from, code: Space::new(data - from[0]), data: Space::new(end.checked_sub(data)?) })
+        Some(Pages { tree, shelf, blank, from, code: Space::new(data - from[0]), data: Space::new(end.checked_sub(data)?) })
     }
 
     /// La tabella più alta, per il contesto.
@@ -97,39 +106,50 @@ impl Pages {
     }
 
     /// La voce della pagina a zero.
-    pub fn blank(&self) -> u64 {
-        self.blank.bus | CACHED
+    pub fn blank(&self, model: Model) -> u64 {
+        self.blank.bus | model.cached()
+    }
+
+    /// Mostra la memoria della scheda fino a `end`, salvo il pezzo del driver.
+    pub fn show<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, own: Range<u64>, end: u64) -> Result<(), Error> {
+        (0..end).step_by(BIG as usize).filter(|at| !own.contains(at)).try_for_each(|at| self.put(hw, 1, OWN + at, at | LOCAL | WIDE))
     }
 
     /// Scrive le voci di `n` pagine da `va` in poi; zero = non c'è più niente.
     pub fn set<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, va: u64, n: u64, entry: impl Fn(u64) -> u64) -> Result<(), Error> {
-        let blank = self.blank();
+        let blank = self.blank(hw.model);
         for k in 0..n {
-            let at = va / PAGE + k;
             let v = match entry(k) {
                 0 => blank,
                 v => v,
             };
-            let Some(tree) = &mut self.tree else {
-                hw.put(at as u32, v);
-                continue;
-            };
-            let mut t = &mut tree.top;
-            for level in (1..4).rev() {
-                let i = at >> (9 * level) & 511;
-                if t.sub[i as usize].is_none() {
-                    let empty = if level == 1 { blank } else { tree.blank[level as usize - 2].bus | TABLE };
-                    let new = Table { page: table(hw, empty).ok_or(Error::NoSpace)?, sub: below(level - 1) };
-                    put(hw, t, i, new.page.bus | TABLE);
-                    t.sub[i as usize] = Some(Box::new(new));
-                }
-                t = t.sub[i as usize].as_mut().ok_or(Error::NoSpace)?;
-            }
-            put(hw, t, at & 511, v);
+            self.put(hw, 0, va + k * PAGE, v)?;
         }
         if self.tree.is_none() {
             hw.flush();
         }
+        Ok(())
+    }
+
+    /// Scrive la voce `v` per `va`, in una tabella di questo livello: 0 per le pagine normali, 1 per le grandi.
+    fn put<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, floor: u32, va: u64, v: u64) -> Result<(), Error> {
+        let (at, blank) = (va / PAGE, self.blank(hw.model));
+        let Some(tree) = &mut self.tree else {
+            hw.put(at as u32, v);
+            return Ok(());
+        };
+        let mut t = &mut tree.top;
+        for level in (floor + 1..4).rev() {
+            let i = at >> (9 * level) & 511;
+            if t.sub[i as usize].is_none() {
+                let empty = if level == 1 { blank } else { tree.blank[level as usize - 2].bus | TABLE };
+                let new = Table { page: table(hw, &mut self.shelf, empty).ok_or(Error::NoSpace)?, sub: below(level - 1) };
+                put(hw, t, i, new.page.bus | TABLE);
+                t.sub[i as usize] = Some(Box::new(new));
+            }
+            t = t.sub[i as usize].as_mut().ok_or(Error::NoSpace)?;
+        }
+        put(hw, t, at >> (9 * floor) & 511, v);
         Ok(())
     }
 

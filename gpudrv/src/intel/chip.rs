@@ -4,40 +4,47 @@
 //! Per ora la scheda resta sveglia: il riposo profondo (RC6) arriva con le prove su quella vera.
 
 use haiku_gpu::hal::Error;
-use haiku_gpu::host::Host;
+use haiku_gpu::host::{Dma, Host};
 
-use super::pages::CACHED;
+use super::pages::{BIG, LOCAL};
 use super::Regs;
 
 /// Famiglie, un bit l'una.
-pub const BDW: u16 = 1; // Broadwell
-pub const CHV: u16 = 1 << 1; // Cherry Trail
-const SKL: u16 = 1 << 2; // Skylake
-const BXT: u16 = 1 << 3; // Apollo Lake
-const KBL: u16 = 1 << 4; // Kaby Lake
-pub const GLK: u16 = 1 << 5; // Gemini Lake
-const CFL: u16 = 1 << 6; // Coffee e Comet Lake
-const ICL: u16 = 1 << 7; // Ice Lake
-const EHL: u16 = 1 << 8; // Elkhart e Jasper Lake
-const TGL: u16 = 1 << 9; // Tiger, Rocket, Alder e Raptor Lake
+pub const BDW: u32 = 1; // Broadwell
+pub const CHV: u32 = 1 << 1; // Cherry Trail
+const SKL: u32 = 1 << 2; // Skylake
+const BXT: u32 = 1 << 3; // Apollo Lake
+const KBL: u32 = 1 << 4; // Kaby Lake
+pub const GLK: u32 = 1 << 5; // Gemini Lake
+const CFL: u32 = 1 << 6; // Coffee e Comet Lake
+const ICL: u32 = 1 << 7; // Ice Lake
+const EHL: u32 = 1 << 8; // Elkhart e Jasper Lake
+const TGL: u32 = 1 << 9; // Tiger, Rocket, Alder e Raptor Lake
 /// In più, solo Broadwell GT3.
-const GT3: u16 = 1 << 10;
-pub const IVB: u16 = 1 << 11; // Ivy Bridge
-pub const HSW: u16 = 1 << 12; // Haswell
+const GT3: u32 = 1 << 10;
+pub const IVB: u32 = 1 << 11; // Ivy Bridge
+pub const HSW: u32 = 1 << 12; // Haswell
 /// In più, solo Ivy Bridge GT2.
-const IV2: u16 = 1 << 13;
+const IV2: u32 = 1 << 13;
+const ARC: u32 = 1 << 14; // Arc A e Flex
+const ULTRA: u32 = 1 << 15; // Core Ultra di 1ª serie e Arrow Lake
+/// In più, due dei tre chip delle Arc: il più grande (da A580 ad A770) e il più piccolo (A310, A380).
+const LARGE: u32 = 1 << 16;
+const SMALL: u32 = 1 << 17;
 
-const G7: u16 = IVB | HSW;
-const G8: u16 = BDW | CHV;
-const BIG9: u16 = SKL | KBL | CFL;
-const LOW9: u16 = BXT | GLK;
-const G9: u16 = BIG9 | LOW9;
-const G11: u16 = ICL | EHL;
-/// Dalla 11ª in poi.
-const NEW: u16 = G11 | TGL;
+const G7: u32 = IVB | HSW;
+const G8: u32 = BDW | CHV;
+const BIG9: u32 = SKL | KBL | CFL;
+const LOW9: u32 = BXT | GLK;
+const G9: u32 = BIG9 | LOW9;
+const G11: u32 = ICL | EHL;
+/// La 11ª e la 12ª.
+const NEW: u32 = G11 | TGL;
+/// La 12,5.
+const XE: u32 = ARC | ULTRA;
 
 /// Come cominciano i nomi nel catalogo.
-const NAMES: [(&str, u16); 16] = [
+const NAMES: [(&str, u32); 19] = [
     ("Ivy Bridge", IVB),
     ("Haswell", HSW),
     ("Broadwell", BDW),
@@ -54,10 +61,13 @@ const NAMES: [(&str, u16); 16] = [
     ("Rocket Lake", TGL),
     ("Alder Lake", TGL),
     ("Raptor Lake", TGL),
+    ("Arc A", ARC),
+    ("Meteor Lake", ULTRA),
+    ("Arrow Lake", ULTRA),
 ];
 
 /// Una correzione ai difetti di alcune famiglie: quali, registro, bit da spegnere, bit da accendere.
-type Fix = (u16, u32, u32, u32);
+type Fix = (u32, u32, u32, u32);
 
 const CREDITS: u32 = 0x1f << 19 | 0x1f << 14;
 
@@ -108,6 +118,24 @@ const CHIP: &[Fix] = &[
     (TGL, 0x9550, 0, 1 << 9),
     (TGL, 0x9424, 1 << 1, 0),
     (TGL, 0xb004, 1 << 7, 0),
+    (LARGE, 0x9434, 0, 1 << 17),
+    (LARGE, 0x9524, 0, 1 << 28),
+    (ARC, 0x9424, 1 << 1, 0),
+    (ARC, 0xe90c, 3 << 29, 0),
+    (XE, 0xcf2c, 0, 1 << 3),
+    (XE, 0xcf30, 0, 1 << 3),
+    (ARC, 0xcf34, 0, 1 << 3),
+    (ARC, 0xcf38, 0, 1 << 3),
+    (ARC, 0xcf54, 0, 1 << 12 | 1 << 2),
+    (ARC, 0xb0b4, 0, 1 << 19),
+    (XE, 0xb158, 0x3ff, 0x7f),
+    (XE, 0xb188, 0, 1 << 3),
+    (XE, 0x8724, 0, 1 << 30),
+    (ULTRA, 0x8718, 0, 1 << 23),
+    (ARC, 0xe7c8, 0, 1 << 30),
+    (SMALL, 0xe7c8, 0, 1 << 15),
+    (ARC, 0xe7cc, 0, 1 << 26 | 1 << 23 | 1 << 4),
+    (SMALL, 0xe7cc, 7 << 5, 2 << 5),
 ];
 
 /// Registri a maschera: i 16 bit alti di ciò che si scrive dicono quali dei bassi cambiano.
@@ -124,13 +152,27 @@ const ENGINE: &[Fix] = &[
     (G11, 0x20d4, 0, 1 << 7),
     (G11, 0x2090, 0, 1 << 5),
     (NEW, 0x20ec, 0, 1 << 1),
-    (NEW, 0xe18c, 0, 1),
+    (NEW | XE, 0xe18c, 0, 1),
     (TGL, 0x2050, 0, 1 << 12 | 1 << 7),
     (TGL, 0xe18c, 0, 1 << 15),
     (TGL, 0xe48c, 0, 1 << 9),
     (TGL, 0xe4f4, 0, 1 << 14 | 1 << 8),
     // Il motore legge e scrive senza cache: riga 3 della tabella MOCS.
     (TGL, 0x20c4, 0x3fff, 6 << 7 | 6),
+    (ARC, 0x20c4, 0x3fff, 2 << 7 | 2),
+    (ULTRA, 0x20c4, 0x3fff, 18 << 7 | 18),
+    (ARC, 0xe48c, 0, 1 << 11),
+    // Senza, i programmi dovrebbero aspettare in più dopo certe istruzioni: `eu.rs` conta su questo bit.
+    (ARC, 0xe4f4, 0, 1 << 15),
+    (ARC, 0xe5f0, 7 << 11, 1 << 3),
+    (ARC, 0xe18c, 0, 1 << 9),
+    (SMALL, 0xe420, 0, 1 << 3),
+    (ULTRA, 0xe49c, 0, 1 << 9),
+    (ULTRA, 0xe4f4, 0, 1 << 1),
+    (ULTRA, 0xe5f0, 0, 1 << 3),
+    // Accende chi calcola soltanto; nelle Arc i suoi quarti non si scambiano il lavoro da soli.
+    (XE, 0x14800, 0, 1),
+    (ARC, 0x14800, 0, 1 << 1),
 ];
 
 /// A maschera anche questi, ma li salva il contesto: li scrive la sua prima richiesta.
@@ -172,13 +214,13 @@ const CONTEXT: &[Fix] = &[
 ];
 
 /// Registri da guardare quando la scheda si ferma, quattro per riga, e chi li ha.
-const WATCH: [(u16, [(&str, u32); 4]); 6] = [
+const WATCH: [(u32, [(&str, u32); 4]); 6] = [
     (!0, [("HEAD", 0x2034), ("TAIL", 0x2030), ("CTL", 0x203c), ("ACTHD", 0x2074)]),
     (!0, [("IPEIR", 0x2064), ("IPEHR", 0x2068), ("INSTDONE", 0x206c), ("ESR", 0x20b8)]),
     (G7, [("MODE", 0x229c), ("MI_MODE", 0x209c), ("FAULT", 0x4094), ("ERROR", 0x40a0)]),
-    (G8 | G9 | NEW, [("MODE", 0x229c), ("MI_MODE", 0x209c), ("EXECLIST", 0x2234), ("CSB", 0x23a0)]),
+    (G8 | G9 | NEW | XE, [("MODE", 0x229c), ("MI_MODE", 0x209c), ("EXECLIST", 0x2234), ("CSB", 0x23a0)]),
     (G8 | G9 | G11, [("FAULT", 0x4094), ("FAULT0", 0x4b10), ("FAULT1", 0x4b14), ("ERROR", 0x40a0)]),
-    (TGL, [("FAULT", 0xcec4), ("FAULT0", 0xceb8), ("FAULT1", 0xcebc), ("DONE", 0xcf68)]),
+    (TGL | XE, [("FAULT", 0xcec4), ("FAULT0", 0xceb8), ("FAULT1", 0xcebc), ("DONE", 0xcf68)]),
 ];
 
 /// Accende (o spegne) bit di un registro a maschera.
@@ -188,27 +230,47 @@ pub const fn mask(clear: u32, set: u32) -> u32 {
 
 #[derive(Clone, Copy)]
 pub struct Model {
-    fam: u16,
-    /// Generazione: 7 (anche 7,5), 8, 9 (anche 9,5), 11 o 12.
+    fam: u32,
+    /// Generazione: 7 (anche 7,5), 8, 9 (anche 9,5), 11, 12, o 13 per la 12,5.
     pub ver: u32,
     /// Quanto è grande: 0, 1 o 2 per GT1, GT2 o GT3.
     gt: u32,
+    /// Quanto dopo 0x2000 cominciano i registri del motore.
+    engine: u32,
 }
 
 impl Model {
     /// Dal nome nel catalogo («Coffee Lake GT2»). Cannon Lake non c'è: la sua GPU non è mai uscita accesa.
     pub fn find(name: &str) -> Option<Model> {
         let fam = NAMES.iter().find(|n| name.starts_with(n.0))?.1;
-        let ver = if fam & G7 != 0 { 7 } else if fam & G8 != 0 { 8 } else if fam & G9 != 0 { 9 } else if fam & G11 != 0 { 11 } else { 12 };
+        let ver = match fam {
+            IVB | HSW => 7,
+            BDW | CHV => 8,
+            ICL | EHL => 11,
+            TGL => 12,
+            ARC | ULTRA => 13,
+            _ => 9,
+        };
         let more = match name {
             "Broadwell GT3" => GT3,
             "Ivy Bridge GT2" => IV2,
             _ => 0,
         };
-        Some(Model { fam: fam | more, ver, gt: name.ends_with("GT2") as u32 | (name.ends_with("GT3") as u32) << 1 })
+        Some(Model { fam: fam | more, ver, gt: name.ends_with("GT2") as u32 | (name.ends_with("GT3") as u32) << 1, engine: 0 })
     }
 
-    pub fn is(self, fam: u16) -> bool {
+    /// Quale dei tre chip delle Arc, dal numero PCI: non hanno gli stessi difetti.
+    pub fn chip(mut self, device: u16) -> Model {
+        self.fam |= match device {
+            _ if self.fam != ARC => 0,
+            0x5690..=0x5692 | 0x56a0..=0x56a2 | 0x56be..=0x56c0 | 0x56c2 => LARGE,
+            0x5696 | 0x5697 | 0x56a3 | 0x56a4 | 0x56b2 | 0x56b3 => 0,
+            _ => SMALL,
+        };
+        self
+    }
+
+    pub fn is(self, fam: u32) -> bool {
         self.fam & fam != 0
     }
 
@@ -216,19 +278,40 @@ impl Model {
         self.is(IVB)
     }
 
+    pub fn ultra(self) -> bool {
+        self.is(ULTRA)
+    }
+
+    /// Una scheda a sé, con la sua memoria.
+    pub fn card(self) -> bool {
+        self.is(ARC)
+    }
+
     /// La scheda può non vedere ciò che la CPU ha solo in cache: tabelle e comandi vanno portati in RAM.
     pub fn apart(self) -> bool {
-        self.is(CHV | LOW9 | EHL)
+        self.is(CHV | LOW9 | EHL | ULTRA)
+    }
+
+    /// Come una voce delle tabelle dice «presente, con la cache», e «senza»: questa è per lo schermo, che guarda solo
+    /// la memoria.
+    pub fn cached(self) -> u64 {
+        if self.is(ULTRA) { 0x1b } else { 0x83 }
+    }
+
+    pub fn bare(self) -> u64 {
+        if self.is(ULTRA) { 0x13 } else { 0x1b }
     }
 
     pub fn mul32(self) -> bool {
         self.is(BDW | BIG9)
     }
 
-    /// Voci della tabella globale, dalla parola GMCH (0x50) della configurazione PCI.
+    /// Voci della tabella globale, dalla parola GMCH (0x50) della configurazione PCI; la 12,5 ne ha sempre 4 GB.
     pub fn globals(self, gmch: u32) -> u32 {
-        if self.ver == 7 {
-            return (gmch >> 8 & 3) << 18;
+        match self.ver {
+            7 => return (gmch >> 8 & 3) << 18,
+            13 => return 1 << 20,
+            _ => {}
         }
         let shift = if self.is(CHV) { 8 } else { 6 };
         match gmch >> shift & 3 {
@@ -244,6 +327,8 @@ impl Model {
             7 => [1, 1],
             8 => [0x78, if self.is(CHV) { 0 } else { 0x20 }],
             9 => [2 << 1, 0],
+            13 if self.is(ARC) => [3 << 1, 1 << 1],
+            13 => [1 << 1, 9 << 1],
             _ => [2 << 1, 3 << 1],
         }
     }
@@ -271,8 +356,10 @@ impl Model {
 /// Unità di calcolo accese, lette dai fusibili.
 #[derive(Clone, Copy, Default)]
 pub struct Units {
-    /// Prima fetta e prima sottofetta che ci sono.
+    /// Prima fetta e prima sottofetta che ci sono; alla 12,5 le fette sono da quattro.
     first: (u32, u32),
+    /// I quarti di una Arc che ci sono, un bit l'uno: ognuno ha il suo motore di calcolo.
+    quarters: u32,
     slices: u32,
     subs: u32,
     pub eus: u32,
@@ -311,13 +398,25 @@ impl<H: Host, R: Regs> Hw<H, R> {
         true
     }
 
+    /// Un registro del motore, scritto come quelli di chi disegna (0x2000): la 12,5 ha un motore che calcola
+    /// soltanto, coi suoi. Gli altri registri restano dove sono.
+    pub fn own(&self, at: u32) -> u32 {
+        at + if at >> 12 == 2 { self.model.engine } else { 0 }
+    }
+
     /// Scrive una voce della tabella globale; `v` è fatta come quelle di `Pages`. Alla 7ª è di una parola
-    /// sola: ciò che passa i 4 GB sta nei bit 4..11, e ogni famiglia dice a modo suo «con la cache».
+    /// sola: ciò che passa i 4 GB sta nei bit 4..11, e ogni famiglia dice a modo suo «con la cache». Alla 12,5
+    /// la memoria della scheda è il bit 1, e l'indice della cache sta in cima.
     pub fn put(&mut self, i: u32, v: u64) {
-        let (lo, hi) = (v as u32 & !0xfff | 1, (v >> 32) as u32);
-        if self.model.ver == 7 {
-            let how = if v & 0xfff == CACHED { 2 } else { self.model.ivy() as u32 };
-            return self.io.w32(self.table + 4 * i, lo | hi << 4 | how << 1);
+        let (mut lo, mut hi) = (v as u32 & !0xfff | 1, (v >> 32) as u32);
+        match self.model {
+            m if m.ver == 7 => {
+                let how = if v & 0xfff == m.cached() { 2 } else { m.ivy() as u32 };
+                return self.io.w32(self.table + 4 * i, lo | hi << 4 | how << 1);
+            }
+            m if m.is(ARC) => lo |= ((v & LOCAL) >> 10) as u32,
+            m if m.is(ULTRA) => hi |= (v as u32 >> 3 & 3) << 20,
+            _ => {}
         }
         self.io.w32(self.table + 8 * i + 4, hi);
         self.io.w32(self.table + 8 * i, lo);
@@ -373,6 +472,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             m if m.is(HSW | BDW) => &[(0xa188, 0x130044)],
             m if m.is(CHV) => &[(0x1300b0, 0x1300b4), (0x1300b8, 0x1300bc)],
             m if m.is(G9) => &[(0xa278, 0xd84), (0xa188, 0x130044), (0xa270, 0xd88)],
+            m if m.is(ULTRA) => &[(0xa278, 0xd84), (0xa188, 0xdfc)],
             _ => &[(0xa278, 0xd84), (0xa188, 0x130044)],
         };
         for &(ask, ack) in parts {
@@ -394,11 +494,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(0xa090, 0);
         self.io.w32(0xa094, 0);
         // La frequenza la chiede il driver.
-        self.io.w32(0xa024, ((self.model.ver < 11) as u32) << 11 | 2 << 9 | 1 << 8 | 1 << 7 | 2 << 3 | 2);
+        let how = if self.model.ver == 13 { 0 } else { ((self.model.ver < 11) as u32) << 11 | 1 << 8 | 1 << 7 | 2 << 3 | 2 };
+        self.io.w32(0xa024, how | 2 << 9);
         Ok(())
     }
 
-    pub fn units(&self) -> Units {
+    pub fn units(&mut self) -> Units {
         let (m, r) = (self.model, |at| self.io.r32(at));
         if m.ver == 7 {
             // Ivy Bridge non dice quante unità ha: sono quelle del nome.
@@ -408,6 +509,16 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 gt => (1 << gt, [10, 8, 6, 10][r(0x911c) as usize >> 16 & 3], 7),
             };
             return Units { subs, eus: subs * each, threads: subs * each * threads, group: 64.min(each * threads), ..Units::default() };
+        }
+        if m.ver == 13 {
+            // Chi disegna e chi calcola hanno le loro sottofette; le EU sono le stesse per tutte, un bit ogni due.
+            let (draw, eus) = (r(0x913c), 2 * (r(0x9134) as u8).count_ones());
+            let work = if r(0x9144) == 0 { draw } else { r(0x9144) };
+            let (all, subs) = (draw | work, work.count_ones());
+            let quarters = (0..4).filter(|q| all >> (8 * q) & 0xff != 0).map(|q| 1 << q).sum();
+            let first = all.trailing_zeros() & 31;
+            self.model.engine = [0x18000, 0x1a000, 0x1c000, 0x24000][first as usize / 8];
+            return Units { first: (first / 4, first % 4), quarters, subs, eus: subs * eus, threads: subs * eus * 8, group: 128.min(eus * 8), ..Units::default() };
         }
         // EU accese di ogni sottofetta, un bit l'una; alla 12ª uno ogni due.
         let mut on = [[0u8; 8]; 3];
@@ -461,14 +572,15 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Ferma il motore grafico e lo riporta a com'era all'accensione; lo schermo non se ne accorge.
     pub fn reset(&mut self) -> bool {
-        self.io.w32(0x209c, mask(0, 1 << 8));
-        if self.model.is(NEW) {
+        let (stop, how, ready) = (self.own(0x209c), self.own(0x229c), self.own(0x20d0));
+        self.io.w32(stop, mask(0, 1 << 8));
+        if self.model.is(NEW | ARC) {
             // Anche chi legge i comandi in anticipo (Wa_22011802037).
-            self.io.w32(0x229c, mask(0, 1 << 10));
+            self.io.w32(how, mask(0, 1 << 10));
         }
-        self.until(1_000, |r| r.r32(0x209c) & 1 << 9 != 0);
+        self.until(1_000, |r| r.r32(stop) & 1 << 9 != 0);
         // Poi i risvegli che il motore ha chiesto e non ha ancora avuto.
-        let v = if self.model.is(NEW) { self.io.r32(0x8000) } else { 0 };
+        let v = if self.model.is(NEW | ARC) { self.io.r32(0x8000) } else { 0 };
         let parts = (v & v >> 16) >> 9 & 0x1f;
         if parts != 0 {
             self.until(1, |_| false);
@@ -478,12 +590,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
         // Pronto? Dopo un errore grave non lo dice mai: si toglie l'errore e si va avanti lo stesso.
         if self.model.ver == 7 {
             // Non glielo si può chiedere.
-        } else if self.io.r32(0x20d0) & 4 != 0 {
-            self.io.w32(0x20d0, mask(0, 4));
-            self.until(700, |r| r.r32(0x20d0) & 4 == 0);
+        } else if self.io.r32(ready) & 4 != 0 {
+            self.io.w32(ready, mask(0, 4));
+            self.until(700, |r| r.r32(ready) & 4 == 0);
         } else {
-            self.io.w32(0x20d0, mask(0, 1));
-            self.until(700, |r| r.r32(0x20d0) & 2 != 0);
+            self.io.w32(ready, mask(0, 1));
+            self.until(700, |r| r.r32(ready) & 2 != 0);
         }
         // Solo il motore grafico, o tutta la scheda. Due volte: la prima può dirsi finita troppo presto.
         let ok = [2, 1].iter().any(|&what| {
@@ -494,7 +606,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         });
         self.until(50, |_| false);
         if self.model.ver > 7 {
-            self.io.w32(0x20d0, mask(1, 0));
+            self.io.w32(ready, mask(1, 0));
         }
         if !ok {
             self.io.note(format_args!("non si riavvia"));
@@ -502,13 +614,39 @@ impl<H: Host, R: Regs> Hw<H, R> {
         ok
     }
 
+    /// Alla 12,5 molti registri hanno una copia per ogni pezzo della scheda: da qui in poi si legge da un pezzo che
+    /// c'è, e si scrive in tutti. Quale pezzo, lo dice l'indirizzo.
+    fn steer(&mut self, u: &Units, at: u32) {
+        // Prima fetta di memoria, e il suo primo banco di cache L3.
+        let (part, bank) = ((self.io.r32(0x9118) & 0xf).trailing_zeros() & 3, self.io.r32(0x9114) >> 4 & 1 ^ 1);
+        let (group, one) = match (at >> 8, self.model.is(ARC)) {
+            (0xb0..=0xb3, true) => (2 * part, 0),
+            (0xb1..=0xb3, false) => (part, 2 * bank),
+            (0xe9, true) => (part, 0),
+            (0x87 | 0xb0 | 0xcf, _) => (0, 0),
+            _ => u.first,
+        };
+        let (pick, v) = if self.model.is(ARC) { (0xfdc, group << 27 | one << 24) } else { (0xfd4, group << 8 | one) };
+        self.io.w32(pick, 1 << 31 | v);
+    }
+
     /// Rimette ciò che il riavvio ha tolto: correzioni, tabelle delle cache, modo del motore.
     pub fn prepare(&mut self, u: &Units, status: u32) {
         let m = self.model;
+        if m.is(ULTRA) {
+            // Nei Core Ultra le copie le sceglie anche il firmware: a turno.
+            self.until(100, |r| r.r32(0xfd0) & 1 == 1);
+        } else if m.is(ARC) {
+            self.io.w32(0xfd0, 2 << 24);
+            self.io.w32(0xfd8, 2 << 24);
+        }
         // Un registro che ogni sottofetta ha per sé si legge dalla prima che c'è.
         let (shift, slices, subs) = if m.is(NEW) { (27, 0xf, 7) } else { (26, 3, 3) };
         let steer = (G9 | NEW, 0xfdc, slices << shift | subs << 24, u.first.0 << shift | u.first.1 << 24);
         for &(_, at, clear, set) in [steer].iter().chain(CHIP).filter(|f| m.is(f.0)) {
+            if m.ver == 13 {
+                self.steer(u, at);
+            }
             let v = self.io.r32(at) & !clear | set;
             self.io.w32(at, v);
             let now = self.io.r32(at);
@@ -518,19 +656,26 @@ impl<H: Host, R: Regs> Hw<H, R> {
             }
         }
         for f in ENGINE.iter().filter(|f| m.is(f.0)) {
-            self.io.w32(f.1, mask(f.2, f.3));
+            self.io.w32(self.own(f.1), mask(f.2, f.3));
+        }
+        if m.is(ARC) {
+            // Tutti i quarti lavorano per il nostro motore: quello del primo che c'è.
+            let ours = u.quarters.trailing_zeros();
+            let list = (0..4).map(|q| if u.quarters >> q & 1 == 1 { ours } else { 7 } << (3 * q)).sum();
+            self.io.w32(0x14804, mask(0xfff, list));
         }
         // Niente interruzioni, e nessun errore di prima.
-        self.io.w32(0x2098, !0);
-        self.io.w32(0x20a8, !0);
-        self.io.w32(if m.ver == 12 { 0xcec4 } else { 0x4094 }, 0);
+        self.io.w32(self.own(0x2098), !0);
+        self.io.w32(self.own(0x20a8), !0);
+        self.io.w32(if m.ver > 11 { 0xcec4 } else { 0x4094 }, 0);
         if m.ver == 7 {
             return;
         }
         // PAT: come le voci delle tabelle usano la cache.
-        if m.ver == 12 {
-            for (i, v) in [3, 1, 2, 0, 3, 3, 3, 3].into_iter().enumerate() {
-                self.io.w32(0x4800 + 4 * i as u32, v);
+        if m.ver > 11 {
+            let pat: &[u32] = if m.is(ULTRA) { &[0, 4, 12, 2, 3] } else { &[3, 1, 2, 0, 3, 3, 3, 3] };
+            for (i, v) in (0..).zip(pat) {
+                self.io.w32(0x4800 + 4 * i, *v);
             }
         } else if m.ver == 11 {
             for (i, v) in [0x07, 0x09, 0x03, 0, 0x0b, 0x1b, 0x2b, 0x3b].into_iter().enumerate() {
@@ -550,9 +695,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.io.w32(0x4024, 0);
         }
         // MOCS: 0 (3 dalla 11ª) senza cache, 2 con la cache, le altre come dice la tabella delle pagine;
-        // alla 12ª come la 2, salvo quelle che la scheda usa per conto suo.
+        // alla 12ª come la 2, salvo quelle che la scheda usa per conto suo. Alla 12,5 ne bastano due, e solo i Core
+        // Ultra ne hanno anche per la cache fuori dalla scheda.
         if m.ver > 8 {
             let entry = |i: u32| match i {
+                1 if m.is(ARC) => (0, 0xd0),
+                9 if m.is(ULTRA) => (0x10c, 0x50),
+                _ if m.ver == 13 => (0x100, 0xb0),
                 3 | 51 if m.ver == 12 => (0x05, 0x10),
                 49 | 61 if m.ver == 12 => (0x05, 0x30),
                 50 | 60 | 62 | 63 if m.ver == 12 => (0x37, 0x10),
@@ -564,20 +713,38 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 63 if !m.is(LOW9) => (0x37, 0x10),
                 _ => (if m.ver == 11 { 0 } else { 0x30 }, 0x30),
             };
-            for i in 0..64 {
-                self.io.w32(if m.ver == 12 { 0x4000 } else { 0xc800 } + 4 * i, entry(i).0);
+            let rows = if m.is(ULTRA) { 16 } else { 64 };
+            for i in 0..if m.is(ARC) { 0 } else { rows } {
+                self.io.w32(if m.ver > 11 { 0x4000 } else { 0xc800 } + 4 * i, entry(i).0);
             }
-            for i in 0..32 {
+            for i in 0..rows / 2 {
                 self.io.w32(0xb020 + 4 * i, entry(2 * i).1 | entry(2 * i + 1).1 << 16);
             }
         }
+        if m.is(ULTRA) {
+            self.io.w32(0xfd0, 1);
+        }
         // Il motore prende liste di contesti.
-        self.io.w32(0x229c, if m.is(NEW) { mask(1 << 10, 1 << 3) } else { mask(0, 1 << 15) });
-        self.io.w32(0x209c, mask(1 << 8, 0));
-        self.io.w32(0x2080, status);
-        self.io.w32(0x20b4, !0);
-        self.io.w32(0x20b0, !0);
-        self.io.w32(0x20b4, !1);
+        let how = if m.ver > 9 { mask(1 << 10, 1 << 3) } else { mask(0, 1 << 15) };
+        for (at, v) in [(0x229c, how), (0x209c, mask(1 << 8, 0)), (0x2080, status), (0x20b4, !0), (0x20b0, !0), (0x20b4, !1)] {
+            self.io.w32(self.own(at), v);
+        }
+    }
+
+    /// La memoria di una Arc: dove finisce, e il pezzo del driver, il primo dopo `busy` in cui la CPU arriva.
+    pub fn memory(&mut self, busy: u64, bytes: usize) -> Option<(u64, Dma)> {
+        // In cima ci sono le tabelle della sua compressione, e sotto ciò che si è tenuto il firmware.
+        let tables = (self.io.r32(0x4910) as u64 >> 8) << 16;
+        let kept = (self.io.r32(0x10_80c4) as u64) << 32 | self.io.r32(0x10_80c0) as u64 & !(BIG - 1);
+        let end = tables.min(kept) / BIG * BIG;
+        let at = if busy > end { 0 } else { busy.next_multiple_of(BIG) };
+        let ready = self.io.r32(0x10_1010) & 1 << 7 != 0 && at + (bytes as u64) < end;
+        let cpu = if ready { self.io.reach(at, bytes) } else { None };
+        if cpu.is_none() {
+            self.io.note(format_args!("memoria in un posto inatteso (fino a {end:#x}, lo schermo a {busy:#x})"));
+        }
+        // SAFETY: `reach` mostra quel pezzo finché c'è la scheda, e da qui è solo del driver.
+        cpu.map(|cpu| (end, unsafe { Dma::new(cpu, bytes, at) }))
     }
 
     /// Accende l'anello della 7ª, vuoto: da lì in poi la scheda legge fin dove dice TAIL (0x2030).
@@ -618,7 +785,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         } else if r(0xa26c) & 1 == 1 {
             let v = r(0x44074);
             ((v & 0x3ff) + 1) * 1_000_000 + 1_000_000 / ((v >> 12 & 0xf) + 1)
-        } else if self.model.is(NEW) {
+        } else if self.model.ver > 9 {
             let v = r(0xd00);
             [24_000_000, 19_200_000, 38_400_000, 25_000_000][v as usize >> 3 & 3] >> (3 - (v >> 1 & 3))
         } else {
@@ -633,6 +800,10 @@ impl<H: Host, R: Regs> Hw<H, R> {
         let m = self.model;
         let (caps, at) = match m {
             _ if m.is(CHV) => return [0; 2],
+            _ if m.is(ULTRA) => {
+                let caps = self.io.r32(0x138000);
+                return [16, 0].map(|s| (caps >> s & 0x1ff) << 23);
+            }
             _ if m.is(LOW9) => (self.io.r32(0x138170), [0, 16]),
             _ => (self.io.r32(0x145998), [16, 0]),
         };
@@ -642,7 +813,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Scrive nel registro di avvio in che stato è rimasta.
     pub fn tell(&self) {
         for (_, w) in WATCH.iter().filter(|w| self.model.is(w.0)) {
-            let [(a, x), (b, y), (c, z), (d, t)] = w.map(|(name, at)| (name, self.io.r32(at)));
+            let [(a, x), (b, y), (c, z), (d, t)] = w.map(|(name, at)| (name, self.io.r32(self.own(at))));
             self.io.note(format_args!("{a} {x:#x}, {b} {y:#x}, {c} {z:#x}, {d} {t:#x}"));
         }
     }

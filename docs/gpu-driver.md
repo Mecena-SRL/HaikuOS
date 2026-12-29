@@ -49,7 +49,7 @@ Regole:
 | CPU (`soft`): interprete, o programmi compilati su più core (`with`) | tutto tranne lo schermo | host e QEMU |
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
-| Intel dalla 7ª alla 12ª, cioè dai Core del 2012 a quelli del 2024 ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (20 modelli) e strumento Intel, mai su scheda vera |
+| Intel dalla 7ª alla 12,5: Core dal 2012 al 2024, Core Ultra fino ad Arrow Lake, schede Arc A ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (27 modelli) e strumento Intel, mai su scheda vera |
 | AMD dalla prima GCN alle RDNA 2: Radeon HD 7000, R7, R9 e Fury, RX da 400 a 6000, i Mac dal 2013, Steam Deck, A8 e A10 dal 2014, Ryzen dal 2000 al 9000 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (48 modelli), firmware veri aperti in QEMU, mai su scheda vera |
 | NVIDIA Maxwell 2, Pascal, Turing e Ampere, da GTX 950 a RTX 3090 Ti ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (18 modelli), firmware veri, mai su scheda vera |
 | Adreno 320 ([gpu-adreno.md](gpu-adreno.md)) | tutto; per le altre 3xx solo il traduttore | tablet finto che controlla ogni passo (4 stati), microcodici veri, mai su un tablet vero |
