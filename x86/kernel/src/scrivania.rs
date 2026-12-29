@@ -271,6 +271,43 @@ fn app(nr: u64, a: u64, b: u64) -> Option<u64> {
     })
 }
 
+/// 0x13D: stato di rete e VPN come testo in `[a, a+b)`, torna i byte che servono.
+fn stato_rete(a: u64, b: u64) -> u64 {
+    let t = haiku_desk::net::in_testo(&crate::netio::desk_stato(), &crate::netio::desk_fusione(), &crate::nicpci::senza_driver(), crate::vpn::stato());
+    if let Some(m) = scrivibili(a, t.len() as u64).filter(|_| t.len() as u64 <= b) {
+        m.copy_from_slice(t.as_bytes());
+    }
+    t.len() as u64
+}
+
+/// 0x106: batteria in % (255 = nessuna), bit 8 sa dormire, bit 9 coperchio noto, bit 10 aperto.
+fn alimentazione() -> u64 {
+    crate::mac::lid();
+    let carica = crate::battery::status().first().map_or(255, |b| b.percent as u64);
+    let lid = crate::battery::lid_open().map_or(0, |a| 0x200 | (a as u64) << 10);
+    carica | (crate::acpi::can_suspend().is_some() as u64) << 8 | lid
+}
+
+/// 0x107: 0 spegni, 1 riavvia, 2 sospendi (vero dopo il risveglio). La scrivania ha già salvato.
+fn alimenta(cosa: u64) -> u64 {
+    match cosa {
+        0 => {
+            crate::acpi::poweroff();
+            0
+        }
+        1 => {
+            crate::acpi::reboot();
+            0
+        }
+        _ => {
+            let mut fatto = false;
+            su_pila(|| fatto = crate::acpi::suspend());
+            user::arma_scrivania();
+            u64::from(fatto)
+        }
+    }
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -310,6 +347,8 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             }
             0
         }
+        0x106 => alimentazione(),
+        0x107 => alimenta(a),
         0x110 => docs(a, b),
         // Servizio dei file a pezzi (docs/servizio-file.md). Errore = `u64::MAX`.
         0x120 => apri(a, b).unwrap_or(u64::MAX),
@@ -323,6 +362,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             0
         }
         0x134 => porte(a, b),
+        0x13D => stato_rete(a, b),
         0x150..=0x159 => {
             let mut r = None;
             su_pila(|| r = app(nr, a, b));

@@ -1,17 +1,23 @@
 //! Testo e memoria: `string.h`, `wchar.h`, `ctype.h`.
 use crate::*;
+#[cfg(target_arch = "x86")]
+pub use crate::x86::{memcpy, memmove};
+#[cfg(target_arch = "x86_64")]
 use core::arch::naked_asm;
 
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
     naked_asm!("mov rax, rcx", "mov r9, rdi", "mov r10, rsi", "mov rdi, rcx", "mov rsi, rdx", "mov rcx, r8", "rep movsb", "mov rdi, r9", "mov rsi, r10", "ret")
 }
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8 {
     naked_asm!("mov r9, rdi", "mov r10, rcx", "mov rdi, rcx", "mov eax, edx", "mov rcx, r8", "rep stosb", "mov rdi, r9", "mov rax, r10", "ret")
 }
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {

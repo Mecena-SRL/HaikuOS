@@ -18,7 +18,7 @@ use haudio::smf::{Player, Song};
 use haudio::synth::{Synth, Zone, DRUMS, RATE};
 
 use crate::smp::{self, POOL};
-use crate::snd::{with, SYSTEM};
+use crate::snd::{attach, with, SYSTEM};
 
 #[derive(Default)]
 struct State {
@@ -196,7 +196,7 @@ pub fn open(song: Song) -> Option<Box<dyn Voce>> {
     }
     p.run(want.is_empty());
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p)).ok()?;
+        let id = attach(e, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p))?;
         e.hold(id, true);
         e.calm(id);
         Some(id)

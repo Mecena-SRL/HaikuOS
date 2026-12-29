@@ -74,3 +74,32 @@ pub fn snr(want: &[f64], got: &[f64], ch: usize, late: usize, skip: usize) -> f6
     let (s, e) = w.iter().zip(g).fold((0.0, 0.0), |(s, e), (w, g)| (s + w * w, e + (w - g) * (w - g)));
     10.0 * (s / e.max(1e-30)).log10()
 }
+
+/// Un messaggio AAC in LATM (ISO 14496-3, §1.7.3), letto campo per campo: come è fatto il suono, e il blocco.
+pub fn latm(m: &[u8]) -> Option<([u8; 2], Vec<u8>)> {
+    let mut at = 0;
+    let mut bits = |n: usize| {
+        let v = (at..at + n).try_fold(0u32, |v, i| Some(v << 1 | (*m.get(i / 8)? >> (7 - i % 8) & 1) as u32));
+        at += n;
+        v
+    };
+    // Dice com'è fatto; versione 0, tutto insieme, un blocco, un programma, uno strato.
+    if bits(1 + 1)? != 0 || bits(1)? != 1 || bits(6 + 4 + 3)? != 0 {
+        return None;
+    }
+    let asc = (bits(16)? as u16).to_be_bytes();
+    // Lunghezza detta ogni volta, bit variabili, nient'altro dietro.
+    if bits(3)? != 0 || bits(8)? != 0xFF || bits(2)? != 0 {
+        return None;
+    }
+    let mut n = 0;
+    loop {
+        let b = bits(8)?;
+        n += b as usize;
+        if b < 255 {
+            break;
+        }
+    }
+    let data = (0..n).map(|_| Some(bits(8)? as u8)).collect::<Option<Vec<u8>>>()?;
+    (at.div_ceil(8) == m.len()).then_some((asc, data))
+}

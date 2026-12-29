@@ -389,7 +389,7 @@ impl Consegna {
                 l.suoni.push_back(aac.encode(&core::mem::replace(&mut l.avanzo, resto)));
             }
             if ultimo {
-                l.suoni.push_back(aac.encode(&[]));
+                l.suoni.extend(aac.finish(l.campioni as usize));
             }
         } else {
             let da = mxf::samples(n, HZ, rate) as i64;

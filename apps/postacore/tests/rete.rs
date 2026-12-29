@@ -352,3 +352,32 @@ fn accesso_microsoft() {
     ora_avanti(&mut p, &mut cavo);
     assert!(p.msgs.iter().any(|m| m.folder == ARRIVO && m.subj == "Con Microsoft"));
 }
+
+/// La posta nuova arriva senza aspettare il controllo del minuto (IDLE): il tempo qui non passa.
+#[test]
+fn posta_subito() {
+    use haiku_posta::{Posta, ARRIVO};
+    let srv = server();
+    let mut cavo = Cavo::default();
+    let mut p = Posta::new();
+    let giri = |p: &mut Posta, c: &mut Cavo| (0..200).for_each(|_| _ = p.giro(c, 5000));
+    ora_avanti(&mut p, &mut cavo);
+    p.key(haiku_posta::K_MENU | 17);
+    for v in ["prova@haiku.test", "prova pw", &format!("127.0.0.1:{}", srv.1), &format!("127.0.0.1:{}", srv.2)] {
+        v.chars().for_each(|c| _ = p.key(c as u32));
+        p.key(9);
+    }
+    p.key(haiku_posta::K_MENU | 18);
+    ora_avanti(&mut p, &mut cavo);
+    giri(&mut p, &mut cavo);
+    let prima = p.msgs.iter().filter(|m| m.folder == ARRIVO).count();
+    assert!(prima > 0);
+    // Un altro programma consegna un messaggio.
+    let mut s = TcpStream::connect(("127.0.0.1", srv.2)).unwrap();
+    s.write_all(b"EHLO x\r\nAUTH PLAIN AHByb3ZhQGhhaWt1LnRlc3QAcHJvdmEgcHc=\r\nMAIL FROM:<a@b>\r\nRCPT TO:<c@d>\r\nDATA\r\nSubject: subito\r\nDate: 20 Dec 2026 10:00:00 +0100\r\n\r\nx\r\n.\r\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    giri(&mut p, &mut cavo);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    giri(&mut p, &mut cavo);
+    assert_eq!(p.msgs.iter().filter(|m| m.folder == ARRIVO).count(), prima + 1);
+}

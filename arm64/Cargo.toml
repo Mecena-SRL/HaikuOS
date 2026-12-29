@@ -14,7 +14,7 @@ haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
 haiku-desk = { path = "../desk", optional = true, default-features = false }
-haudio = { path = "../haudio", optional = true, features = ["gm"] }
+haudio = { path = "../haudio", optional = true }
 haiku-virtio = { path = "../virtio", optional = true }
 haiku-tbolt = { path = "../tbolt", optional = true }
 

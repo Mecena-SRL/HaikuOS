@@ -142,9 +142,8 @@ impl View {
 
 /// `NMLISTVIEW`, e `NMITEMACTIVATE` che è uguale fino a qui.
 unsafe fn event(h: Hwnd, code: i32, i: i32, sub: i32, now: u32, old: u32, p: (i32, i32)) -> isize {
-    let two = |a: u32, b: u32| a as usize | (b as usize) << 32;
     let param = with(h, |_, x: &mut View| x.param(i)).unwrap_or(0);
-    notify(h, code, &[two(i as u32, sub as u32), two(now, old), two(if now != old { 8 } else { 0 }, p.0 as u32), p.1 as u32 as usize, param as usize, 0])
+    notify(h, code, &pack(&[D(i as u32), D(sub as u32), D(now), D(old), D(if now != old { 8 } else { 0 }), D(p.0 as u32), D(p.1 as u32), Q(param as usize), Q(0)]))
 }
 
 /// Un avviso con una voce dentro (`NMLVDISPINFO`): il testo va e viene. Senza testo è un nome lasciato com'era.

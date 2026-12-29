@@ -271,8 +271,13 @@ fn accendi(g: &mut Giro, conf: &Conf) -> Stato {
     Stato::Collego
 }
 
+pub fn accesa() -> bool {
+    scelta::get().is_some_and(|v| v.accesa)
+}
+
 /// Un giro, dal ciclo principale dopo `nic::poll_all`.
 pub fn poll() {
+    let _t = crate::misure::qui(crate::misure::VPN);
     let g = giro();
     if scelta::gen() != g.gen {
         g.gen = scelta::gen();

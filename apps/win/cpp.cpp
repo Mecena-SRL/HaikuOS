@@ -1,6 +1,6 @@
 // Eccezioni e tipi del C++ nel layer Windows (apps/hcrt/src/{seh,cxx}.rs). Lo stesso file con due compilatori:
 // x86_64-w64-mingw32-g++ -O2 -s -static -o apps/bin/win-cpp-x86_64.exe apps/win/cpp.cpp
-// e nella forma di Visual C++, con clang e senza intestazioni di Microsoft: apps/win/cpp-ms.sh 3|4 (win-cpp3, win-cpp4)
+// e nella forma di Visual C++, con clang e senza intestazioni di Microsoft: apps/win/cpp-ms.sh 3|4|32 (win-cpp3, win-cpp4, e a 32 bit)
 #ifdef MS
 #include "cpp-ms.h"
 #else
@@ -97,6 +97,10 @@ __declspec(noinline) int con_try(volatile int *p, int d) {
 }
 #endif
 
+#ifdef __i386__
+#define Rip Eip
+#define Rax Eax
+#endif
 static int visti;
 static LONG CALLBACK ripara(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && e->ExceptionRecord->ExceptionInformation[1] == 0x1234) {
@@ -107,7 +111,7 @@ static LONG CALLBACK ripara(EXCEPTION_POINTERS *e) {
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
-__declspec(noinline) int storto(long long a) { int r; __asm__ volatile("mov (%1), %0" : "=a"(r) : "c"(a)); return r; }
+__declspec(noinline) int storto(ULONG_PTR a) { int r; __asm__ volatile("mov (%1), %0" : "=a"(r) : "c"(a)); return r; }
 
 static DWORD WINAPI filo(void *p) { *(int *)p = prendi(2) + annidate(); return 0; }
 

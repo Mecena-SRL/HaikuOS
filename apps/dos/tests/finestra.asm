@@ -122,6 +122,7 @@ wndproc:
         push ds
         push word ps-data
         api 2, 39               ; BeginPaint
+        mov [hdc-data], ax
         push ax
         push word 16
         push word 16
@@ -131,10 +132,10 @@ wndproc:
         api 3, 33               ; TextOut
         push dword 0x0000ffff   ; giallo
         api 3, 66               ; CreateSolidBrush
-        push word [bp+14]
+        push word [hdc-data]
         push ax
         api 3, 45               ; SelectObject
-        push word [bp+14]
+        push word [hdc-data]
         push word 16
         push word 60
         push word 200
@@ -178,6 +179,7 @@ code_end:
 data:   times 16 db 0           ; il "task header"
 instance: dw 0
 hwnd:   dw 0
+hdc:    dw 0
 class:  dw 3
         dd 0
         dw 0, 0, 0, 0, 0, 0x100 ; il pennello bianco di serie
