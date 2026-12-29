@@ -57,6 +57,7 @@ pub mod app;
 pub mod archivi;
 pub mod apps;
 pub mod desk;
+pub mod dizionario;
 pub mod exe;
 pub mod fornitori;
 pub mod incluse;

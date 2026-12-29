@@ -155,6 +155,21 @@ impl<T: AsRef<[u8]>> Source for T {
     }
 }
 
+/// Un file ceduto da un albero (`Tree::give`): si legge finché serve, poi sparisce dal disco.
+pub struct Given(Rc<dyn Store>, u64);
+
+impl Given {
+    pub fn read(&self, off: u64, len: usize) -> Vec<u8> {
+        self.0.read(self.1, off, len)
+    }
+}
+
+impl Drop for Given {
+    fn drop(&mut self) {
+        self.0.remove(&alloc::format!("{GONE}/+{}", self.1));
+    }
+}
+
 /// Contenuto di un file: suo, o un tratto del pacchetto (inizio, byte), copiato solo se il programma lo cambia.
 #[derive(Clone)]
 enum Data {
@@ -521,6 +536,15 @@ impl Tree {
     fn remove_name(&mut self, id: u64) {
         let (up, name) = (self.nodes[id as usize].parent, self.name(id));
         self.nodes[up].kids.remove(&name);
+    }
+
+    /// Cede il file `id` che sta sul disco: dall'albero sparisce, e non se ne copia niente.
+    pub fn give(&mut self, id: u64) -> Option<Given> {
+        let (p, d) = (self.spot(id)?, self.disk.as_ref()?);
+        let Data::Disk(n, _) = self.nodes[id as usize].data else { return None };
+        let g = d.store.rename(&p, &alloc::format!("{GONE}/+{n}")).then(|| Given(d.store.clone(), n))?;
+        self.remove_name(id);
+        Some(g)
     }
 
     /// Il file non è più quello del pacchetto (o non c'era).
