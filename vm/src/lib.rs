@@ -2,10 +2,13 @@
 //! seriale, CMOS). Senza `unsafe` e senza kernel: si prova sul PC (`cargo test`).
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod abi;
 pub mod carica;
 pub mod disp;
 pub mod iso;
+pub mod rete;
 pub mod virtio;
 
 use abi::*;
@@ -34,16 +37,19 @@ pub trait Casa {
     fn scrive(&mut self, b: u8);
     /// CPUID della macchina vera.
     fn cpuid(&mut self, foglia: u32, sotto: u32) -> [u32; 4];
+    /// Un pacchetto ethernet uscito dalla scheda di rete dell'ospite.
+    fn trasmesso(&mut self, _pacchetto: &[u8]) {}
 }
 
 pub struct Macchina {
     pub d: disp::Dispositivi,
     pub blocco: virtio::Blocco,
+    pub scheda: virtio::Scheda,
 }
 
 impl Macchina {
     pub const fn new() -> Self {
-        Self { d: disp::Dispositivi::new(), blocco: virtio::Blocco::new() }
+        Self { d: disp::Dispositivi::new(), blocco: virtio::Blocco::new(), scheda: virtio::Scheda::new() }
     }
 
     /// Prima di rientrare nell'ospite: consegna l'interruzione più urgente, se si può.
@@ -68,7 +74,8 @@ impl Macchina {
                 let (porta, n, entra) = (s.info as u16, (s.info >> 16) as u8, s.info >> 24 & 1 != 0);
                 let maschera = u64::MAX >> (64 - 8 * u32::from(n.clamp(1, 4)));
                 if entra {
-                    let v = self.blocco.porta_leggi(porta, disco.lungo() / 512).unwrap_or_else(|| self.d.leggi(porta, casa.ora_us()));
+                    let v = self.blocco.porta_leggi(porta, disco.lungo() / 512).or_else(|| self.scheda.porta_leggi(porta));
+                    let v = v.unwrap_or_else(|| self.d.leggi(porta, casa.ora_us()));
                     let v = u64::from(v) & maschera;
                     // A 32 bit si azzera la metà alta, a 8 e 16 no.
                     s.r[RAX] = if n == 4 { v } else { s.r[RAX] & !maschera | v };
@@ -76,6 +83,11 @@ impl Macchina {
                     let v = (s.r[RAX] & maschera) as u32;
                     if let Some(irq) = self.blocco.porta_scrivi(porta, v, ram, disco) {
                         self.d.pic.alza(irq);
+                    }
+                    if self.scheda.porta_scrivi(porta, v) {
+                        if let Some(irq) = self.scheda.trasmessi(ram, |p| casa.trasmesso(p)) {
+                            self.d.pic.alza(irq);
+                        }
                     }
                     if let Some(b) = self.d.scrivi(porta, v, casa.ora_us()) {
                         casa.scrive(b);
