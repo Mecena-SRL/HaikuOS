@@ -2129,6 +2129,55 @@ pub fn set_space_limit(path: &str, uid: Option<u32>, max: u64) -> bool {
     true
 }
 
+/// I file cancellati sotto `path` che le copie hanno ancora, con `text` nel nome: uno più di quanti se ne mostrano.
+pub fn deleted_files(path: &str, text: &str) -> Vec<haiku_desk::apps::server::Cancellato> {
+    use haiku_desk::apps::server::{Cancellato, MOSTRATI};
+    let Some((ds, inner)) = PoolStore::route(path) else { return Vec::new() };
+    let Some(p) = st().pool.as_mut() else { return Vec::new() };
+    let l = p.deleted(ds, &inner, text, MOSTRATI + 1).unwrap_or_else(|e| {
+        crate::console::puts(&format!("[errore] Kintsugi: file cancellati di {path}: {}\n", why(e)));
+        Vec::new()
+    });
+    let inner = inner.trim_end_matches('/');
+    l.into_iter()
+        .map(|d| Cancellato {
+            nome: d.path.strip_prefix(inner).unwrap_or(&d.path).trim_start_matches('/').into(),
+            cartella: d.ftype == kintsugi::FileType::Dir,
+            quando: ((d.mtime - 1_767_225_600).max(0) / 60) as u32,
+            byte: d.size,
+            copia: d.snap,
+        })
+        .collect()
+}
+
+/// Prova in QEMU: un file della condivisione, cancellato dopo una copia, si ritrova e torna.
+#[cfg(feature = "nas-test")]
+pub fn prova_cancellati() {
+    use haiku_server::vfs::Store;
+    let mut s = PoolStore;
+    let f = "/volumi/Prova/Persi/lettera.txt";
+    let _ = s.mkdir("/volumi/Prova/Persi", None);
+    let _ = s.write(f, b"cara anna", None);
+    let copia = PoolStore::volume("Prova").zip(st().pool.as_mut()).is_some_and(|(ds, p)| p.snapshot(ds, "prova").is_ok());
+    let _ = s.remove(f);
+    let l = deleted_files("/volumi/Prova", "LETTERA");
+    let ok = copia && s.stat(f).is_none() && l.len() == 1 && l[0].nome == "Persi/lettera.txt" && bring_back(f, l[0].copia) == Ok(1) && s.stat(f).is_some_and(|e| e.size == 9) && deleted_files("/volumi/Prova", "").is_empty();
+    crate::console::puts(if ok { "[ok] Kintsugi: file cancellato ritrovato nella copia\n" } else { "[ERRORE] Kintsugi: file cancellato non ritrovato\n" });
+}
+
+/// Rimette un file cancellato com'era nella copia `snap`. I nomi e la grandezza non finiscono sul log.
+pub fn bring_back(path: &str, snap: u64) -> Result<u32, &'static str> {
+    let (ds, inner) = PoolStore::route(path).ok_or("Non riuscito")?;
+    let p = st().pool.as_mut().ok_or("Non riuscito")?;
+    p.bring_back(ds, snap, &inner).and_then(|n| p.save().map(|_| n)).map_err(|e| match e {
+        Error::NoSpace => "Non c'è abbastanza spazio",
+        Error::Quota => "Supera il limite di spazio",
+        Error::Exists => "Lì c'è già un file con questo nome",
+        Error::Invalid => "Era in una cassaforte cancellata: non si può rimettere",
+        _ => "Non riuscito",
+    })
+}
+
 /// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
 pub fn set_folder_rules(path: &str, who: haiku_desk::apps::server::Riservata) -> bool {
     use haiku_server::Access;

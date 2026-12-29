@@ -10,7 +10,7 @@
 use super::about::{mem, since};
 use super::mini::Hits;
 use crate::app::*;
-use crate::fs::{human_size, Fs};
+use crate::fs::{date_str, human_size, Fs};
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_sym, Sym};
@@ -47,7 +47,7 @@ const GUEST: u16 = 20;
 const SH_DEL: u16 = 21;
 const SH_ADD: u16 = 22;
 const SH_DISK: u16 = 23;
-const F_BASE: u16 = 30; // 30..=34: nome utente, password, nome condivisione, percorso, porta
+const F_BASE: u16 = 30; // 30..=35: nome utente, password, nome condivisione, percorso, porta, file cancellato
 const PORT_SET: u16 = 41;
 const PORT_DEF: u16 = 42;
 const WARN: u16 = 43;
@@ -91,7 +91,29 @@ pub struct Regole {
     /// Byte occupati e limite (0: nessuno) di una cartella, o di un utente nel disco che la contiene.
     pub spazio: fn(&str, Option<Uid>) -> (u64, u64),
     pub limita: fn(&str, Option<Uid>, u64) -> bool,
+    /// I file cancellati sotto un percorso che le copie automatiche hanno ancora, con quel testo nel nome.
+    pub cancellati: fn(&str, &str) -> Vec<Cancellato>,
+    /// Rimette al suo posto quello con questo percorso, com'era in quella copia. Dà quanti file, o perché no.
+    pub rimetti: fn(&str, u64) -> Result<u32, &'static str>,
 }
+
+/// Un file (o una cartella) cancellato, ritrovato in una copia automatica.
+#[derive(Clone)]
+pub struct Cancellato {
+    /// Dentro la condivisione, senza `/` davanti.
+    pub nome: String,
+    pub cartella: bool,
+    /// L'ultima modifica (minuti dal 1/1/2026) e i byte.
+    pub quando: u32,
+    pub byte: u64,
+    pub copia: u64,
+}
+
+/// Quanti cancellati si mostrano: per gli altri si scrive più nome.
+pub const MOSTRATI: usize = 20;
+/// «Cerca» fra i cancellati, e «Rimetti» della prima riga.
+pub const CERCA_C: u16 = 1700;
+pub const RIMETTI: u16 = 1701; // 1701..=1720
 
 /// I limiti da scegliere: nessuno, poi in GB.
 const SPAZI: [u64; 12] = [0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000];
@@ -123,13 +145,15 @@ pub struct Server {
     sel: Option<Uid>,
     /// Il servizio di cui si vede la scheda (indice in `CATALOG`).
     svc: Option<usize>,
-    /// Il campo in cui si scrive: 0 nome, 1 password, 2 nome condivisione, 3 percorso, 4 porta.
+    /// Il campo in cui si scrive: 0 nome, 1 password, 2 nome condivisione, 3 percorso, 4 porta, 5 file cancellato.
     focus: Option<u8>,
     /// Il fuoco della tastiera tra gli elementi della pagina (frecce e Invio).
     kb: Option<usize>,
     /// Quanti elementi dell'ultimo disegno stanno nella barra laterale (non nella pagina).
     side: usize,
-    pub fields: [TextField; 5],
+    pub fields: [TextField; 6],
+    /// I cancellati trovati; `None` se non si è ancora cercato.
+    trovati: Option<Vec<Cancellato>>,
     pub shares: Shares,
     share_sel: Option<String>,
     /// Le cartelle della condivisione scelta e quella aperta.
@@ -181,6 +205,7 @@ impl Server {
             kb: None,
             side: 0,
             fields: Default::default(),
+            trovati: None,
             shares: Shares::default(),
             share_sel: None,
             dirs: Vec::new(),
@@ -332,7 +357,30 @@ impl Server {
     fn pick_share(&mut self, name: Option<String>) {
         self.share_sel = name;
         self.dir_sel = None;
+        self.trovati = None;
+        self.fields[5] = TextField::default();
         self.read_dirs();
+    }
+
+    fn cerca_cancellati(&mut self) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        self.trovati = sh.zip(regole()).map(|(s, r)| (r.cancellati)(&s.path, self.fields[5].text.trim()));
+    }
+
+    fn rimetti(&mut self, i: usize) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        let (Some(r), Some(s), Some(c)) = (regole(), sh, self.trovati.as_ref().and_then(|v| v.get(i))) else { return };
+        self.note = match (r.rimetti)(&format!("{}/{}", s.path.trim_end_matches('/'), c.nome), c.copia) {
+            Ok(1) => "Rimesso al suo posto".into(),
+            Ok(n) => format!("{} {n} {}", say("Rimessi", "Put back"), say("file", "files")),
+            Err(e) => e.into(),
+        };
+        self.cerca_cancellati();
+        self.read_dirs();
+    }
+
+    fn amministra(&self) -> bool {
+        self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled)
     }
 
     /// Apre una cartella della condivisione scelta (anteprime).
@@ -350,7 +398,7 @@ impl Server {
     fn set_dir(&mut self, who: Riservata) {
         let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
         let (Some(r), Some(s), Some(d)) = (regole(), sh, self.dir_sel.and_then(|i| self.dirs.get(i))) else { return };
-        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+        if !self.amministra() {
             self.note = "Serve un amministratore".into();
             return;
         }
@@ -386,7 +434,7 @@ impl Server {
 
     fn cambia_spazio(&mut self, uid: Option<Uid>, piu: bool) {
         let Some(r) = regole() else { return };
-        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+        if !self.amministra() {
             self.note = "Serve un amministratore".into();
             return;
         }
@@ -580,7 +628,7 @@ impl Server {
                     self.note = if r.is_ok() { "Condivisione rimossa".into() } else { "Non riuscito".into() };
                 }
             }
-            f @ 30..=34 => self.focus = Some((f - F_BASE) as u8),
+            f @ 30..=35 => self.focus = Some((f - F_BASE) as u8),
             SH_ADD => self.add_share(),
             SH_DISK => self.new_disk = !self.new_disk,
             GUEST => {
@@ -606,6 +654,8 @@ impl Server {
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
             o @ 1200..=1299 => self.toggle_only((o - ONLY) as usize),
+            CERCA_C => self.cerca_cancellati(),
+            r @ 1701..=1720 => self.rimetti((r - RIMETTI) as usize),
             BACK => self.back(),
             HN_OK => {
                 if let Some(n) = net::hnet() {
@@ -643,6 +693,7 @@ impl Server {
             _ => (4, 5),
         };
         match k {
+            Key::Enter if f == 5 => self.cerca_cancellati(),
             Key::Tab => self.focus = Some(if f + 1 >= hi { lo } else { f + 1 }),
             Key::Enter if self.pane == 1 => self.add_share(),
             Key::Enter if self.pane == 8 => self.add_user(cx.now_ms),
@@ -883,6 +934,7 @@ impl Server {
             self.hits.area(zone[0].1, GUEST);
             y = sotto - 6;
             y = self.page_dirs(cx, p, area, y, &users);
+            y = self.page_cancellati(cx, p, area, y);
             let label = if self.confirm == Some(SH_DEL) { "Premi di nuovo: rimuovi" } else { "Rimuovi condivisione" };
             let bw = if two { area.w } else { 190 };
             let b = Rect::new(area.r() - bw, y, bw, 28);
@@ -925,6 +977,50 @@ impl Server {
             }
         }
         g.b()
+    }
+
+    /// I file cancellati dalla condivisione che le copie automatiche hanno ancora. I nomi, anche delle cartelle
+    /// riservate, li vede solo chi amministra.
+    fn page_cancellati(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
+        if regole().is_none() || !self.amministra() {
+            return y;
+        }
+        let th = *cx.th;
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "File cancellati", &th);
+        let bw = if self.wide_enough(area) { 150 } else { 80 };
+        field(p, &th, &mut self.hits, Rect::new(area.x, y, area.w - bw - 8, 30), &self.fields[5], tr("Nome, o niente per vederli tutti"), self.focus == Some(5), false, F_BASE + 5);
+        button(p, &th, &mut self.hits, Rect::new(area.r() - bw, y + 1, bw, 28), "Cerca", true, CERCA_C);
+        y += 42;
+        let Some(trovati) = &self.trovati else { return y };
+        if trovati.is_empty() {
+            let g = gruppo::riquadro(p, area.x, y, area.w, 1, 2 * gruppo::alta(&th), &th);
+            empty(p, &th, g, "Nelle copie automatiche non c'è.");
+            return y + g.h + 16;
+        }
+        let tw = p.text_w_ex(th.fs, "Rimetti", Face::Ui, Weight::Bold) + 28;
+        let v: Vec<Riga> = trovati.iter().take(MOSTRATI).map(|c| {
+            let (dove, nome) = c.nome.rsplit_once('/').unwrap_or(("", &c.nome));
+            let mut nota = date_str(c.quando, cx.now_min);
+            if !c.cartella {
+                nota = format!("{nota} · {}", human_size(c.byte));
+            }
+            if !dove.is_empty() {
+                nota = format!("{nota} · {dove}");
+            }
+            let (s, t) = if c.cartella { (Sym::Folder, rgb(0x3F5FA8)) } else { (Sym::Clock, rgb(0x7A7F8C)) };
+            Riga::new(nome, nota).vera().segno(Segno::Tessera(s, t)).fine(Fine::Posto(tw))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (k, z) in zone.iter().enumerate() {
+            let b = Rect::new(z.1.r() - tw, z.1.cy() - 14, tw, 28);
+            ui::tasto(p, b, "Rimetti", ui::Peso::Normale, false, &th);
+            self.hits.area(b, RIMETTI + k as u16);
+        }
+        if trovati.len() > MOSTRATI {
+            p.text_fit(area.x + 4, sotto - 8, th.fs - 2, tr("Ce ne sono altri: scrivi una parte del nome."), th.text2, area.w - 8, Weight::Regular);
+            return sotto + 14;
+        }
+        sotto - 6
     }
 
     /// Le cartelle della condivisione: ognuna si può riservare ad alcuni.
@@ -1250,7 +1346,7 @@ impl App for Server {
         self.said = None;
         self.kb = None;
         let id = self.hits.at(x, y).or(self.lato.hit(x, y));
-        if !matches!(id, Some(30..=34)) {
+        if !matches!(id, Some(30..=35)) {
             self.focus = None;
         }
         match id {

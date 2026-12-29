@@ -138,6 +138,7 @@ pub fn load() {
     let _ = haiku_server::vfs::Store::mkdir(&mut st, "/volumi/Prova/Stretta", Some(anna));
     kfs::set_space_limit("/volumi/Prova/Stretta", None, 1000);
     kfs::set_space_limit("/volumi/Prova", Some(carla), 3000);
+    kfs::prova_cancellati();
     let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna), haiku_server::services::Who::User(carla)]);
     let _ = reg.set_only(&acc, anna, "sftp", alloc::vec![haiku_server::services::Who::User(anna)]);
     // Un NAS già abbinato (chiave segreta [1; 32]); chi ha [3; 32] no.
