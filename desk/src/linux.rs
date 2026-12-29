@@ -612,6 +612,7 @@ impl Run {
 
     /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
     pub fn step(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        let _t = crate::misure::qui(crate::misure::luogo::GUSCIO);
         let Some(h) = hooks() else { return false };
         let Some(m) = (h.machine)() else { return false };
         let (mono, real) = (h.mono, (h.real)());
@@ -661,6 +662,12 @@ impl Run {
             self.casa.iter().for_each(|c| c.sync());
         }
         new || self.s.code.is_some()
+    }
+
+    /// KB di memoria e fili, per il Monitor attività.
+    pub fn peso(&self) -> (u64, u64) {
+        let (pagine, fili) = self.s.peso();
+        (pagine as u64 * 4, fili as u64)
     }
 
     /// Un altro turno prima del prossimo fotogramma, per chi ha ancora da fare o si è svegliato. Falso se non gli serve.

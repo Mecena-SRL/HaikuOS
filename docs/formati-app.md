@@ -11,7 +11,7 @@ Priorità e lavoro sono stime. Dettagli sui layer: [compat-layer.md](compat-laye
 | 1 | MSIX, APPX (non cifrati) | «Far girare i programmi Windows» | poco per aprirli, di più per le API nuove |
 | 2 | Macchina virtuale: ISO, VMDK, QCOW2, VHDX | thread da aprire | molto |
 | 3 | JAR, Python, BAT/CMD col doppio clic | «Far girare app e comandi Linux» | poco o medio |
-| 4 | ROM di console d'epoca (prima il GBA) | thread da aprire | poco, con emulatori liberi |
+| 4 | ROM di console d'epoca (GBA fatto, [console.md](console.md)) | «Giocare ai giochi delle console d'epoca» | medio: emulatori scritti da noi |
 | 5 | Estensioni CRX, XPI | «Progettare il Browser in ogni forma» | medio |
 | 6 | WebAssembly | «Progettare il Browser in ogni forma» | medio |
 

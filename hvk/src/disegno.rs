@@ -82,7 +82,7 @@ impl<'p> Disegno<'p> {
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
     pub fn colora(&self, quale: u32) -> bool {
-        self.pixel.is_some_and(|p| p.escono().any(|n| n.interno.is_none() && n.posto / 4 == quale))
+        self.pixel.is_some_and(|p| p.escono().any(|n| (n.interno, n.fila, n.posto / 4) == (None, 0, quale)))
     }
     /// Da guardare dopo aver scritto i programmi.
     pub fn fatto(&self) -> Esito<()> {
@@ -156,11 +156,11 @@ impl Fase for Disegno<'_> {
         let Some(programma) = self.pixel else { return Tinta::default() };
         let tavola = Tavola { ferma: p.mem, viva: p.viva, da: p.costanti, legami: self.legami, note: self.note };
         let (esce, butta) = self.esce(programma, g, &Pixels { p, passano: &self.passano, tavola });
-        let valore = |c: Chi| programma.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto) == c).map(|(_, v)| *v);
-        let (maschera, scarta) = (valore((Some((CAMPIONI, 0)), 0)), programma.butta().then(|| butta.ne(0)));
-        let fondo = valore((Some((PROFONDITA, 0)), 0)).filter(|_| self.tardi()).map(|v| v.bits());
-        let colori = (0..self.uscite).map(|k| [0, 1, 2, 3].map(|c| valore((None, 4 * k + c)).map_or(g.k(0.0), |v| v.bits()))).collect();
-        Tinta { colori, scarta, maschera, fondo }
+        let valore = |interno, posto, fila| programma.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto, n.fila) == (interno, posto, fila)).map(|(_, v)| *v);
+        let (maschera, scarta) = (valore(Some((CAMPIONI, 0)), 0, 0), programma.butta().then(|| butta.ne(0)));
+        let fondo = valore(Some((PROFONDITA, 0)), 0, 0).filter(|_| self.tardi()).map(|v| v.bits());
+        let colore = |k: u32, fila| [0, 1, 2, 3].map(|c| valore(None, 4 * k + c, fila).map_or(g.k(0.0), |v| v.bits()));
+        Tinta { colori: (0..self.uscite).map(|k| colore(k, 0)).collect(), secondo: Some(colore(0, 1)), scarta, maschera, fondo }
     }
     // Per la regola basta che lo dichiari.
     fn campione(&self) -> bool {

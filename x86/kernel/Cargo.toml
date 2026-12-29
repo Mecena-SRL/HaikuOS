@@ -84,6 +84,8 @@ hdraw = { path = "../../hdraw" }
 haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
+# Android vero nel kernel vero, con l'immagine su un disco a parte (`scripts/test-android.sh`).
+android-test = []
 # La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
 scrivania-fuori = []
 # Messaggi fra più HaikuOS in QEMU (`scripts/duo.py`).
