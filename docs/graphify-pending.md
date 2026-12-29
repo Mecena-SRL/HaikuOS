@@ -794,6 +794,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 29/12: rete sul kernel i686: `kernel32/src/{nic,libc}.rs`; comuni `e1000.rs`, `nicpci.rs`, `porta.rs` (nuovo), `netio.rs`, `tlsio.rs` (identità del NAS passata in `nasd.rs`); `rng::stir`.
 - 29/12: audio sul kernel i686: comuni `snd.rs`, `sndpci.rs`, `synth.rs`, `sndregs.rs` (nuovo, da `sndhw.rs`); `kernel32/src/sndhw.rs`; il giro del motore lo fa il ciclo della scrivania; feature `audio-test` anche a 32 bit.
 - 29/12: x86 a 32 bit interpretato: `apps/x86lin` (nuovo, `Machine` del cuscinetto su `x86cpu`), in `x86cpu` CMOVcc, CMPXCHG, XADD, NOP lunghi, FCOMI/FCMOV, `Bus::stopped`; `cushion/tests/interprete.rs`.
+- 29/12: x86-64 interpretato: `apps/x64` (nuovo), `x86lin` esegue 32 e 64 bit, `x86cpu::Cpu::x87`; `cushion/tests/interprete64.c`.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
@@ -848,5 +849,8 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).
 - DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
 - Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
+- Appunti: rinomina/sposta e rilettura dei file cambiati in `apps/appunticore/src/nomi.rs`; `desk/src/apps/appunti.rs` conserva BOM e a capo; la casa su disco tiene `.obsidian`.
 - Windows 3.1: librerie DLL NE (apps/dos/src/win16/load.rs: moduli, importazioni per numero e nome, LibMain, LoadLibrary, GetProcAddress, mucchio locale per segmento); prova apps/dos/tests/libreria.asm.
 - Windows 3.1: il setup shareware BOXES III (1996) si installa fino in fondo e chiede tre icone: `apps/dos/src/win16/setup.rs` (Catch/Throw, agganci `WH_CALLWNDPROC`, sottoclassi), cartelle DOS vere (`INT 21h` 39h/3Ah), DTA in modo protetto.
+- 29/12/2026: correttore comune (`apps/testocore/src/parole.rs`, filtro in `dizionario.hdz`) e release `dizionario-N` (`.github/workflows/dizionario.yml`).
+- 29/12: setup di Windows eseguiti nella sandbox: `Modo::Avvia` e `raccolta` in `desk/src/exe.rs`, `Run::lascia` in `desk/src/linux.rs`, `raccolto` in `scarta/src/setup.rs`, scheda in `installer.rs`; `apps/huser/src/{link,pal,path,task,arrays,xp}.rs`, `apps/hcrt/src/xp.rs`; `aside` in `cushion/src/{lib,mem}.rs`; prove `apps/win/installa.c`, `raccolto` in `scarta/tests/prove.rs`.

@@ -66,6 +66,7 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
 | `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM (`apps/x86lin`) |
+| `apps/x64` (x86-64) | questo thread (kernel a 32 bit) | x86 su ARM |
 | `apps/a32` | thread del GBA | Android |
 | `apps/ppc` | thread del Mac (dal 28/12) | Mac vecchi |
 
@@ -76,14 +77,16 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
 4. 64 bit su computer a 32 bit: per ultimo.
 
-## x86 a 32 bit senza un processore x86 (`apps/x86lin`)
+## x86 senza un processore x86 (`apps/x86lin`)
 
-La macchina del cuscinetto fatta in software: le istruzioni del programma le esegue `x86cpu`, le chiamate restano quelle
-di `cushion` (`compat.rs`). `no_std`, si compila per ARM64. Sul banco girano programmi statici a 32 bit, anche con la
-libreria C (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
+La macchina del cuscinetto fatta in software: le istruzioni del programma le eseguono `x86cpu` (i386) e `x64` (x86-64),
+le chiamate restano quelle di `cushion`. `no_std`, si compila per ARM64. Sul banco programmi statici veri (C con glibc,
+Rust) danno la stessa uscita del processore vero (`cushion/tests/interprete.rs`). È un interprete: lento, decine di volte.
 
-Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), i programmi a 64 bit (nessun interprete x86-64),
-SSE (vanno i programmi per i386-i686 senza SSE), la virgola mobile è a 64 bit invece di 80, il traduttore veloce.
+`x64` ha registri interi, SSE2 e l'x87 di `x86cpu`. CPUID dichiara un x86-64 di base: chi vuole SSE4 o AVX a tutti i
+costi non parte. La virgola mobile x87 (`long double`) è a 64 bit invece di 80.
+
+Mancano: un kernel che la usi (ARM64 non ha ancora il cuscinetto), il traduttore veloce, SSE per i programmi a 32 bit.
 
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 

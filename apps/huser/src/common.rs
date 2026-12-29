@@ -230,6 +230,85 @@ w! {
         let at = off(32, 16);
         ImageList_DrawEx(q(P), g(2 * P), q(3 * P), g(at), g(at + 4), g(at + 8), g(at + 12), g(at + 24) as u32, g(at + 28) as u32, g(at + 32) as u32)
     }
+    fn ImageList_Duplicate(l: usize) -> usize {
+        let Some((w, h, back, v)) = st(|s| s.lists.get(l).map(|l| (l.w, l.h, l.back, l.v.clone()))) else { return 0 };
+        let v = v.into_iter().map(|i| res::CopyIcon(i)).collect();
+        st(|s| s.lists.add(Images { w, h, v, back }))
+    }
+    /// Due immagini una sull'altra, in un elenco nuovo.
+    fn ImageList_Merge(a: usize, i: i32, b: usize, j: i32, dx: i32, dy: i32) -> usize {
+        let Some((w, h)) = st(|s| Some((s.lists.get(a).map(|l| (l.w, l.h))?, s.lists.get(b).map(|l| (l.w, l.h))?))).map(|(p, q)| (p.0.max(dx + q.0), p.1.max(dy + q.1))) else { return 0 };
+        let (l, d, m) = (ImageList_Create(w, h, 0, 0, 0), dc::CreateCompatibleDC(0), dc::CreateCompatibleBitmap(0, w, h));
+        let old = dc::SelectObject(d, m);
+        ImageList_Draw(a, i, d, 0, 0, 1);
+        ImageList_Draw(b, j, d, dx, dy, 1);
+        dc::SelectObject(d, old);
+        add(l, m, 0, NONE);
+        dc::DeleteDC(d);
+        dc::DeleteObject(m);
+        l
+    }
+    fn ImageList_Replace(l: usize, i: i32, b: usize, mask: usize) -> i32 {
+        let n = add(l, b, mask, NONE);
+        if n < 0 { return 0; }
+        ImageList_Copy(l, i, l, n, 1);
+        ImageList_Remove(l, n)
+    }
+    fn ImageList_SetImageCount(l: usize, n: u32) -> i32 {
+        let Some((w, h, k)) = st(|s| s.lists.get(l).map(|l| (l.w, l.h, l.v.len()))) else { return 0 };
+        for i in (n as usize..k).rev() { ImageList_Remove(l, i as i32); }
+        for _ in k..n as usize { let i = res::made(w, h, &alloc::vec![0; (w * h) as usize]); st(|s| if let Some(l) = s.lists.get_mut(l) { l.v.push(i) }); }
+        1
+    }
+    fn ImageList_SetIconSize(l: usize, w: i32, h: i32) -> i32 { ImageList_Remove(l, -1); st(|s| s.lists.get_mut(l).map(|l| (l.w, l.h) = (w.clamp(1, 512), h.clamp(1, 512))).is_some()) as i32 }
+    fn ImageList_DragShowNolock(_on: i32) -> i32 { 0 }
+    fn ImageList_GetDragImage(_p: usize, _q: usize) -> usize { 0 }
+    fn ImageList_SetDragCursorImage(_l: usize, _i: i32, _x: i32, _y: i32) -> i32 { 0 }
+    fn ImageList_Read(_s: usize) -> usize { 0 }
+    fn ImageList_Write(_l: usize, _s: usize) -> i32 { 0 }
+
+    // ---- Le barre di scorrimento piatte sono quelle di sempre ----
+    fn InitializeFlatSB(_h: Hwnd) -> i32 { 1 }
+    fn UninitializeFlatSB(_h: Hwnd) -> i32 { 0 }
+    fn FlatSB_EnableScrollBar(h: Hwnd, i: i32, how: u32) -> i32 { scroll::EnableScrollBar(h, i as u32, how) }
+    fn FlatSB_ShowScrollBar(h: Hwnd, i: i32, on: i32) -> i32 { scroll::ShowScrollBar(h, i, on) }
+    fn FlatSB_GetScrollInfo(h: Hwnd, i: i32, p: *mut scroll::Info) -> i32 { scroll::GetScrollInfo(h, i, p) }
+    fn FlatSB_SetScrollInfo(h: Hwnd, i: i32, p: *const scroll::Info, redraw: i32) -> i32 { scroll::SetScrollInfo(h, i, p, redraw) }
+    fn FlatSB_GetScrollPos(h: Hwnd, i: i32) -> i32 { scroll::GetScrollPos(h, i) }
+    fn FlatSB_SetScrollPos(h: Hwnd, i: i32, pos: i32, redraw: i32) -> i32 { scroll::SetScrollPos(h, i, pos, redraw) }
+    fn FlatSB_GetScrollRange(h: Hwnd, i: i32, min: *mut i32, max: *mut i32) -> i32 { scroll::GetScrollRange(h, i, min, max) }
+    fn FlatSB_SetScrollRange(h: Hwnd, i: i32, min: i32, max: i32, redraw: i32) -> i32 { scroll::SetScrollRange(h, i, min, max, redraw) }
+    fn FlatSB_GetScrollProp(_h: Hwnd, _p: i32, _o: usize) -> i32 { 0 }
+    fn FlatSB_SetScrollProp(_h: Hwnd, _p: u32, _v: isize, _redraw: i32) -> i32 { 1 }
+
+    fn DrawShadowText(d: usize, t: *const u16, n: u32, r: *mut Rect, f: u32, ink: u32, shade: u32, dx: i32, dy: i32) -> i32 {
+        let old = (dc::SetTextColor(d, shade), dc::SetBkMode(d, 1));
+        text::DrawTextW(d, t, n as i32, &mut (*r).at(dx, dy), f);
+        dc::SetTextColor(d, ink);
+        let h = text::DrawTextW(d, t, n as i32, r, f);
+        dc::SetTextColor(d, old.0);
+        dc::SetBkMode(d, old.1);
+        h
+    }
+    /// La zona interna senza i controlli elencati (a coppie, il secondo è il numero; finisce con uno zero).
+    fn GetEffectiveClientRect(h: Hwnd, r: *mut Rect, p: *const i32) {
+        GetClientRect(h, r);
+        let mut p = p.add(2);
+        while *p != 0 {
+            let c = GetDlgItem(h, *p.add(1));
+            if c != 0 && ctl::style(c) & WS_VISIBLE != 0 {
+                let mut q = Rect::default();
+                GetWindowRect(c, &mut q);
+                MapWindowPoints(0, h, &mut q as *mut Rect as *mut _, 2);
+                if q.t <= (*r).t { (*r).t = (*r).t.max(q.b); } else { (*r).b = (*r).b.min(q.t); }
+            }
+            p = p.add(2);
+        }
+    }
+    fn MenuHelp(_m: u32, _w: usize, _l: isize, _menu: usize, _inst: usize, _bar: Hwnd, _ids: usize) {}
+    fn ShowHideMenuCtl(_h: Hwnd, _id: usize, _v: usize) -> i32 { 0 }
+    fn InitMUILanguage(_l: u16) {}
+    fn GetMUILanguage() -> u16 { 0 }
     fn ImageList_BeginDrag(_l: usize, _i: i32, _x: i32, _y: i32) -> i32 { 0 }
     fn ImageList_EndDrag() {}
     fn ImageList_DragEnter(_h: Hwnd, _x: i32, _y: i32) -> i32 { 0 }

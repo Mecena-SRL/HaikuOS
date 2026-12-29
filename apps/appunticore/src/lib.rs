@@ -10,6 +10,7 @@ extern crate alloc;
 mod board;
 mod draw;
 mod graph;
+mod nomi;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +61,8 @@ pub(crate) enum Hit {
     Task(usize),
     Link(String),
     Back,
+    /// Il nome sopra la nota: si cambia.
+    Rename,
     /// Voce del menu `/` (indice in `SLASH`).
     /// Carta della lavagna (nota): si apre, o si trascina in un'altra colonna.
     Card(usize),
@@ -188,6 +191,12 @@ pub struct Appunti {
     pub pick: Option<Vec<String>>,
     /// L'elenco aperto è quello dei modelli, non dei file.
     pub models: bool,
+    /// Nome che si sta scrivendo per la nota aperta, e se non va bene.
+    pub ren: Option<String>,
+    pub(crate) ren_err: bool,
+    /// Per la scrivania: il file della nota segue il suo nome nuovo; la nota va nel Cestino.
+    pub want_move: Vec<usize>,
+    pub want_trash: Option<usize>,
 }
 
 /// Modelli pronti: nome, nota nuova (`{{data}}` = oggi, `{{titolo}}` = nome). Quelli dell'utente stanno in `Modelli/`.
@@ -259,6 +268,10 @@ impl Appunti {
             want_files: false,
             pick: None,
             models: false,
+            ren: None,
+            ren_err: false,
+            want_move: Vec::new(),
+            want_trash: None,
             scelta: None,
             colora: None,
         };
@@ -352,6 +365,10 @@ impl Appunti {
         if i >= self.notes.len() {
             return;
         }
+        if self.cur.is_some_and(|c| c != i) {
+            self.autoname();
+        }
+        self.ren = None;
         self.cur = Some(i);
         self.show_graph = false;
         let m = self.t.m;
@@ -478,8 +495,15 @@ impl Appunti {
     }
 
     pub fn new_note(&mut self) {
-        let name = self.free_name("Senza titolo");
-        self.filter = Filter::All;
+        // In una cartella la nota nasce lì.
+        let dir = match &self.filter {
+            Filter::Folder(f) => format!("{f}/"),
+            _ => {
+                self.filter = Filter::All;
+                String::new()
+            }
+        };
+        let name = self.free_name(&format!("{dir}Senza titolo"));
         self.create(&name, "# \n");
         self.t.go(at(0, 2), false);
     }
@@ -767,6 +791,24 @@ impl Appunti {
             self.page_note = false;
             return true;
         }
+        if let Some(s) = &mut self.ren {
+            match b {
+                27 => self.ren = None,
+                8 | K_PAROLA | K_TUTTO => canc(s, b),
+                13 => {
+                    let s = s.clone();
+                    self.ren_err = !self.rename(&s);
+                    if !self.ren_err {
+                        self.ren = None;
+                    }
+                }
+                _ => match char::from_u32(b).filter(|c| !c.is_control() && !ctrl) {
+                    Some(c) => s.push(c),
+                    None => return false,
+                },
+            }
+            return true;
+        }
         if self.searching {
             let Filter::Search(q) = &mut self.filter else { return false };
             match b {
@@ -892,6 +934,8 @@ impl Appunti {
             6 => self.page_note = false,
             7 => self.focus = !self.focus,
             8 => self.new_board(),
+            13 => self.ask_name(),
+            14 => self.want_trash = self.cur,
             28 => {
                 self.pick = Some(self.model_names());
                 self.models = true;
@@ -1004,7 +1048,11 @@ impl Appunti {
             return true;
         }
         self.slash = None;
+        if h != Hit::Rename {
+            self.ren = None;
+        }
         match h {
+            Hit::Rename => self.ask_name(),
             Hit::Filter(f) => {
                 self.searching = matches!(f, Filter::Search(_));
                 self.filter = f;

@@ -79,7 +79,7 @@ pub struct Wnd {
     told: (i32, i32),
     /// `WM_SIZE` e `WM_MOVE` partono la prima volta che si mostra.
     fresh: bool,
-    props: Vec<(Vec<u16>, usize)>,
+    pub props: Vec<(Vec<u16>, usize)>,
     icons: [usize; 2],
     /// Le procedure che il programma le ha messo sopra (`SetWindowSubclass`).
     pub subs: Option<common::Subs>,
@@ -209,9 +209,13 @@ unsafe fn screen(h: Hwnd) {
         // 1 si può ridimensionare, 2 è un menu o simile: senza titolo. Qt non dice di chi è un menu, solo che sta sopra
         // a tutto: è della finestra attiva.
         let (sw, sh) = msg::screen();
-        let owner = if w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh) && s.active != h { s.active } else { w.owner };
-        let popup = w.style & 0xC0_0000 != 0xC0_0000 && owner != 0;
-        Some((w.style & WS_VISIBLE != 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
+        let bare = w.style & 0xC0_0000 != 0xC0_0000;
+        // Lo stesso se il padrone è una finestra che non si vede.
+        let ghost = bare && s.wnds.get(w.owner).is_some_and(|o| o.parent == 0 && !o.open);
+        let owner = if (ghost || w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh)) && s.active != h { s.active } else { w.owner };
+        let popup = bare && owner != 0;
+        // Senza punti non c'è niente da mostrare: i programmi in Delphi ne tengono sempre una così.
+        Some((w.style & WS_VISIBLE != 0 && w.r.w() > 0 && w.r.h() > 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
     }) else { return };
     if on == open {
         return;
@@ -639,6 +643,9 @@ w! {
             }
         } else if on && !matches!(how, 4 | 7 | 8) {
             nested(h);
+        } else if !on && { let f = st(|s| s.focus); f != 0 && (f == h || IsChild(h, f) != 0) } {
+            // Nascosto chi ha la tastiera, la prende la finestra che lo contiene.
+            focus(bare(GetAncestor(h, 1)));
         }
         was as i32
     }
@@ -685,6 +692,7 @@ w! {
                 }
             }
         });
+        if r != old { screen(h); }
         if p.flags & 0x40 != 0 {
             ShowWindow(h, if p.flags & 0x10 != 0 { 8 } else { 5 });
         } else if p.flags & 0x80 != 0 {
@@ -819,7 +827,8 @@ w! {
     fn SetUserObjectInformationW(_h: usize, _k: i32, _p: usize, _n: u32) -> i32 { 1 }
     fn WaitForInputIdle(_p: usize, _ms: u32) -> u32 { 0 }
     /// Un programma non spegne il computer, e non preme i tasti al posto della persona.
-    fn ExitWindowsEx(_how: u32, _why: u32) -> i32 { 0 }
+    /// Un programma di installazione che vuole riavviare il computer: qui ha già finito.
+    fn ExitWindowsEx(_how: u32, _why: u32) -> i32 { (GetEnvironmentVariableW(wide(b"__COMPAT_LAYER\0").as_ptr(), core::ptr::null_mut(), 0) != 0) as i32 }
     fn keybd_event(_k: u8, _s: u8, _f: u32, _x: usize) {}
     /// `UOI_FLAGS`: si vede; `UOI_NAME`.
     fn GetUserObjectInformationW(_h: usize, k: i32, o: *mut u8, n: u32, need: *mut u32) -> i32 {
@@ -1021,6 +1030,29 @@ w! {
     fn SetProcessDPIAware() -> i32 { 1 }
     fn SetProcessDpiAwarenessContext(_c: usize) -> i32 { 1 }
     fn SetThreadDpiAwarenessContext(c: usize) -> usize { c }
+    /// Il contesto è sempre quello del sistema (-2): un punto è un punto.
+    fn GetThreadDpiAwarenessContext() -> usize { !1 }
+    fn GetWindowDpiAwarenessContext(_h: Hwnd) -> usize { !1 }
+    fn GetDpiAwarenessContextForProcess(_p: usize) -> usize { !1 }
+    fn AreDpiAwarenessContextsEqual(a: usize, b: usize) -> i32 { (a == b) as i32 }
+    fn IsValidDpiAwarenessContext(_c: usize) -> i32 { 1 }
+    fn GetAwarenessFromDpiAwarenessContext(_c: usize) -> i32 { 1 }
+    fn GetDpiFromDpiAwarenessContext(_c: usize) -> u32 { 96 }
+    fn GetSystemDpiForProcess(_p: usize) -> u32 { 96 }
+    fn EnableNonClientDpiScaling(_h: Hwnd) -> i32 { 1 }
+    fn PhysicalToLogicalPoint(_h: Hwnd, _p: usize) -> i32 { 1 }
+    fn LogicalToPhysicalPoint(_h: Hwnd, _p: usize) -> i32 { 1 }
+    fn GetGestureInfo(_h: usize, _o: usize) -> i32 { SetLastError(6); 0 }
+    fn GetGestureExtraArgs(_h: usize, _n: u32, _o: usize) -> i32 { SetLastError(6); 0 }
+    fn CloseGestureInfoHandle(_h: usize) -> i32 { 1 }
+    fn AnyPopup() -> i32 { st(|s| s.tops.iter().any(|&t| s.wnds.get(t).is_some_and(|w| w.owner != 0 && w.open))) as i32 }
+    fn LockWorkStation() -> i32 { 0 }
+    fn LockSetForegroundWindow(_k: u32) -> i32 { 1 }
+    fn EndTask(h: Hwnd, _a: i32, _f: i32) -> i32 { msg::PostMessageW(h, 0x10, 0, 0) }
+    fn GetProcessDefaultLayout(o: *mut u32) -> i32 { *o = 0; 1 }
+    fn SetSystemCursor(_c: usize, _k: u32) -> i32 { 1 }
+    fn PaintDesktop(_h: usize) -> i32 { 1 }
+    fn SoundSentry() -> i32 { 1 }
     fn GetDpiForWindow(_h: Hwnd) -> u32 { 96 }
     fn GetDpiForSystem() -> u32 { 96 }
     fn IsProcessDPIAware() -> i32 { 1 }
@@ -1050,6 +1082,8 @@ w! {
     fn DefWindowProcA(h: Hwnd, m: u32, w: usize, l: isize) -> isize { ansi::to_wide(DefWindowProcW, h, m, w, l) }
     fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
         match m {
+            // Chi li manda a mano, senza la struttura che portano (Delphi): niente da fare.
+            0x47 | 0x81 if l == 0 => 0,
             // Nascita: il nome diventa il testo.
             0x81 => {
                 let c = &*(l as *const Create);
@@ -1058,7 +1092,7 @@ w! {
                 1
             }
             0xC => {
-                let t = units(l as *const u16).to_vec();
+                let t = if l == 0 { Vec::new() } else { units(l as *const u16).to_vec() };
                 let open = st(|s| s.wnds.get_mut(h).is_some_and(|w| { w.text = t.clone(); w.open }));
                 if open {
                     HaikuWindow(h as u32, 2, t.as_ptr() as usize, t.len());

@@ -1321,6 +1321,9 @@ impl Desk {
     }
 
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
+        if matches!(k, AppKind::Editor | AppKind::Documents | AppKind::Notes) {
+            crate::dizionario::parole();
+        }
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.exists(f)).unwrap_or(fs.home), fs)),
             // Foto fuori dal kernel quando il kernel collega le app isolate (Ivan, 21/12/2026: a parità).
