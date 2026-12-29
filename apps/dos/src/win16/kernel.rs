@@ -42,6 +42,7 @@ impl Pc {
 
     pub(crate) fn kernel(&mut self, n: u16, a: &Args) -> Out {
         let block = |pc: &Pc, sel: u16| pc.win.globals.iter().find(|g| g.0 == sel).copied();
+        if let Some(v) = self.kernel_files(n, a) { return Out::Ret(v); }
         Out::Ret(match n {
             3 => 0x0500_0a03,
             5 => self.local_alloc(a.w(1), a.w(0) & 0x40 != 0) as u32,

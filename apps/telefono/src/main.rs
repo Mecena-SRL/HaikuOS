@@ -17,6 +17,7 @@ mod pila;
 mod kit;
 #[path = "../../rete.rs"]
 mod rete;
+mod cifrata;
 mod linea;
 use alloc::vec::Vec;
 use linea::Linea;
@@ -140,6 +141,7 @@ extern "C" fn vai() -> ! {
     }
     // La linea, e quando ritentare se al momento di collegarla la rete non c'era.
     let (mut linea, mut ritenta) = (None::<Linea>, u64::MAX);
+    let (mut audio, mut cifrata) = (linea::Audio::default(), cifrata::Cifrata::default());
     loop {
         if let Some((m, s)) = now(&mut out.reply) {
             redraw |= t.tick(s, m);
@@ -160,10 +162,13 @@ extern "C" fn vai() -> ! {
             Rete(&mut out.cmds, &mut out.reply).salva_conto("", &dati);
             redraw = true;
         }
-        if let Some(l) = &mut linea {
-            let dati = out.cmds.as_mut_ptr();
-            redraw |= l.giro(&mut t, &mut Rete(&mut out.cmds, &mut out.reply), dati, ms);
+        let dati = out.cmds.as_mut_ptr();
+        // Prima le chiamate cifrate: quando ce n'è una, i tasti sono suoi e la linea sta a guardare.
+        redraw |= cifrata.giro(&mut t, &mut Rete(&mut out.cmds, &mut out.reply), &mut audio, dati, ms);
+        if let (Some(l), false) = (&mut linea, cifrata.attiva) {
+            redraw |= l.giro(&mut t, &mut Rete(&mut out.cmds, &mut out.reply), &mut audio, dati, ms);
         }
+        audio.squillo(t.squilla(), dati);
         t.ph.modem.acts.clear();
         if t.salvare() {
             save(out, &t.save());

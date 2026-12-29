@@ -826,6 +826,7 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- Casa su disco fuori dal kernel: `apps/scrivania/src/casa.rs` (`Disco` di `custodia`) ↔ `kfs::CasaDisco` via 0x13E.
 - DOS: mouse nella finestra (INT 33h con funzione a eventi, DPMI 0303), registro delle interruzioni in servizio, 32 MB estesi, file fino a 8 MB; si gioca il campo minato FreeBASIC a 1024x768 (apps/dos, apps/dos-finestra).
 - 29/12 console: apps/retro sms.rs (Master System, Game Gear), z80.rs e sn76489.rs comuni (riusabili dal Mega Drive)
 - 29/12 console: apps/retro md.rs (Mega Drive), m68k.rs (68000, riusabile) e ym2612.rs
@@ -834,5 +835,8 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 29/12/2026 Android (4): zygote e system_server partono sul banco; `cushion`: argv in ordine come Linux, `listen_at`, proprietà scrivibili (`android::setprop`), `vendor.img` montato.
 - Moviola esporta: `apps/moviola/src/{consegna,esporta}.rs` (sette consegne, richiesta = testo, secondo filo nella pagina), `prisma`: `mp4::head`, `mxf::{samples, frame, ends}`, `wav::{broadcast_head, bytes24}`, `zlib::crc32_join`, `DnxEncoder::size`.
 - 28/12 App del Mac solo Apple Silicon: `apps/a64` (nuovo crate: `step` interprete, `jit` traduttore verso x86-64, `cover`/`gone`/`forget` per il codice scritto mentre gira; prove in `apps/a64/confronto`), `apps/hmac/src/arm.rs` (passaggio fra app tradotta e librerie: `call`, `meet`, `What`, `bridge`, `context`/`resume` per i segnali), `parti` in `scarta/src/mac/app.rs`, registri vettoriali nei segnali (`deliver` in `cushion/src/sys.rs`); prove `cushion/tests/mac.rs` (per i due processori) e `finestra_mac_arm` in `desk/tests/linux.rs`. `cushion/tests/host/mod.rs::together` fa girare i thread insieme davvero; `view::kids`/`Held` in `apps/hmac/src/view.rs` tengono vive le viste. Studio: `docs/mac-vecchi.md`.
+- 29/12 console: apps/retro/snes (65816, SPC700, DSP, PPU)
 - DOS: zip e immagini di CD (ISO 9660) di qualunque grandezza, letti a pezzi (apps/dos/src/disco.rs, op 22 anche per il DOS, gioco::intervallo); prima il limite era 8 MB.
 - 29/12 Dizionario: nuovo crate `dizionario/` (lettore, `fai.py`), `apps/dizionario`, `desk/src/dizionario.rs`, `x86/kernel/src/dizionario.rs`, record 23 (parola scelta) e `Req::Dizionario`.
+- DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).
+- DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
