@@ -104,3 +104,20 @@ fn windows() {
     pc.key(1, 27, true);
     assert_eq!(pc.run(200_000), State::Exited(5), "{}", pc.text());
 }
+
+/// La funzione del mouse (INT 33h AX=0Ch) chiamata a ogni evento: aspetta il tasto e lo restituisce.
+#[test]
+fn mouse() {
+    // mov ax,0Ch; mov cx,1Fh; mov dx,fn; push cs; pop es; int 33h; attesa: cmp [t],0; je attesa; mov al,[t]; mov ah,4Ch; int 21h
+    // fn: mov [cs:t],bl; retf; t: db 0
+    let code: &[u8] = &[0xb8, 0x0c, 0, 0xb9, 0x1f, 0, 0xba, 0x1b, 1, 0x0e, 0x07, 0xcd, 0x33, 0x80, 0x3e, 0x21, 1, 0, 0x74, 0xf9,
+        0xa0, 0x21, 1, 0xb4, 0x4c, 0xcd, 0x21, 0x2e, 0x88, 0x1e, 0x21, 1, 0xcb, 0];
+    let mut pc = Pc::new();
+    pc.add("M.COM", code.to_vec());
+    pc.start("M.COM", "").unwrap();
+    assert_eq!(pc.run(50_000), State::Running);
+    pc.pointer(100, 100, false);
+    assert_eq!(pc.run(50_000), State::Running);
+    pc.pointer(100, 100, true);
+    assert_eq!(pc.run(50_000), State::Exited(1));
+}

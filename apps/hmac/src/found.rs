@@ -156,7 +156,7 @@ class! { NSString: NSObject;
         }
         if how & 0x100 != 0 { v.reverse(); }
         let mut stop = false;
-        for (r, n) in v { let w = auto(made(Text(t[r.at as usize..(r.at + r.n) as usize].to_vec(), Vec::new()))); core::mem::transmute::<usize, extern "C" fn(usize, Ref, Range, Range, *mut bool)>((*(b as *const block::Block)).run)(b, w, r, Range { at: r.at, n: n as isize }, &mut stop); if stop { break; } }
+        for (r, n) in v { let w = auto(made(Text(t[r.at as usize..(r.at + r.n) as usize].to_vec(), Vec::new()))); core::mem::transmute::<usize, extern "C" fn(usize, Ref, Range, Range, *mut bool)>(arm::to((*(b as *const block::Block)).run))(b, w, r, Range { at: r.at, n: n as isize }, &mut stop); if stop { break; } }
     }
 
     - "intValue"(o) -> i32 { whole_number(&string(o)).clamp(i32::MIN as i64, i32::MAX as i64) as i32 }
@@ -209,8 +209,8 @@ unsafe extern "C" fn v_init_in(o: Ref, _s: Sel, f: Ref, _l: Ref, va: fmt::Va) ->
 unsafe extern "C" fn v_more(o: Ref, _s: Sel, f: Ref, va: fmt::Va) -> Ref { auto(made(Text([chars(o), format(f, va)].concat(), Vec::new()))) }
 unsafe extern "C" fn v_append(o: Ref, _s: Sel, f: Ref, va: fmt::Va) { let x = format(f, va); if let Text(t, _) = body(o) { t.extend(x); } }
 variadic! { _hmac_with 3 v_with; _hmac_init 3 v_init; _hmac_init_in 4 v_init_in; _hmac_more 3 v_more; _hmac_append 3 v_append; }
-loose! { NSString; + "stringWithFormat:" "Ref;Ref" _hmac_with; + "localizedStringWithFormat:" "Ref;Ref" _hmac_with; - "initWithFormat:" "Ref;Ref" _hmac_init; - "initWithFormat:locale:" "Ref;Ref;Ref" _hmac_init_in; - "stringByAppendingFormat:" "Ref;Ref" _hmac_more; }
-loose! { NSMutableString; - "appendFormat:" ";Ref" _hmac_append; }
+loose! { NSString; + "stringWithFormat:" "Ref|Ref|Sel|Ref" _hmac_with; + "localizedStringWithFormat:" "Ref|Ref|Sel|Ref" _hmac_with; - "initWithFormat:" "Ref|Ref|Sel|Ref" _hmac_init; - "initWithFormat:locale:" "Ref|Ref|Sel|Ref|Ref" _hmac_init_in; - "stringByAppendingFormat:" "Ref|Ref|Sel|Ref" _hmac_more; }
+loose! { NSMutableString; - "appendFormat:" "|Ref|Sel|Ref" _hmac_append; }
 
 const NONE: Range = Range { at: isize::MAX, n: 0 };
 unsafe fn find(o: Ref, x: Ref, how: usize, g: Range) -> Range { let mut r = NONE; if CFStringFindWithOptions(o, x, g, how, &mut r) == 0 { NONE } else { r } }
@@ -675,4 +675,4 @@ class! { NSError: NSObject;
     - "isEqual:"(o, x: Ref) -> bool { CFEqual(o, x) != 0 }
     - "copyWithZone:"(o, _z: usize) -> Ref { objc_retain(o) }
 }
-pub unsafe fn two(b: usize, a: Ref, c: *mut bool) { core::mem::transmute::<usize, extern "C" fn(usize, Ref, *mut bool)>((*(b as *const block::Block)).run)(b, a, c) }
+pub unsafe fn two(b: usize, a: Ref, c: *mut bool) { core::mem::transmute::<usize, extern "C" fn(usize, Ref, *mut bool)>(arm::to((*(b as *const block::Block)).run))(b, a, c) }

@@ -42,6 +42,8 @@ pub struct Hw {
     pit_next: u64,
     /// Modo 0 (un colpo solo): 1 armato, 2 scattato; 0 periodico.
     pit_once: u8,
+    /// Il controllore delle interruzioni risponde con quelle in servizio (OCW3 = 0Bh) invece di quelle in attesa.
+    pic_isr: bool,
     pit_half: Option<u8>,
     pit_latch: Option<u16>,
     pit_read_high: bool,
@@ -58,7 +60,11 @@ pub struct Hw {
 impl Hw {
     fn ticks(&self) -> u64 { self.time * 1_193_182 / 1_000_000 }
     /// Quanto resta al contatore 0: in modo 0 dopo lo scatto continua a scendere da FFFF.
-    fn counter(&self) -> u16 { self.pit_next.wrapping_sub(self.ticks()) as u16 }
+    fn counter(&self) -> u16 {
+        let left = self.pit_next.wrapping_sub(self.ticks());
+        // Periodico: tra lo scatto e il giro dopo riparte dal divisore.
+        (if self.pit_once == 0 && left > self.pit_div as u64 { left.wrapping_add(self.pit_div as u64) } else { left }) as u16
+    }
     /// Scrive una parola di `size` byte come farebbe il programma.
     fn ram_put(&mut self, a: u32, size: u32, v: u32) {
         for i in 0..size { Bus::write(self, a + i, (v >> (8 * i)) as u8); }
@@ -108,7 +114,7 @@ impl Bus for Hw {
     fn input(&mut self, port: u16, size: u32) -> u32 {
         if size > 1 { return self.input(port, 1) | self.input(port + 1, 1) << 8; }
         (match port {
-            0x20 => self.irr,
+            0x20 => if self.pic_isr { self.isr } else { self.irr },
             0x21 => self.imr,
             0x40 => {
                 let v = self.pit_latch.unwrap_or_else(|| self.counter());
@@ -132,6 +138,7 @@ impl Bus for Hw {
         match port {
             // Fine interruzione: si chiude quella più urgente.
             0x20 if v & 0x20 != 0 => self.isr &= self.isr.wrapping_sub(1),
+            0x20 if v & 0x1a == 0x0a => self.pic_isr = v & 1 != 0,
             0x21 => self.imr = v,
             0x43 if v >> 6 == 0 => {
                 if v & 0x30 == 0 {
@@ -200,7 +207,7 @@ impl Pc {
     pub fn new() -> Pc {
         let mut hw = Hw {
             ram: alloc::vec![0; 0x11_0000], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
-            pit_div: 0x10000, pit_next: 0x10000, pit_once: 0, pit_half: None, pit_latch: None, pit_read_high: false,
+            pit_div: 0x10000, pit_next: 0x10000, pit_once: 0, pic_isr: false, pit_half: None, pit_latch: None, pit_read_high: false,
             scans: VecDeque::new(), port61: 0, port60: 0, ascii: 0, sound: sound::Sound::new(),
         };
         // Ogni vettore ha il suo tappo di 8 byte: HLT, IRET. Quello dell'orologio chiama anche INT 1Ch.
@@ -211,7 +218,7 @@ impl Pc {
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
         // Ritorno in modo protetto, ingresso DPMI, XMS (HLT, RETF) e un RETF per chi salva lo stato.
-        for (at, stub) in [(dpmi::BACK, &[0xf4][..]), (dpmi::ENTER, &[0xf4]), (dpmi::XMS, &[0xf4, 0xcb]), (0x930, &[0xcb])] {
+        for (at, stub) in [(dpmi::BACK, &[0xf4][..]), (dpmi::ENTER, &[0xf4]), (dpmi::XMS, &[0xf4, 0xcb]), (0x930, &[0xcb]), (dpmi::CALLED, &[0xf4])] {
             let at = 0xf0000 + at as usize;
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
@@ -291,7 +298,7 @@ impl Pc {
 
     /// Il puntatore in punti dello schermo di Windows (640×480) e se il tasto sinistro è giù.
     pub fn pointer(&mut self, x: i32, y: i32, down: bool) {
-        if self.windows() { self.win_pointer(x, y, down); }
+        if self.windows() { self.win_pointer(x, y, down); } else { self.dos_pointer(x, y, down); }
     }
 
     /// Sta girando un programma di Windows.
@@ -338,6 +345,7 @@ impl Pc {
                             dpmi::BACK => self.back_protected(),
                             dpmi::ENTER => self.enter_protected(),
                             dpmi::XMS => self.xms(),
+                            dpmi::CALLED => self.mouse_return(),
                             at if at >= win16::API => {
                                 if !self.win16(at) {
                                     self.cpu.ip -= 1;
@@ -386,6 +394,7 @@ impl Pc {
 
     /// Porta al processore l'interruzione più urgente, se le ascolta.
     fn interrupts(&mut self) {
+        self.mouse_call();
         let ready = self.hw.irr & !self.hw.imr;
         if ready == 0 || self.cpu.flags & IF == 0 { return; }
         let line = ready.trailing_zeros() as u8;
