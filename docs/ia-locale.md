@@ -154,6 +154,9 @@ Contratto per le app: `desk::ia::ascolta(campioni, hz)` (un canale), `ia::wav` p
 Mancano: la dettatura dal microfono, altri formati audio, il modello grande (Parakeet, 630 MB) nella versione
 completa. Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto` in `ia/`.
 
+**I modelli** stanno anche in una release nostra, `modelli-N` (`.github/workflows/modelli.yml`, N in `ia/VERSIONE`):
+`ia/scarica.sh` li prende da lì e solo se manca dalle fonti.
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>
