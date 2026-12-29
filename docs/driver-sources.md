@@ -193,6 +193,16 @@ Codice: `mt7921/` (sans-io) e `x86/kernel/src/mt7921.rs`. Fonti: `drivers/net/wi
 
 **Provato**: il driver di Linux 7.4, compilato in User Mode Linux, si è collegato in Wi-Fi 6 a 2,4 e 5 GHz attraverso una scheda finta che registra tutto; il nostro scrive gli stessi registri e manda gli stessi comandi, byte per byte tranne quattro differenze volute e spiegate nel test `come_linux`. Lo stesso per l'MT7925, con una registrazione sua. In tutto 16 test host, quasi tutti su una scheda per generazione (WPA2, WPA3, gruppi, riordino, trame false, guasti del firmware). **Mai su una scheda vera**: avvio e radio sono **da verificare**.
 
+## Dischi SATA e NVMe che non mantengono ciò che dichiarano (29/12/2026)
+
+`blk/src/odd.rs` (SATA) e `nvme::quirks` in `blk/src/nvme.rs`. Fatti da Linux 7.4 (`libata-core.c`, `ahci.c`, `nvme/host/pci.c`, GPL-2.0: solo fatti), solo quelli che toccano ciò che i nostri driver fanno.
+
+- **Un comando alla volta** dove l'NCQ rovina o blocca: Seagate del 2008 col firmware SD15-SD19, Samsung 860 e 870 dietro controller ATI, VIA VT8251, vecchi Marvell, disco dei MacBook 12" (106b:2001). Un controller senza NCQ ora si rispetta.
+- **Comandi più corti**: 255 settori sull'ATI SB600, 1024 su qualche LiteOn, Dell e Intel. TRIM da 128 MB sui SanDisk SD7, SD8 e SD9; niente TRIM su SuperSSpeed S238 e M88V29.
+- **Zeri dopo il TRIM**: ci si conta solo sui dischi dove Linux li ha visti davvero.
+- **Dischi dei Mac** (106b:2001, 2003 e 2005) cercati per numero oltre che per classe.
+- **Provato**: test host e QEMU. **Mai su questi dischi.** Manca: risparmio energetico del collegamento SATA, che non si accende.
+
 ## Lettori SD ed eMMC: SDHCI (23/12/2026)
 
 Crate `sdhci/` (sans-io, 6 test con un controller e due schede software) e `x86/kernel/src/sdhci.rs`. Registri e comandi dalle specifiche pubbliche della SD Association e JEDEC; stranezze da Linux (`sdhci.c`, `core/sd.c`, `core/mmc.c`, GPL-2.0: solo fatti).

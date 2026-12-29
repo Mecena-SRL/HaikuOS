@@ -21,6 +21,7 @@ pub mod ata;
 pub mod dma;
 pub mod health;
 pub mod nvme;
+pub mod odd;
 pub mod pump;
 pub mod recover;
 pub mod ring;

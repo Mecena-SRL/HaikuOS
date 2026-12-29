@@ -54,6 +54,8 @@ pub struct Port {
     ncq: bool,
     /// Blocchi da 512 byte di intervalli per comando TRIM (al massimo una pagina).
     trim_blocks: u16,
+    /// Settori per comando TRIM, al massimo.
+    trim_sectors: u64,
     /// SMART presente e acceso (IDENTIFY 82 e 85). Il driver non lo accende mai da sé.
     smart: bool,
     issued: u32,
@@ -97,6 +99,7 @@ impl Port {
             mem,
             ncq: false,
             trim_blocks: 1,
+            trim_sectors: u64::MAX,
             smart: false,
             issued: 0,
             hba,
@@ -207,7 +210,7 @@ impl Port {
         Ok(())
     }
 
-    fn identify(&mut self, slots: u8) -> Result<(), Error> {
+    fn identify(&mut self, cap: &AhciCap) -> Result<(), Error> {
         let mut page = Dma::new(0).ok_or(Error::Controller)?;
         self.sync(&atom::fis_h2d(atom::IDENTIFY, 0, 0, 0, 0), false, page.phys, 512)?;
         let raw: &[u8; 512] = page.bytes()[..512].try_into().map_err(|_| Error::Controller)?;
@@ -215,12 +218,19 @@ impl Port {
         if !id.lba48 || id.sectors == 0 {
             return Err(Error::Controller);
         }
-        self.ncq = id.ncq_depth > 1;
-        let depth = if self.ncq { id.ncq_depth.min(slots).min(32) } else { 1 };
+        let pci = pci::read(self.pci.bus, self.pci.dev, self.pci.func, 0);
+        let odd = haiku_blk::odd::disk(id.model.as_str(), id.firmware.as_str(), (pci as u16, (pci >> 16) as u16));
+        self.ncq = id.ncq_depth > 1 && cap.ncq && !odd.no_ncq;
+        let depth = if self.ncq { id.ncq_depth.min(cap.slots).min(32) } else { 1 };
         // PRDT_MAX voci da 4 MB al massimo; i comandi ATA a 48 bit fino a 65535 settori.
-        let max = (atom::MAX_SECTORS_48 as u64 * id.sector_size as u64).min(4 << 20);
-        self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim, trim_zeroes: id.trim && id.trim_zeroes };
+        let most = if odd.max_sectors > 0 { odd.max_sectors } else { atom::MAX_SECTORS_48 };
+        let max = (most as u64 * id.sector_size as u64).min(4 << 20);
+        let trim = id.trim && !odd.no_trim;
+        self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim, trim_zeroes: trim && id.trim_zeroes && odd.zeroes };
         self.trim_blocks = id.trim_blocks.clamp(1, 8);
+        if odd.trim_sectors > 0 {
+            self.trim_sectors = odd.trim_sectors;
+        }
         self.smart = id.smart && id.smart_enabled;
         self.tuning = self.info.clamp(Tuning::USUAL);
         Ok(())
@@ -426,7 +436,7 @@ impl Block for Port {
         let (mut at, mut left) = (lba, sectors);
         while left > 0 {
             ranges.fill(0);
-            let (n, done) = atom::trim_ranges(at, left, ranges);
+            let (n, done) = atom::trim_ranges(at, left.min(self.trim_sectors), ranges);
             let blocks = n.div_ceil(atom::TRIM_PER_BLOCK);
             self.sync(&atom::fis_trim(blocks as u16), true, page.phys, blocks * 512)?;
             at += done;
@@ -516,7 +526,7 @@ fn probe_one(d: Dev) -> u32 {
         if sig != atom::SIG_ATA {
             continue;
         }
-        match Port::init(p, hba, d).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
+        match Port::init(p, hba, d).and_then(|mut port| port.identify(&cap).map(|_| port)) {
             Ok(port) => {
                 console::puts(if port.ncq { "[ahci] NCQ attivo\n" } else { "[ahci] senza NCQ: un comando alla volta\n" });
                 live().push((port.p, port.mem.phys));
