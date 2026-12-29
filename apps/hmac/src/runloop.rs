@@ -37,17 +37,17 @@ fn new(i: Item) -> Ref { made(Body::Run(alloc::boxed::Box::new(i))) }
 unsafe fn loop_of<'a>(r: Ref) -> &'a mut Loop { match get!(r, Loop) { Some(l) => l, None => match get!(CFRunLoopGetCurrent(), Loop) { Some(l) => l, None => unreachable!() } } }
 unsafe fn call(c: &Call, who: Ref, a: usize) {
     match *c {
-        Call::Fn(f, i) if a == 0 => core::mem::transmute::<usize, extern "C" fn(Ref, usize)>(f)(who, i),
-        Call::Fn(f, i) => core::mem::transmute::<usize, extern "C" fn(Ref, usize, usize)>(f)(who, a, i),
-        Call::Block(b) => core::mem::transmute::<usize, extern "C" fn(usize, Ref, usize)>((*(b as *const block::Block)).run)(b, who, a),
+        Call::Fn(f, i) if a == 0 => core::mem::transmute::<usize, extern "C" fn(Ref, usize)>(arm::to(f))(who, i),
+        Call::Fn(f, i) => core::mem::transmute::<usize, extern "C" fn(Ref, usize, usize)>(arm::to(f))(who, a, i),
+        Call::Block(b) => core::mem::transmute::<usize, extern "C" fn(usize, Ref, usize)>(arm::to((*(b as *const block::Block)).run))(b, who, a),
         Call::Send(o, s, _) => core::mem::transmute::<*const (), extern "C" fn(Ref, usize, Ref)>(objc::objc_msgSend as *const ())(o, s, who),
         Call::Perform(o, s, a) => core::mem::transmute::<*const (), extern "C" fn(Ref, usize, Ref)>(objc::objc_msgSend as *const ())(o, s, a),
     }
 }
 unsafe fn lose(c: &Call, free: usize) { match *c { Call::Fn(_, i) => if free != 0 { one(free, i) }, Call::Block(b) => block::_Block_release(b as *mut _), Call::Send(o, _, i) | Call::Perform(o, _, i) => { CFRelease(o); CFRelease(i); } } }
-unsafe fn one(f: usize, a: usize) { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(a) }
+unsafe fn one(f: usize, a: usize) { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(f))(a) }
 /// `version, info, retain, release, …`: il dato, tenuto, e come lasciarlo.
-unsafe fn context(c: *const usize) -> (usize, usize) { if c.is_null() { return (0, 0); } let i = *c.add(1); if *c.add(2) != 0 { core::mem::transmute::<usize, extern "C" fn(usize) -> usize>(*c.add(2))(i); } (i, *c.add(3)) }
+unsafe fn context(c: *const usize) -> (usize, usize) { if c.is_null() { return (0, 0); } let i = *c.add(1); if *c.add(2) != 0 { core::mem::transmute::<usize, extern "C" fn(usize) -> usize>(arm::to(*c.add(2)))(i); } (i, *c.add(3)) }
 pub fn on_timer(next: f64, every: f64, call: Call, free: usize) -> Ref { new(Item::Timer(Timer { next, every, call, free, live: true, slack: 0.0 })) }
 pub unsafe fn fire(r: Ref) { held(r); if let Some(t) = timer(r).filter(|t| t.live) { call(&t.call, r, 0); if t.every == 0.0 { CFRunLoopTimerInvalidate(r); } } CFRelease(r) }
 /// Toglie i messaggi rimandati a `o`: tutti, o solo quelli con quel nome e quell'argomento.
@@ -154,7 +154,7 @@ pub unsafe fn run(me_loop: Ref, mode: &str, until: f64, once: bool) -> i32 {
         if main { for i in extra..fds.len() { if came(&fds[i]) != 0 { let v = &*&raw const EXTRA; if let Some(e) = v.get(i - extra) { (e.1)(); did = true; } } } }
         for (i, &r) in who.iter().enumerate() {
             let (c, Some(s)) = (came(&fds[i + 1]), get!(r, Socket)) else { continue };
-            let tell = |s: &mut Socket, k: usize| if s.live && s.on & k != 0 { if s.flags & k == 0 { s.on &= !k; } core::mem::transmute::<usize, extern "C" fn(Ref, usize, usize, usize, usize)>(s.call)(r, k, 0, 0, s.info); };
+            let tell = |s: &mut Socket, k: usize| if s.live && s.on & k != 0 { if s.flags & k == 0 { s.on &= !k; } core::mem::transmute::<usize, extern "C" fn(Ref, usize, usize, usize, usize)>(arm::to(s.call))(r, k, 0, 0, s.info); };
             if c & 0x19 != 0 { tell(s, 1); did = true; }
             if c & 0x0C != 0 { tell(s, if s.on & 4 != 0 { 4 } else { 8 }); did = true; }
         }
@@ -192,7 +192,7 @@ c! {
     fn CFRunLoopCopyCurrentMode(l: Ref) -> Ref { loop_of(l).mode.last().map_or(0, |m| cf::new(m)) }
     fn CFRunLoopAddCommonMode(l: Ref, m: Ref) { let (l, m) = (loop_of(l), string(m)); if !l.common.contains(&m) { l.common.push(m); } }
     fn CFRunLoopPerformBlock(l: Ref, mode: Ref, b: *mut block::Block) { let l = loop_of(l); let b = block::_Block_copy(b) as usize; LOCK.take(); l.jobs.push((string(mode), b)); LOCK.leave(); }
-    fn CFRunLoopAddSource(l: Ref, r: Ref, m: Ref) { put(l, r, m); if let Some(s) = get!(r, Source).filter(|s| s.go[0] != 0) { core::mem::transmute::<usize, extern "C" fn(usize, Ref, Ref)>(s.go[0])(s.info, l, m); } }
+    fn CFRunLoopAddSource(l: Ref, r: Ref, m: Ref) { put(l, r, m); if let Some(s) = get!(r, Source).filter(|s| s.go[0] != 0) { core::mem::transmute::<usize, extern "C" fn(usize, Ref, Ref)>(arm::to(s.go[0]))(s.info, l, m); } }
     fn CFRunLoopRemoveSource(l: Ref, r: Ref, m: Ref) { cut(l, r, Some(string(m))) }
     fn CFRunLoopContainsSource(l: Ref, r: Ref, m: Ref) -> bool { has(l, r, m) }
     fn CFRunLoopAddTimer(l: Ref, r: Ref, m: Ref) { put(l, r, m) }

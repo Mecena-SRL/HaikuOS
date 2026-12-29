@@ -1,6 +1,7 @@
 //! Come si è lasciato il banco: una riga di numeri, che il guscio tiene per ogni persona e per ogni film. Nel film non c'è.
 use crate::{
     banco::{Lungo, Nodo, Quale},
+    consegna::CONSEGNE,
     linea::VEDUTE,
     Moviola,
 };
@@ -56,6 +57,8 @@ impl Moviola {
         n.extend([(v.scala * 1000.0) as i64, v.giu as i64, v.scheda_m as i64, v.scheda_a as i64, v.chiusi as i64]);
         self.banchi.iter().for_each(|b| scrivi(b, &mut n));
         v.segni.iter().for_each(|(id, s)| n.extend([*id as i64, no(s.0), no(s.1)]));
+        // Un numero negativo non è una ripresa: sono la pagina e le consegne.
+        n.extend([-1, v.pagina as i64 * 16 + v.consegna as i64, v.escono as i64, -2, v.misure.iter().rev().fold(0, |n, m| n * 8 + *m as i64), 0]);
         n.iter().map(|x| format!("{x} ")).collect()
     }
     /// Rimette il banco com'era in `s`, scritta da [`Moviola::vista`]. Ciò che non torna più resta com'è.
@@ -76,7 +79,11 @@ impl Moviola {
             }
         }
         while let (Some(id), Some(a), Some(b)) = (n.next(), n.next(), n.next()) {
-            self.v.segni.insert(id as Id, (forse(&a), forse(&b)));
+            match id {
+                -1 => (self.v.pagina, self.v.consegna, self.v.escono) = ((a / 16).clamp(0, 1) as u8, (a & 15).min(CONSEGNE.len() as i64 - 1) as usize, b as u32 & ((1 << CONSEGNE.len()) - 1)),
+                -2 => self.v.misure = core::array::from_fn(|i| (a >> (3 * i) & 7) as usize),
+                _ => drop(self.v.segni.insert(id as Id, (forse(&a), forse(&b)))),
+            }
         }
         self.dopo_un_gesto();
         self.ricalcola();

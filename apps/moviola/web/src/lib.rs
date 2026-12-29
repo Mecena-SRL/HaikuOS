@@ -1,12 +1,17 @@
 //! Il guscio di Moviola in una pagina web. Gira in un lavoratore (`pagina/lavora.js`), che gli dà mano, tasti e file e prende
 //! pixel e suono: qui dentro non c'è niente del programma. I testi e i byte passano da un appoggio (`appoggio`).
 use haiku_app_moviola::{
-    materiale::Arrivo,
-    pellicola::{File, Scheda},
+    consegna::Esito,
+    esporta::{Consegna, Esce, Stampa},
+    materiale::{e_progetto, Arrivo},
+    pellicola::{File, Passo, Scheda},
     Modi, Moviola, Uscita,
 };
+use haiku_moviola::film::Ripresa;
 use prisma::{
     container::{Codec, Track},
+    image::zlib::{crc32, crc32_join},
+    video::{h264::enc::Config, Frame},
     Error, Image,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -14,14 +19,19 @@ use std::{cell::RefCell, rc::Rc};
 #[link(wasm_import_module = "guscio")]
 extern "C" {
     fn leggi(file: u32, da: f64, b: *mut u8, n: usize) -> usize;
+    fn lungo(file: u32) -> f64;
     fn ora() -> f64;
     fn scegli();
-    fn salva(nome: *const u8, quanto: usize, b: *const u8, n: usize);
+    fn salva(nome: *const u8, quanto: usize, b: *const u8, n: usize, crc: u32);
     fn zitto();
     fn aggiungi(carta: u32, b: *const u8, n: usize);
     fn riscrivi(carta: u32, b: *const u8, n: usize);
     fn grida(s: *const u8, n: usize);
     fn film(n: usize);
+    fn esporta(n: u32, nome: *const u8, quanto: usize, richiesta: *const u8, lunga: usize);
+    fn basta(n: u32);
+    fn prendi(n: u32);
+    fn esce(che: u32, b: *const u8, n: usize, crc: u32);
 
     fn scheda_apri(codec: *const u8, quanto: usize, dati: *const u8, n: usize, w: u32, h: u32) -> i32;
     fn scheda_chiudi(s: i32);
@@ -32,6 +42,14 @@ extern "C" {
     fn scheda_esce(s: i32) -> i32;
     fn scheda_immagine(s: i32, n: u32, w: u32, h: u32, px: *mut u32);
     fn scheda_butta(s: i32, n: u32);
+
+    fn stampa_apri(w: u32, h: u32, fotogrammi: u32, ogni: u32, kbps: u32) -> u32;
+    fn stampa_posto() -> u32;
+    fn stampa_dai(n: u32, chiave: u32, y: *const u8, u: *const u8, v: *const u8);
+    fn stampa_fine();
+    fn stampa_pronto() -> i32;
+    fn stampa_prendi(b: *mut u8) -> u32;
+    fn stampa_dati(b: *mut u8, posto: usize) -> usize;
 }
 
 struct Guscio {
@@ -45,6 +63,8 @@ struct Guscio {
 thread_local! {
     static GUSCIO: RefCell<Option<Guscio>> = const { RefCell::new(None) };
     static APPOGGIO: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// La consegna che esce in questo lavoratore, e il CRC e la lunghezza del file che sta scrivendo.
+    static CONSEGNA: RefCell<Option<(Consegna, u32, u64)>> = const { RefCell::new(None) };
 }
 
 fn con<T: Default>(f: impl FnOnce(&mut Guscio) -> T) -> T {
@@ -64,7 +84,15 @@ struct Foglio {
     blocchi: RefCell<Vec<(u64, Vec<u8>)>>,
 }
 const BLOCCO: usize = 512 << 10;
+impl Foglio {
+    fn nuovo(id: u32, lungo: f64) -> Rc<dyn File> {
+        Rc::new(Foglio { id, lungo: lungo as u64, blocchi: RefCell::default() })
+    }
+}
 impl File for Foglio {
+    fn chi(&self) -> u32 {
+        self.id
+    }
     fn lungo(&self) -> u64 {
         self.lungo
     }
@@ -168,6 +196,40 @@ fn scheda(t: &Track, difficile: bool) -> Option<Box<dyn Scheda>> {
     (s >= 0).then(|| Box::new(Video(s)) as _)
 }
 
+/// Il browser che comprime in H.264, con la scheda video se c'è (`stampa` in `lavora.js`): uno per volta.
+struct Browser;
+impl Stampa for Browser {
+    fn posto(&self) -> bool {
+        unsafe { stampa_posto() != 0 }
+    }
+    fn dai(&mut self, n: u64, chiave: bool, f: &Frame) {
+        unsafe { stampa_dai(n as u32, chiave as u32, f.y.as_ptr(), f.u.as_ptr(), f.v.as_ptr()) }
+    }
+    fn fine(&mut self) {
+        unsafe { stampa_fine() }
+    }
+    fn esce(&mut self) -> prisma::Result<Option<(u64, bool, Vec<u8>)>> {
+        match unsafe { stampa_pronto() } {
+            -1 => Ok(None),
+            -2 => Err(Error::Unsupported),
+            q => {
+                let mut b = vec![0; q as usize];
+                let n = unsafe { stampa_prendi(b.as_mut_ptr()) };
+                Ok(Some((n as u64 >> 1, n & 1 != 0, b)))
+            }
+        }
+    }
+    fn dati(&self) -> Vec<u8> {
+        let mut b = vec![0; 4096];
+        let n = unsafe { stampa_dati(b.as_mut_ptr(), b.len()) };
+        b.truncate(n);
+        b
+    }
+}
+fn stampa(c: &Config) -> Option<Box<dyn Stampa>> {
+    (unsafe { stampa_apri(c.w, c.h, c.fps.0, c.fps.1, c.kbps) } != 0).then(|| Box::new(Browser) as _)
+}
+
 /// Una copia del diario: sta tutta in memoria, e ogni aggiunta va anche nel deposito della pagina.
 struct Carta(u32, Vec<u8>);
 impl haiku_moviola::diario::Carta for Carta {
@@ -197,13 +259,18 @@ pub extern "C" fn appoggio(n: usize) -> *mut u8 {
     })
 }
 
-/// Apre il film delle due copie, `a` e `b` byte di seguito nell'appoggio, o ne comincia uno.
-#[no_mangle]
-pub extern "C" fn apri(a: usize, b: usize, data: f64, mac: u32) {
+/// Se il programma cade, dice perché.
+fn ascolta() {
     std::panic::set_hook(Box::new(|e| {
         let s = e.to_string();
         unsafe { grida(s.as_ptr(), s.len()) }
     }));
+}
+
+/// Apre il film delle due copie, `a` e `b` byte di seguito nell'appoggio, o ne comincia uno.
+#[no_mangle]
+pub extern "C" fn apri(a: usize, b: usize, data: f64, mac: u32) {
+    ascolta();
     let v = appoggiati(a + b);
     let mut m = Moviola::nuova(vec![Box::new(Carta(0, v[..a].to_vec())), Box::new(Carta(1, v[a..].to_vec()))], data as u64);
     m.mac = mac != 0;
@@ -255,20 +322,45 @@ pub extern "C" fn scrive(n: usize) -> u32 {
 }
 
 /// Arriva il file `id`, lungo `lungo`, che si chiama come gli `n` byte dell'appoggio. `ritrova`: solo se una ripresa lo aspetta.
-/// Torna 1 se è (diventato) una ripresa, 2 se era un progetto, 0 se non si è potuto aprire.
+/// Torna il numero della ripresa, lo stesso ma negativo se aspettava quel file, -1 se era un progetto, 0 se non si è potuto aprire.
 #[no_mangle]
-pub extern "C" fn arriva(id: u32, lungo: f64, n: usize, ritrova: u32) -> u32 {
+pub extern "C" fn arriva(id: u32, lungo: f64, n: usize, ritrova: u32) -> i32 {
     let nome = testo(n);
-    let f = Rc::new(Foglio { id, lungo: lungo as u64, blocchi: RefCell::default() });
+    let f = Foglio::nuovo(id, lungo);
     con(|g| {
         if ritrova != 0 {
-            return g.m.ritrova_file(&nome, f) as u32;
+            return g.m.ritrova_file(&nome, f) as i32;
         }
         match g.m.arriva_file(&nome, f) {
-            Arrivo::Ripresa(_) => 1,
-            Arrivo::Progetto => 2,
+            Arrivo::Ripresa(id) => id as i32,
+            Arrivo::Ritrovata(id) => -(id as i32),
+            Arrivo::Progetto => -1,
             Arrivo::No => 0,
         }
+    })
+}
+/// Le `n` riprese scritte nell'appoggio erano state lasciate cadere in (x, y).
+#[no_mangle]
+pub extern "C" fn cadono(n: usize, x: i32, y: i32) {
+    let v: Vec<u32> = appoggiati(n * 4).chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    con(|g| g.m.cadono(&v, x, y))
+}
+/// Se il file che si chiama così è un progetto: 1, o 2 se aprirlo qui toglierebbe di mezzo un film già cominciato.
+#[no_mangle]
+pub extern "C" fn progetto(n: usize) -> u32 {
+    let nome = testo(n);
+    if e_progetto(&nome) { 1 + con(|g| g.m.film.tutti::<Ripresa>().next().is_some()) as u32 } else { 0 }
+}
+/// Quante riprese aspettano il loro file.
+#[no_mangle]
+pub extern "C" fn mancano() -> usize {
+    con(|g| g.m.mancano())
+}
+#[no_mangle]
+pub extern "C" fn chiede_i_file() {
+    con(|g| {
+        g.m.chiede_i_file();
+        g.m.ridisegna();
     })
 }
 /// Monta il film di prova, coi suoi file già arrivati.
@@ -325,9 +417,12 @@ pub extern "C" fn giro(coda: f64, ms: f64) -> u32 {
             unsafe {
                 match u {
                     Uscita::Scegli => scegli(),
-                    Uscita::Salva(nome, b) => salva(nome.as_ptr(), nome.len(), b.as_ptr(), b.len()),
+                    Uscita::Salva(nome, b) => salva(nome.as_ptr(), nome.len(), b.as_ptr(), b.len(), crc32(0, &b)),
                     Uscita::Zitto => zitto(),
                     Uscita::Film(n) => film(n),
+                    Uscita::Esporta(n, nome, r) => esporta(n, nome.as_ptr(), nome.len(), r.as_ptr(), r.len()),
+                    Uscita::Basta(n) => basta(n),
+                    Uscita::Prendi(n) => prendi(n),
                 }
             }
         }
@@ -370,4 +465,78 @@ pub extern "C" fn suono(n: usize) -> *const f32 {
 #[no_mangle]
 pub extern "C" fn puntatore() -> u32 {
     con(|g| ["freccia", "mano", "lati", "alto", "taglia", "testo"].iter().position(|x| *x == g.m.puntatore()).unwrap_or(0) as u32)
+}
+
+// ---- esportare: chi monta le chiede, un altro lavoratore le scrive
+
+/// La consegna `n` è a questo punto, da 0 a 1.
+#[no_mangle]
+pub extern "C" fn esportando(n: u32, fatto: f64) {
+    con(|g| g.m.esportando(n, fatto, unsafe { ora() }))
+}
+/// Com'è andata: 0 rotta, 1 senza più posto, 2 pronta, 3 salvata.
+#[no_mangle]
+pub extern "C" fn esportata(n: u32, come: usize) {
+    con(|g| g.m.esportata(n, [Esito::Rotta, Esito::Piena, Esito::Pronta, Esito::Salvata][come.min(3)]))
+}
+#[no_mangle]
+pub extern "C" fn basta_avviso() {
+    con(|g| g.m.basta_avviso())
+}
+/// Una consegna chiesta prima che si aprisse questo film: si chiama come gli `l` byte dell'appoggio.
+#[no_mangle]
+pub extern "C" fn eredita(n: u32, l: usize, pronta: u32) {
+    let nome = testo(l);
+    con(|g| g.m.eredita(n, &nome, pronta != 0))
+}
+
+/// Comincia la consegna chiesta dagli `n` byte dell'appoggio.
+#[no_mangle]
+pub extern "C" fn consegna(n: usize) {
+    ascolta();
+    let c = Consegna::nuova(&testo(n), Some(Rc::new(scheda)), Some(Rc::new(stampa)), &mut |id| {
+        let l = unsafe { lungo(id) };
+        (l >= 0.0).then(|| Foglio::nuovo(id, l))
+    });
+    CONSEGNA.set(Some((c, 0, 0)));
+}
+#[no_mangle]
+pub extern "C" fn fatto() -> f32 {
+    CONSEGNA.with_borrow(|c| c.as_ref().map_or(0.0, |c| c.0.fatto()))
+}
+/// La manda avanti per `ms`: 0 è finita, 1 c'è altro da fare, 2 tocca alla scheda video, 3 non si può.
+#[no_mangle]
+pub extern "C" fn avanti(ms: f64) -> u32 {
+    let da = unsafe { ora() };
+    CONSEGNA.with_borrow_mut(|c| {
+        let Some((c, crc, lungo)) = c else { return 3 };
+        let p = c.passo(&|| unsafe { ora() } - da >= ms);
+        for e in c.esce.drain(..) {
+            let (che, b) = match &e {
+                Esce::File(nome) => {
+                    (*crc, *lungo) = (0, 0);
+                    (0, nome.as_bytes())
+                }
+                Esce::Pezzo(b) => {
+                    (*crc, *lungo) = (crc32(*crc, b), *lungo + b.len() as u64);
+                    (1, &b[..])
+                }
+                Esce::Testa(b) => {
+                    *crc = crc32_join(crc32(0, b), *crc, *lungo);
+                    (2, &b[..])
+                }
+                Esce::Daccapo => {
+                    (*crc, *lungo) = (0, 0);
+                    (3, &[][..])
+                }
+            };
+            unsafe { esce(che, b.as_ptr(), b.len(), *crc) }
+        }
+        match p {
+            Ok(Passo::Fatto) => 0,
+            Ok(Passo::Ancora) => 1,
+            Ok(_) => 2,
+            Err(_) => 3,
+        }
+    })
 }
