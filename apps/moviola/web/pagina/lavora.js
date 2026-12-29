@@ -1,5 +1,6 @@
 // Moviola gira qui dentro: il programma (moviola.wasm) disegna sulla tela, legge i file a pezzi e dà il suono.
 // La pagina (index.html) manda mano, tasti e file; qui si tengono anche il film e i filmati, nel deposito del browser.
+// Lo stesso file, in un secondo lavoratore, fa uscire una consegna mentre nel primo si continua a montare.
 'use strict';
 const CURSORI = ['default', 'grabbing', 'ew-resize', 'ns-resize', 'crosshair', 'text'];
 const PROVA = [['onde', 'Onde'], ['spiaggia', 'Spiaggia 9'], ['tramonto', 'Tramonto sul mare'], ['dune', 'Dune 3'], ['aurora', 'Aurora boreale'],
@@ -101,7 +102,7 @@ const video = {
   },
   scheda_riparti(i, w, h) {
     const s = schede[i], t = s.penna.canvas;
-    if (t.width !== w || t.height !== h) { t.width = w; t.height = h; s.penna.imageSmoothingQuality = 'medium'; }
+    if (t.width !== w || t.height !== h) { t.width = w; t.height = h; s.penna.imageSmoothingQuality = mia ? 'high' : 'medium'; }
     s.usciti = []; s.chiave = true; s.venuti = 0; s.quando = ora();
     if (s.dec && s.dec.state !== 'closed') s.dec.reset();
     else s.dec = new VideoDecoder({ output: f => uscito(s, f), error: e => guasta(s, e) });
@@ -151,19 +152,172 @@ function guasta(s, e) {
   sveglia();
 }
 
+// ---- il browser che comprime in H.264, con la scheda video se c'è. Se sbaglia o si ferma lo dice, e comprimiamo noi
+let torchio = null;
+const stampa = {
+  stampa_apri(w, h, n, d, kbps) {
+    const q = Math.ceil(w / 16) * Math.ceil(h / 16), fps = n / d;
+    // Il livello più basso che basta, per quadretti in un fotogramma e al secondo.
+    const l = [['28', 8192, 245760], ['2a', 8704, 522240], ['33', 36864, 983040], ['34', 36864, 2073600]].find(l => q <= l[1] && q * fps <= l[2]);
+    if (!self.VideoEncoder || !l) return 0;
+    const s = torchio = { w, h, ogni: 1e6 * d / n, pronti: [], dati: null, rotto: false, dentro: 0, atteso: 0, visto: 0 };
+    s.rompi = e => { console.warn('stampa', e); s.rotto = true; sveglia(); };
+    s.enc = new VideoEncoder({
+      error: s.rompi,
+      output(c, m) {
+        const b = new Uint8Array(c.byteLength), q = m?.decoderConfig?.description;
+        c.copyTo(b);
+        if (q) s.dati ??= new Uint8Array(q.buffer ?? q, q.byteOffset ?? 0, q.byteLength).slice();
+        s.pronti.push({ b, n: 2 * Math.round(c.timestamp / s.ogni) + (c.type === 'key') });
+        s.dentro--; s.atteso = 0;
+        sveglia();
+      },
+    });
+    try {
+      s.enc.configure({ codec: 'avc1.6400' + l[0], width: w, height: h, framerate: fps, bitrate: kbps * 1000, bitrateMode: 'variable', latencyMode: 'quality', avc: { format: 'avc' } });
+    } catch (e) { s.rompi(e); }
+    return 1;
+  },
+  stampa_posto: () => +(torchio.enc.encodeQueueSize < 4),
+  stampa_dai(n, chiave, y, u, v) {
+    const s = torchio, q = s.w * s.h, b = new Uint8Array(q * 1.5);
+    b.set(mem(y, q)); b.set(mem(u, q / 4), q); b.set(mem(v, q / 4), q * 1.25);
+    try {
+      const f = new VideoFrame(b, { format: 'I420', codedWidth: s.w, codedHeight: s.h, timestamp: Math.round(n * s.ogni), duration: Math.round(s.ogni),
+        colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false } });
+      s.enc.encode(f, { keyFrame: !!chiave }); s.dentro++;
+      f.close();
+    } catch (e) { s.rompi(e); }
+  },
+  stampa_fine() { const s = torchio; s.enc.flush().then(() => s.dentro ? s.rompi('fotogrammi persi') : sveglia(), s.rompi); },
+  /// Quanti byte ha il prossimo. -1: non c'è ancora. -2: non ce la fa, o non dà niente da dieci secondi (il computer che dorme non conta).
+  stampa_pronto() {
+    const s = torchio, t = ora();
+    s.atteso += s.dentro ? Math.min(100, t - s.visto) : 0; s.visto = t;
+    return s.rotto || s.atteso > 1e4 || s.pronti[0] && !s.dati ? -2 : s.pronti[0]?.b.length ?? -1;
+  },
+  stampa_prendi(p) { const { b, n } = torchio.pronti.shift(); mem(p, b.length).set(b); return n; },
+  stampa_dati(p, posto) { const b = torchio.dati?.subarray(0, posto) ?? []; mem(p, b.length).set(b); return b.length; },
+};
+
+// ---- salvare: ciò che il browser non lascia scrivere va in uno zip
+const PERMESSI = /\.(mp4|webm|png|jpe?g|txt|json|csv|pdf|zip)$/i;
+/// Uno zip che non comprime, perché i filmati lo sono già. Oltre i 4 GB le misure vanno nei campi lunghi.
+function zip(v) {
+  const d = new Date(), quando = ((d.getFullYear() - 1980) << 25 | d.getMonth() + 1 << 21 | d.getDate() << 16 | d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1) >>> 0;
+  const grande = v.reduce((n, f) => n + f.lungo + 999, 0) > 0xffffffff, corto = x => grande ? 0xffffffff : x, parti = [], indice = [];
+  // Numeri di fila, ognuno coi suoi byte.
+  const dati = (...c) => {
+    const b = new DataView(new ArrayBuffer(c.reduce((n, [q]) => n + q, 0)));
+    c.reduce((p, [q, x]) => (q === 8 ? b.setBigUint64(p, BigInt(x), true) : q === 4 ? b.setUint32(p, x, true) : b.setUint16(p, x, true), p + q), 0);
+    return b;
+  };
+  let da = 0;
+  for (const f of v) {
+    const n = scrittore.encode(f.nome), lungo = [8, f.lungo];
+    const suoi = [[2, grande ? 45 : 20], [2, 0x800], [2, 0], [4, quando], [4, f.crc], [4, corto(f.lungo)], [4, corto(f.lungo)], [2, n.length]];
+    const testa = [dati([4, 0x04034b50], ...suoi, [2, grande ? 20 : 0]), n, ...grande ? [dati([2, 1], [2, 16], lungo, lungo)] : []];
+    indice.push(dati([4, 0x02014b50], [2, 45], ...suoi, [2, grande ? 28 : 0], [2, 0], [2, 0], [2, 0], [4, 0], [4, corto(da)]), n, ...grande ? [dati([2, 1], [2, 24], lungo, lungo, [8, da])] : []);
+    parti.push(...testa, ...f.parti);
+    da += new Blob(testa).size + f.lungo;
+  }
+  const q = new Blob(indice).size, n = v.length;
+  if (grande) indice.push(dati([4, 0x06064b50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, n], [8, n], [8, q], [8, da], [4, 0x07064b50], [4, 0], [8, da + q], [4, 1]));
+  return new Blob([...parti, ...indice, dati([4, 0x06054b50], [2, 0], [2, 0], [2, n], [2, n], [4, corto(q)], [4, corto(da)], [2, 0])]);
+}
+/// Come si salvano dei file che insieme si chiamano `nome`: com'è, se è uno e si può.
+const pacco = (nome, v) => v.length === 1 && PERMESSI.test(v[0].nome) ? { salva: v[0].nome, b: new Blob(v[0].parti) } : { salva: nome + '.zip', b: zip(v) };
+
+// ---- le consegne: ne esce una per volta, coi file del suo film anche se intanto se ne apre un altro
+const consegne = [], sessione = Math.random().toString(36).slice(2, 8);
+let quante = 0, avviso = 0, mia = null;
+function consegna() {
+  const c = consegne.find(c => !c.b);
+  if (!c || c.va) return;
+  const serve = {};
+  for (const [, k] of c.esporta.matchAll(/^@\d+ (\d+)$/gm)) serve[k] = c.file[k];
+  c.va = new Worker('lavora.js');
+  c.va.onmessage = ({ data: d }) => {
+    if (!c.va) return;
+    if (d.fatto !== undefined) return poi('esportando', [c.n, d.fatto]);
+    c.va.terminate(); c.va = null;
+    if (d.b) { c.salva = d.salva; c.b = d.b; poi('esportata', [c.n, 2]); guscio.prendi(c.n); } else { togli(c); poi('esportata', [c.n, d.come]); }
+    consegna();
+  };
+  c.va.onerror = e => { console.error('consegna', e.message); c.va?.onmessage({ data: { come: 0 } }); };
+  c.va.postMessage({ esporta: c.esporta, nome: c.nome, segno: c.segno, file: serve, modulo });
+}
+/// Quella consegna non serve più, e fra `ms` nemmeno i suoi file.
+function togli(c, ms = 2000) {
+  c.va?.terminate(); c.va = null;
+  consegne.splice(consegne.indexOf(c), 1);
+  setTimeout(() => pulisci(nome => !nome.startsWith(c.segno)), ms);
+}
+const uscite = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('uscite', { create: true });
+async function pulisci(serve) {
+  try {
+    const d = await uscite();
+    for await (const [nome, f] of d.entries()) if (!await serve(nome, f)) await d.removeEntry(nome).catch(() => {});
+  } catch (e) { console.warn('pulisci', e); }
+}
+/// Nel secondo lavoratore: esce il film com'era quando lo si è chiesto.
+async function nasce(d) {
+  file = d.file; mia = { nome: d.nome, posti: [], fogli: [], visto: 0 };
+  try {
+    // Ogni file va subito nel deposito del browser: un film lungo in memoria non ci starebbe. Se il deposito non c'è, resta lì.
+    const dir = await uscite();
+    for (const i of d.esporta.match(/^=/gm).keys()) { const f = await dir.getFileHandle(d.segno + i, { create: true }); mia.posti.push([f, await f.createSyncAccessHandle()]); }
+  } catch (e) { console.warn('uscite', e); }
+  w = (await WebAssembly.instantiate(d.modulo, { guscio })).exports;
+  w.consegna(metti(scrittore.encode(d.esporta)));
+  await avanti();
+}
+async function avanti() {
+  const r = w.avanti(60);
+  if (r === 3) throw new Error('un file non si legge più');
+  if (r) {
+    if (ora() - mia.visto > 250) { mia.visto = ora(); postMessage({ fatto: w.fatto() }); }
+    return sveglia(r === 2 ? 40 : 0);
+  }
+  for (const f of mia.fogli) {
+    if (f.h) { f.h.flush(); f.h.close(); f.parti = [await f.f.getFile()]; }
+    f.parti.unshift(f.testa); f.lungo += f.testa.length;
+  }
+  postMessage(pacco(mia.nome, mia.fogli));
+}
+const rotta = e => { console.error(grido || e); postMessage({ come: +(e.name === 'QuotaExceededError') }); };
+
 const guscio = {
-  ...video,
+  ...video, ...stampa,
+  lungo: id => file[id]?.size ?? -1,
   leggi(id, da, p, n) {
     try { const b = new Uint8Array(lettore.readAsArrayBuffer(file[id].slice(da, da + n))); mem(p, b.length).set(b); return b.length; } catch (e) { console.warn('leggi', e); return 0; }
   },
   ora,
   scegli: () => postMessage({ scegli: 1 }),
-  salva(p, n, q, m) { const b = mem(q, m).slice(); postMessage({ salva: testo(p, n), b }, [b.buffer]); },
+  salva(p, n, q, m, crc) { const nome = testo(p, n); postMessage(pacco(nome, [{ nome, parti: [mem(q, m).slice()], lungo: m, crc: crc >>> 0 }])); },
   zitto: () => suono.zitto(),
   aggiungi: (c, p, n) => deposito.aggiungi(c, mem(p, n).slice()),
   riscrivi: (c, p, n) => deposito.riscrivi(c, mem(p, n).slice()),
   grida(p, n) { grido = testo(p, n); console.error(grido); },
   film: n => { cambia = n; },
+  esporta(n, p, q, r, m) { const id = ++quante; consegne.push({ n, id, nome: testo(p, q), esporta: testo(r, m), file, segno: `${sessione}-${id}-` }); consegna(); },
+  basta(n) { const c = consegne.find(c => c.n === n); if (c) togli(c); consegna(); },
+  prendi(n) { const c = consegne.find(c => c.n === n); if (c?.b) postMessage({ salva: c.salva, b: c.b, id: c.id }); },
+  /// 0 comincia un file, 1 un suo pezzo, 2 ciò che gli va in cima, 3 ricomincia.
+  esce(che, p, n, crc) {
+    const v = mia.fogli, b = mem(p, n);
+    if (!che) { const [f, h] = mia.posti[v.length] ?? []; v.push({ nome: testo(p, n), f, h, parti: [], testa: new Uint8Array(), lungo: 0, crc: 0 }); return; }
+    const f = v.at(-1);
+    f.crc = crc >>> 0;
+    if (che === 2) f.testa = b.slice();
+    else if (che === 3) { f.h?.truncate(0); f.parti = []; f.lungo = 0; }
+    else {
+      if (!f.h) f.parti.push(b.slice());
+      else if (f.h.write(b, { at: f.lungo }) < n) throw new DOMException('pieno', 'QuotaExceededError');
+      f.lungo += n;
+    }
+  },
 };
 
 function arriva(f, ritrova = 0) {
@@ -188,7 +342,13 @@ const fa = {
   },
   dice, lascia: () => deposito.ricorda(),
   suono([p, r]) { if (p) suono.attacca(p); suono.ritardo = r; },
+  esportando: x => w.esportando(...x),
+  esportata(x) { w.esportata(...x); clearTimeout(avviso); avviso = setTimeout(() => poi('basta_avviso'), 6000); },
+  basta_avviso: () => w.basta_avviso(),
+  // [quale, se l'ha presa]: se no resta in coda, pronta
+  salvata([id, bene]) { const c = consegne.find(c => c.id === id); if (c && bene) { togli(c, 6e5); fa.esportata([c.n, 3]); } },
 };
+const poi = (c, x) => { eventi.push([c, x]); if (w) sveglia(); };
 /// Apre il prossimo dei file arrivati: uno per volta, perché una cartella può averne centinaia.
 function apre() {
   const a = arrivi[0], f = a.v[a.i];
@@ -225,6 +385,8 @@ function sveglia(fra = 0) {
 }
 function passo() {
   atteso = false;
+  if (!w) return;
+  if (mia) return avanti().catch(rotta);
   try {
     const v = eventi; eventi = [];
     v.forEach(([c, x], i) => { if (c !== 'mosso' || v[i + 1]?.[0] !== 'mosso') fa[c](x); });
@@ -248,6 +410,7 @@ function passo() {
 }
 onmessage = ({ data }) => {
   if (data.tela) return nasci(data);
+  if (data.modulo) return nasce(data).catch(rotta);
   for (const c in data) eventi.push([c, data[c]]);
   if (w) sveglia();
 };
@@ -259,6 +422,8 @@ async function nasci(d) {
   const m = WebAssembly.compileStreaming(fetch('moviola.wasm')).catch(async () => WebAssembly.compile(await (await fetch('moviola.wasm')).arrayBuffer()));
   modulo = await m;
   await accendi();
+  // Le uscite di ieri, rimaste a metà o già salvate.
+  pulisci(async (_, f) => (await f.getFile()).lastModified > Date.now() - 864e5);
 }
 async function accendi(n) {
   const carte = await deposito.apri(n), io = deposito.elenco.find(f => f.id === deposito.film);
@@ -267,8 +432,11 @@ async function accendi(n) {
   w = (await WebAssembly.instantiate(modulo, { guscio })).exports;
   metti(new Uint8Array(await new Blob(carte).arrayBuffer()));
   w.apri(carte[0].length, carte[1].length, Date.now() / 1000, mac);
+  consegne.forEach(c => w.eredita(c.n, metti(scrittore.encode(c.nome)), +!!c.b));
   fa.misura(misura);
   if (io) w.riprendi(metti(scrittore.encode(io.vista)));
+  // Un film nuovo comincia nella modalità in cui si era.
+  else if (deposito.visto) w.tasto(metti(scrittore.encode('Ctrl+Alt+' + (+deposito.visto.split('\n')[1].split(' ')[1] + 1))));
   w.altri(metti(scrittore.encode(altri().map(f => f.nome).join('\n'))));
   passo();
   if (!deposito.elenco.length && !carte[0].length) await prova();

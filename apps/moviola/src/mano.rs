@@ -118,11 +118,16 @@ impl Moviola {
         self.mosso(x, y, m);
         let z = self.trova((x, y));
         if self.menu.is_some() {
-            self.menu = None;
-            self.rifai = TUTTE;
-            if let Some((_, _, c)) = z.filter(|z| z.2 != Cosa::Niente) {
-                self.clic(c);
+            match z {
+                // Un punto del foglio dove non c'è niente da toccare.
+                Some((_, _, Cosa::Niente)) if self.menu.as_ref().is_some_and(|m| m.foglio > 0) => return,
+                Some((_, _, c)) => {
+                    self.menu = None;
+                    self.clic(c);
+                }
+                None => self.menu = None,
             }
+            self.rifai = TUTTE;
             return;
         }
         if self.campo.is_some() {
@@ -257,7 +262,7 @@ impl Moviola {
                 }
             }
             Quale::Materiale => self.v.mat_giu = scende(self.v.mat_giu, self.mat_lungo, r.h - 44),
-            Quale::Aspetto => self.v.asp_giu = scende(self.v.asp_giu, self.asp_lungo, r.h - 79),
+            Quale::Aspetto => self.v.asp_giu = scende(self.v.asp_giu, self.asp_lungo, r.h - if self.v.pagina == 1 { 44 } else { 79 }),
             _ => return,
         }
         self.rifai |= 1 << q as u32;

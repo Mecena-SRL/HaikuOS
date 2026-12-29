@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Moviola</title>
-<meta name="claude:search" content="Moviola, un programma di montaggio video che gira nella pagina: si apre su un film di prova già montato, si aggiungono i propri filmati, suoni e progetti di Premiere, Final Cut, DaVinci e Avid, si taglia, si sposta, si mettono titoli e passaggi. Tre modalità: Semplice, Avanzata, Pro. Finestra scura con materiale, visore e linea del tempo, come iMovie o Final Cut.">
+<meta name="claude:search" content="Moviola, un programma di montaggio video che gira nella pagina: si apre su un film di prova già montato, si aggiungono i propri filmati, suoni e progetti di Premiere, Final Cut, DaVinci e Avid, si taglia, si sposta, si mettono titoli e passaggi. Il film esce in MP4, MOV DNxHR, MXF, WAV, XML, EDL e OTIO, anche in verticale, mentre si continua a montare. Tre modalità: Semplice, Avanzata, Pro. Finestra scura con materiale, visore e linea del tempo, come iMovie o Final Cut.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 html, body { margin: 0; height: 100%; background: #141414; color: #ebebeb; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
@@ -106,27 +106,17 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
     } catch (e) { console.warn('suono', e); }
   };
 
-  // ---- salvare: ciò che il browser non lascia scrivere va in uno zip
-  const PERMESSI = /\.(mp4|webm|png|jpe?g|txt|json|csv|pdf|zip)$/i;
-  const crc = b => { let c = -1; for (const x of b) { c ^= x; for (let i = 8; i--;) c = c >>> 1 ^ (c & 1 && 0xEDB88320); } return ~c >>> 0; };
-  const zip = (nome, b) => {
-    const n = new TextEncoder().encode(nome), testa = (firma, piu) => {
-      const v = new DataView(new ArrayBuffer(piu ? 46 : 30)), o = piu ? 2 : 0;
-      v.setUint32(0, firma, true); if (piu) v.setUint16(4, 20, true);
-      v.setUint16(4 + o, 20, true); v.setUint16(6 + o, 0x800, true); v.setUint32(10 + o, 0x5a210000, true);
-      v.setUint32(14 + o, crc(b), true); v.setUint32(18 + o, b.length, true); v.setUint32(22 + o, b.length, true); v.setUint16(26 + o, n.length, true);
-      return v;
-    }, fine = new DataView(new ArrayBuffer(22));
-    fine.setUint32(0, 0x06054b50, true); fine.setUint16(8, 1, true); fine.setUint16(10, 1, true);
-    fine.setUint32(12, 46 + n.length, true); fine.setUint32(16, 30 + n.length + b.length, true);
-    return new Blob([testa(0x04034b50), n, b, testa(0x02014b50, 1), n, fine]);
-  };
-  const salva = async (nome, b) => {
-    const d = await window.claude?.use?.('downloads'), va = PERMESSI.test(nome);
-    const f = { filename: va ? nome : nome + '.zip', data: va ? new Blob([b]) : zip(nome, b) };
-    if (d) return d.save(f).catch(e => { if (e.code !== 'declined') di({ dice: 'Non sono riuscita a salvare ' + nome }); });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(f.data), download: f.filename });
-    a.click();
+  // ---- salvare: chi guarda può dire di no, e allora una consegna resta in coda, pronta
+  const salva = async (nome, data, id) => {
+    const d = await window.claude?.use?.('downloads');
+    let bene = 1;
+    if (d) await d.save({ filename: nome, data }).catch(e => {
+      bene = 0;
+      if (e.code === 'host_unavailable') di({ dice: 'Da qui non si può salvare: apri Moviola nel browser' });
+      else if (!/declined|rate_limited/.test(e.code)) di({ dice: 'Non sono riuscita a salvare ' + nome });
+    });
+    else Object.assign(document.createElement('a'), { href: URL.createObjectURL(data), download: nome }).click();
+    if (id) di({ salvata: [id, bene] });
   };
 
   try {
@@ -135,7 +125,7 @@ input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
     l.onmessage = ({ data: d }) => {
       if (d.cursore) tela.style.cursor = d.cursore;
       if (d.scegli) id('scegli').click();
-      if (d.salva) salva(d.salva, d.b);
+      if (d.salva) salva(d.salva, d.b, d.id);
       if (d.caduta) ferma('Moviola si è fermata più volte. Il film è salvo: ogni gesto era già scritto. (' + d.caduta.slice(0, 300) + ')', 'Riapri');
     };
     const t = tela.transferControlToOffscreen();
