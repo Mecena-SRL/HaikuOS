@@ -136,3 +136,9 @@ pub fn ac() -> Option<bool> {
 pub fn soundwire() -> alloc::vec::Vec<(u8, alloc::collections::BTreeMap<alloc::string::String, u64>)> {
     aml().map(|a| a.soundwire()).unwrap_or_default()
 }
+
+/// Che cosa dice il firmware dei microfoni attaccati a un processore AMD. `None`: non è un portatile.
+pub fn amd_mics() -> Option<haudio::acp::Said> {
+    let (mics, wov) = aml()?.amd_mics();
+    Some(haudio::acp::Said { mics, wov })
+}

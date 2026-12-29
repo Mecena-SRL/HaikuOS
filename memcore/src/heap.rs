@@ -46,6 +46,15 @@ impl Heap {
         total
     }
 
+    /// Aggiunge la zona `[start, start + len)`, sopra quella data a `init`.
+    ///
+    /// # Safety
+    /// Come `init`, e la zona è libera e non tocca quella di prima.
+    pub unsafe fn extend(&mut self, start: usize, len: usize) {
+        self.len = start + len - self.base;
+        self.dealloc(start, len)
+    }
+
     /// Alloca `size` byte con allineamento `align`. Restituisce l'indirizzo.
     pub fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
         let (need, align) = (round(size)?, align.max(ALIGN));

@@ -769,6 +769,8 @@ w! {
     fn ImmSetCandidateWindow(_c: usize, _f: usize) -> i32 { 0 }
     fn ImmNotifyIME(_c: usize, _a: u32, _i: u32, _v: u32) -> i32 { 0 }
     fn ImmGetOpenStatus(_c: usize) -> i32 { 0 }
+    fn ImmGetConversionStatus(_c: usize, a: *mut u32, b: *mut u32) -> i32 { if !a.is_null() { *a = 0; } if !b.is_null() { *b = 0; } 1 }
+    fn ImmSetConversionStatus(_c: usize, _a: u32, _b: u32) -> i32 { 1 }
     fn ImmSetOpenStatus(_c: usize, _on: i32) -> i32 { 0 }
     fn ImmGetVirtualKey(_h: Hwnd) -> u32 { 0xE5 }
     fn ImmIsIME(_l: usize) -> i32 { 0 }

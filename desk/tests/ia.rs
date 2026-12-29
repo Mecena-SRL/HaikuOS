@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static PASSI: AtomicUsize = AtomicUsize::new(0);
 static FINTO: Hooks = Hooks {
     chiedi: |_| Ok(()),
-    leggi: |_, _| Ok(()),
+    ascolta: |_, _| Ok(()), leggi: |_, _| Ok(()),
     passo: |out| match PASSI.fetch_add(1, Ordering::Relaxed) {
         0 => Passo::Carica(50),
         1 => {

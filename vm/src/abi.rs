@@ -17,6 +17,21 @@ pub const TOPO: u64 = 0x200;
 /// (indirizzo di `Stato`): fa girare l'ospite fino alla prossima uscita. -> 1, o 0 se lo stato non va.
 pub const GIRA: u64 = 0x300;
 
+/// Rete dell'ospite (`rete::Fuori`), coi permessi di rete del programma «Macchina virtuale».
+/// Connessione TCP: (IPv4 | porta << 32) -> numero, o `NIENTE`.
+pub const RETE_APRI: u64 = 0x310;
+/// (numero) -> 0 in connessione, 1 da leggere, 4 da scrivere, 8 caduta.
+pub const RETE_STATO: u64 = 0x311;
+/// (numero | byte << 32, indirizzo) -> byte letti (0 = finita), o `NIENTE`.
+pub const RETE_LEGGI: u64 = 0x312;
+/// (numero | byte << 32, indirizzo) -> byte presi.
+pub const RETE_SCRIVI: u64 = 0x313;
+/// (numero, 1 = solo la metà in uscita).
+pub const RETE_CHIUDI: u64 = 0x314;
+/// (nome, byte) -> IPv4, o `NIENTE`.
+pub const RETE_NOME: u64 = 0x315;
+pub const NIENTE: u64 = u64::MAX;
+
 /// Cosa torna il gestore con `RITORNA`.
 pub const ANCORA: u64 = 0;
 pub const FERMO: u64 = 1; // l'ospite aspetta: non c'è fretta

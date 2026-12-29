@@ -6,6 +6,7 @@ edition = "2021"
 # Il gestore della macchina virtuale, processo isolato in ring 3 (docs/macchina-virtuale.md).
 [dependencies]
 haiku-vm = { path = "../../vm" }
+haiku-memcore = { path = "../../memcore" }
 
 [workspace]
 

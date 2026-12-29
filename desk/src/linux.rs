@@ -135,9 +135,11 @@ impl Root {
         let mut r = Root::new(user, CASA);
         r.metti("", &d, c);
         if let Some(s) = casa {
-            let app = format!("/{APP}");
-            let posti = [(CASA, ""), (&app, SCRITTI)];
-            r.tree.attach(s.clone(), &posti[..1 + r.tree.child(0, APP).is_some() as usize]);
+            let mut sue: BTreeSet<&str> = c.files.iter().filter_map(|v| v.path.split_once('/')).map(|p| p.0).filter(|p| *p != "home").collect();
+            // Il pacchetto di un setup che ha girato (`exe::raccolta`) ha più cartelle, coi percorsi veri.
+            if sue.contains(APP) { sue = [APP].into(); } else if !c.manifest.contains("\norigin = \"windows\"") { sue.clear(); }
+            let posti: Vec<_> = sue.iter().map(|d| (format!("/{d}"), if *d == APP { SCRITTI.into() } else { format!("{SCRITTI}/{d}") })).collect();
+            r.tree.attach(s.clone(), &[(CASA, "")].into_iter().chain(posti.iter().map(|p| (&*p.0, &*p.1))).collect::<Vec<_>>());
         }
         if let Some(b) = vecchia {
             if let Some(Ok(c)) = capo_len(&b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
@@ -570,6 +572,8 @@ pub struct Run {
     salvata: u64,
     /// Alla fine del suo turno aveva ancora da fare.
     lavora: bool,
+    /// Può essere un programma di installazione: alla fine si guarda che cosa ha lasciato.
+    pub installa: bool,
 }
 
 impl Run {
@@ -599,16 +603,19 @@ impl Run {
         if let Some(b) = input {
             s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, muto: false, casa: None, salvata: 0, lavora: false })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, muto: false, casa: None, salvata: 0, lavora: false, installa: false })
     }
 
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
     /// cartelle della persona che vede.
     pub fn app(fs: &mut Fs, n: u8, path: &str, monta: &[Id], args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
-        let (mut root, id, casa) = Run::mondo(fs, n, true)?;
+        let (mut root, id, casa, avvia) = Run::mondo(fs, n, true)?;
         monta.iter().for_each(|&i| (crate::importa::rifai(fs, i), root.mount(fs, i)).1);
-        let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
-        r.casa = casa;
+        let (mut env, windows, prova) = (env.to_vec(), pacchetti::origine(n) == Origin::Windows, pacchetti::in_prova(n));
+        let setup = windows && if prova { avvia } else { haiku_scarta::app::installatore(path.rsplit('/').next().unwrap_or(path), None) };
+        if setup { env.push(("__COMPAT_LAYER".into(), "RunAsAdmin".into())); }
+        let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, &env, cwd, tty, input)?;
+        (r.casa, r.installa) = (casa, windows && (setup || prova));
         Ok(r)
     }
 
@@ -664,12 +671,13 @@ impl Run {
     }
 
     /// Quello che l'app `n` vede: il suo pacchetto e, se `sue`, i file che tiene da una volta all'altra. Poi il suo nome fra
-    /// i permessi, e dove stanno quei file.
-    fn mondo(fs: &mut Fs, n: u8, sue: bool) -> Result<(Root, String, Option<Rc<dyn Store>>), String> {
+    /// i permessi, dove stanno quei file, e se è un programma di installazione da avviare (`Modo::Avvia`).
+    fn mondo(fs: &mut Fs, n: u8, sue: bool) -> Result<(Root, String, Option<Rc<dyn Store>>, bool), String> {
         // Aperto senza installarlo: il pacchetto si fa adesso, in memoria, e di suo non resta niente.
-        let prova = pacchetti::in_prova(n);
+        let (prova, mut avvia) = (pacchetti::in_prova(n), false);
         let (d, c): (Rc<dyn Source>, Capo) = if prova {
-            let b = crate::exe::pacco(fs, pacchetti::file_di(fs, n).ok_or("Il file non c'è più.")?)?;
+            let (b, modo) = crate::exe::apri(fs, pacchetti::file_di(fs, n).ok_or("Il file non c'è più.")?)?;
+            avvia = modo == crate::exe::Modo::Avvia;
             let c = crate::exe::leggi(&b).ok_or("Il file non si legge.")?.0;
             (Rc::new(b), c)
         } else {
@@ -690,6 +698,9 @@ impl Run {
         let (linux, windows) = (o == Origin::Linux, o == Origin::Windows);
         if windows || o != Origin::Haiku && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
             let dir = if windows { "/Windows/Fonts" } else { "/usr/share/fonts/haiku" };
+            for d in ["/Windows/System32", "/Windows/SysWOW64", "/Windows/Temp", "/Program Files/Common Files", "/Program Files (x86)", "/ProgramData"] {
+                let _ = root.tree.dirs(d);
+            }
             for (nome, b) in crate::text::per_windows() {
                 let _ = root.tree.put_part(&format!("{dir}/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
             }
@@ -707,7 +718,7 @@ impl Run {
             }
             let _ = root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false);
         }
-        Ok((root, id, casa))
+        Ok((root, id, casa, avvia))
     }
 
     /// Da adesso vede il file `id`; ridà il percorso con cui lo trova.
@@ -726,6 +737,28 @@ impl Run {
     /// Quello che finisce di scaricare va nella cartella Download della persona.
     pub fn scarica(&mut self) {
         self.root.scarichi = self.root.tree.dirs(&format!("{CASA}/Downloads")).ok();
+    }
+
+    /// I file che il programma, finito, ha lasciato fuori dalle cartelle provvisorie, coi percorsi dalla radice.
+    pub fn lascia(&mut self) -> Vec<(String, Vec<u8>)> {
+        let t = &mut self.root.tree;
+        let (mut v, mut da) = (Vec::new(), Vec::from([(0, String::new())]));
+        while let Some((d, pre)) = da.pop() {
+            for (n, i) in t.list(d) {
+                let p = format!("{pre}{n}");
+                match t.stat(i).map(|s| s.what) {
+                    Some(What::Dir) if !["tmp", "dev", "etc", "usr", "var", "run", "Windows/Temp", "home/user/AppData/Local/Temp"].contains(&&*p) => da.push((i, p + "/")),
+                    Some(What::File) if t.changed(i) => {
+                        v.push((p, t.data(i)));
+                        // Così non sta due volte in memoria.
+                        let _ = t.remove(i);
+                        t.forget(i);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        v
     }
 
     /// Il file della persona che il programma chiama `path`, se lo vede.

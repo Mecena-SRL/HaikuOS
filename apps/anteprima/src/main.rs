@@ -35,6 +35,7 @@ const M_SMALL: u32 = 38;
 const M_JPG: u32 = 39;
 const M_PNG: u32 = 40;
 const M_UNDO: u32 = 41;
+const M_TEXT: u32 = 42;
 /// Punti del pennarello: il bit alto di x apre un tratto nuovo.
 const PTS: usize = 400;
 static mut MARKS: [(u16, u16); PTS] = [(0, 0); PTS];
@@ -95,8 +96,10 @@ struct App {
     n_marks: usize,
     /// Byte di `MSG` da mostrare nella riga in fondo.
     msg: usize,
+    /// L'OCR sta leggendo l'immagine.
+    reading: bool,
 }
-static mut APP: App = App { n: 0, cur: 0, zoom: 0, rot: 0, pan: (0, 0), thumbs: true, denied: false, close: false, mode: 0, crop: [0; 4], n_marks: 0, msg: 0 };
+static mut APP: App = App { n: 0, cur: 0, zoom: 0, rot: 0, pan: (0, 0), thumbs: true, denied: false, close: false, mode: 0, crop: [0; 4], n_marks: 0, msg: 0, reading: false };
 
 /// Le immagini della cartella del file `h`, a pezzi da 4 KB.
 fn load(a: &mut App, out: &mut Out, h: u16) {
@@ -177,6 +180,31 @@ impl App {
             self.n_marks += 1;
         }
     }
+    /// «Copia il testo»: `off` 0 comincia, 1 fa un passo (docs/ia-locale.md); il testo va negli appunti.
+    fn ocr(&mut self, out: &mut Out, off: u32) {
+        if self.n == 0 {
+            return;
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(29, pics()[self.cur].h, b"", off, &[], &mut out.reply);
+        let got = d.file_wait(&mut out.reply);
+        let reply = got.map(|n| &out.cmds[..n.min(100)]).unwrap_or(&[]);
+        let (text, tail): (&[u8], &[u8]) = match reply {
+            [0, ..] => (b"Leggo il testo...", b""),
+            [1, 0] => (b"Testo copiato", b""),
+            [1, ..] => (b"Nell'immagine non trovo testo", b""),
+            [2, e @ ..] => (b"Non leggo il testo: ", e),
+            _ => (b"Non leggo il testo", b""),
+        };
+        self.reading = reply.first() == Some(&0);
+        // SAFETY: un solo thread per app.
+        let msg = unsafe { &mut *core::ptr::addr_of_mut!(MSG) };
+        let n = text.len() + tail.len().min(msg.len() - text.len());
+        msg[..text.len()].copy_from_slice(text);
+        msg[text.len()..n].copy_from_slice(&tail[..n - text.len()]);
+        self.msg = n;
+    }
+
     /// Salva la copia: `fmt` 0 come l'originale, 1 JPEG, 2 PNG; `side` = lato lungo (0 = com'è).
     fn save(&mut self, out: &mut Out, fmt: u8, side: u16) {
         // SAFETY: un solo thread per app.
@@ -291,6 +319,8 @@ impl App {
             _ if k == K_MENU | M_CROP => self.set_mode(1),
             _ if k == K_MENU | M_DRAW => self.set_mode(2),
             _ if k == K_MENU | M_UNDO => self.reset(),
+            99 if ctrl => self.ocr(out, 0),
+            _ if k == K_MENU | M_TEXT => self.ocr(out, 0),
             _ if k == K_MENU | M_SAVE => self.save(out, 0, 0),
             _ if k == K_MENU | M_SMALL => self.save(out, 0, 1600),
             _ if k == K_MENU | M_JPG => self.save(out, 1, 0),
@@ -407,6 +437,7 @@ fn declare(d: &mut Cmds, a: &App) {
     let off = (a.n == 0) as u8;
     d.item(M_CROP as u16, off | if a.mode == 1 { 2 } else { 0 }, b"Ctrl K", b"Ritaglia");
     d.item(M_DRAW as u16, off | if a.mode == 2 { 2 } else { 0 }, b"Ctrl D", b"Disegna");
+    d.item(M_TEXT as u16, off, b"Ctrl C", b"Copia il testo");
     d.item(M_UNDO as u16, (a.n_marks == 0 && a.crop == [0; 4]) as u8, b"Esc", b"Togli i ritocchi");
     d.sep();
     d.item(M_SAVE as u16, off, b"Ctrl S", b"Salva una copia");
@@ -468,8 +499,14 @@ extern "C" fn _start() -> ! {
             d.file_wait(&mut out.reply);
         }
         let Some(k) = next_key(&mut out.reply) else {
-            call(&IDLE, &mut out.reply);
-            dirty = false;
+            dirty = a.reading;
+            if a.reading {
+                // Ogni passo è una riga letta; i tasti arrivati intanto si prendono dopo.
+                a.ocr(out, 1);
+                dirty = !a.reading;
+            } else {
+                call(&IDLE, &mut out.reply);
+            }
             continue;
         };
         if k & CLICK != 0 {

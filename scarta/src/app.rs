@@ -222,12 +222,21 @@ pub fn presenta(pe: &Pe) -> (Option<String>, Option<[u16; 3]>) {
     (scritta(v, "ProductName").filter(|n| n.len() <= 64), ver)
 }
 
+/// È un programma che ne installa un altro? Lo dice il nome, o quello che c'è scritto dentro.
+pub fn installatore(file: &str, pe: Option<&Pe>) -> bool {
+    let v = pe.and_then(|p| p.risorse("16").into_iter().next()).map_or(&[][..], |r| r.1);
+    ["ProductName", "FileDescription", "OriginalFilename"].iter().filter_map(|n| scritta(v, n)).chain([file.into()]).any(|t| {
+        let t = t.to_lowercase();
+        (t.contains("setup") || t.contains("install")) && !t.contains("uninstall")
+    })
+}
+
 /// Un'app da un programma di installazione, che non si esegue: si apre quello che metterebbe nel menu Start.
 pub fn da_installare(d: &Dentro) -> Result<Pacco<'_>, String> {
     let dati: Vec<(String, &[u8])> = d.file.iter().map(|f| (f.0.clone(), &f.1[..])).collect();
     // Se non parte niente, il perché che conta è quello di un programma del menu Start.
     let (mut buoni, mut perche) = (Vec::new(), (false, "Non contiene nessun programma da aprire."));
-    for (i, (p, b)) in dati.iter().enumerate().filter(|x| est(&x.1 .0) == "exe") {
+    for (i, (p, b)) in dati.iter().enumerate().filter(|x| est(&x.1 .0) == "exe" && !(d.radice && crate::setup::di_servizio(&x.1 .0))) {
         let menu = d.menu.iter().position(|m| m.eq_ignore_ascii_case(p));
         match Pe::apri(b).map(|pe| parte(&pe)) {
             // Prima quelli del menu Start, poi quelli con le finestre, quelli a 64 bit, il più grosso.
@@ -241,13 +250,22 @@ pub fn da_installare(d: &Dentro) -> Result<Pacco<'_>, String> {
     let (prog, b) = &dati[buoni.first().ok_or(perche)?.4];
     let pe = Pe::apri(b).ok_or(perche)?;
     let dove = |p: &str| p.rsplit_once('/').map_or(String::new(), |x| x.0.to_lowercase());
-    let vicini: Vec<(String, &[u8])> = dati.iter().filter(|x| dove(&x.0) == dove(prog)).map(|(p, b)| (p.rsplit('/').next().unwrap_or(p).to_lowercase(), *b)).collect();
+    let vicini: Vec<(String, &[u8])> = dati.iter().filter(|x| dove(&x.0) == dove(prog) || d.radice && matches!(dove(&x.0).as_str(), "windows/system32" | "windows/syswow64")).map(|(p, b)| (p.rsplit('/').next().unwrap_or(p).to_lowercase(), *b)).collect();
     let finestre = finestre(&pe, &vicini)?;
     let (nome, ver) = presenta(&pe);
     let nome = Some(senza_numeri(&d.nome)).filter(|n| !n.is_empty() && n.len() <= 64).or(nome).unwrap_or_else(|| dal_nome(prog.rsplit('/').next().unwrap_or(prog)).0);
     let comandi: Vec<&str> = buoni.iter().take(if d.sito.is_some() { 0 } else { 16 }).map(|b| &*dati[b.4].0).collect();
-    let (sito, icona) = d.sito.as_ref().map_or_else(|| ("", icona(&pe)), |s| (&s.0, Some(s.1.clone())));
-    impacca("windows", &nome, &nome, Some(tre(&d.versione)).filter(|v| *v != [0; 3]).or(ver).unwrap_or_default(), dati.clone(), prog, &comandi, finestre, icona, sito)
+    let (sito, icona) = d.sito.as_ref().map_or_else(|| ("", icona(&pe).or_else(|| d.icona.clone())), |s| (&s.0, Some(s.1.clone())));
+    let ver = Some(tre(&d.versione)).filter(|v| *v != [0; 3]).or(ver).unwrap_or_default();
+    if d.radice {
+        let comandi: Vec<String> = comandi.into_iter().map(Into::into).collect();
+        return insieme("windows", &nome, &nome, ver, dati.iter().map(|d| (d.0.clone(), d.1.into(), segni(&d.0))).collect(), prog, &comandi, finestre, icona, sito, &d.apre);
+    }
+    impacca("windows", &nome, &nome, ver, dati.clone(), prog, &comandi, finestre, icona, sito)
+}
+
+fn segni(p: &str) -> u32 {
+    if est(p) == "exe" { haiku_pkg::EXEC } else { 0 }
 }
 
 /// Un pacchetto da scrivere, non ancora firmato: il capo, e i file ognuno al suo posto.
@@ -284,9 +302,9 @@ impl Pacco<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn impacca<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], dati: Vec<(String, &'a [u8])>, prog: &str, comandi: &[&str], finestre: bool, icona: Option<Vec<u8>>, sito: &str) -> Result<Pacco<'a>, String> {
     let posto = |p: &str| p.strip_prefix(crate::CARATTERI).map_or_else(|| format!("{APP}/{p}"), |p| format!("Windows/Fonts/{p}"));
-    let file = dati.into_iter().map(|d| (posto(&d.0), d.1.into(), if est(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 })).collect();
+    let file = dati.into_iter().map(|d| (posto(&d.0), d.1.into(), segni(&d.0))).collect();
     let comandi: Vec<String> = comandi.iter().map(|c| format!("{APP}/{c}")).collect();
-    insieme(os, corto, nome, ver, file, &format!("{APP}/{prog}"), &comandi, finestre, icona, sito)
+    insieme(os, corto, nome, ver, file, &format!("{APP}/{prog}"), &comandi, finestre, icona, sito, &[])
 }
 
 /// Un'app del Mac. I file restano ai percorsi che avrebbero lì, perché i programmi se li aspettano a quel posto.
@@ -297,7 +315,7 @@ pub fn da_mac(a: mac::Aperto) -> Result<Pacco<'static>, String> {
         Cosa::Link(a) => (q, a.into_bytes().into(), haiku_pkg::LINK),
     }).collect();
     let nome = Some(senza_numeri(&p.nome)).filter(|n| !n.is_empty() && n.len() <= 64).unwrap_or_else(|| p.prog.rsplit('/').next().unwrap_or("programma").into());
-    insieme("mac", &nome, &nome, tre(&p.versione), file, &p.prog, &p.comandi, p.finestre, p.icona, "")
+    insieme("mac", &nome, &nome, tre(&p.versione), file, &p.prog, &p.comandi, p.finestre, p.icona, "", &[])
 }
 /// Un programma del Mac da solo, senza pacchetto: il nome è quello del file.
 pub fn mac_solo(file: &str, b: &[u8]) -> mac::Aperto {
@@ -308,17 +326,18 @@ pub fn mac_solo(file: &str, b: &[u8]) -> mac::Aperto {
 
 /// Mette insieme il pacchetto: `file` coi percorsi e i segni che avrà.
 #[allow(clippy::too_many_arguments)]
-fn insieme<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], mut file: Vec<(String, Cow<'a, [u8]>, u32)>, prog: &str, comandi: &[String], finestre: bool, icona: Option<Vec<u8>>, sito: &str) -> Result<Pacco<'a>, String> {
+fn insieme<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], mut file: Vec<(String, Cow<'a, [u8]>, u32)>, prog: &str, comandi: &[String], finestre: bool, icona: Option<Vec<u8>>, sito: &str, apre: &[String]) -> Result<Pacco<'a>, String> {
     let id: String = corto.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     // Un nome con uno spazio nel Terminale non si scrive: quell'app si apre dalla sua icona.
-    let comandi: Vec<&str> = comandi.iter().map(|c| &**c).filter(|c| !c.contains([' ', '"', ',', '#'])).collect();
+    let comandi: Vec<&str> = comandi.iter().map(|c| &**c).filter(|c| !c.contains(['"', ',', '#']) && !c.rsplit('/').next().unwrap_or("").contains(' ')).collect();
     let m = format!(
-        "id = \"{os}.{}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"{os}\"\n{}{}{}{}",
+        "id = \"{os}.{}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"{os}\"\n{}{}{}{}{}",
         id.trim_matches('-'), ver[0], ver[1], ver[2],
         if comandi.is_empty() { String::new() } else { format!("commands = \"{}\"\n", comandi.join(", ")) },
         if finestre { "window = \"640x480\"\n" } else { "" },
         if icona.is_some() { "icon = \"icona.png\"\n" } else { "" },
-        if sito.is_empty() { String::new() } else { format!("site = \"{sito}\"\n") }
+        if sito.is_empty() { String::new() } else { format!("site = \"{sito}\"\n") },
+        if apre.is_empty() { String::new() } else { format!("opens = \"{}\"\n", apre.join(" ")) }
     );
     file.extend(icona.map(|p| ("icona.png".into(), p.into(), 0)));
     let mut voci: Vec<Voce> = file.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(&d.1).into(), flags: d.2 }).collect();
@@ -326,7 +345,7 @@ fn insieme<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], mut file: Vec<(
     Ok(Pacco { nome: nome.into(), versione: ver, capo, lungo, file: voci.iter().zip(file).map(|(v, d)| (v.at, d.1)).collect() })
 }
 
-fn est(nome: &str) -> String {
+pub(crate) fn est(nome: &str) -> String {
     nome.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase())
 }
 

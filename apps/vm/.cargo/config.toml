@@ -3,7 +3,7 @@ target = "../scrivania/x86_64-scrivania.json"
 
 [unstable]
 json-target-spec = true
-build-std = ["core"]
+build-std = ["core", "alloc"]
 build-std-features = ["compiler-builtins-mem"]
 
 [target.x86_64-scrivania]

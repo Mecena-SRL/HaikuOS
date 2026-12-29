@@ -89,6 +89,8 @@ struct Programma {
     cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
+    /// Era un programma di installazione: l'app che ha lasciato, o perché non si può fare.
+    lasciata: Option<Result<Vec<u8>, String>>,
     /// La sua voce nel motore del suono, e quanti fotogrammi le ha dato.
     voce: Option<Box<dyn Voce>>,
     dati_voce: u64,
@@ -143,12 +145,18 @@ impl Programma {
         let via = r.err.len().saturating_sub(2000);
         r.err.drain(..via);
         let Some(c) = r.code() else { return };
-        let e = String::from_utf8_lossy(&r.err).trim().into();
+        let e: String = String::from_utf8_lossy(&r.err).trim().into();
         self.fine = Some(match (c, self.prese.is_empty()) {
-            (0, _) => String::new(),
+            // A chi installa può mancare un pezzo anche se dice che è andata bene: può essersi fermato un programma che ha chiamato.
+            (0, _) if !(r.installa && e.contains("HaikuOS")) => String::new(),
             (_, true) if r.err.is_empty() => format!("{} ({c})", crate::lang::tr("È finito senza aprire finestre")),
             _ => e,
         });
+        if r.installa {
+            self.lasciata = crate::exe::raccolta(r);
+            // Che cosa ne è venuto lo dice la scheda.
+            if self.lasciata.is_some() { self.fine = Some(String::new()); }
+        }
         self.run = None;
     }
 
@@ -333,7 +341,7 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, lasciata: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
@@ -584,6 +592,9 @@ impl App for Finestra {
         g.turno(cx);
         if let Some((nome, pdf)) = g.run.as_mut().and_then(|r| r.screen().print.take()) {
             stampato(cx, &nome, pdf);
+        }
+        if let Some(b) = g.lasciata.take() {
+            self.chiede.push(Chiede::Apri(Box::new(super::installer::Installer::pronto(cx.fs, b))));
         }
         // Le finestre nuove: la prima in questo foglio, se è vuoto, le altre in fogli loro.
         let nuove: Vec<_> = g.run.as_mut().map_or(Vec::new(), |r| r.screen().windows.iter().filter(|w| !w.popup).map(|w| (w.id, w.w, w.h)).collect());
