@@ -93,13 +93,14 @@ fn windows() {
     pc.add("LIBRERIA.DLL", include_bytes!("libreria.dll").to_vec());
     pc.start("FINESTRA.EXE", "").unwrap();
     assert_eq!(pc.run(200_000), State::Running, "{}", pc.text());
+    assert!(pc.audio().iter().filter(|&&s| s > 20_000).count() >= 390, "il suono di Windows");
     let (w, h, px) = pc.frame();
     assert_eq!((w, h), (640, 480));
     // La barra blu (RGB 3-3-2), il fondo bianco, il rettangolo giallo.
     assert_eq!((px[85 * 640 + 105], px[105 * 640 + 105], px[181 * 640 + 150]), (0x000082, 0xffffff, 0xffff00));
     pc.key(0x1e, b'a', true);
     assert_eq!(pc.run(200_000), State::Running);
-    assert_eq!(pc.frame().2[215 * 640 + 230], 0xc3c3c3, "il riquadro del messaggio");
+    assert_eq!(pc.frame().2[215 * 640 + 250], 0xc3c3c3, "il riquadro del messaggio");
     pc.key(0x1c, 13, true);
     pc.run(200_000);
     pc.key(1, 27, true);
