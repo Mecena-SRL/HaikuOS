@@ -19,7 +19,12 @@ extern unsigned long _tls_index;
 extern char _tls_start[];
 __attribute__((section(".tls$M"), used)) int modello = 7;
 static int volte;
-static int *mio(void) { return (int *)(((char **)__readgsqword(0x58))[_tls_index] + ((char *)&modello - _tls_start)); }
+#ifdef _WIN64
+#define TLS __readgsqword(0x58)
+#else
+#define TLS __readfsdword(0x2C)
+#endif
+static int *mio(void) { return (int *)(((char **)TLS)[_tls_index] + ((char *)&modello - _tls_start)); }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD perche, LPVOID x) { if (perche == DLL_PROCESS_ATTACH) volte += base(); return TRUE; }
 __declspec(dllexport) int conta(void) { return volte + ++*mio(); }
 #else

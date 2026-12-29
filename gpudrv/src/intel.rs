@@ -299,7 +299,7 @@ impl<'a, H: Host, R: Regs> Intel<'a, H, R> {
             tick_ps: hw.tick_ps(),
             video: &[],
         };
-        let chip = eu::Chip { ver: model.ver, ivy: model.ivy(), mul32: model.mul32(), threads: units.group, lanes: 16 };
+        let chip = eu::Chip { ver: model.ver, ivy: model.ivy(), ultra: false, mul32: model.mul32(), threads: units.group, lanes: 16 };
         let speeds = hw.speeds();
         let at = at * PAGE as u32;
         let engine = Render { hw, units, chip, own, at, room, base: base as u32, pages, tail: 0, told: 0, pending: false, fresh: true, event: 0, speeds, fast: false, kept: Vec::new() };

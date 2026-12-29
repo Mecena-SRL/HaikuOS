@@ -49,7 +49,7 @@ fn stato(e: i32) -> i32 {
     match e { 0 => 0, 2 => NON_C_E, 6 => 0xC000_0008u32 as i32, 5 => 0xC000_0022u32 as i32, 234 => POCO, _ => 0xC000_000Du32 as i32 }
 }
 unsafe fn io(h: usize) -> bool { h == usize::MAX || GetProcessId(h) == GetCurrentProcessId() }
-unsafe fn cpu() -> u32 { let mut b = [0u32; 12]; GetSystemInfo(b.as_mut_ptr()); b[8].max(1) }
+unsafe fn cpu() -> u32 { let mut b = [0u32; 12]; GetSystemInfo(b.as_mut_ptr()); b[if SMALL { 5 } else { 8 }].max(1) }
 unsafe fn zero(p: *mut u8, n: usize) -> i32 { core::ptr::write_bytes(p, 0, n); 1 }
 unsafe fn testo(s: &str, o: *mut u16, n: u32) -> u32 {
     let v = wide(s.as_bytes());
@@ -103,8 +103,7 @@ k! {
     fn NtQueryInformationProcess(p: usize, class: u32, o: *mut usize, n: u32, need: *mut u32) -> i32 {
         if !need.is_null() { *need = n; }
         if class != 0 || !io(p) { return NO; }
-        let peb: usize;
-        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb);
+        let peb = teb(PEB);
         for (i, v) in [0, peb, (1 << cpu()) - 1, 8, GetCurrentProcessId() as usize, 0].into_iter().enumerate() { *o.add(i) = v; }
         0
     }
@@ -118,7 +117,7 @@ k! {
     fn VirtualQueryEx(h: usize, p: usize, o: *mut u8, n: usize) -> usize { if io(h) { VirtualQuery(p, o, n) } else { err(5) as usize } }
     fn ReadProcessMemory(h: usize, p: *const u8, o: *mut u8, n: usize, got: *mut usize) -> i32 {
         let mut b = [0u32; 12];
-        if !io(h) || VirtualQuery(p as _, b.as_mut_ptr() as _, 48) == 0 || b[8] != 0x1000 || b[9] == 1 { return err(299) as i32; }
+        if !io(h) || VirtualQuery(p as _, b.as_mut_ptr() as _, 48) == 0 || b[P] != 0x1000 || b[P + 1] == 1 { return err(299) as i32; }
         copy(p, o, n);
         if !got.is_null() { *got = n; }
         1
@@ -170,22 +169,22 @@ k! {
     }
     fn K32GetProcessImageFileNameA(_p: usize, o: *mut u8, n: u32) -> u32 { GetModuleFileNameA(0, o, n) }
     fn K32GetProcessImageFileNameW(_p: usize, o: *mut u16, n: u32) -> u32 { GetModuleFileNameW(0, o, n) }
-    fn K32EnumProcessModules(_p: usize, o: *mut usize, n: u32, need: *mut u32) -> i32 { *need = 8; if n >= 8 { *o = GetModuleHandleW(core::ptr::null()); } 1 }
+    fn K32EnumProcessModules(_p: usize, o: *mut usize, n: u32, need: *mut u32) -> i32 { *need = P as u32; if n as usize >= P { *o = GetModuleHandleW(core::ptr::null()); } 1 }
     fn K32GetMappedFileNameW(_p: usize, _a: usize, _o: usize, _n: u32) -> u32 { err(487) }
     fn Module32FirstW(_h: usize, _e: usize) -> i32 { err(18) as i32 }
     fn Module32NextW(_h: usize, _e: usize) -> i32 { err(18) as i32 }
 
     // ---- Misure ----
     fn K32GetPerformanceInfo(o: *mut u32, n: u32) -> i32 { zero(o as _, n as usize); *o = n; *(o as *mut usize).add(10) = 4096; 1 }
-    fn K32GetProcessMemoryInfo(_p: usize, o: *mut u32, n: u32) -> i32 { zero(o as _, n as usize); *o = n; (*(o as *mut usize).add(1), *(o as *mut usize).add(2)) = (64 << 20, 64 << 20); 1 }
+    fn K32GetProcessMemoryInfo(_p: usize, o: *mut u32, n: u32) -> i32 { zero(o as _, n as usize); *o = n; *(o.add(2) as *mut [usize; 2]) = [64 << 20; 2]; 1 }
     /// Pagina per pagina: tutte in memoria.
-    fn K32QueryWorkingSetEx(_p: usize, o: *mut [usize; 2], n: u32) -> i32 { for i in 0..n as usize / 16 { (*o.add(i))[1] = 0x41; } 1 }
+    fn K32QueryWorkingSetEx(_p: usize, o: *mut [usize; 2], n: u32) -> i32 { for i in 0..n as usize / size_of::<[usize; 2]>() { (*o.add(i))[1] = 0x41; } 1 }
     fn PrefetchVirtualMemory(_p: usize, _n: usize, _v: usize, _f: u32) -> i32 { 1 }
     fn DiscardVirtualMemory(_p: usize, _n: usize) -> u32 { 0 }
-    fn QueryThreadCycleTime(_h: usize, o: *mut u64) -> i32 { *o = core::arch::x86_64::_rdtsc(); 1 }
-    fn QueryProcessCycleTime(_h: usize, o: *mut u64) -> i32 { *o = core::arch::x86_64::_rdtsc(); 1 }
+    fn QueryThreadCycleTime(_h: usize, o: *mut u64) -> i32 { *o = tsc(); 1 }
+    fn QueryProcessCycleTime(_h: usize, o: *mut u64) -> i32 { *o = tsc(); 1 }
     fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize) {
-        core::arch::asm!("mov {}, gs:[8]", "mov {}, gs:[16]", out(reg) *high, out(reg) *low);
+        (*low, *high) = (teb(LOW), teb(HIGH));
     }
     fn GetCurrentProcessorNumber() -> u32 { 0 }
     fn GetActiveProcessorCount(_g: u16) -> u32 { cpu() }
@@ -194,8 +193,11 @@ k! {
     fn GetThreadGroupAffinity(_h: usize, o: *mut usize) -> i32 { (*o, *o.add(1)) = ((1 << cpu()) - 1, 0); 1 }
     fn GetLogicalProcessorInformation(o: *mut usize, n: *mut u32) -> i32 {
         let c = cpu() as usize;
-        if (core::mem::replace(&mut *n, 32 * c as u32) as usize) < 32 * c { return err(122) as i32; }
-        for i in 0..c { zero(o.add(4 * i) as _, 32); *o.add(4 * i) = 1 << i; *(o.add(4 * i + 2) as *mut u8) = 0; }
+        // Quali processori, che cosa hanno in comune (0: sono uno solo), 16 byte.
+        let each = 2 * P + 16;
+        if (core::mem::replace(&mut *n, (each * c) as u32) as usize) < each * c { return err(122) as i32; }
+        zero(o as _, each * c);
+        for i in 0..c { *o.byte_add(each * i) = 1 << i; }
         1
     }
     fn GetLogicalProcessorInformationEx(_k: u32, _o: usize, n: *mut u32) -> i32 { *n = 0; err(50) as i32 }

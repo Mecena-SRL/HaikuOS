@@ -11,6 +11,11 @@ __declspec(dllexport) int somma(int a) { return pronta + a; }
 __declspec(dllexport) char *testo(void) { char *p = malloc(20); if (p) sprintf(p, "dalla dll %d", pronta); return p; }
 #else
 #include <pthread.h>
+#ifdef _WIN64
+#define LIB "win-dll-x86_64.dll"
+#else
+#define LIB "win-dll-i686.dll"
+#endif
 __declspec(dllimport) int somma(int);
 __declspec(dllimport) char *testo(void);
 static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
@@ -22,7 +27,7 @@ static void *giro(void *a) {
 }
 int main(void) {
     char *p = testo();
-    int (*g)(int) = (void *)GetProcAddress(GetModuleHandleA("win-dll-x86_64.dll"), "somma");
+    int (*g)(int) = (void *)GetProcAddress(GetModuleHandleA(LIB), "somma");
     printf("%s, %d %d\n", p, somma(2), g ? g(3) : -1);
     free(p);
     pthread_t t[4];

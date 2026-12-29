@@ -151,6 +151,11 @@ impl Mem {
         Ok(self.get(a, n * l as u64)?.chunks(l).map(|c| crate::sys::le(c, 0, l)).collect())
     }
 
+    /// Un puntatore scritto ad `a`.
+    pub fn ptr(&mut self, a: u64) -> Result<u64, i64> {
+        Ok(self.nums(a, 1)?[0])
+    }
+
     /// Sul tavolo, dopo quello che c'è già: a che indirizzo. `clear` lo libera, a ogni chiamata.
     pub fn lay(&mut self, b: &[u8]) -> u64 {
         let at = self.laid;

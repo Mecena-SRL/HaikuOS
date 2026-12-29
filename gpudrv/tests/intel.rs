@@ -974,7 +974,7 @@ impl Dev {
                     let new = Thread::new(r, on & ((1u64 << lanes) - 1) as u32, group % 2 == 0);
                     // Appaiato a un thread che può fare tutt'altra strada.
                     let pair = if alone { 0 } else { ((group * 64 + t + 1) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) };
-                    if ver == 12 { new.late(pair) } else { new }
+                    if ver == 12 { new.late(pair, false) } else { new }
                 })
                 .collect();
             let mut m = Seen { slm: vec![0xbad0_bad0; slm as usize / 4], views, d: self };
