@@ -14,6 +14,7 @@
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
 | Portatili Intel dal 2020 | `haudio/src/{sof,nhlt}.rs`, `firmware/sof` | Il processore audio dentro il controller HDA, dall'11ª generazione ai Core Ultra: lo accende, gli dà il firmware di Intel e ne prende i microfoni del coperchio (§5). |
 | SoundWire | `haudio/src/{sdw,sdca}.rs` | Il bus a due fili che in molti di quei portatili porta altoparlanti, cuffie e microfoni: `sdw.rs` è il bus, `sdca.rs` i chip Realtek che ci stanno attaccati (§5). |
+| Portatili AMD dal 2020 | `haudio/src/acp.rs` | I microfoni del coperchio dei Ryzen dal 4000 in poi: li raccoglie un dispositivo a parte, senza firmware (§5). |
 | Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | virtio-sound | `haudio/src/virtio.rs` | Macchine virtuali, su PCI o su indirizzi fissi (ARM): fino a 384 kHz e 32 bit. |
@@ -183,6 +184,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
 | Processore audio Intel | microfoni interni digitali, 2 o 4, a 48 kHz e 16 o 32 bit, anche dopo la sospensione | processore finto e severo sull'host, per quattro generazioni; in QEMU non esiste e il collegamento nel kernel è solo compilato; mai su un portatile vero |
 | SoundWire | altoparlanti, cuffie, microfono delle cuffie e del coperchio, a 48 kHz e 24 bit, con le cuffie che si infilano e si tolgono; anche dopo la sospensione | bus e chip finti e severi sull'host (ogni bit del fotogramma, ogni registro), per quattro generazioni e sette chip, con 76 guasti messi apposta nel driver; nel kernel solo compilato; mai su un portatile vero |
+| Microfoni AMD | microfoni interni digitali, 2, a 48 kHz e 32 bit, anche dopo la sospensione | controller finto e severo sull'host per otto revisioni, con 70 guasti messi apposta nel driver; in QEMU non esiste e nel kernel è solo compilato; mai su un portatile vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0, anche dietro un hub) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
@@ -197,7 +199,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 - *I codec HDA non lo attraversano:* i loro altoparlanti e cuffie restano come prima, senza ritardo in più. Il processore usa un flusso per verso, due con SoundWire, che ai codec non si danno.
 - *Suonare e registrare:* due moduli copiatori in fila, uno dalla parte del computer e uno dalla parte del collegamento, costruiti quando qualcuno usa la porta e tolti dopo. Il ritardo dichiarato è 4 ms, non misurato.
 - *Il suono:* quei microfoni sono deboli e con un fondo fisso. Il motore (`Card::raw_mic`) toglie sotto i 40 Hz e alza di 20 dB, i valori che Intel dà ai suoi.
-- *Mancano:* i portatili prima dell'11ª generazione e i microfoni dei portatili AMD.
+- *Mancano:* i portatili prima dell'11ª generazione.
 
 **SoundWire** (`haudio/src/{sdw,sdca}.rs`): un controller per collegamento, fino a quattro, dentro quel processore; i chip si presentano da soli.
 
@@ -206,7 +208,14 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 - *I chip:* Realtek ALC711, 712, 713, 718, 721 e 722 (presa, microfoni, spesso altoparlanti), con gli amplificatori ALC1316 e 1318, anche in coppia su due collegamenti. Ognuno ha una tabella d'avvio di 46-163 passi con le tarature, fatta a pezzetti da `poll`; suonare è uguale per tutti (norma SDCA). Un chip che non si conosce si vede nel registro: `[avviso] SoundWire 0: chip 025d:…: manca il driver`.
 - *Se qualcosa va storto:* un chip che perde il passo si ripresenta e si ricomincia, al massimo tre volte, e chi suonava riprende; un bus che tace si spegne.
 - *Il ritardo* dichiarato è 8 ms in uscita, non misurato.
-- *Mancano:* Cirrus (CS42L43, CS35L56) e Maxim, ALC1320 (vuole una toppa di firmware), ALC714 e 715 (i microfoni di molti Dell con l'ALC711), ALC700, 1308; gli equalizzatori di fabbrica degli altoparlanti; i portatili AMD.
+- *Mancano:* Cirrus (CS42L43, CS35L56) e Maxim, ALC1320 (vuole una toppa di firmware), ALC714 e 715 (i microfoni di molti Dell con l'ALC711), ALC700, 1308; gli equalizzatori di fabbrica degli altoparlanti; SoundWire sui portatili AMD.
+
+**Microfoni dei portatili AMD** (`haudio/src/acp.rs`): altoparlanti, cuffie e prese passano da un controller HDA normale; i microfoni del coperchio da un altro dispositivo PCI, 1022:15E2.
+
+- *Quali:* Ryzen 4000 e 5000 (revisione 01), 6000 e seguenti (60, 62, 6F), 7040 e 8040 (63), AI 300 (70-72). Le altre revisioni non si toccano.
+- *Se ci sono:* lo dice il firmware (`Aml::amd_mics`: il metodo `_WOV`, e `AcpDmicConnected` o `acp-audio-device-type` nella `_DSD`), insieme al registro che dice a che cosa servono i piedini. I portatili del 2022 spesso non lo dicono: Linux tiene un elenco di oltre cento modelli, noi ascoltiamo 150 ms dopo l'avvio e il microfono compare se il segnale sale e scende. È un'idea nostra, da provare su un portatile vero.
+- *Il suono:* il dispositivo scrive da solo in un anello di 42 ms, attraverso una tabella di pagine sua. Si pulisce e si alza come per gli Intel. È acceso solo mentre qualcuno registra.
+- *Mancano:* gli altoparlanti collegati direttamente a quel dispositivo (alcuni Chromebook e Steam Deck), SoundWire, quattro microfoni.
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
