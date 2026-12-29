@@ -6,6 +6,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod disco;
 mod bios;
 mod dos;
 mod dpmi;
@@ -25,6 +26,8 @@ pub struct File {
     pub data: Vec<u8>,
     /// Il programma l'ha scritto: va salvato.
     pub dirty: bool,
+    /// Non ancora in memoria: dove sta sul disco di chi ospita.
+    pub far: Option<disco::Far>,
 }
 
 /// Quello che sta sul bus: memoria, scheda video, porte.
@@ -191,6 +194,7 @@ pub struct Pc {
     dpmi: dpmi::Dpmi,
     win: win16::Win,
     mouse: bios::Mouse,
+    lettore: disco::Lettore,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
     pen: u8,
@@ -238,7 +242,7 @@ impl Pc {
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7, lettore: Default::default(),
         };
         pc.set_mode(3);
         pc
@@ -248,8 +252,8 @@ impl Pc {
     pub fn add(&mut self, name: &str, data: Vec<u8>) {
         let name = name.to_ascii_uppercase().replace('/', "\\");
         match self.files.iter_mut().find(|f| f.name == name) {
-            Some(f) => f.data = data,
-            None => self.files.push(File { name, data, dirty: false }),
+            Some(f) => (f.data, f.far) = (data, None),
+            None => self.files.push(File { name, data, dirty: false, far: None }),
         }
     }
 
