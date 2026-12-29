@@ -223,7 +223,7 @@ pub fn carica(fs: &mut Fs, mut disco: Box<dyn Disco>) {
                 let h = disco.numero(&v.rel);
                 let est = nome.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
                 let media = ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "mid", "mp4", "mov", "mkv", "webm", "avi"].contains(&est.as_str());
-                let foto = ["jpg", "jpeg", "png", "webp", "gif", "bmp"].contains(&est.as_str());
+                let foto = crate::importa::di_foto(nome);
                 immagini += foto as usize;
                 let subito = (!media && !(foto && immagini > IMMAGINI) && v.size <= SUBITO && letti + v.size <= SUBITO_TUTTI).then(|| disco.leggi(&v.rel, v.size as usize)).flatten();
                 let nuovo = match subito {
@@ -390,6 +390,18 @@ fn passo(fs: &mut Fs, c: &mut Custodia) -> Result<(), String> {
     male
 }
 
+/// Il file `id`, in arrivo, adesso sta nella casa in `rel`.
+pub(crate) fn arrivato(fs: &mut Fs, id: Id, rel: &str) {
+    let Some(mut c) = fs.disco.take() else { return };
+    let n = fs.node(id);
+    let (dir, nome, size, mtime) = (n.parent, n.name.clone(), n.size, n.mtime);
+    let (testa, h) = (c.disco.leggi(rel, TESTA.min(size as usize)).unwrap_or_default(), c.disco.numero(rel));
+    let tmp = fs.add_casa(dir, &nome, testa, h, size, mtime);
+    fs.prendi(id, tmp);
+    c.tenuti.insert(id, Tenuto { rel: rel.into(), su_disco: true, segno: segno(fs, id) });
+    fs.disco = Some(c);
+}
+
 /// Prima di aprire un file lasciato sul disco, lo legge.
 pub fn porta(fs: &mut Fs, id: Id) -> Result<(), &'static str> {
     if fs.disco.is_none() || fs.read_only(id) || !matches!(fs.get(id).map(|n| &n.kind), Some(Kind::Doc)) {
@@ -414,14 +426,55 @@ pub fn porta(fs: &mut Fs, id: Id) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
-mod prove {
+pub(crate) mod prove {
     use super::*;
     use alloc::rc::Rc;
     use core::cell::RefCell;
 
     /// Percorso → contenuto (`None`: cartella).
-    type Dati = Rc<RefCell<BTreeMap<String, Option<Vec<u8>>>>>;
-    struct Finto(Dati, Vec<String>);
+    pub(crate) type Dati = Rc<RefCell<BTreeMap<String, Option<Vec<u8>>>>>;
+    pub(crate) struct Finto(pub Dati, pub Vec<String>);
+
+    std::thread_local!(static CASA: Dati = Dati::default());
+    /// La casa di chi prova, e il servizio che ci scrive: il file in corso è `+`, compare quando è finito.
+    pub(crate) fn casa_finta(liberi: bool) -> (Dati, crate::servizio::Servizio) {
+        fn via(p: &str) -> String {
+            p.strip_prefix("casa:/").unwrap().into()
+        }
+        let s = crate::servizio::Servizio {
+            apri: |p, _| {
+                CASA.with(|c| c.borrow_mut().insert(format!("+{}", via(p)), Some(Vec::new())));
+                Some(7)
+            },
+            leggi: |_, _, _| None,
+            scrivi: |_, da, b| {
+                CASA.with(|c| {
+                    let mut c = c.borrow_mut();
+                    let d = c.iter_mut().find(|x| x.0.starts_with('+')).unwrap().1.as_mut().unwrap();
+                    assert_eq!(d.len() as u64, da);
+                    d.extend_from_slice(b);
+                });
+                true
+            },
+            misura: |_| None,
+            chiudi: |_, tieni| {
+                CASA.with(|c| {
+                    let k = c.borrow().keys().find(|k| k.starts_with('+')).unwrap().clone();
+                    let d = c.borrow_mut().remove(&k).unwrap();
+                    tieni.then(|| c.borrow_mut().insert(k[1..].into(), d));
+                });
+                true
+            },
+            spazio: if liberi { |_| Some((u64::MAX, u64::MAX)) } else { |_| Some((9, 9)) },
+            cartella: |_| Ok(()),
+            rinomina: |_, _| Ok(()),
+            togli: |_| Ok(()),
+            voce: |_| None,
+            espelli: |_| true,
+            errore: || "no",
+        };
+        (CASA.with(|c| c.clone()), s)
+    }
 
     impl Disco for Finto {
         fn casa(&self) -> String {

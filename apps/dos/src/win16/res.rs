@@ -1,7 +1,7 @@
 //! Le risorse di un NE: menu, dialoghi, immagini e icone.
 use super::*;
 
-pub(crate) struct Res { kind: u16, id: u16, name: Vec<u8>, data: Vec<u8> }
+pub(crate) struct Res { module: u16, kind: u16, id: u16, name: Vec<u8>, data: Vec<u8> }
 
 pub(crate) const BITMAP: u16 = 2;
 pub(crate) const ICON: u16 = 3;
@@ -10,7 +10,7 @@ pub(crate) const DIALOG: u16 = 5;
 pub(crate) const GROUP_ICON: u16 = 14;
 
 impl Pc {
-    pub(crate) fn load_resources(&mut self, image: &[u8], ne: usize) {
+    pub(crate) fn load_resources(&mut self, image: &[u8], ne: usize, module: u16) {
         let word = |i: usize| image.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])) as usize;
         let (table, names) = (ne + word(ne + 0x24), ne + word(ne + 0x26));
         if table == names { return; }
@@ -28,7 +28,7 @@ impl Pc {
                     image.get(p + 1..p + 1 + n).unwrap_or_default().to_vec()
                 };
                 let data = image.get(start..(start + len).min(image.len())).unwrap_or_default().to_vec();
-                self.win.res.push(Res { kind: kind as u16 & 0x7fff, id: if id & 0x8000 != 0 { id as u16 & 0x7fff } else { 0 }, name, data });
+                self.win.res.push(Res { module, kind: kind as u16 & 0x7fff, id: if id & 0x8000 != 0 { id as u16 & 0x7fff } else { 0 }, name, data });
             }
         }
     }
@@ -39,10 +39,14 @@ impl Pc {
             text = self.string(name);
             if let Some(n) = text.strip_prefix(b"#") { id = n.iter().fold(0, |v, &c| v * 10 + c.wrapping_sub(b'0') as u16); }
         }
-        self.win.res.iter().find(|r| r.kind == kind && (id != 0 && r.id == id || !text.is_empty() && r.name.eq_ignore_ascii_case(&text)))
-            .map(|r| r.data.clone())
+        self.res_find(|r| r.kind == kind && (id != 0 && r.id == id || !text.is_empty() && r.name.eq_ignore_ascii_case(&text)))
+    }
+    /// Prima nel modulo chiesto, poi in tutti.
+    fn res_find(&self, wanted: impl Fn(&Res) -> bool) -> Option<Vec<u8>> {
+        let all = || self.win.res.iter().filter(|r| wanted(r));
+        all().find(|r| r.module == self.win.inst).or_else(|| all().next()).map(|r| r.data.clone())
     }
     pub(crate) fn resource_id(&self, kind: u16, id: u16) -> Option<Vec<u8>> {
-        self.win.res.iter().find(|r| r.kind == kind && r.id == id).map(|r| r.data.clone())
+        self.res_find(|r| r.kind == kind && r.id == id)
     }
 }

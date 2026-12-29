@@ -499,6 +499,13 @@ impl Fs {
         self.remote.insert(id, h);
     }
 
+    /// Il contenuto di `id` ora è quello in memoria, non più quello sul disco.
+    pub(crate) fn suo(&mut self, id: Id) {
+        self.remote.remove(&id);
+        self.originali.remove(&id);
+        self.mini.remove(&id);
+    }
+
     /// `id` sta ancora arrivando.
     pub(crate) fn in_arrivo(&self, id: Id) -> bool {
         self.arrivi.fila.contains(&id)

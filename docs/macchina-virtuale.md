@@ -9,7 +9,7 @@ Perché una VM e quando invece il layer leggero: `docs/process-cushion.md`.
 |---|---|---|
 | Entrare e uscire | `x86/kernel/src/hv.rs`, `hv/svm.rs`, `hv/vmx.rs` (nel kernel) | AMD-V o VT-x, tabelle annidate o EPT, memoria dell'ospite. Niente politica |
 | Gestore | `apps/vm` (ring 3, processo isolato) | il giro: fa girare l'ospite, serve le uscite |
-| Hardware finto | `vm/` (senza `unsafe`, prove con `cargo test`) | lettura dell'ISO, caricamento di Linux, CPUID, MSR, 8259, 8254, seriale 16550, CMOS, tastiera i8042, disco virtio |
+| Hardware finto | `vm/` (senza `unsafe`, prove con `cargo test`) | lettura dell'ISO, caricamento di Linux, CPUID, MSR, 8259, 8254, seriale 16550, CMOS, tastiera e mouse PS/2 (i8042), disco virtio |
 | Finestra | `desk/src/apps/macchina.rs` | mostra lo schermo dell'ospite e gli passa i tasti; al kernel chiede quattro cose (`Ganci`) |
 | Patto | `vm/src/abi.rs` | `Stato` del processore virtuale, uguale per AMD-V e VT-x |
 
@@ -22,7 +22,8 @@ Tutto l'hardware finto è a porte: nessuna istruzione da decodificare. Il disco 
 lettura, su virtio-blk PCI «legacy»; kernel, initrd e riga di comando si prendono dal suo `grub.cfg` o
 `isolinux.cfg`, senza BIOS. Lo schermo è un framebuffer 1024×768 in cima alla memoria dell'ospite (fuori dalla
 mappa e820, detto a Linux in `screen_info`); la scrivania lo copia a ogni giro. I tasti arrivano dalla finestra
-come codici di un insieme 1 americano. La rete sarà virtio anche lei.
+come codici di un insieme 1 americano; il mouse è un PS/2 relativo, quindi il puntatore dell'ospite può scostarsi da
+quello della scrivania (un puntatore assoluto, virtio-input, verrà se serve). La rete sarà virtio anche lei.
 
 ## Stato (29/12/2026)
 
@@ -32,7 +33,7 @@ come codici di un insieme 1 americano. La rete sarà virtio anche lei.
   **Mai provato su un processore vero.**
 - App «Macchina virtuale»: si apre aprendo un file `.iso`. Prova: `FINESTRA=1 x86/scripts/test-vm.sh ...`
   (screenshot in `x86/build/vm-finestra.png`).
-- Da fare, in ordine: mouse; rete; disco scrivibile; altri sistemi (serve un firmware, BIOS o UEFI).
+- Da fare, in ordine: rete; disco scrivibile; altri sistemi (serve un firmware, BIOS o UEFI).
 - Per ora l'ISO sta tutta in memoria: per quelle grandi serve leggerla a pezzi dal disco.
 - In coda, a bassa priorità: FreeBSD e Solaris/illumos come ospiti (tradurne le chiamate non conviene).
 - Limiti: un processore virtuale, niente AVX nell'ospite, niente ACPI né APIC.

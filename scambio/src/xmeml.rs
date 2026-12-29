@@ -514,7 +514,7 @@ impl Scrittore<'_> {
         let ripresa = film.get::<Ripresa>(p.fonte);
         let annidata = film.get::<Serie>(p.fonte).filter(|_| livello < 4);
         if ripresa.is_none() && annidata.is_none() {
-            self.r.perso("pezzo senza ripresa (titolo, colore, velo)", &p.nome);
+            self.r.perso("titolo, colore o velo: resta un buco", &p.nome);
         } else {
             self.r.pezzi += 1;
             let corsa = p.quando(p.fine()) - p.quando(p.a);
