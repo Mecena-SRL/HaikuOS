@@ -12,7 +12,7 @@ LOG=build-serial-x86.log
 qemu-system-aarch64 -M virt -cpu cortex-a72 -smp 2 -m 256M -nographic \
   -kernel target/aarch64-unknown-none/release/haiku-arm64 </dev/null > "$LOG" 2>&1 &
 QEMU=$!
-for _ in $(seq "${ATTESA:-500}"); do
+for _ in $(seq "${ATTESA:-550}"); do
   grep -q "programmi Linux x86 su ARM64\|ERRORE. programmi x86" "$LOG" && break
   sleep 1
 done

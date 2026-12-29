@@ -93,7 +93,17 @@ thread e segnali (`arm64/scripts/test-x86.sh`). È una prova d'avvio: niente dis
 Per il traduttore il kernel lascia all'app una finestra di 4 MB: un blocco alla volta passa da scrivibile a eseguibile e
 ritorno (`svc` 101), mai insieme; il resto dell'app non cambia permessi.
 
-Mancano: aprire un programma dalla scrivania su ARM, il traduttore veloce, SSE per i programmi a 32 bit.
+### Il traduttore (`apps/x64/src/jit.rs`)
+
+Su ARM64 `x86lin` traduce a blocchi il codice x86-64: dati, conti interi, pila e salti diventano istruzioni ARM che lavorano
+sui registri in memoria; memoria, flag e scorrimenti passano dalle funzioni dell'interprete, e il resto lo esegue
+l'interprete. Si traduce solo da pagine non scrivibili; se cambiano, si butta. Prova: blocchi a caso contro l'interprete
+(`apps/x64/tests/jit.rs`, anche con `qemu-aarch64`). In QEMU, contro il solo interprete: `vettori` 4,8 volte più veloce,
+`coro` 1,8 (il suo ciclo ha un'istruzione SSE, che per ora lo spezza). Tempi di un processore emulato, da rifare su uno vero.
+
+Da fare per andare più veloce: SSE tradotto, blocchi che si chiamano da soli, registri e memoria senza passare da funzioni.
+
+Mancano: aprire un programma dalla scrivania su ARM, il traduttore per i 32 bit, SSE per i programmi a 32 bit.
 
 ## Kernel a 32 bit (`x86/kernel32`, a parte)
 
