@@ -22,6 +22,7 @@ pub fn ps2(dec: &mut Ps2, mut f: impl FnMut(Event)) {
             break;
         }
         let b = inb(DATA as u16);
+        crate::rng::stir(b as u64);
         if st & 0x20 != 0 {
             let mut out = [None; 3];
             dec.mouse(b, &mut out);
@@ -51,6 +52,14 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
     if let Some(i) = &inst {
         crate::install::run(&fb, &mut dec, i);
     }
+    crate::nic::init();
+    haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
+    crate::snd::init();
+    haiku_desk::suono::set_apri(crate::snd::open);
+    haiku_desk::porte::set(&crate::snd::PORTS);
+    let mut voce: Option<crate::snd::Out> = None;
     let mut d = Desk::new(fb.w as i32, fb.h as i32, if fb.w >= 2560 { 512 } else { 256 });
     d.set_time(now());
     d.set_entropy(salt());
@@ -94,6 +103,19 @@ pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
             continue;
         }
         next = t + 2; // 50 fotogrammi al secondo al massimo
+        crate::nic::poll_all();
+        crate::netio::poll();
+        crate::snd::tick();
+        crate::snd::poll();
+        crate::snd::volume(d.volume_uscita());
+        if d.voce_attiva() {
+            voce = voce.or_else(crate::snd::Out::new);
+            if let Some(c) = voce.as_mut() {
+                c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
+            }
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
+        }
         let time = now();
         if time.sec != sec {
             sec = time.sec;

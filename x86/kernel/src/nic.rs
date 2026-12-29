@@ -14,30 +14,10 @@ use haiku_router::fuse::{Class, Fuse, Medium, Prefer};
 use crate::console::{put_dec, puts};
 use crate::{e1000, misure, timer, usbnet, vnet};
 
-/// Una scheda: invio e ricezione di frame Ethernet.
-pub trait Port {
-    fn name(&self) -> &'static str;
-    fn mac(&self) -> [u8; 6];
-    fn tx(&mut self, frame: &[u8]) -> bool;
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize>;
-    /// Manda gli interrupt di ricezione al core `apic` con vettore `vec` (MSI/MSI-X). Falso se la
-    /// scheda non lo sa fare: allora la sveglia resta il timer.
-    fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
-        false
-    }
-    /// Tunnel: il server risponde.
-    fn ready(&self) -> bool {
-        true
-    }
-    /// Pacchetti IP nudi, senza Ethernet (tunnel).
-    fn ip_only(&self) -> bool {
-        false
-    }
-    /// Byte ricevuti e mandati, da chi li conta.
-    fn byte(&self) -> [u64; 2] {
-        [0; 2]
-    }
-}
+/// La scheda vista dal registro: comune col kernel a 32 bit.
+#[path = "porta.rs"]
+mod porta;
+pub use porta::Port;
 
 impl Port for vnet::Net {
     fn name(&self) -> &'static str {
@@ -54,21 +34,6 @@ impl Port for vnet::Net {
     }
     fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
         vnet::Net::route_irq(self, apic, vec)
-    }
-}
-
-impl Port for e1000::E1000 {
-    fn name(&self) -> &'static str {
-        "e1000"
-    }
-    fn mac(&self) -> [u8; 6] {
-        self.mac
-    }
-    fn tx(&mut self, frame: &[u8]) -> bool {
-        self.send(frame)
-    }
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        self.recv(out, us)
     }
 }
 
