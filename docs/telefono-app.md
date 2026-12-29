@@ -10,7 +10,11 @@ Google, GNOME Calls e Linphone, e come si chiama da un computer senza modem.
 | Account SIP (un operatore internet o un centralino) | **c'è** (Ctrl+K, «Linea telefonica») |
 | Il proprio cellulare via Bluetooth (il computer fa da vivavoce, profilo HFP) | manca, prossima tappa |
 | Modem cellulare | manca (nessun computer di prova ne ha uno) |
-| Chiamate cifrate fra HaikuOS | dell'app Messaggi (Trama), non iniziate; la schermata di chiamata è questa |
+| Chiamate cifrate fra HaikuOS | **la parte del Telefono c'è, manca il bottone «Chiama» in Messaggi**: mai provate fra due computer |
+
+Cifrate: Messaggi (che ha le chiavi di Trama) manda invito, accetto e chiudi con una chiave nuova per chiamata e
+passa gli ordini al Telefono (`desk/src/voce_dati.rs`, `File` op 63); la voce va diretta fra i due, RTP G.711
+dentro XChaCha20-Poly1305 (`apps/telefono/src/cifrata.rs`). Senza server: i due si devono raggiungere (stessa rete).
 
 Il pezzo SIP è `sip/` (registrazione, chiamate fatte e ricevute, voce G.711, toni), l'app lo collega in
 `apps/telefono/src/linea.rs`. La password sta nel cassetto cifrato. Numeri veri (fissi e cellulari) solo se
