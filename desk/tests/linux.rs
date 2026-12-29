@@ -1190,6 +1190,8 @@ fn rete_windows() {
             c.read_exact(&mut b).unwrap();
             c.write_all(&b[..4]).unwrap();
             c.write_all(b" a te").unwrap();
+            // Come in `cushion/tests/linux.rs`: un processo sdoppiato da un'altra prova può tenerla aperta.
+            c.shutdown(std::net::Shutdown::Write).unwrap();
         }
     });
     let (mut t, id) = apri(include_bytes!("../../apps/bin/win-chiama-x86_64.exe"));
