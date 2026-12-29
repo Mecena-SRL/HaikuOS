@@ -695,7 +695,7 @@ pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
                 return expand(name, &super::syntax::parse_values("13.333px sans-serif"));
             }
             let mut t = alloc::vec![id("normal"); ids.len()];
-            let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Percentage(_)) | Cv::Func(..)) || is_word(core::slice::from_ref(c), &sizes);
+            let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Percentage(_)) | Cv::Func(..)) || matches!(c, Cv::Tok(Tok::Dimension(_, u)) if !["deg", "rad", "grad", "turn"].contains(&&*u.to_ascii_lowercase())) || is_word(core::slice::from_ref(c), &sizes);
             let at = v.iter().position(is_size)?;
             for p in words(&v[..at]) {
                 if is_word(p, &["italic", "oblique"]) {
@@ -706,6 +706,9 @@ pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
                     t[6] = p.to_vec();
                 } else if single(p).and_then(crate::font::stretch).is_some() {
                     t[5] = p.to_vec();
+                } else if !is_word(p, &["normal"]) && !matches!(p, [Cv::Tok(Tok::Dimension(..))]) {
+                    // resta solo l'angolo di `oblique`
+                    return None;
                 }
             }
             // `12px/1.5`, `12px / 1.5`.
@@ -1062,6 +1065,8 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 let mut name = String::new();
                 for c in f {
                     match c {
+                        // un nome fra virgolette sta da solo
+                        Cv::Tok(Tok::Str(_)) if f.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).count() > 1 => return None,
                         Cv::Tok(Tok::Ident(i) | Tok::Str(i)) => {
                             if !name.is_empty() {
                                 name.push(' ');

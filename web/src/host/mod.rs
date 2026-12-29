@@ -435,7 +435,7 @@ static JS: &[(&str, &str)] = &[
     ("", include_str!("worker.js")),
     ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
     ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
-    ("ImageData ImageBitmap OffscreenCanvas OffscreenCanvasRenderingContext2D createImageBitmap", include_str!("canvas.js")),
+    ("ImageData ImageBitmap ImageBitmapRenderingContext OffscreenCanvas OffscreenCanvasRenderingContext2D createImageBitmap", include_str!("canvas.js")),
 ];
 
 impl Interp {

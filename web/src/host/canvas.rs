@@ -219,8 +219,7 @@ impl Interp {
             return None;
         }
         let v = parse_value(self.host.css(s.as_str()))?;
-        // quello che non è in pixel dipende dal carattere del `<canvas>`
-        let own = v.iter().any(|c| matches!(c, Cv::Tok(Tok::Percentage(_))) || matches!(c, Cv::Tok(Tok::Dimension(_, u)) if !u.eq_ignore_ascii_case("px")));
+        let own = loose(&v);
         let size = if own { self.host.style_of(n, 0).map_or(10.0, |s| s.font_size) } else { 10.0 };
         let style = props::font(v, size)?;
         let caps = if style.font_features.iter().any(|f| f.0 == *b"smcp") { "small-caps " } else { "" };
@@ -297,6 +296,16 @@ impl Interp {
     }
 }
 
+/// Un carattere che dipende da quello del `<canvas>`: non tutto è in pixel.
+fn loose(v: &[Cv]) -> bool {
+    v.iter().any(|c| match c {
+        Cv::Tok(Tok::Percentage(_)) => true,
+        Cv::Tok(Tok::Dimension(_, u)) => !u.eq_ignore_ascii_case("px"),
+        Cv::Tok(Tok::Ident(i)) => i.eq_ignore_ascii_case("larger") || i.eq_ignore_ascii_case("smaller"),
+        Cv::Func(_, a) => loose(a),
+        _ => false,
+    })
+}
 /// Il `<canvas>` di un contesto, col suo foglio.
 fn sketch(it: &mut Interp, t: &Value) -> Result<(NodeId, Rc<RefCell<Sketch>>), Value> {
     match it.ex(t) {
@@ -308,11 +317,17 @@ fn sketch(it: &mut Interp, t: &Value) -> Result<(NodeId, Rc<RefCell<Sketch>>), V
     }
 }
 fn failed<X>(it: &mut Interp, kind: &str, why: &str) -> Result<X, Value> {
-    let m = brief!("Failed to execute '{}' on 'CanvasRenderingContext2D': {why}", it.called());
+    let (f, class) = match it.called() {
+        "sizeOf" | "copySheet" => ("createImageBitmap", "Window"),
+        k @ ("getContext" | "transferControlToOffscreen") => (k, "HTMLCanvasElement"),
+        k @ "addColorStop" => (k, "CanvasGradient"),
+        k => (k, "CanvasRenderingContext2D"),
+    };
+    let m = brief!("Failed to execute '{f}' on '{class}': {why}");
     if kind == "TypeError" || kind == "RangeError" { it.fail(kind, &m) } else { it.dom_error(kind, &m) }
 }
 fn enough(it: &mut Interp, a: &[Value], n: usize) -> Result<(), Value> {
-    if a.len() < n { failed(it, "TypeError", &brief!("{n} arguments required, but only {} present.", a.len())) } else { Ok(()) }
+    if a.len() < n { failed(it, "TypeError", &brief!("{n} argument{} required, but only {} present.", if n > 1 { "s" } else { "" }, a.len())) } else { Ok(()) }
 }
 /// I primi `N` numeri di una chiamata; `None` se uno non è finito.
 fn floats<const N: usize>(it: &mut Interp, a: &[Value]) -> Result<Option<[f64; N]>, Value> {
@@ -332,16 +347,20 @@ fn real<const N: usize>(it: &mut Interp, a: &[Value]) -> Result<[f64; N], Value>
 /// Una matrice data da uno script: `DOMMatrix`, o un oggetto con `a`…`f` o `m11`…
 fn matrix(it: &mut Interp, v: &Value) -> Result<Map, Value> {
     let mut m = ONE;
-    if v.obj().is_some() {
-        for (m, (k, long)) in m.iter_mut().zip([("a", "m11"), ("b", "m12"), ("c", "m21"), ("d", "m22"), ("e", "m41"), ("f", "m42")]) {
-            let mut x = it.get(v, k)?;
-            if x.is_undef() {
-                x = it.get(v, long)?;
-            }
-            if !x.is_undef() {
-                *m = it.to_num(&x)?;
-            }
+    if v.is_nil() {
+        return Ok(m);
+    }
+    if v.obj().is_none() {
+        return failed(it, "TypeError", "The provided value is not of type 'DOMMatrixInit'.");
+    }
+    for (m, (k, long)) in m.iter_mut().zip([("a", "m11"), ("b", "m12"), ("c", "m21"), ("d", "m22"), ("e", "m41"), ("f", "m42")]) {
+        let (x, y) = (it.get(v, k)?, it.get(v, long)?);
+        let x = if x.is_undef() { None } else { Some(it.to_num(&x)?) };
+        let y = if y.is_undef() { x } else { Some(it.to_num(&y)?) };
+        if x.is_some_and(|x| x == x && y != Some(x)) {
+            return failed(it, "TypeError", "Property mismatch on matrix initialization.");
         }
+        *m = y.unwrap_or(*m);
     }
     Ok(m)
 }
@@ -417,7 +436,8 @@ fn gap_set(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let (i, c, s) = ((it.called() == "wordSpacing") as usize, sketch(it, t)?.1, it.arg_str(a, 0)?);
     let mut c = c.borrow_mut();
     let mut st = c.now.font.style.clone();
-    if s.bytes() < 100 && props::say(&mut st, if i == 0 { Prop::LetterSpacing } else { Prop::WordSpacing }, s.as_str()) {
+    // qui vanno solo le lunghezze
+    if s.bytes() < 100 && !s.as_str().contains('%') && !s.as_str().trim().eq_ignore_ascii_case("normal") && props::say(&mut st, if i == 0 { Prop::LetterSpacing } else { Prop::WordSpacing }, s.as_str()) {
         c.now.gaps[i] = (s, if i == 0 { st.letter_spacing } else { st.word_spacing });
     }
     Ok(Value::Undef)
@@ -426,7 +446,7 @@ fn transform(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let (name, c) = (it.called(), sketch(it, t)?.1);
     let m = match name {
         "resetTransform" => Some(ONE),
-        "setTransform" if a.len() < 2 && (arg(a, 0).is_nil() || arg(a, 0).obj().is_some()) => Some(matrix(it, arg(a, 0))?),
+        "setTransform" if a.len() < 6 => Some(matrix(it, arg(a, 0))?),
         "rotate" => floats::<1>(it, a)?.map(|[r]| {
             let (s, c) = (math::sin(r), math::cos(r));
             [c, s, -s, c, 0.0, 0.0]
@@ -811,6 +831,9 @@ fn inside(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 fn dashes(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let c = sketch(it, t)?.1;
     enough(it, a, 1)?;
+    if a[0].obj().is_none() {
+        return failed(it, "TypeError", "The provided value cannot be converted to a sequence.");
+    }
     let mut v = Vec::new();
     for x in it.list(&a[0])? {
         v.push(it.to_num(&x)?);
@@ -857,15 +880,12 @@ fn gradient(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 }
 pub static GRADIENT: &[Def] = &[Def("addColorStop", 2, |it, t, a| {
     let (Some(Ex::Gradient(_)), Some(o)) = (it.ex(t), t.obj()) else { return it.fail("TypeError", "Illegal invocation") };
-    let bad = "Failed to execute 'addColorStop' on 'CanvasGradient'";
-    let (at, s) = (it.to_num(arg(a, 0))?, it.arg_str(a, 1)?);
-    if !at.is_finite() {
-        return it.fail("TypeError", &brief!("{bad}: The provided double value is non-finite."));
-    }
+    enough(it, a, 2)?;
+    let ([at], s) = (real(it, &a[..1])?, it.arg_str(a, 1)?);
     if !(0.0..=1.0).contains(&at) {
-        return it.dom_error("IndexSizeError", &brief!("{bad}: The provided value ({at}) is outside the range (0.0, 1.0)."));
+        return failed(it, "IndexSizeError", &brief!("The provided value ({at}) is outside the range (0.0, 1.0)."));
     }
-    let Some(c) = it.host.hue(&s) else { return it.dom_error("SyntaxError", &brief!("{bad}: The value provided ('{s}') could not be parsed as a color.")) };
+    let Some(c) = it.host.hue(&s) else { return failed(it, "SyntaxError", &brief!("The value provided ('{s}') could not be parsed as a color.")) };
     it.room(64, FULL)?;
     if let Kind::Host(x) = &mut it.heap[o].kind {
         if let Ex::Gradient(g) = &mut **x {
@@ -934,7 +954,7 @@ fn source(it: &mut Interp, v: &Value) -> Result<Option<Source>, Value> {
             }
             return Ok(Some(Source { size: (w as f32, h as f32), taint: c.taint.get(), pic: Pic::Canvas(c) }));
         }
-        "img" if it.host.load.lost.contains(&n) => return failed(it, "InvalidStateError", "The HTMLImageElement provided is in the 'broken' state."),
+        "img" if it.host.load.lost.contains(&n) => return if it.host.attr(n, "src").is_none() { Ok(None) } else { failed(it, "InvalidStateError", "The HTMLImageElement provided is in the 'broken' state.") },
         "img" => match it.host.picture(n) {
             Some(u) => {
                 let clean = it.host.load.is_clean(&u);
@@ -1275,23 +1295,12 @@ pub static ELEMENT: &[Def] = &[
     def!(set el "height" |it, n, v| set_side(it, n, v, "height", "150")?),
     Def("getContext", 1, |it, t, a| {
         let n = it.el(t)?;
-        if it.arg_str(a, 0)?.as_str() != "2d" {
-            return Ok(Value::Null);
-        }
+        enough(it, a, 1)?;
         let o = it.wrap(n);
-        if let Some(v) = it.slot(o, "ctx") {
-            return Ok(v);
+        if it.slot(o, "off").is_some() {
+            return failed(it, "InvalidStateError", "Cannot get context from a canvas that has transferred its control to offscreen.");
         }
-        let solid = if arg(a, 1).obj().is_some() { Some(it.get(&a[1], "alpha")?) } else { None };
-        let solid = matches!(solid, Some(Value::Bool(false)));
-        let s = it.sketch(n);
-        if solid {
-            s.borrow().sheet.solid.set(true);
-            it.renew_sheet(n);
-        }
-        let v: Value = it.new_ex("CanvasRenderingContext2D", Ex::Canvas(n)).into();
-        it.set_slot(o, "ctx", v.clone());
-        Ok(v)
+        context(it, n, a)
     }),
     Def("toDataURL", 0, |it, t, a| {
         let n = it.el(t)?;
@@ -1299,10 +1308,50 @@ pub static ELEMENT: &[Def] = &[
         it.room(b.len() * 2, FULL)?;
         Ok((brief!("data:{kind};base64,") + &crate::js::base64::encode(&b, false, true)).into())
     }),
-    Def("toBlob", 1, forward), Def("transferControlToOffscreen", 0, forward),
+    Def("toBlob", 1, forward),
+    Def("transferControlToOffscreen", 0, |it, t, a| {
+        let n = it.el(t)?;
+        let o = it.wrap(n);
+        if it.slot(o, "ctx").is_some() {
+            return failed(it, "InvalidStateError", "Cannot transfer control from a canvas that has a rendering context.");
+        }
+        if it.slot(o, "off").is_some() {
+            return failed(it, "InvalidStateError", "Cannot transfer control from a canvas for more than one time.");
+        }
+        it.set_slot(o, "off", true.into());
+        forward(it, t, a)
+    }),
 ];
+/// Il contesto di un `<canvas>`: sempre lo stesso, e di un genere solo.
+fn context(it: &mut Interp, n: NodeId, a: &[Value]) -> Res {
+    let (o, kind) = (it.wrap(n), it.arg_str(a, 0)?);
+    let flat = kind.as_str() == "2d";
+    if !flat && kind.as_str() != "bitmaprenderer" {
+        return Ok(Value::Null);
+    }
+    if let Some(v) = it.slot(o, "ctx") {
+        return Ok(if matches!(it.ex(&v), Some(Ex::Canvas(_))) == flat { v } else { Value::Null });
+    }
+    let v = if flat {
+        let solid = if arg(a, 1).obj().is_some() { Some(it.get(&a[1], "alpha")?) } else { None };
+        let s = it.sketch(n);
+        if let Some(Value::Bool(false)) = solid {
+            s.borrow().sheet.solid.set(true);
+            it.renew_sheet(n);
+        }
+        it.new_ex("CanvasRenderingContext2D", Ex::Canvas(n)).into()
+    } else {
+        it.js(window::JS_CANVAS, "bitmaprenderer", &o.into(), &[])?
+    };
+    it.set_slot(o, "ctx", v.clone());
+    Ok(v)
+}
 fn set_side(it: &mut Interp, n: NodeId, v: &Value, k: &str, or: &str) -> Result<(), Value> {
     let v = to_i32(it.to_num(v)?);
+    let o = it.wrap(n);
+    if it.slot(o, "off").is_some() {
+        return it.dom_error("InvalidStateError", &brief!("Failed to set the '{k}' property on 'HTMLCanvasElement': Cannot resize canvas after call to transferControlToOffscreen()."));
+    }
     let text = v.to_string();
     it.set_attr(n, k, Some(if v < 0 { or } else { &text }));
     Ok(())
@@ -1319,7 +1368,8 @@ fn snap(it: &mut Interp, n: NodeId, a: &[Value]) -> Result<Option<(Vec<u8>, &'st
     let c = it.sketch(n).borrow().sheet.clone();
     let ((w, h), px) = (c.size(), c.px());
     if c.taint.get() {
-        let m = brief!("Failed to execute '{}' on 'HTMLCanvasElement': Tainted canvases may not be exported.", it.called());
+        let f = if it.called() == "snap" { "toBlob" } else { "toDataURL" };
+        let m = brief!("Failed to execute '{f}' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
         return it.dom_error("SecurityError", &m);
     }
     if px.is_empty() {
@@ -1352,6 +1402,10 @@ pub static TOOLS: &[Def] = &[
         let [w, h] = whole(it, a)?;
         Ok(it.new_sheet(w, h).1)
     }),
+    Def("contextOf", 3, |it, _, a| {
+        let n = it.el(arg(a, 0))?;
+        context(it, n, &a[1..])
+    }),
     // l'oggetto fa le veci di quel `<canvas>`; il contesto dice di essere suo
     Def("setSheet", 2, |it, _, a| {
         if let Value::Obj(o) = arg(a, 0) {
@@ -1368,9 +1422,9 @@ pub static TOOLS: &[Def] = &[
     // tutto quello che c'è su un foglio passa a un altro, e il primo resta vuoto
     Def("moveSheet", 2, |it, _, a| {
         let (n, to) = (it.el(arg(a, 0))?, it.el(arg(a, 1))?);
+        it.host.easel.drew |= it.host.live(n) || it.host.live(to);
         let (from, to, free) = (it.sketch(n), it.sketch(to), it.limit().free);
         from.borrow().sheet.hand(&to.borrow().sheet, free);
-        it.host.easel.drew |= it.host.live(n);
         Ok(Value::Undef)
     }),
     // larghezza e altezza di quello che si può copiare
@@ -1410,8 +1464,11 @@ pub static TOOLS: &[Def] = &[
         if c.taint.get() {
             return it.dom_error("SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data.");
         }
-        let n = (w * h) as usize * 4;
-        it.room(n.min(1 << 40), "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': Out of memory at ImageData creation")?;
+        let (n, full) = ((w * h) as usize * 4, "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': Out of memory at ImageData creation");
+        if n > 1 << 28 {
+            return it.fail("RangeError", full);
+        }
+        it.room(n, full)?;
         it.host.doc.toil(n / 64);
         let (mut out, px, (cw, ch)) = (alloc::vec![0; n], c.px(), c.size());
         let (cw, ch) = if px.is_empty() { (0, 0) } else { (cw as i64, ch as i64) };

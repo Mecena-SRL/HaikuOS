@@ -40,13 +40,22 @@ class ImageData {
 }
 
 /** Un'immagine pronta da copiare: un foglio che nessuno può più cambiare. */
+let take;
 class ImageBitmap {
   #w;
   #h;
+  #el;
   constructor(k, el) {
     if (k !== NEW) no("TypeError", "construct 'ImageBitmap'", "Illegal constructor");
-    $.setSheet(this, el);
+    $.setSheet(this, (this.#el = el));
     [this.#w, this.#h] = $.sizeOf(el) ?? [0, 0];
+  }
+  static {
+    take = (b) => {
+      const el = b.#el;
+      b.close();
+      return el;
+    };
   }
   get width() {
     return this.#w;
@@ -55,8 +64,26 @@ class ImageBitmap {
     return this.#h;
   }
   close() {
-    $.setSheet(this, null);
+    $.setSheet(this, (this.#el = null));
     this.#w = this.#h = 0;
+  }
+}
+/** Il contesto che mostra immagini già pronte, senza disegnare. */
+class ImageBitmapRenderingContext {
+  #el;
+  constructor(k, el) {
+    if (k !== NEW) no("TypeError", "construct 'ImageBitmapRenderingContext'", "Illegal constructor");
+    this.#el = el;
+  }
+  get canvas() {
+    return this.#el;
+  }
+  transferFromImageBitmap(b) {
+    const what = "execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext'";
+    if (b && !(b instanceof ImageBitmap)) no("TypeError", what, "parameter 1 is not of type 'ImageBitmap'.");
+    const el = b ? take(b) : $.sheet(this.#el.width, this.#el.height);
+    if (!el) no("InvalidStateError", what, "The input ImageBitmap has been detached");
+    $.moveSheet(el, this.#el);
   }
 }
 
@@ -90,9 +117,12 @@ const blob = (el, type, q) => {
 };
 class OffscreenCanvas extends EventTarget {
   #el;
+  #ctx = null;
   constructor(w, h) {
-    need(arguments, 2, "construct 'OffscreenCanvas'");
+    const what = "construct 'OffscreenCanvas'";
+    need(arguments, 2, what);
     super();
+    if (w !== NEW && !(w >= 0 && h >= 0 && w < 2 ** 32 && h < 2 ** 32)) no("TypeError", what, "Value is outside the 'unsigned long' value range.");
     this.#el = w === NEW ? h : $.sheet(w, h);
     $.setSheet(this, this.#el);
   }
@@ -100,25 +130,28 @@ class OffscreenCanvas extends EventTarget {
     return this.#el.width;
   }
   set width(v) {
-    this.#el.width = v;
+    this.#el.setAttribute("width", v >>> 0);
   }
   get height() {
     return this.#el.height;
   }
   set height(v) {
-    this.#el.height = v;
+    this.#el.setAttribute("height", v >>> 0);
   }
   getContext(k, o) {
-    const c = this.#el.getContext(k, o);
-    if (c) $.setOwner(c, this);
+    if (!/^(2d|webgl2?|webgpu|bitmaprenderer)$/.test(k)) no("TypeError", "execute 'getContext' on 'OffscreenCanvas'", `The provided value '${k}' is not a valid enum value of type OffscreenRenderingContextType.`);
+    const c = $.contextOf(this.#el, k, o);
+    if (c) $.setOwner((this.#ctx = c), this);
     return c;
   }
   transferToImageBitmap() {
+    if (!this.#ctx) no("InvalidStateError", "execute 'transferToImageBitmap' on 'OffscreenCanvas'", "Cannot transfer an ImageBitmap from an OffscreenCanvas with no context");
     const el = $.sheet(this.width, this.height);
     $.moveSheet(this.#el, el);
     return new ImageBitmap(NEW, el);
   }
   async convertToBlob({ type, quality } = {}) {
+    if (!this.#ctx) no("InvalidStateError", "execute 'convertToBlob' on 'OffscreenCanvas'", "The OffscreenCanvas has no rendering context.");
     const b = blob(this.#el, type, quality);
     if (!b) no("IndexSizeError", "execute 'convertToBlob' on 'OffscreenCanvas'", "The size of the OffscreenCanvas is zero.");
     return b;
@@ -140,7 +173,7 @@ const put = (ctx, d, x, y, dx = 0, dy = 0, dw = d.width, dh = d.height) => {
   $.putPixels(ctx, d.data, d.width, x, y, l, t, Math.min(dx + dw, d.width) - l, Math.min(dy + dh, d.height) - t);
 };
 
-give({ ImageData, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D: $.face("CanvasRenderingContext2D").constructor, createImageBitmap });
+give({ ImageData, ImageBitmap, ImageBitmapRenderingContext, OffscreenCanvas, OffscreenCanvasRenderingContext2D: $.face("CanvasRenderingContext2D").constructor, createImageBitmap });
 return {
   getTransform: on((c) => new $.DOMMatrix($.mapOf(c))),
   getContextAttributes: on((c) => ({ alpha: !$.isSolid(c), colorSpace: "srgb", colorType: "unorm8", desynchronized: false, willReadFrequently: false })),
@@ -171,6 +204,7 @@ return {
     task(f, b);
   }),
   transferControlToOffscreen: on((el) => new OffscreenCanvas(NEW, el)),
+  bitmaprenderer: on((el) => new ImageBitmapRenderingContext(NEW, el)),
   "<ImageData": (d) => [d.data, d.width],
   ">ImageData": (data, w) => new ImageData(data, w),
 };
