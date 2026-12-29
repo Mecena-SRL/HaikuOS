@@ -13,9 +13,12 @@ jobs:
     if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
     steps:
       - uses: actions/checkout@v4
-      - run: sh ia/scarica.sh /tmp/modelli
+      # Accanto a ogni modello le sue impronte (.SHA): con quelle il sistema lo legge da una chiavetta.
+      - run: |
+          sh ia/scarica.sh /tmp/modelli
+          python3 x86/scripts/grandi.py iso sistema/grandi.txt /tmp/modelli /tmp/pubblica
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           V=modelli-$(cat ia/VERSIONE)
-          gh release create "$V" /tmp/modelli/* --latest=false --target "$GITHUB_SHA" --title "Modelli dell'IA ($V)" \
-            --notes "Copie invariate, con le impronte di ia/scarica.sh (lì le fonti). Qwen3.5 (Apache 2.0, Qwen), PP-OCRv6 (Apache 2.0, PaddleOCR), SFace (Apache 2.0, OpenCV Zoo), Whisper base (MIT, OpenAI; ONNX di onnx-community)."
+          gh release create "$V" /tmp/pubblica/* --latest=false --target "$GITHUB_SHA" --title "Modelli dell'IA ($V)" \
+            --notes "Copie invariate (fonti in ia/scarica.sh). Per usarne uno da chiavetta, senza rete: copia il file e il suo .SHA in una cartella HaikuOS. Qwen3.5 (Apache 2.0, Qwen), PP-OCRv6 (Apache 2.0, PaddleOCR), SFace (Apache 2.0, OpenCV Zoo), Whisper base (MIT, OpenAI; ONNX di onnx-community)."

@@ -650,6 +650,11 @@ fn entry(v: &mut Box<dyn Vfs>, path: &str) -> Result<haiku_vol::Entry, haiku_vol
     v.list(if dir.is_empty() { "/" } else { dir })?.into_iter().find(|e| e.name == name).ok_or(haiku_vol::Error::NotFound)
 }
 
+/// I nomi dei volumi delle chiavette collegate.
+pub fn volumi() -> Vec<String> {
+    state().usbs.iter().filter(|u| !u.ejected).flat_map(|u| u.names.iter().cloned()).collect()
+}
+
 /// In lettura, in un file nuovo o al posto di uno che c'è. La cartella deve esistere; `modifica`
 /// sulle chiavette non c'è.
 pub fn apri(path: &str, modo: Modo) -> Option<u64> {

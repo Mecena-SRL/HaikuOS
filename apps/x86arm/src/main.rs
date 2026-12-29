@@ -23,6 +23,13 @@ fn print(s: &[u8]) {
     unsafe { asm!("svc #0", in("x8") 100u64, inlateout("x0") s.as_ptr() => _, in("x1") s.len()) }
 }
 
+fn now() -> u64 {
+    let (t, f): (u64, u64);
+    // SAFETY: il contatore del tempo, aperto a EL0 dal kernel.
+    unsafe { asm!("mrs {}, cntvct_el0", "mrs {}, cntfrq_el0", out(reg) t, out(reg) f) };
+    t * 1000 / f
+}
+
 fn exit(code: u64) -> ! {
     // SAFETY: non torna.
     unsafe { asm!("svc #0", in("x8") 1u64, in("x0") code, options(noreturn)) }
@@ -52,7 +59,7 @@ unsafe impl core::alloc::GlobalAlloc for A {
 static ALLOC: A = A;
 
 /// Vero se `name` dà l'uscita attesa e finisce con 0.
-fn run(name: &str, elf: &[u8], want: &str) -> bool {
+fn run(jit: Option<*mut u32>, name: &str, elf: &[u8], want: &str) -> bool {
     let mut files = Tree::default();
     let Ok(cwd) = files.dirs("/x") else { return false };
     if files.put(name, What::File, elf.to_vec(), true).is_err() {
@@ -67,6 +74,10 @@ fn run(name: &str, elf: &[u8], want: &str) -> bool {
     let mut random = || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut w = World { files: &mut files, mono: &mono, real: 1_700_000_000_000_000_000, random: &mut random, cores: 1, ram_mb: 64, net: None, audio: None };
     let mut m = x86lin::Interp::default();
+    if let Some(at) = jit {
+        // SAFETY: la finestra è di un programma alla volta, e nessun altro la guarda.
+        m.translate_in(x86lin::Window { words: unsafe { core::slice::from_raw_parts_mut(at, 1 << 20) }, seal: exec });
+    }
     let path = alloc::format!("/{name}");
     let Ok(mut s) = Session::start(&mut m, &mut w, &path, alloc::vec![path.clone().into_bytes()], Vec::new(), cwd, None) else { return false };
     s.limit(2048);
@@ -110,10 +121,14 @@ pub extern "C" fn _start(jit: *mut u32) -> ! {
     let mut bad = !window(jit) as u64;
     print(if bad == 0 { b"[x86] ok finestra del traduttore\n" } else { b"[x86] ERRORE finestra del traduttore\n" });
     for (name, elf, want) in PROVE {
-        let ok = run(name, elf, want);
+        // Prima interpretato, poi tradotto: i tempi si confrontano dal seriale.
+        let t = now();
+        let slow = run(None, name, elf, want);
+        let mid = now();
+        let ok = run(Some(jit), name, elf, want) && slow;
+        let end = now();
         print(if ok { b"[x86] ok " } else { b"[x86] ERRORE " });
-        print(name.as_bytes());
-        print(b"\n");
+        print(alloc::format!("{name}: interpretato {} ms, tradotto {} ms\n", mid - t, end - mid).as_bytes());
         bad += !ok as u64;
     }
     exit(bad)

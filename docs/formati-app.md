@@ -24,7 +24,7 @@ Priorità e lavoro sono stime. Dettagli sui layer: [compat-layer.md](compat-laye
 | Linux a 32 bit e d'epoca (`.deb` i386, `.tar.gz`, programmi sciolti), Java, script | c'è | Linux |
 | Altri Unix (FreeBSD, Solaris x86) | da fare | Linux |
 | EXE, MSI, NSIS, Inno, ZIP | c'è a 64 bit; 32 bit e .NET da fare | Windows |
-| DOS, Windows 3.1, 95, 98 | da fare | DOS e vecchi Windows |
+| DOS, Windows 3.1, 95, 98 | DOS e Windows 3.1 ci sono in parte: `docs/dos.md` | DOS e vecchi Windows |
 | APP, DMG, PKG Intel | c'è in parte | Mac |
 | Solo Apple Silicon, PowerPC, Intel 32 bit, Mac OS 9 | da fare | Mac |
 | APK, APKS, XAPK, APKM | solo studio | Android |

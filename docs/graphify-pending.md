@@ -680,7 +680,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
-- 2026-12-28 Suono dei monitor in HDMI e DisplayPort: `gpudrv/src/sound.rs` (EDID → ELD), `gpudrv/src/{nvidia,intel}/sound.rs`, `gpudrv/src/intel/aux.rs` (canale di servizio, usato anche da `screen.rs`), `haudio/src/eld.rs` e `Screen` in `hda.rs`; chiamati da `nvgpu.rs` e `igpu.rs`.
+- 2026-12-28 Suono dei monitor in HDMI e DisplayPort: `gpudrv/src/sound.rs` (EDID → ELD), `gpudrv/src/{nvidia,intel}/sound.rs`, `gpudrv/src/intel/aux_ch.rs` (canale di servizio, usato anche da `screen.rs`), `haudio/src/eld.rs` e `Screen` in `hda.rs`; chiamati da `nvgpu.rs` e `igpu.rs`.
 - 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
 - 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
@@ -797,6 +797,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 29/12: x86-64 interpretato: `apps/x64` (nuovo), `x86lin` esegue 32 e 64 bit, `x86cpu::Cpu::x87`; `cushion/tests/interprete64.c`.
 - 29/12: x86 su ARM64: `apps/x86arm` (nuovo), `arm64/src/x86.rs`, `mmu::big_space`, `user::run_big`, `arm64/scripts/test-x86.sh`.
 - 29/12: finestra del traduttore su ARM64: `mmu::big_exec`, `svc` 101 in `user.rs`.
+- 29/12: traduttore x86-64 → ARM64: `apps/x64/src/jit.rs`, prova `apps/x64/tests/jit.rs` (in `qemu-aarch64`).
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
@@ -858,8 +859,10 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 2026-12-29 AMD RDNA 3 e 4 nel traduttore (docs/gpu-amd.md §1-3): `hgpu/src/rdna.rs` (`Gen::{Rdna3, Rdna4}`; `W::{hot, told, cool, ask}`: attese dopo le funzioni lente e dopo un confronto), simulatore `hgpu/tests/wave/mod.rs` (`VALU3`, `OTHERS3`: i numeri nuovi), prova `funzioni_lente` in `hgpu/tests/rdna.rs`. Il driver non le accende ancora.
 - 29/12: rete della macchina virtuale: virtio-net e router finto (`vm/src/virtio.rs`, `vm/src/rete.rs`), chiamate 0x310-0x315.
 - Windows 3.1: il setup shareware BOXES III (1996) si installa fino in fondo e chiede tre icone: `apps/dos/src/win16/setup.rs` (Catch/Throw, agganci `WH_CALLWNDPROC`, sottoclassi), cartelle DOS vere (`INT 21h` 39h/3Ah), DTA in modo protetto.
+- Windows 3.1: suono (`sndPlaySound`, `MessageBeep`) e caratteri proporzionali (apps/dos/src/win16/gdi.rs); salvataggi della finestra DOS più radi quando sono grandi; riepilogo in `docs/dos.md`.
 - Appunti: ordine per data (`Appunti::when`, la data la rimette `custodia::carica`), `fissata: true`, «Trova» (Ctrl F) in `apps/appunticore`.
 - 29/12/2026: correttore comune (`apps/testocore/src/parole.rs`, filtro in `dizionario.hdz`) e release `dizionario-N` (`.github/workflows/dizionario.yml`).
+- 29/12/2026: appunti di Testo (`File` op 23/24) e correttore in Appunti e nelle caselle a più righe (`desk/src/ui.rs`).
 - 29/12: setup di Windows eseguiti nella sandbox: `Modo::Avvia` e `raccolta` in `desk/src/exe.rs`, `Run::lascia` in `desk/src/linux.rs`, `raccolto` in `scarta/src/setup.rs`, scheda in `installer.rs`; `apps/huser/src/{link,pal,path,task,arrays,xp}.rs`, `apps/hcrt/src/xp.rs`; `aside` in `cushion/src/{lib,mem}.rs`; prove `apps/win/installa.c`, `raccolto` in `scarta/tests/prove.rs`.
 - 29/12: Gestionale a confronto con Airtable/NocoDB/Baserow: `archivio` (`set_kind`, `rename_field`, `remove_table`, `swap_fields`, `copy_row`), `apps/gestionalecore` (ordine e filtro al volo, calendario, cambio tipo), Excel in `desk/src/apps/gestionale.rs` (usa `grigliacore`); `docs/gestionale.md` §5.
 - 29/12 Moviola, app del Mac e copia online: `apps/moviola/web/pagina/nube.js` (una riga e dei pezzi per film nello spazio privato di chi monta), `deposito` in `lavora.js` (coda delle scritture, più finestre), `Moviola::{menu_di_sistema, comando, appigli}`, `icona`, `AppIcon::Moviola`.
