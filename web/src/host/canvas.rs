@@ -29,8 +29,10 @@ const ONE: Map = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 fn by(m: &Map, n: &Map) -> Map {
     [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]]
 }
+/// Un punto dello script sul foglio; lontano quanto basta perché i conti restino finiti.
 fn seen(m: &Map, x: f64, y: f64) -> P {
-    ((m[0] * x + m[2] * y + m[4]) as f32, (m[1] * x + m[3] * y + m[5]) as f32)
+    let far = |v: f64| v.max(-1e18).min(1e18) as f32;
+    (far(m[0] * x + m[2] * y + m[4]), far(m[1] * x + m[3] * y + m[5]))
 }
 fn low(m: &Map) -> M {
     m.map(|v| v as f32)
@@ -812,6 +814,9 @@ fn inside(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
         let (Some(b), m, pen) = (back(&c.now.m), low(&c.now.m), c.now.pen()) else { return Ok(false.into()) };
         let user = if own.is_some() { p.clone() } else { p.seen(&low(&b)) };
         let (mut at, mut first) = (None::<P>, (0.0, 0.0));
+        // dopo tanti punti basta così
+        const MANY: usize = 1 << 21;
+        let mut left = MANY;
         path::stroke(&user, &pen, scale_of(&m), &mut |q| {
             let q = q.map(|q| put(&m, q));
             match at {
@@ -819,8 +824,10 @@ fn inside(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
                 Some(p) => side(p, q.unwrap_or(first)),
             }
             at = q;
-            true
+            left = left.saturating_sub(1);
+            left > 0
         });
+        it.host.doc.toil(MANY - left);
     } else {
         for l in p.flatten(scale_of(&pm).max(1.0)) {
             Poly { closed: true, ..l }.sides().for_each(|(a, b)| side(put(&pm, a), put(&pm, b)));
@@ -1473,8 +1480,8 @@ pub static TOOLS: &[Def] = &[
         let (mut out, px, (cw, ch)) = (alloc::vec![0; n], c.px(), c.size());
         let (cw, ch) = if px.is_empty() { (0, 0) } else { (cw as i64, ch as i64) };
         let (a, b) = (x.clamp(0, cw), (x + w).clamp(0, cw));
-        for j in y.clamp(0, ch)..(y + h).clamp(0, ch) {
-            let to = &mut out[((j - y) * w + (a - x).max(0)) as usize * 4..];
+        for j in y.clamp(0, ch)..if a < b { (y + h).clamp(0, ch) } else { 0 } {
+            let to = &mut out[((j - y) * w + a - x) as usize * 4..];
             to.chunks_exact_mut(4).zip(&px[(j * cw + a) as usize..(j * cw + b) as usize]).for_each(|(o, p)| o.copy_from_slice(&straight(*p)));
         }
         Ok(it.new_view(2, out))
@@ -1487,9 +1494,9 @@ pub static TOOLS: &[Def] = &[
         let (mut all, solid) = (0, c.solid.get());
         let Some(b) = it.bytes_of(arg(a, 1)) else { return Ok(Value::Undef) };
         c.draw(&k, |s| {
-            for j in sy.max(-y)..(sy + sh).min(ch as i64 - y) {
-                let (from, to) = (sx.max(-x), (sx + sw).min(cw as i64 - x));
-                let Some(row) = b.get((j * w + from) as usize * 4..(j * w + to).max(j * w + from) as usize * 4) else { break };
+            let (from, to) = (sx.max(-x), (sx + sw).min(cw as i64 - x));
+            for j in sy.max(-y)..if from < to { (sy + sh).min(ch as i64 - y) } else { 0 } {
+                let Some(row) = b.get((j * w + from) as usize * 4..(j * w + to) as usize * 4) else { break };
                 let out = &mut s.row((y + j) as i32)[(x + from) as usize..];
                 let new = |p: &[u8]| premul(Color { r: p[0], g: p[1], b: p[2], a: p[3] });
                 out.iter_mut().zip(row.chunks_exact(4)).for_each(|(o, p)| *o = if solid { over(BLACK, new(p)) } else { new(p) });

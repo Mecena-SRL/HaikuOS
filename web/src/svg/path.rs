@@ -759,7 +759,7 @@ fn dashes(mut v: Vec<Knot>, closed: bool, pen: &Pen, k: f32, out: &mut dyn FnMut
     let (m, total) = (pen.dash.len(), pen.dash.iter().sum::<f32>() * if pen.dash.len() % 2 == 1 { 2.0 } else { 1.0 });
     let whole: f32 = v.windows(2).map(|w| long(&w[0], &w[1])).sum();
     // Tratti più fitti del pixel (o migliaia): la linea si vede intera.
-    if total * k < 0.3 || whole / total * m as f32 > 40_000.0 {
+    if total * k < 0.3 || !(whole / total * m as f32 <= 40_000.0) {
         return out(v, closed);
     }
     if closed {

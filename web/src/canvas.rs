@@ -190,8 +190,10 @@ pub fn clear(s: &mut Sheet, m: &M, area: &Path, solid: bool) {
     let straight = area.as_rect(m).filter(|_| s.veil.is_none()).map(|r| r.map(|v| floor(v.clamp(-1e6, 1e6) + 0.5) as i32));
     if let Some(r) = straight {
         let c = s.cut;
-        let (a, b) = (r[0].max(c[0]) as usize, r[2].min(c[2]).max(r[0].max(c[0])) as usize);
-        (r[1].max(c[1])..r[3].min(c[3])).for_each(|y| s.row(y)[a..b].fill(if solid { BLACK } else { 0 }));
+        let (a, b) = (r[0].max(c[0]), r[2].min(c[2]));
+        if a < b {
+            (r[1].max(c[1])..r[3].min(c[3])).for_each(|y| s.row(y)[a as usize..b as usize].fill(if solid { BLACK } else { 0 }));
+        }
     } else if let Some(b) = area.bounds(m) {
         s.alpha = 255;
         let way = Way { op: 6, solid, ..Way::default() };

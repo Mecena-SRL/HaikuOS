@@ -112,11 +112,9 @@ impl Raster {
         let (dir, a, b) = if a.1 < b.1 { (1, a, b) } else { (-1, b, a) };
         let end = b.1.min(self.h << 8);
         let mut y = a.1.max(0);
-        if y >= end {
-            return;
-        }
-        self.left -= (20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w)) as i64;
-        if self.left < 0 {
+        // anche un lato fuori dal foglio costa qualcosa
+        self.left -= if y < end { 20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w) } else { 4 } as i64;
+        if y >= end || self.left < 0 {
             return;
         }
         // Ascissa con 16 bit in più, per non perdere la pendenza.
