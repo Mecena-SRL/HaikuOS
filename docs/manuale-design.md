@@ -333,7 +333,7 @@ Una tessera piena 40×40 su 48 (angolo 26%) nel pigmento della famiglia, col seg
 - **sabbia**: File, Testo, Documenti, Griglia, Scena, Dizionario, Caratteri
 - **lago**: Telefono, Messaggi, Posta, Contatti, Browser
 - **salvia**: Calendario, Orologio, Calcolatrice, Strumenti
-- **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi
+- **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi, Diapason, Moviola
 - **ardesia**: Impostazioni, Terminale, Dischi, Server, Installa, Cestino, Informazioni, Aiuto
 
 Un **gioco** può riempire la tessera con la sua illustrazione; forma, bordo e margine restano. Un'**app di altri sistemi** (Linux, Android, Windows) mette la sua icona al 70% su una tessera chiara, col segno del cuscinetto nell'angolo.

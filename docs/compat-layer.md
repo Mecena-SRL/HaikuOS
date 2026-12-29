@@ -268,6 +268,13 @@ WinRAR 7.23, VLC 3.0.24, LibreOffice 26.8 (376 MB, 13 000 file: si leggono un pe
 servono 2,2 GB di memoria). Delle lingue di un `.msi` si tengono italiano e
 inglese.
 
+**App nuove di Windows** (`scarta/src/msix.rs`): `.msix`, `.appx` e i gruppi `.msixbundle`, `.appxbundle`, dove si prende il pacchetto a 64 bit (o a 32). Sono
+uno ZIP: i file vanno dove il programma crede di averli (`VFS/ProgramFilesX64` è `C:\Program Files`), il registro già pronto (`Registry.dat`, `User.dat`) diventa il
+suo, e i tipi di file del manifesto diventano quelli dell'app (`opens`). Un `.appinstaller` dice solo dove sta l'app: la scarica l'officina. Girano i programmi di sempre messi in
+questa scatola («full trust»); la scheda dice chiaro quando non si può: le app cifrate dallo Store (`.eappx`, `.emsix`), che non si aprono e non si
+aggirano, quelle del modello UWP e quelle fatte con WinUI. Provati: la lettura con i pacchetti veri di Windows App SDK; 7-Zip e WinMerge aperti da un `.msix`
+fatto da noi. **Non ancora:** le librerie che un'app si aspetta dallo Store (`VCLibs`), l'identità del pacchetto, i pacchetti di sola lingua.
+
 **Quelli che non sappiamo leggere girano** (fatti con InstallShield, Wise, o in casa; Inno Setup prima della 5.5; con una password; quelli che scaricano il
 resto). Il doppio clic li apre nella sandbox come programmi qualunque, con un disco `C:` vuoto: si seguono le loro pagine, e quando hanno finito
 quello che hanno lasciato lì (file, chiavi del registro, collegamenti del menu Start) diventa la scheda di Installa, e poi un `.hwin`

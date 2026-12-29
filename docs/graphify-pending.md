@@ -796,6 +796,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 29/12: x86 a 32 bit interpretato: `apps/x86lin` (nuovo, `Machine` del cuscinetto su `x86cpu`), in `x86cpu` CMOVcc, CMPXCHG, XADD, NOP lunghi, FCOMI/FCMOV, `Bus::stopped`; `cushion/tests/interprete.rs`.
 - 29/12: x86-64 interpretato: `apps/x64` (nuovo), `x86lin` esegue 32 e 64 bit, `x86cpu::Cpu::x87`; `cushion/tests/interprete64.c`.
 - 29/12: x86 su ARM64: `apps/x86arm` (nuovo), `arm64/src/x86.rs`, `mmu::big_space`, `user::run_big`, `arm64/scripts/test-x86.sh`.
+- 29/12: finestra del traduttore su ARM64: `mmu::big_exec`, `svc` 101 in `user.rs`.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
@@ -853,9 +854,12 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
 - Appunti: rinomina/sposta e rilettura dei file cambiati in `apps/appunticore/src/nomi.rs`; `desk/src/apps/appunti.rs` conserva BOM e a capo; la casa su disco tiene `.obsidian`.
 - Windows 3.1: librerie DLL NE (apps/dos/src/win16/load.rs: moduli, importazioni per numero e nome, LibMain, LoadLibrary, GetProcAddress, mucchio locale per segmento); prova apps/dos/tests/libreria.asm.
+- 29/12, audio: nuovo `haudio/src/acp.rs` (`Acp`, `Said`), `Aml::amd_mics` (`aml/src/lib.rs`), `battery::amd_mics`, `sndhw::amd`; prove `haudio/tests/acp.rs`, `aml/tests/acp.rs`; `haudio/LICENSE-sof` si chiama ora `haudio/LICENSE-linux`.
 - 2026-12-29 AMD RDNA 3 e 4 nel traduttore (docs/gpu-amd.md §1-3): `hgpu/src/rdna.rs` (`Gen::{Rdna3, Rdna4}`; `W::{hot, told, cool, ask}`: attese dopo le funzioni lente e dopo un confronto), simulatore `hgpu/tests/wave/mod.rs` (`VALU3`, `OTHERS3`: i numeri nuovi), prova `funzioni_lente` in `hgpu/tests/rdna.rs`. Il driver non le accende ancora.
 - 29/12: rete della macchina virtuale: virtio-net e router finto (`vm/src/virtio.rs`, `vm/src/rete.rs`), chiamate 0x310-0x315.
 - Windows 3.1: il setup shareware BOXES III (1996) si installa fino in fondo e chiede tre icone: `apps/dos/src/win16/setup.rs` (Catch/Throw, agganci `WH_CALLWNDPROC`, sottoclassi), cartelle DOS vere (`INT 21h` 39h/3Ah), DTA in modo protetto.
 - Appunti: ordine per data (`Appunti::when`, la data la rimette `custodia::carica`), `fissata: true`, «Trova» (Ctrl F) in `apps/appunticore`.
 - 29/12/2026: correttore comune (`apps/testocore/src/parole.rs`, filtro in `dizionario.hdz`) e release `dizionario-N` (`.github/workflows/dizionario.yml`).
 - 29/12: setup di Windows eseguiti nella sandbox: `Modo::Avvia` e `raccolta` in `desk/src/exe.rs`, `Run::lascia` in `desk/src/linux.rs`, `raccolto` in `scarta/src/setup.rs`, scheda in `installer.rs`; `apps/huser/src/{link,pal,path,task,arrays,xp}.rs`, `apps/hcrt/src/xp.rs`; `aside` in `cushion/src/{lib,mem}.rs`; prove `apps/win/installa.c`, `raccolto` in `scarta/tests/prove.rs`.
+- 29/12 Moviola, app del Mac e copia online: `apps/moviola/web/pagina/nube.js` (una riga e dei pezzi per film nello spazio privato di chi monta), `deposito` in `lavora.js` (coda delle scritture, più finestre), `Moviola::{menu_di_sistema, comando, appigli}`, `icona`, `AppIcon::Moviola`.
+- 29/12: app nuove di Windows (MSIX, APPX, gruppi, `.appinstaller`): `scarta/src/msix.rs`, `scarta/src/zip.rs` (preso dall'officina, con ZIP64), `Dentro.apre` e `Dentro.icona`; prova `msix` in `scarta/tests/prove.rs`, pacchetto fatto da `scarta/tests/msix.py`.

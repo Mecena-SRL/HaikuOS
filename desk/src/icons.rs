@@ -50,6 +50,8 @@ pub enum AppIcon {
     Officina,
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
+    /// Moviola (la pellicola tagliata con la testina, su glicine).
+    Moviola,
     Archivi,
     /// Proiettore: lo schermo acceso col fascio di luce.
     Proiettore,
@@ -568,6 +570,18 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 }
                 shape(&mut p, r, &[Seg::M(31.5, 44.0), Seg::C(31.5, 70.0, 68.5, 70.0, 68.5, 44.0), Seg::L(59.5, 44.0), Seg::C(59.5, 58.0, 40.5, 58.0, 40.5, 44.0), Seg::Z], white);
                 ln(&mut p, r, 50, 62, 50, 82, 9, white);
+            }
+            AppIcon::Moviola => {
+                let r = plate(&mut p, n, GLICINE);
+                // Due pezzi di pellicola; il secondo si è appena staccato, e nel taglio sta la testina.
+                for (x, y, c) in [(16, 27, white), (55, 33, rgba(ink, 150))] {
+                    rr(&mut p, r, x, y, 29, 46, 5, c);
+                    for i in 0..4 {
+                        rr(&mut p, r, x + 6 + i % 2 * 11, y + 6 + i / 2 * 29, 6, 5, 2, rgb(GLICINE));
+                    }
+                }
+                ln(&mut p, r, 50, 24, 50, 86, 5, white);
+                circ(&mut p, r, 50, 20, 8, white);
             }
             AppIcon::Documents => {
                 let r = plate(&mut p, n, SABBIA);

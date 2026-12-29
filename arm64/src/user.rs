@@ -386,14 +386,15 @@ pub fn run_big(ttbr: u64, pc: u64, sp: u64, mem: &[u8]) -> u64 {
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
         mmu::switch(ttbr);
-        let r = user_enter(pc, sp, 0, top, 0x3c0);
+        // L'app riceve dove comincia la finestra del traduttore: è lì che finisce la pila.
+        let r = user_enter(pc, sp, sp, top, 0x3c0);
         mmu::switch(mmu::kernel_ttbr());
         BIG = (0, 0);
         r
     }
 }
 
-/// `svc` dell'app grande: 100 scrive sul seriale, 1 esce col suo codice.
+/// `svc` dell'app grande: 100 scrive sul seriale, 101 cambia un blocco della finestra del traduttore, 1 esce col suo codice.
 #[cfg(feature = "x86")]
 fn big_call(regs: *mut u64) -> bool {
     // SAFETY: `regs` è il frame salvato; `BIG` non cambia mentre l'app gira.
@@ -409,6 +410,7 @@ fn big_call(regs: *mut u64) -> bool {
                     core::slice::from_raw_parts((pa + at) as *const u8, n as usize).iter().for_each(|&c| crate::putc(c));
                 }
             }
+            101 if a < (crate::x86::JIT >> 21) as u64 => mmu::big_exec(((len as usize - crate::x86::JIT) >> 21) + a as usize, n != 0),
             SYS_THREAD_END => user_leave(a),
             _ => *regs = userland::EFAULT,
         }

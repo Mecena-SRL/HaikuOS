@@ -336,6 +336,33 @@ fn esce_il_film_com_era_quando_lo_si_e_chiesto() {
 }
 
 #[test]
+fn la_barra_del_sistema_fa_le_stesse_cose() {
+    let (mut m, v, _) = film();
+    let quanti = |m: &Moviola| m.film.tutti::<Pezzo>().count();
+    let n = quanti(&m);
+    m.v.scelti = vec![v[0]];
+    for (c, quanti_dopo) in [("copia", n), ("incolla", n + 2), ("annulla", n)] {
+        m.comando(c, 0);
+        assert_eq!(quanti(&m), quanti_dopo, "{c}");
+    }
+    m.altri = vec!["Vacanze".into()];
+    let s = m.menu_di_sistema();
+    // Ogni voce ha un nome e un comando che c'è, e ogni menu comincia col solo nome.
+    let voci: Vec<Vec<&str>> = s.lines().filter(|r| !r.is_empty()).map(|r| r.split('\t').collect()).collect();
+    assert!(voci.iter().all(|v| !v[0].is_empty() && (v.len() == 1 || v.len() == 5 && (v[1] == "film" || !crate::comandi::nome_di(v[1]).is_empty()))), "{s}");
+    assert!(s.starts_with("File\n") && s.contains("Apri «Vacanze»\tfilm\t1") && s.contains("\tmodo1\t0\tCtrl+Alt+2\tx\n"), "{s}");
+    m.comando("film", 1);
+    assert!(matches!(m.uscite.last(), Some(Uscita::Film(1))));
+    // La finestra si sposta dal titolo, ma non dai suoi tasti; con un menu aperto no.
+    disegna(&mut m);
+    let a = m.appigli();
+    assert!(a.len() > 3 && a[1..].iter().all(|r| r.x >= a[0].x && r.r() <= a[0].r() && r.b() <= a[0].b()));
+    m.fai("menu", 0);
+    disegna(&mut m);
+    assert!(m.menu.is_none() || m.appigli().is_empty());
+}
+
+#[test]
 fn nessun_comando_fa_cadere_il_programma() {
     for modo in ["Ctrl+Alt+1", "Ctrl+Alt+2", "Ctrl+Alt+3"] {
         for c in crate::comandi::COMANDI {

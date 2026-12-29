@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod ac97;
+pub mod acp;
 pub mod bce;
 pub mod blue;
 pub mod catalog;

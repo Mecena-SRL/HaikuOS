@@ -296,6 +296,27 @@ impl<H: Host> Aml<H> {
         }
     }
 
+    /// I microfoni attaccati ai processori AMD: se il firmware li ha descritti, e che cosa risponde il metodo `_WOV`, se c'è.
+    pub fn amd_mics(&mut self) -> (bool, Option<bool>) {
+        let owners = |ns: &BTreeMap<Vec<u8>, Obj>, name: &[u8]| -> Vec<Vec<u8>> { ns.keys().filter(|k| k.ends_with(name)).map(|k| k[..k.len() - 4].to_vec()).collect() };
+        let wov = owners(&self.ns, b"_WOV").iter().find_map(|d| match self.child(d, "_WOV", vec![]) {
+            Some(Ok(Obj::Int(v))) => Some(v != 0),
+            _ => None,
+        });
+        let told = owners(&self.ns, b"_DSD").iter().any(|d| {
+            let Some(Ok(o)) = self.child(d, "_DSD", vec![]) else { return false };
+            self.extra(o, false).iter().any(|(k, v)| match (k.as_str(), v) {
+                // Fino al 2022 lo dice il dispositivo stesso, poi un suo figlio col numero dei microfoni.
+                ("AcpDmicConnected", Obj::Int(1)) => true,
+                ("acp-audio-device-type", Obj::Int(n @ 2..=3)) => {
+                    matches!(self.child(d, "_ADR", vec![]), Some(Ok(Obj::Int(a))) if a == *n) && !matches!(self.child(d, "_STA", vec![]), Some(Ok(Obj::Int(v))) if v & 1 == 0)
+                }
+                _ => false,
+            })
+        });
+        (told, wov)
+    }
+
     /// I collegamenti SoundWire del controller audio Intel: il numero di ognuno, e i valori che lo descrivono. Vuoto se il computer
     /// non ha niente di attaccato (molti dichiarano il controller e basta).
     pub fn soundwire(&mut self) -> Vec<(u8, BTreeMap<String, u64>)> {
