@@ -110,8 +110,8 @@ int main(void) {
     printf("%d %lu\n", r, GetLastError());
     // Indirizzi scritti con la porta, e nelle forme di una volta.
     HMODULE nt = GetModuleHandleA("ntdll.dll");
-    long (*v4)(const char *, char, void *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv4StringToAddressExA");
-    long (*v6)(const char *, void *, unsigned long *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv6StringToAddressExA");
+    long (WINAPI *v4)(const char *, char, void *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv4StringToAddressExA");
+    long (WINAPI *v6)(const char *, void *, unsigned long *, unsigned short *) = (void *)GetProcAddress(nt, "RtlIpv6StringToAddressExA");
     unsigned char i[16];
     unsigned short k;
     unsigned long z;

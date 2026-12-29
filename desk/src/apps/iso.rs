@@ -871,16 +871,16 @@ impl Iso {
         }
         if matches!(op, 40 | 41) {
             // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
-            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts | AppKind::Phone) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
                 return None;
             }
             if op == 41 {
-                let tutti = crate::password_dati::conti();
+                let tutti = crate::password_dati::conti(self.info().kind == AppKind::Phone);
                 let resto = tutti.as_bytes().get(off as usize..).unwrap_or(&[]);
                 return Some(resto[..resto.len().min(4096)].to_vec());
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
-            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000, self.info().kind == AppKind::Phone).then(alloc::vec::Vec::new);
         }
         if op == 42 {
             // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.

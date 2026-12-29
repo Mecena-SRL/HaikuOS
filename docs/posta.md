@@ -14,8 +14,10 @@ Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · 
 
 La posta nuova arriva subito in Arrivo (IMAP IDLE); il controllo ogni minuto resta per i server che non lo hanno.
 
+Un file qualsiasi si allega anche con «Apri con → Posta»; il menu «Allega» propone i 12 più recenti.
+
 ## Manca
-Scegliere un allegato fuori dai 12 recenti · controllare che gli allegati salvati restino dopo il riavvio · avvisi ad app chiusa · rete su ARM64.
+avvisi ad app chiusa · rete su ARM64.
 
 ## Scelto di non fare
 HTML impaginato e immagini remote · POP3 · IMAP senza cifratura.

@@ -10,7 +10,10 @@ extern "C" {
 macro_rules! more {
     ($($n:ident $to:path;)*) => {
         $(#[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn $n() {
-            core::arch::naked_asm!("mov [rsp+24], r8", "mov [rsp+32], r9", "lea r8, [rsp+24]", "jmp {}", sym $to)
+            #[cfg(target_arch = "x86_64")]
+            core::arch::naked_asm!("mov [rsp+24], r8", "mov [rsp+32], r9", "lea r8, [rsp+24]", "jmp {}", sym $to);
+            #[cfg(target_arch = "x86")]
+            core::arch::naked_asm!("lea eax, [esp+12]", "push eax", "push [esp+12]", "push [esp+12]", "call {}", "ret", sym $to);
         })*
     };
 }

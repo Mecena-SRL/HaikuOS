@@ -486,12 +486,13 @@ w! {
             match s.gdi.get(o) {
                 Some(Gdi::Font(_, l)) => v(l),
                 Some(Gdi::Pen(st, w, c)) => v(&le(&[*st, *w as u32, 0, swap(*c)])),
-                Some(Gdi::Brush(i)) => v(&match i { Ink::Solid(c) => le(&[0, swap(*c), 0, 0]), Ink::Hatch(k, c, _) => le(&[2, swap(*c), *k, 0]), Ink::None => le(&[1, 0, 0, 0]), _ => le(&[3, 0, 0, 0]) }),
+                Some(Gdi::Brush(i)) => v(&match i { Ink::Solid(c) => le(&[0, swap(*c), 0, 0]), Ink::Hatch(k, c, _) => le(&[2, swap(*c), *k, 0]), Ink::None => le(&[1, 0, 0, 0]), _ => le(&[3, 0, 0, 0]) }[..8 + P]),
                 Some(Gdi::Bitmap(b)) => {
                     let mut x = le(&[0, b.w as u32, b.h as u32, b.step as u32, 1 | b.bpp << 16, 0]);
-                    x.extend((if b.dib { b.bits as u64 } else { 0 }).to_le_bytes());
-                    if b.dib && n >= 104 {
-                        x.extend(le(&[40, b.w as u32, if b.up { b.h } else { -b.h } as u32, 1 | b.bpp << 16, 0, (b.step * b.h as isize) as u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+                    x.truncate(off(24, 20));
+                    x.extend((if b.dib { b.bits as usize } else { 0 }).to_le_bytes());
+                    if b.dib && n >= off(104, 84) as i32 {
+                        x.extend(le(&[40, b.w as u32, if b.up { b.h } else { -b.h } as u32, 1 | b.bpp << 16, 0, (b.step * b.h as isize) as u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..off(18, 15)]));
                     }
                     v(&x)
                 }
@@ -617,7 +618,7 @@ w! {
     }
     fn CreateBitmapIndirect(p: *const u8) -> usize {
         let g = |o: usize| (p.add(o) as *const i32).read_unaligned();
-        CreateBitmap(g(4), g(8), 1, g(16) as u32 >> 16, (p.add(24) as *const *const u8).read_unaligned())
+        CreateBitmap(g(4), g(8), 1, g(16) as u32 >> 16, (p.add(off(24, 20)) as *const *const u8).read_unaligned())
     }
     fn CreateDIBSection(_h: usize, p: *const u8, rgb: u32, out: *mut *mut u8, file: usize, at: u32) -> usize {
         let Some((w, h, bpp, _, pal)) = info(p, rgb) else { return 0 };
