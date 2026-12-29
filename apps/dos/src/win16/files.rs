@@ -7,7 +7,7 @@ const WINDOWS: &str = "WINDOWS";
 const ERR: u32 = 0xffff;
 
 impl Pc {
-    fn path16(&mut self, p: u32) -> String {
+    pub(super) fn path16(&mut self, p: u32) -> String {
         let s: String = self.string(p).iter().map(|&c| c as char).collect();
         self.path(&s)
     }
@@ -90,6 +90,35 @@ impl Pc {
         self.launched = Some((full(&path), args.into(), full(&cwd)));
         self.quit(0);
         33
+    }
+
+    /// sndPlaySound: SYNC 0, ASYNC 1, MEMORY 4, LOOP 8. Senza `SYNC` il programma aspetta la fine.
+    pub(super) fn play_sound(&mut self, name: u32, flags: u16) -> Out {
+        if core::mem::take(&mut self.win.playing) {
+            if self.hw.sound.wave.is_empty() { return Out::Ret(1); }
+            self.win.playing = true;
+            return Out::Wait;
+        }
+        if name == 0 { self.hw.sound.stop(); return Out::Ret(1); }
+        let data = if flags & 4 != 0 {
+            let at = self.far(name);
+            let size = (0..4).fold(0, |n, i| n | (self.hw.read(at + 4 + i) as u32) << (8 * i));
+            (0..size.min(4 << 20) + 8).map(|i| self.hw.read(at + i)).collect()
+        } else {
+            let file: String = self.string(name).iter().map(|&c| c as char).collect();
+            let mut i = None;
+            for dir in ["", "C:\\WINDOWS\\"] {
+                if i.is_none() { let path = self.path(&format!("{dir}{file}")); i = self.find_file(&path); }
+            }
+            let Some(i) = i.filter(|&i| self.size_of(i) <= 4 << 20 && self.bring(i)) else { return Out::Ret(0) };
+            let mut data = alloc::vec![0; self.size_of(i)];
+            self.read_file(i, 0, &mut data);
+            data
+        };
+        if !self.hw.sound.play(&data, flags & 9 == 9) { return Out::Ret(0); }
+        if flags & 1 != 0 { return Out::Ret(1); }
+        self.win.playing = true;
+        Out::Wait
     }
 
     pub(super) fn kernel_files(&mut self, n: u16, a: &Args) -> Option<u32> {

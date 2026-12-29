@@ -1,5 +1,6 @@
 //! Le funzioni che usano gli installatori (e non solo): geometria delle finestre, mucchio locale, `Catch`/`Throw`,
 //! caratteri, e i moduli che qui non hanno niente da dire (VER, TOOLHELP).
+use crate::RATE;
 use super::*;
 use alloc::vec::Vec;
 
@@ -9,7 +10,18 @@ impl Pc {
     pub(super) fn extra(&mut self, module: u8, n: u16, a: &Args, stub: u16) -> Option<Out> {
         let h = a.w(0);
         let ds = self.cpu.seg[DS].sel | 1;
+        // MMSYSTEM.sndPlaySound.
+        if (module, n) == (8, 2) { return Some(self.play_sound(a.l(0), a.w(1))); }
         Some(Out::Ret(match (module, n) {
+            // waveOutGetNumDevs; waveOutOpen risponde «occupato», così chi lo usa va avanti muto.
+            (8, 401) => 1,
+            (8, 404) => 4,
+            // MessageBeep: un bip breve.
+            (USER, 104) => {
+                self.hw.sound.stop();
+                self.hw.sound.wave.extend((0..RATE / 8).map(|i| if i % 28 < 14 { 6000 } else { -6000 }));
+                1
+            }
             // FatalExit, FatalAppExit, ExitWindows.
             (KERNEL, 1 | 137) | (USER, 7) => { self.quit(0); 0 }
             // LocalReAlloc, LocalLock, LocalUnlock, LocalSize: i blocchi non si spostano mai da soli.
@@ -135,11 +147,7 @@ impl Pc {
                 x.cmp(&y) as i32 as u32
             }
             // CreateFont, pennelli a righe o a disegno (pieni), allineamento del testo.
-            (GDI, 56) => {
-                let (tall, wide) = (a.s(0), a.s(1));
-                let tall = if tall == 0 { 16 } else { tall.saturating_abs().clamp(6, 96) };
-                self.new_obj(Obj::Font(if wide == 0 { (tall / 2).max(5) } else { wide.saturating_abs().clamp(4, 48) }, tall)) as u32
-            }
+            (GDI, 56) => self.new_font(a.s(0), a.s(1), a.s(4), a.w(5) != 0, a.w(6) != 0, a.w(12) as u8) as u32,
             (GDI, 58) => return Some(self.gdi(66, &Args(alloc::vec![a.l(1)]))),
             (GDI, 60) => self.new_obj(Obj::Brush(Some(0x49))) as u32,
             (GDI, 346) => 0,

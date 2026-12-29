@@ -1086,7 +1086,7 @@ impl<S: Side> Testo<S> {
         o.push(3);
         item(o, 3, sel, "Ctrl X", "Taglia");
         item(o, 4, sel, "Ctrl C", "Copia");
-        item(o, 5, self.clip.is_empty() as u8, "Ctrl V", "Incolla");
+        item(o, 5, (self.clip.is_empty() && !self.appunti_fuori) as u8, "Ctrl V", "Incolla");
         item(o, 6, 0, "Ctrl A", "Seleziona tutto");
         menu(o, "Righe");
         item(o, 37, 0, "Ctrl Maiusc ↑", "Sposta in su");

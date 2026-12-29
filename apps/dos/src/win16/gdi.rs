@@ -3,6 +3,47 @@ use super::*;
 use res::BITMAP;
 
 const FONT: &[u8; 4096] = include_bytes!("../font.bin");
+
+/// Larghezza e altezza di una lettera, e stile.
+pub(crate) type Face = (i32, i32, u8);
+pub(crate) const FIXED: u8 = 1;
+const BOLD: u8 = 2;
+const ITALIC: u8 = 4;
+const UNDERLINE: u8 = 8;
+pub(crate) const SYSTEM: Face = (8, 16, 0);
+
+/// Colonne vuote a sinistra e colonne scritte di una lettera.
+fn ink(ch: u8) -> (i32, i32) {
+    let bits = FONT[ch as usize * 16..][..16].iter().fold(0, |a, &b| a | b);
+    if bits == 0 { (0, 0) } else { (bits.leading_zeros() as i32, 8 - (bits.leading_zeros() + bits.trailing_zeros()) as i32) }
+}
+/// Cifre e cornici restano larghe uguali, così le colonne non si scompongono.
+fn mono(ch: u8, style: u8) -> bool { style & FIXED != 0 || (0xb0..0xe0).contains(&ch) || ch.is_ascii_digit() }
+fn lead(ch: u8, style: u8) -> i32 { if mono(ch, style) { 0 } else { ink(ch).0 } }
+/// Di quanti punti avanza il testo dopo una lettera.
+fn advance(ch: u8, (w, _, style): Face) -> i32 {
+    let units = match ink(ch).1 { _ if mono(ch, style) => if ch.is_ascii_digit() && style & FIXED == 0 { 7 } else { 8 }, 0 => 4, n => n + 1 };
+    (units * w / 8).max(1) + (style & BOLD != 0) as i32
+}
+pub(crate) fn width(s: &[u8], font: Face) -> i32 { s.iter().map(|&c| advance(c, font)).sum() }
+
+/// Il testo a righe larghe al più `room` punti: si va a capo tra le parole, e dentro solo se non c'è altro.
+pub(crate) fn wrap(text: &[u8], room: i32, font: Face) -> Vec<Vec<u8>> {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for part in text.split(|&c| c == b'\n') {
+        let mut line = Vec::new();
+        for word in part.split(|&c| c == b' ') {
+            if !line.is_empty() && width(&line, font) + width(b" ", font) + width(word, font) > room { lines.push(core::mem::take(&mut line)); }
+            if !line.is_empty() { line.push(b' '); }
+            for &c in word {
+                if !line.is_empty() && width(&line, font) + advance(c, font) > room { lines.push(core::mem::take(&mut line)); }
+                line.push(c);
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
 pub(crate) const BLACK: u8 = 0;
 pub(crate) const WHITE: u8 = 0xff;
 pub(crate) const GREY: u8 = 0x92;
@@ -66,24 +107,28 @@ impl Surf {
             self.fill([x - width / 2, y - width / 2, x - width / 2 + width.max(1), y - width / 2 + width.max(1)], c);
         }
     }
-    /// Testo col carattere fisso 8×16; `bg` riempie il fondo.
-    pub fn text(&mut self, x: i32, y: i32, s: &[u8], c: u8, bg: Option<u8>) { self.text_sized(x, y, s, c, bg, (8, 16)) }
-    /// Lo stesso carattere allargato o stretto a `w`×`h` punti per lettera.
-    pub fn text_sized(&mut self, x: i32, y: i32, s: &[u8], c: u8, bg: Option<u8>, (w, h): (i32, i32)) {
-        for (k, &ch) in s.iter().enumerate() {
-            let x = x + k as i32 * w;
+    /// Testo col carattere di sistema, proporzionale; `bg` riempie il fondo.
+    pub fn text(&mut self, x: i32, y: i32, s: &[u8], c: u8, bg: Option<u8>) { self.text_sized(x, y, s, c, bg, SYSTEM) }
+    pub fn text_sized(&mut self, mut x: i32, y: i32, s: &[u8], c: u8, bg: Option<u8>, font: Face) {
+        let (w, h, style) = font;
+        for &ch in s {
             if x >= self.w { break; }
-            if let Some(bg) = bg { self.fill([x, y, x + w, y + h], bg); }
+            let (lead, next) = (lead(ch, style), advance(ch, font));
+            if let Some(bg) = bg { self.fill([x, y, x + next, y + h], bg); }
             for row in 0..16 {
-                for col in 0..8 {
+                let lean = if style & ITALIC != 0 { (12 - row) / 4 } else { 0 };
+                for col in lead..8 {
                     // Un punto acceso resta almeno largo uno, anche quando si stringe.
-                    if FONT[ch as usize * 16 + row] >> (7 - col) & 1 != 0 {
-                        let (px, py) = (x + col * w / 8, y + row as i32 * h / 16);
-                        self.fill([px, py, (x + (col + 1) * w / 8).max(px + 1), (y + (row as i32 + 1) * h / 16).max(py + 1)], c);
+                    if FONT[ch as usize * 16 + row as usize] >> (7 - col) & 1 != 0 {
+                        let (col, px, py) = (col - lead, x + lean + (col - lead) * w / 8, y + row * h / 16);
+                        let right = (x + lean + (col + 1) * w / 8).max(px + 1) + (style & BOLD != 0) as i32;
+                        self.fill([px, py, right, (y + (row + 1) * h / 16).max(py + 1)], c);
                     }
                 }
             }
+            x += next;
         }
+        if style & UNDERLINE != 0 { let end = x; self.fill([end - width(s, font), y + h - 2, end, y + h - 1], c); }
     }
     /// Copia `from` in (x, y).
     pub fn put(&mut self, from: &Surf, x: i32, y: i32) {
@@ -116,8 +161,7 @@ pub(crate) enum Obj {
     /// Stile (5: nessuna), spessore, colore.
     Pen(u16, i32, u8),
     Brush(Option<u8>),
-    /// Larghezza e altezza di una lettera.
-    Font(i32, i32),
+    Font(Face),
     Palette,
     /// Immagine; `true` se a un bit (0 nero, 255 bianco).
     Bitmap(Surf, bool),
@@ -309,9 +353,20 @@ impl Pc {
         self.new_obj(Obj::Bitmap(s, mono))
     }
 
-    fn font(&mut self, h: u16) -> (i32, i32) {
+    fn font(&mut self, h: u16) -> Face {
         let font = self.dc(h).map_or(0, |d| d.font);
-        match self.obj(font) { Some(&Obj::Font(w, h)) => (w, h), _ => (8, 16) }
+        // OEM, ANSI e SYSTEM a passo fisso.
+        if [10, 11, 16].iter().any(|&k| font == STOCK + k) { return (8, 16, FIXED); }
+        match self.obj(font) { Some(&Obj::Font(f)) => f, _ => SYSTEM }
+    }
+    /// `CreateFont`: altezza (negativa: senza gli spazi), larghezza (0: come viene), peso, stile e passo.
+    pub(crate) fn new_font(&mut self, tall: i32, wide: i32, weight: i32, italic: bool, underline: bool, pitch: u8) -> u16 {
+        let tall = if tall == 0 { 16 } else { tall.saturating_abs().clamp(6, 96) };
+        let wide = if wide == 0 { (tall / 2).max(5) } else { wide.saturating_abs().clamp(4, 48) };
+        // FIXED_PITCH o FF_MODERN.
+        let style = if pitch & 3 == 1 || pitch & 0xf0 == 0x30 { FIXED } else { 0 } | if weight >= 600 { BOLD } else { 0 }
+            | if italic { ITALIC } else { 0 } | if underline { UNDERLINE } else { 0 };
+        self.new_obj(Obj::Font((wide, tall, style)))
     }
     fn text_out(&mut self, h: u16, x: i32, y: i32, s: &[u8]) {
         let size = self.font(h);
@@ -321,27 +376,20 @@ impl Pc {
     /// `DrawText`: a capo, allineamento e solo misura.
     pub(crate) fn draw_text(&mut self, h: u16, text: &[u8], rect: u32, flags: u16) -> u32 {
         let [l, t, r, b] = self.rect(rect);
-        let (cw, ch) = self.font(h);
-        let room = if flags & 0x10 != 0 { ((r - l) / cw).max(1) as usize } else { usize::MAX };
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        let clean: Vec<u8> = text.iter().copied().filter(|&c| c != b'\r' && (c != b'&' || flags & 0x800 != 0)).collect();
-        for part in clean.split(|&c| c == b'\n' && flags & 0x20 == 0) {
-            let mut line = Vec::new();
-            for word in part.split(|&c| c == b' ') {
-                if !line.is_empty() && line.len() + 1 + word.len() > room { lines.push(core::mem::take(&mut line)); }
-                if !line.is_empty() { line.push(b' '); }
-                line.extend_from_slice(word);
-            }
-            lines.push(line);
-        }
-        let (wide, high) = (lines.iter().map(Vec::len).max().unwrap_or(0) as i32 * cw, lines.len() as i32 * ch);
+        let font = self.font(h);
+        let ch = font.1;
+        let room = if flags & 0x10 != 0 { (r - l).max(font.0) } else { i32::MAX };
+        let clean: Vec<u8> = text.iter().map(|&c| if c == b'\n' && flags & 0x20 != 0 { b' ' } else { c })
+            .filter(|&c| c != b'\r' && (c != b'&' || flags & 0x800 != 0)).collect();
+        let lines = wrap(&clean, room, font);
+        let (wide, high) = (lines.iter().map(|l| width(l, font)).max().unwrap_or(0), lines.len() as i32 * ch);
         if flags & 0x400 != 0 {
             self.put_words(rect, &[l, t, if flags & 0x10 != 0 { r } else { l + wide }, t + high]);
             return high as u32;
         }
         let mut y = match () { _ if flags & 0x24 == 0x24 => t + (b - t - ch) / 2, _ if flags & 0x28 == 0x28 => b - ch, _ => t };
         for line in &lines {
-            let n = line.len() as i32 * cw;
+            let n = width(line, font);
             let x = if flags & 1 != 0 { l + (r - l - n) / 2 } else if flags & 2 != 0 { r - n } else { l };
             self.text_out(h, x, y, line);
             y += ch;
@@ -402,6 +450,7 @@ impl Pc {
                 let kind = match (o, self.obj(o)) {
                     (0x100..=0x105, _) | (_, Some(Obj::Brush(_))) => 0,
                     (0x106..=0x108, _) | (_, Some(Obj::Pen(..))) => 1,
+                    (0x10a..=0x110, _) => 3,
                     (_, Some(Obj::Bitmap(..))) => 2,
                     (_, Some(Obj::Font(..))) => 3,
                     _ => return Out::Ret(STOCK as u32 + 13),
@@ -426,12 +475,12 @@ impl Pc {
                 let one = self.new_obj(Obj::Bitmap(Surf::new(1, 1, 0), true));
                 self.new_dc(0, one) as u32
             }
-            // CreateFontIndirect: altezza (negativa: senza gli spazi) e larghezza.
+            // CreateFontIndirect.
             57 => {
                 let at = self.far(a.l(0));
-                let (tall, wide) = (self.peek(at, 2) as i16 as i32, self.peek(at + 2, 2) as i16 as i32);
-                let tall = if tall == 0 { 16 } else { tall.saturating_abs().clamp(6, 96) };
-                self.new_obj(Obj::Font(if wide == 0 { (tall / 2).max(5) } else { wide.saturating_abs().clamp(4, 48) }, tall)) as u32
+                let (tall, wide, weight) = (self.peek(at, 2) as i16 as i32, self.peek(at + 2, 2) as i16 as i32, self.peek(at + 8, 2) as i32);
+                let [italic, underline, pitch] = [10, 11, 17].map(|k| self.peek(at + k, 1) as u8);
+                self.new_font(tall, wide, weight, italic != 0, underline != 0, pitch) as u32
             }
             61 => { let c = colour(a.l(2)); self.new_obj(Obj::Pen(a.w(0), a.s(1).clamp(1, 32), c)) as u32 }
             66 => { let c = colour(a.l(0)); self.new_obj(Obj::Brush(Some(c))) as u32 }
@@ -456,13 +505,23 @@ impl Pc {
             }
             87 => STOCK as u32 + h as u32,
             // GetTextExtent e GetTextExtentPoint.
-            91 => { let (w, t) = self.font(h); (t as u32) << 16 | a.w(2) as u32 * w as u32 }
-            471 => { let (w, t) = self.font(h); self.put_words(a.l(3), &[a.s(2) * w, t]); 1 }
+            91 => {
+                let (at, f) = (self.far(a.l(1)), self.font(h));
+                let text: Vec<u8> = (0..a.w(2).min(512) as u32).map(|i| self.hw.read(at + i)).collect();
+                (f.1 as u32) << 16 | width(&text, f) as u32 & 0xffff
+            }
+            471 => {
+                let (at, f) = (self.far(a.l(1)), self.font(h));
+                let text: Vec<u8> = (0..a.w(2).min(512) as u32).map(|i| self.hw.read(at + i)).collect();
+                self.put_words(a.l(3), &[width(&text, f), f.1]);
+                1
+            }
             // GetTextMetrics: altezza, salita, discesa, interlinee, larghezze, peso.
             93 => {
                 let at = self.far(a.l(1));
                 for k in 0..31 { self.poke(at + k, 1, 0); }
-                let (w, t) = self.font(h);
+                let (w, t, style) = self.font(h);
+                let w = if style & FIXED != 0 { w } else { w * 7 / 8 };
                 for (k, v) in [(0, t), (2, t - t / 4), (4, t / 4), (10, w), (12, w), (14, 400)] { self.poke(at + k, 2, v as u32); }
                 1
             }

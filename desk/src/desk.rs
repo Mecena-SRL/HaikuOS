@@ -1321,7 +1321,7 @@ impl Desk {
     }
 
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
-        if matches!(k, AppKind::Editor | AppKind::Documents | AppKind::Notes) {
+        if matches!(k, AppKind::Editor | AppKind::Documents | AppKind::Notes | AppKind::Mail | AppKind::Messages) {
             crate::dizionario::parole();
         }
         match k {
