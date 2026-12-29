@@ -562,6 +562,11 @@ impl Fs {
         self.fetch_at.is_some() && self.is_remote(id)
     }
 
+    /// Il numero di un file `a_tratti` e la funzione che lo legge, per chi lo legge fuori da qui.
+    pub fn tratti(&self, id: Id) -> Option<(u64, fn(u64, u64, &mut [u8]) -> Result<(), &'static str>)> {
+        self.remote.get(&id).copied().zip(self.fetch_at)
+    }
+
     /// Riempie `out` dal byte `at` di un file `a_tratti`.
     pub fn pezzo(&self, id: Id, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
         let &h = self.remote.get(&id).ok_or("Il file non c'è più")?;

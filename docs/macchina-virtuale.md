@@ -19,7 +19,7 @@ cambia da sé all'ingresso (`vmload`). La memoria viene dalla riserva dei progra
 e torna allo spegnimento. Un giro dura circa 10 ms, sul core 0.
 
 Tutto l'hardware finto è a porte: nessuna istruzione da decodificare. Il disco è l'immagine ISO stessa, in sola
-lettura, su virtio-blk PCI «legacy»; kernel, initrd e riga di comando si prendono dal suo `grub.cfg` o
+lettura (letta a tratti dal kernel: un file grande resta sul disco di casa o sulla chiavetta), su virtio-blk PCI «legacy»; kernel, initrd e riga di comando si prendono dal suo `grub.cfg` o
 `isolinux.cfg`, senza BIOS. Lo schermo è un framebuffer 1024×768 in cima alla memoria dell'ospite (fuori dalla
 mappa e820, detto a Linux in `screen_info`); la scrivania lo copia a ogni giro. I tasti arrivano dalla finestra
 come codici di un insieme 1 americano; il mouse è un PS/2 relativo, quindi il puntatore dell'ospite può scostarsi da
@@ -43,6 +43,5 @@ connessioni in entrata; 16 connessioni insieme.
   (screenshot in `x86/build/vm-finestra.png`).
 - Rete TCP verso fuori: l'ospite scarica una pagina dal banco di prova (`FINESTRA=1`).
 - Da fare, in ordine: disco scrivibile; altri sistemi (serve un firmware, BIOS o UEFI).
-- Per ora l'ISO sta tutta in memoria: per quelle grandi serve leggerla a pezzi dal disco.
 - In coda, a bassa priorità: FreeBSD e Solaris/illumos come ospiti (tradurne le chiamate non conviene).
 - Limiti: un processore virtuale, niente AVX nell'ospite, niente ACPI né APIC.
