@@ -111,7 +111,7 @@ pub fn famiglie() -> Vec<Scaffale> {
     let mut v = vec![
         s("Scrivere e file", &[Files, Notes, Editor, Base, Dictionary, Fonts]),
         s("Parlare", &[Mail, Messages, Phone, Browser, Contacts, Assistente]),
-        s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords]),
+        s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords, Monitor]),
         s("Guardare e giocare", &[Photos, Music, Proiettore, Diapason, Camera, Preview]),
         s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina, Isolata]),
     ];

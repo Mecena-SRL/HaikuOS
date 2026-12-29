@@ -1,0 +1,23 @@
+[package]
+name = "monitor"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Monitor attività isolato col cuore `haiku-monitor` (docs/monitor.md), lo stesso della scrivania.
+# Si compila con `apps/build.sh`.
+[dependencies]
+haiku-monitor = { path = "../monitorcore" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+default = ["heap-big"]
+heap-big = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

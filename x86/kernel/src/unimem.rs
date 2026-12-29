@@ -540,6 +540,7 @@ pub fn free(p: *mut u8) {
 
 /// Errore di pagina del kernel a `va`: vero se era una pagina della zona, ora presente.
 pub fn kernel_fault(va: u64) -> bool {
+    let _t = crate::misure::qui(crate::misure::MK_MEM);
     let Some(o) = va.checked_sub(ZONE).filter(|&o| o < 1 << 39) else { return false };
     let vp = (o / PAGE as u64) as u32;
     with(|s| match s.e.fault(&mut s.m, vp) {
@@ -570,6 +571,7 @@ pub fn unshare(app: usize) {
 
 /// Errore di pagina dell'app `app` sulla sua pagina `i`: vero se ora è presente.
 pub fn app_fault(app: usize, i: usize) -> bool {
+    let _t = crate::misure::qui(crate::misure::MK_MEM);
     let a = &ALIAS[app];
     if i >= a.n.load(Ordering::Acquire) as usize {
         return false;
@@ -611,6 +613,7 @@ pub fn idle() {
         return;
     }
     NEXT.store(now + 16_000, Ordering::Relaxed);
+    let _t = crate::misure::per(0, crate::misure::MK_MEM);
     with(|s| s.e.idle(&mut s.m, 64));
     if now >= SAVE_AT.load(Ordering::Relaxed) {
         SAVE_AT.store(now + 30_000_000, Ordering::Relaxed);
@@ -644,6 +647,31 @@ pub fn limit(n: Option<usize>) -> bool {
 /// Pagine che si possono promettere ora.
 pub fn capacity() -> usize {
     with(|s| s.e.capacity()).unwrap_or(0)
+}
+
+/// Dove stanno le pagine, per il Monitor attività.
+#[derive(Default)]
+pub struct Conti {
+    /// In prestito ai programmi di altri sistemi, delle app isolate, occupate da quelle compresse.
+    pub prestate: usize,
+    pub app: usize,
+    pub strette: usize,
+    /// Mandate sulla scheda grafica e sul disco di scambio.
+    pub scheda: usize,
+    pub disco: usize,
+}
+
+pub fn conti() -> Option<Conti> {
+    with(|s| {
+        let (nostre, libere, strette) = s.e.ram();
+        let via = |b| s.e.slots(b).0 - s.e.slots(b).1;
+        Conti { prestate: s.e.lent(), app: nostre - libere - strette, strette, scheda: via(Back::Vram), disco: via(Back::Ssd) }
+    })
+}
+
+/// Pagine di RAM che l'app usa adesso.
+pub fn usate(app: usize) -> usize {
+    with(|s| s.e.residency(ALIAS[app].base.load(Ordering::Acquire))[0]).unwrap_or(0)
 }
 
 pub fn stats() -> Option<Stats> {

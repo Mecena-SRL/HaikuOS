@@ -1495,9 +1495,8 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
     }
     match host {
         "carta.test" => Ok(Box::new(Reply(Vec::new(), 0))),
-        // Una rete sola per tutte le prove: vale per tutto il programma, e girano insieme.
-        "musica.test" => sito_net(host, "", 0, false),
         "lenta.test" => Ok(Box::new(Lenta(Reply(Vec::new(), 0)))),
+        "musica.test" => sito_net(host),
         _ => Err(web::http::HttpError::Transport("nessuna rete".into())),
     }
 }
@@ -7882,7 +7881,7 @@ fn in_testo_il_doppio_clic_sceglie_la_parola() {
 }
 
 /// La rete di un sito con manifest e icona.
-fn sito_net(_chi: &str, _: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn sito_net(_: &str) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
@@ -7910,7 +7909,7 @@ fn sito_net(_chi: &str, _: &str, _: u16, _: bool) -> Result<Box<dyn web::http::S
 #[test]
 fn un_sito_diventa_un_app() {
     use haiku_desk::{apps::web::set_net, pacchetti, sito};
-    set_net(carta_net);
+    set_net(carta_net); // la rete è una sola per tutte le prove, che girano insieme
     let b = sito::pacco("https://musica.test/").unwrap();
     let a = pacchetti::verifica(&b).unwrap();
     assert_eq!((a.id.as_str(), a.name.as_str(), a.site.as_deref(), a.caps, a.icon.is_some()), ("sito.musica.test", "Spartiti", Some("https://musica.test/suona"), 0, true));
