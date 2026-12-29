@@ -817,3 +817,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
 - 29/12 console: apps/retro sms.rs (Master System, Game Gear), z80.rs e sn76489.rs comuni (riusabili dal Mega Drive)
+- 29/12 console: apps/retro md.rs (Mega Drive), m68k.rs (68000, riusabile) e ym2612.rs
