@@ -62,7 +62,7 @@ pub const TERMINALE: &str = "Programmi Linux del Terminale";
 /// I numeri dei file della scrivania, per il programma, partono da qui.
 const FS: u64 = 1 << 32;
 /// Un file della persona sta tutto in memoria.
-const FILE_MAX: usize = 32 << 20;
+pub(crate) const FILE_MAX: usize = 32 << 20;
 /// Uscita verso un file o un altro comando.
 const OUT_MAX: usize = 16 << 20;
 /// Secondi fra il 1970 e il 1/1/2026, da cui la scrivania conta i minuti.
@@ -300,7 +300,7 @@ impl View<'_> {
         self.r.mounts.iter().find(|m| id == FS + m.2 as u64)
     }
     fn may(&self, i: Id) -> bool {
-        !self.r.solo && puo(self.fs, i) && !(self.fs.is_remote(i) && self.fs.read_only(i))
+        !self.r.solo && puo(self.fs, i) && !self.fs.read_only(i)
     }
     /// La cartella vera in cui può creare `name`, se `dir` è finta e qualcuno gliel'ha concesso.
     fn posto(&self, dir: u64, name: &str) -> Option<Id> {

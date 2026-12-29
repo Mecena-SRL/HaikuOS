@@ -1461,6 +1461,19 @@ fn anteprima_di_un_programma() {
     assert_eq!(t.0.fs.children(docs).len(), prima, "nessun file nuovo accanto");
     assert!(matches!(&t.0.fs.node(f).kind, Kind::Office(b) if *b == png));
     assert!(casa("linux.disegna").is_empty());
+    // Un file grande di una chiavetta lo legge da dov'è; quello piccolo si copia, così lo si può cambiare.
+    let usb = t.0.fs.mount("USB", 0);
+    t.0.fs.fetch = Some(|_| Ok(vec![7; 9]));
+    t.0.fs.fetch_at = Some(|_, _, o| Ok(o.fill(7)));
+    let giu = t.0.fs.downloads;
+    let quanti = t.0.fs.children(giu).len();
+    for (nome, size, copie) in [("grande.cad", 40 << 20, 0), ("piccolo.cad", 9, 1)] {
+        let f = t.0.fs.add_remote(usb, nome, Some(1), size, 0);
+        t.0.open_file(f);
+        assert!(!t.0.window_ids().is_empty());
+        t.wait(50);
+        assert_eq!(t.0.fs.children(giu).len(), quanti + copie, "{nome}");
+    }
 }
 
 /// Un'app Linux riaperta con un file mentre gira: la finestra è quella, e il file lo prende un altro avvio dentro la stessa app.
