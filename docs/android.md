@@ -19,7 +19,7 @@ come base (GPL-3.0, rifà il framework e fa partire poche app).
 | 1 | **binder** (`cushion/src/binder.rs`): il centralino fra app e servizi | fatto |
 | 2 | Quello che `init` e `logd` danno: proprietà (`cushion/src/android.rs`), messaggi d'errore, `servicemanager` vero sul nostro binder | fatto |
 | 3 | ART da terminale: un programmino Java scrive la sua riga (§7) | fatto, sul banco e nel kernel in QEMU |
-| 4 | zygote, `system_server`, più di 256 compiti per sessione | |
+| 4 | zygote, `system_server`: l'avvio arriva in fondo (`cushion/android/avvio.sh`), lento e non sempre | sul banco |
 | 5 | Finestra sul Wayland del cuscinetto, tocco, audio | |
 | 6 | File `.hapk` in Applicazioni, Installa apre gli `.apk`, permessi del sistema, Cestino, icona d'origine | |
 

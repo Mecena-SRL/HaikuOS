@@ -13,6 +13,9 @@ impl Peers for Finti {
         self.0.get_mut(&pid).unwrap()[at as usize..at as usize + b.len()].copy_from_slice(b);
         Ok(())
     }
+    fn uid(&mut self, _: i32) -> u32 {
+        1000
+    }
     fn dup(&mut self, _: i32, fd: u32, _: i32) -> Result<u32, i64> {
         self.1 += 1;
         if fd == 99 { Err(crate::EBADF) } else { Ok(100 + self.1) }

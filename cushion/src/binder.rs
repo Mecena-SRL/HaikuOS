@@ -10,6 +10,8 @@ pub(crate) trait Peers {
     fn put(&mut self, pid: i32, at: u64, b: &[u8]) -> Result<(), i64>;
     /// Dà a `to` un descrittore uguale a `fd` di `from`.
     fn dup(&mut self, from: i32, fd: u32, to: i32) -> Result<u32, i64>;
+    /// L'utente effettivo di chi manda.
+    fn uid(&mut self, pid: i32) -> u32;
 }
 
 const BC_TRANSACTION: u32 = 0x4040_6300;
@@ -564,7 +566,7 @@ impl Binder {
         out.extend((code as u32).to_le_bytes());
         out.extend(flags.to_le_bytes());
         out.extend(if one_way { 0 } else { pid }.to_le_bytes());
-        out.extend(1000u32.to_le_bytes());
+        out.extend(m.uid(pid).to_le_bytes());
         [size, offs, base, base + off_at].into_iter().for_each(|w| out.extend(w.to_le_bytes()));
         if ctx_len > 0 {
             out.extend((base + ctx_at).to_le_bytes());
