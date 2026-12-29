@@ -14,6 +14,10 @@ pub const AIUTA: u64 = 4;
 pub const AIUTANTI: usize = 7;
 pub const PILA: u64 = 256 << 10;
 
+/// OCR: `OCR` apre le reti e trova le righe dell'immagine, poi ogni `OCR_RIGA` ne legge una in `testo`.
+pub const OCR: u64 = 5;
+pub const OCR_RIGA: u64 = 6;
+
 pub const FINE: u64 = 0;
 pub const ALTRO: u64 = 1;
 pub const ROTTO: u64 = 2; // il modello non è leggibile
@@ -22,6 +26,10 @@ pub const LUNGO: u64 = 3; // la domanda non sta nel contesto
 /// Dove il kernel mette il modello e la memoria di lavoro, nello spazio del processo.
 pub const MODELLO: u64 = 0x80_4000_0000;
 pub const MEMORIA: u64 = 0x80_C000_0000;
+
+/// Zona dell'OCR: rete che trova, rete che legge, elenco dei caratteri, immagine (0xAARRGGBB), in fila, ognuna
+/// all'inizio di una pagina.
+pub const OCR_DATI: u64 = 0x81_0000_0000;
 
 pub const TESTO: usize = 4096;
 
@@ -36,5 +44,9 @@ pub struct Richiesta {
     /// Il numero del passo (cresce) e quanti core in più gli sono stati dati.
     pub giro: u64,
     pub aiutanti: u64,
+    /// Byte delle tre parti fisse dell'OCR, poi larghezza e altezza dell'immagine.
+    pub ocr: [u64; 3],
+    pub larga: u64,
+    pub alta: u64,
     pub testo: [u8; TESTO],
 }

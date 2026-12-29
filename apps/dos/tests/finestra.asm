@@ -1,5 +1,5 @@
 ; Un programma di Windows 3.1 scritto a mano: intestazione NE, una finestra con testo, rettangolo e MessageBox.
-; Esc la chiude ed esce con 5. Rifare: nasm -f bin -o finestra.exe finestra.asm
+; Esc la chiude ed esce con 5 più il numero riletto da P.INI. Rifare: nasm -f bin -o finestra.exe finestra.asm
         bits 16
         db 'MZ'
         times 0x3c-2 db 0
@@ -97,7 +97,24 @@ giro:   push ds
         push word msg-data
         api 2, 114              ; DispatchMessage
         jmp giro
-fine:   mov al, [msg-data+4]
+fine:   push ds                 ; scrive P.INI, lo rilegge e aggiunge il numero al codice d'uscita
+        push word sez-data
+        push ds
+        push word chiave-data
+        push ds
+        push word sette-data
+        push ds
+        push word ini-data
+        api 1, 129              ; WritePrivateProfileString
+        push ds
+        push word sez-data
+        push ds
+        push word chiave-data
+        push word 0
+        push ds
+        push word ini-data
+        api 1, 127              ; GetPrivateProfileInt
+        add al, [msg-data+4]
         mov ah, 4Ch
         api 1, 102              ; DOS3Call
 
@@ -188,6 +205,10 @@ name:   db 'Prova', 0
 title:  db 'Finestra di prova', 0
 text:   db 'Ciao da Windows 3.1'
 text_end: db 0
+sez:    db 'P', 0
+chiave: db 'n', 0
+sette:  db '7', 0
+ini:    db 'P.INI', 0
 msg:    times 18 db 0
 ps:     times 32 db 0
 data_end:

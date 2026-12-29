@@ -139,6 +139,13 @@ entra in memoria) e se al momento c'è posto; se no risponde il piccolo. I model
 `mkiso.sh` (lo fa il rilascio): stanno sulla chiavetta, l'installer li copia sul disco. Chi aggiorna un sistema già
 installato non li riceve ancora, e da CD non si leggono.
 
+**OCR (il testo nelle immagini), `ia/src/ocr.rs` sopra `ia/src/onnx.rs`.** Nel Terminale `ia leggi foto.png`.
+PP-OCRv6 small (rilevatore, lettore, elenco dei caratteri: 31 MB, Apache 2.0, `ia/scarica.sh`) sul nostro esecutore
+ONNX; sull'host una pagina in 2 s con 4 core. Le righe lette con poca sicurezza (icone, fregi) si scartano; i riquadri
+sono diritti (niente testo ruotato) e la foto si riduce a 2048 di lato. I modelli si caricano alla prima richiesta.
+Contratto per le app (Anteprima): `desk::ia::leggi(px, larga)` con i pixel 0x00RRGGBB, poi `ia::passo(&mut testo)` come
+per la chat: il testo arriva una riga per volta. Prova sull'host: `IA_OCR=cartella cargo test --release --test ocr` in `ia/`.
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>

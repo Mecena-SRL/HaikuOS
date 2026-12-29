@@ -11,7 +11,7 @@ const LAST: (&str, &[&str]) = ("lastChunkHandling", &["loose", "strict", "stop-b
 const STRICT: usize = 1;
 const STOP: usize = 2;
 
-fn encode(b: &[u8], url: bool, pad: bool) -> String {
+pub fn encode(b: &[u8], url: bool, pad: bool) -> String {
     let tab = if url { URL } else { STD };
     let mut out = String::with_capacity(b.len() * 4 / 3 + 4);
     for c in b.chunks(3) {

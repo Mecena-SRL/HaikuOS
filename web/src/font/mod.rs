@@ -787,6 +787,13 @@ impl Face {
         }
     }
 
+    /// Come un em si divide sopra e sotto la linea di base: lo chiede `textBaseline` di `<canvas>`.
+    pub fn em(&self) -> (f32, f32) {
+        let typo = self.cuts.iter().find_map(|c| c.font.as_ref().filter(|_| !c.caps)).and_then(|f| f.typo());
+        let (a, d) = typo.map_or((self.line.0, self.line.1), |t| (t.0 as f32, t.1 as f32));
+        (a / (a + d).max(1e-6), d / (a + d).max(1e-6))
+    }
+
     /// Larghezza in px di un testo su una riga; `gap`: spazio in più dopo ogni segno e ogni spazio.
     pub fn width(&self, text: &str, size: f32, gap: (f32, f32)) -> f32 {
         self.width_after(&mut None, text, size, gap).1
