@@ -23,6 +23,9 @@ if [ -n "${FINESTRA:-}" ] && [ -n "$topo" ]; then
   printf '$b insmod /psmouse.ko; $b hexdump -v -e %s /dev/input/mice >/dev/tty0 &\n' "'3/1 \"%02x \" \"\\n\"'" > build/vm-topo
   sed -i '/^echo/r build/vm-topo' $r/init
 fi
+# Nella finestra si prova anche la rete: indirizzo dal router finto, poi una pagina servita qui.
+[ -n "${FINESTRA:-}" ] && printf '%s\n' '$b ip link set eth0 up; $b udhcpc -i eth0 -n -q -s /bin/true; $b ip addr add 10.0.3.15/24 dev eth0; $b ip route add default via 10.0.3.2' \
+  '$b wget -qO- http://10.0.2.2:8765/ciao' > build/vm-rete && sed -i '/^echo/r build/vm-rete' $r/init
 chmod +x $r/init
 # Un'ISO come quelle vere: kernel, initrd e il `grub.cfg` che li nomina.
 i=build/vm-iso-dir; rm -rf $i; mkdir -p $i/boot/grub $i/casper
@@ -35,8 +38,11 @@ file=(build/vm.iso build/vm-comando)
 rm -f build/vm.log
 if [ -n "${FINESTRA:-}" ]; then
   rm -f build/vm-qmp.sock
+  mkdir -p build/vm-web; echo "rete-ok dal banco di prova" > build/vm-web/ciao
+  python3 -I -m http.server 8765 --bind 127.0.0.1 --directory build/vm-web >build/vm-web.log 2>&1 &
+  web=$!
   timeout 900 qemu-system-x86_64 -cpu qemu64,+svm,+npt -snapshot -drive file=build/haikuos.img,format=raw,if=ide -m 2G -display none -no-reboot \
-    -serial file:build/vm.log -qmp unix:build/vm-qmp.sock,server,nowait -vga std -fw_cfg name=opt/prova/scarica-iso,file=build/vm.iso >/dev/null 2>&1 &
+    -serial file:build/vm.log -qmp unix:build/vm-qmp.sock,server,nowait -vga std -netdev user,id=n -device e1000,netdev=n -fw_cfg name=opt/prova/scarica-iso,file=build/vm.iso >/dev/null 2>&1 &
   pid=$!
   for _ in $(seq 1 400); do grep -aqF -e "scrivania configurata" -e PANIC build/vm.log 2>/dev/null && break; sleep 0.5; done
   python3 - <<'P'
@@ -57,7 +63,8 @@ time.sleep(90); shot("vm-avvio"); time.sleep(90)
 def rel(x, y): cmd("input-send-event", {"events": [{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", x), ("y", y))]}); time.sleep(1)
 [rel(20, 10) for _ in range(5)]; time.sleep(8); shot("vm-finestra")
 P
-  kill $pid; wait $pid 2>/dev/null
+  kill $pid $web; wait $pid 2>/dev/null
+  cat build/vm-web.log
   grep -a -E "PANIC|ECCEZIONE|sandbox|\[vm\]" build/vm.log | grep -a -v "app fermata: vettore 1[34] rip=0x0000008000000000" | tail -5
   exit 0
 fi
