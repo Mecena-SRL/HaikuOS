@@ -48,19 +48,30 @@ fn pacchetto() {
     assert!(apri(PKG, 50_000).is_err());
 }
 
-/// Un'app per Apple Silicon si riconosce, e di una per tutti e due si tiene la parte per Intel.
+/// Un'app per Apple Silicon va bene com'è; di una per tutti e due si tiene la parte per Intel, e mai un po' dell'una e un po' dell'altra.
 #[test]
 fn processori() {
     let app = |byte: Vec<u8>| app::programma(Aperto { nome: "x".into(), roba: [("x".into(), Cosa::File { byte, segni: 1 })].into(), ..Aperto::default() });
     let mut arm = PROG.to_vec();
     arm[4] = 12;
-    assert!(app(arm.clone()).unwrap_err().contains("Apple"));
+    assert_eq!(app(arm.clone()).unwrap().roba[0].1, Cosa::File { byte: arm.clone(), segni: 1 });
+    let mut vecchio = arm.clone();
+    vecchio[4] = 18;
+    assert!(app(vecchio).unwrap_err().contains("PowerPC"));
     let mut due = b"\xCA\xFE\xBA\xBE\0\0\0\x02".to_vec();
     for (tipo, at) in [(0x100_000Cu32, 4096), (0x100_0007, 4096 + arm.len() as u32)] { for x in [tipo, 0, at, arm.len() as u32, 12] { due.extend(x.to_be_bytes()); } }
     due.resize(4096, 0);
     due.extend(&arm);
     due.extend(PROG);
-    assert_eq!(app(due).unwrap().roba[0].1, prog());
+    assert_eq!(app(due.clone()).unwrap().roba[0].1, prog());
+    // Il programma è solo per Apple Silicon, la sua libreria per tutti e due (e non deve vincere lei).
+    for k in [4096, 4096 + arm.len()] { due[k + 12] = 6; }
+    let mut lib = arm.clone();
+    lib[12] = 6;
+    let insieme = |byte: Vec<u8>| app::programma(Aperto { nome: "x".into(), roba: [("x".into(), Cosa::File { byte, segni: 1 }), ("lib".into(), Cosa::File { byte: due.clone(), segni: 0 })].into(), ..Aperto::default() }).unwrap().roba;
+    assert_eq!(insieme(arm)[1].1, Cosa::File { byte: lib.clone(), segni: 1 });
+    lib[4] = 7;
+    assert_eq!(insieme(PROG.to_vec())[1].1, Cosa::File { byte: lib, segni: 1 });
     assert!(app(b"#!/bin/sh\n".to_vec()).is_err());
 }
 

@@ -3,7 +3,7 @@
 use crate::app::{self, NSApp};
 use crate::cf::string;
 use crate::coll::{self, field, listing};
-use crate::found::{auto, int, number, words, Point, Rect, Size};
+use crate::found::{int, number, words, Point, Rect, Size};
 use crate::knobs::{self, tint};
 use crate::menu::LINE;
 use crate::nib::Reader;

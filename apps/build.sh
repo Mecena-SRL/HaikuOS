@@ -98,22 +98,26 @@ at = [8 + 4 * len(p)]
 for x in p: at.append(at[-1] + len(x))
 open(sys.argv[2], 'wb').write(struct.pack('<%dI' % (len(at) + 1), len(d), *at) + b''.join(p))
 PY
-# I programmi di prova del Mac (pacchetti `clang` e `lld`): gli header sono nostri (`mac/mac.h`), uno solo con tutti i nomi.
+# I programmi di prova del Mac (pacchetti `clang` e `lld`), per Intel e per Apple Silicon: gli header sono nostri (`mac/mac.h`),
+# uno solo con tutti i nomi.
 h=$(mktemp -d)
 for n in ctype errno locale math setjmp signal stdio stdlib string time wchar; do echo '#include "mac.h"' > "$h/$n.h"; done
-# Al linker basta sapere come si chiamano le librerie.
-tbd() { printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: %s\n...\n' "$1"; }
-tbd /usr/lib/libc++.1.dylib > "$h/libc++.tbd"; tbd /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit > "$h/AppKit.tbd"
-for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c" "oggetti mac/oggetti.m" "foundation mac/foundation.m" "comandi mac/comandi.m $h/AppKit.tbd"; do
-    set -- $p
-    clang -target x86_64-apple-macos11 -fblocks -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
-    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $3 "$h/p.o" -o "bin/mac-$1-x86_64"
-done
-# Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra.
 for n in cstdio cstring exception typeinfo windows.h; do echo '#include "cpp.h"' > "$h/$n"; done
-for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
-    set -- $p
-    clang++ -target x86_64-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
-    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x -fixup_chains "$h/p.o" "$h/libc++.tbd" -o "bin/mac-$1-x86_64"
+# Al linker basta sapere come si chiamano le librerie.
+tbd() { printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\ninstall-name: %s\n...\n' "$1"; }
+tbd /usr/lib/libc++.1.dylib > "$h/libc++.tbd"; tbd /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit > "$h/AppKit.tbd"
+for a in x86_64 arm64; do
+    lega() { ld64.lld -arch $a -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $2 "$h/p.o" -o "bin/mac-$1-$a"; }
+    for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c" "oggetti mac/oggetti.m" "foundation mac/foundation.m" "comandi mac/comandi.m $h/AppKit.tbd"; do
+        set -- $p
+        clang -target $a-apple-macos11 -fblocks -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+        lega "$1" "$3"
+    done
+    # Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra.
+    for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
+        set -- $p
+        clang++ -target $a-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+        lega "$1" "-fixup_chains $h/libc++.tbd"
+    done
 done
 rm -r "$h"
