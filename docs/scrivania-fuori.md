@@ -42,5 +42,6 @@ Prima di avviare quella fuori di norma (`x86/kernel/src/desk.rs`, `run`):
 - utenti e accesso, in un programma piccolo isolato a parte (blocco, password, casa cifrata, messaggi, VPN e Wi-Fi salvati);
 - Wi-Fi e Bluetooth (batteria, coperchio, sospensione, spegnimento e tavoli fatti: 0x106-0x107);
 - dischi, chiavette, telefoni, fotocamere, webcam, stampanti;
+- salvataggio di cartelle della casa, etichette, stelle, note, registrazioni dello schermo e Condivisa (PR 1646, 1713): senza, al passaggio si perderebbero dati;
 - aggiornamenti, programmi installati, Server, IA, programmi Linux, Windows e Mac;
 - secondo schermo, GPU (thread Lanterna), installazione dalla chiavetta, scrivania in caratteri sulla seriale.
