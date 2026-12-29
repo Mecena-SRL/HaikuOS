@@ -66,3 +66,34 @@ fn vault_intatto() {
     assert_eq!(d.fs.node(nuovo).parent, d.fs.trash);
     d.frame(&mut frame, w);
 }
+
+#[test]
+fn trova_e_fissa() {
+    let mut d = haiku_desk::Desk::new(1280, 800, 256);
+    let docs = d.fs.docs;
+    let t = "uno due\n\nancora due\n";
+    let f = d.fs.add(docs, "Prova.md", Kind::Text(t.into()), t.len() as u64, u32::MAX - 1);
+    d.open(AppKind::Notes, None);
+    d.settle();
+    let w = d.w as usize;
+    let mut frame = vec![0u32; w * d.h as usize];
+    d.frame(&mut frame, w);
+    let text = |d: &haiku_desk::Desk| match &d.fs.node(f).kind {
+        Kind::Text(t) => t.clone(),
+        _ => panic!(),
+    };
+    // È la più recente, quindi è aperta. Ctrl+F arriva all'app: «due» si sceglie e Canc lo toglierebbe.
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    for ch in "due".chars() {
+        d.key(Key::Char(ch), Mods::NONE);
+    }
+    assert_eq!(text(&d), t);
+    // Il primo da dove si era; Invio passa al seguente (in tondo).
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('X'), Mods::NONE);
+    assert_eq!(text(&d), "uno X\n\nancora due\n");
+    d.menu_action(4000 + 15);
+    assert_eq!(text(&d), "---\nfissata: true\n---\nuno X\n\nancora due\n");
+    d.frame(&mut frame, w);
+}
