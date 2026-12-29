@@ -141,6 +141,22 @@ fn unesc(s: &str) -> String {
     o
 }
 
+/// Cambia `old` con `new` dove è una parola intera.
+fn word(s: &str, old: &str, new: &str) -> String {
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    let mut o = String::new();
+    let mut at = 0;
+    for (i, _) in s.match_indices(old) {
+        if edge(s[..i].chars().next_back()) && edge(s[i + old.len()..].chars().next()) {
+            o.push_str(&s[at..i]);
+            o.push_str(new);
+            at = i + old.len();
+        }
+    }
+    o.push_str(&s[at..]);
+    o
+}
+
 /// Numero scritto da una persona: `1.234,5`, `1234,5` o `1234.5`.
 pub fn number(s: &str) -> Option<f64> {
     let s = s.trim().trim_end_matches('€').trim();
@@ -352,6 +368,105 @@ impl Base {
                 r.cells.remove(f);
             }
         }
+    }
+
+    /// Cambia tipo a un campo rileggendo quel che si vedeva (`show`): torna quante celle non andavano bene.
+    pub fn set_kind(&mut self, t: usize, f: usize, kind: Kind, show: &dyn Fn(&Val) -> String) -> usize {
+        let old: Vec<String> = (0..self.tables[t].rows.len()).map(|r| self.value(t, r, f).map(|v| show(&v)).unwrap_or_default()).collect();
+        let was_bool = self.tables[t].fields[f].kind == Kind::Bool;
+        self.tables[t].fields[f].kind = kind.clone();
+        let mut lost = 0;
+        for (r, v) in old.iter().enumerate() {
+            self.tables[t].rows[r].cells[f].clear();
+            if matches!(kind, Kind::Formula(_) | Kind::Rollup(_)) || (was_bool && v == "no") {
+                continue;
+            }
+            let ok = self.set(t, r, f, v).is_ok() && (v.is_empty() || kind == Kind::Bool || !self.tables[t].rows[r].cells[f].is_empty());
+            lost += !ok as usize;
+        }
+        lost
+    }
+
+    /// Rinomina un campo, anche dove lo si nomina: formule, viste e somme dai collegati.
+    pub fn rename_field(&mut self, t: usize, f: usize, name: &str) {
+        let old = core::mem::replace(&mut self.tables[t].fields[f].name, name.into());
+        let tn = self.tables[t].name.clone();
+        let tb = &mut self.tables[t];
+        for x in &mut tb.fields {
+            if let Kind::Formula(e) = &mut x.kind {
+                *e = word(e, &old, name);
+            }
+        }
+        for v in &mut tb.views {
+            v.1 = word(&v.1, &old, name);
+        }
+        for x in self.tables.iter_mut().flat_map(|t| &mut t.fields) {
+            if let Kind::Rollup(e) = &mut x.kind {
+                if *e == format!("{tn}.{old}") {
+                    *e = format!("{tn}.{name}");
+                }
+            }
+        }
+    }
+
+    /// Rinomina una tabella, con i collegamenti e le somme che la nominano.
+    pub fn rename_table(&mut self, t: usize, name: &str) {
+        let old = core::mem::replace(&mut self.tables[t].name, name.into());
+        for f in self.tables.iter_mut().flat_map(|t| &mut t.fields) {
+            match &mut f.kind {
+                Kind::Link(n) if *n == old => *n = name.into(),
+                Kind::Rollup(e) => {
+                    if let Some(rest) = e.strip_prefix(old.as_str()).filter(|r| r.starts_with('.')) {
+                        *e = format!("{name}{rest}");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Toglie una tabella (mai l'ultima): i collegamenti che la indicavano restano come testo, coi nomi.
+    pub fn remove_table(&mut self, t: usize, show: &dyn Fn(&Val) -> String) -> bool {
+        if self.tables.len() < 2 {
+            return false;
+        }
+        let name = self.tables[t].name.clone();
+        for ti in (0..self.tables.len()).filter(|&i| i != t) {
+            for f in 0..self.tables[ti].fields.len() {
+                match &self.tables[ti].fields[f].kind {
+                    Kind::Link(n) if *n == name => _ = self.set_kind(ti, f, Kind::Text, show),
+                    Kind::Rollup(e) if e.split_once('.').is_some_and(|x| x.0 == name) => _ = self.set_kind(ti, f, Kind::Num, show),
+                    _ => {}
+                }
+            }
+        }
+        self.tables.remove(t);
+        true
+    }
+
+    /// Scambia il campo `f` col vicino `g` (il primo, il nome, non si sposta).
+    pub fn swap_fields(&mut self, t: usize, f: usize, g: usize) -> bool {
+        let tb = &mut self.tables[t];
+        if f == 0 || g == 0 || f >= tb.fields.len() || g >= tb.fields.len() {
+            return false;
+        }
+        tb.fields.swap(f, g);
+        for r in &mut tb.rows {
+            r.cells.swap(f, g);
+        }
+        true
+    }
+
+    /// Copia di una riga (col numero progressivo nuovo): il suo indice.
+    pub fn copy_row(&mut self, t: usize, r: usize) -> usize {
+        let n = self.add_row(t);
+        let tb = &mut self.tables[t];
+        for f in 0..tb.fields.len() {
+            if tb.fields[f].kind != Kind::Serial {
+                tb.rows[n].cells[f] = tb.rows[r].cells[f].clone();
+            }
+        }
+        n
     }
 
     /// Nuova riga vuota: il suo indice.
