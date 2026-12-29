@@ -128,6 +128,7 @@ const CHIP: &[Fix] = &[
     (ARC, 0xcf38, 0, 1 << 3),
     (ARC, 0xcf54, 0, 1 << 12 | 1 << 2),
     (ARC, 0xb0b4, 0, 1 << 19),
+    (XE, 0xb158, 0x3ff, 0x7f),
     (XE, 0xb188, 0, 1 << 3),
     (XE, 0x8724, 0, 1 << 30),
     (ULTRA, 0x8718, 0, 1 << 23),
@@ -151,7 +152,7 @@ const ENGINE: &[Fix] = &[
     (G11, 0x20d4, 0, 1 << 7),
     (G11, 0x2090, 0, 1 << 5),
     (NEW, 0x20ec, 0, 1 << 1),
-    (NEW, 0xe18c, 0, 1),
+    (NEW | XE, 0xe18c, 0, 1),
     (TGL, 0x2050, 0, 1 << 12 | 1 << 7),
     (TGL, 0xe18c, 0, 1 << 15),
     (TGL, 0xe48c, 0, 1 << 9),
@@ -305,10 +306,12 @@ impl Model {
         self.is(BDW | BIG9)
     }
 
-    /// Voci della tabella globale, dalla parola GMCH (0x50) della configurazione PCI.
+    /// Voci della tabella globale, dalla parola GMCH (0x50) della configurazione PCI; la 12,5 ne ha sempre 4 GB.
     pub fn globals(self, gmch: u32) -> u32 {
-        if self.ver == 7 {
-            return (gmch >> 8 & 3) << 18;
+        match self.ver {
+            7 => return (gmch >> 8 & 3) << 18,
+            13 => return 1 << 20,
+            _ => {}
         }
         let shift = if self.is(CHV) { 8 } else { 6 };
         match gmch >> shift & 3 {
@@ -496,7 +499,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Ok(())
     }
 
-    pub fn units(&self) -> Units {
+    pub fn units(&mut self) -> Units {
         let (m, r) = (self.model, |at| self.io.r32(at));
         if m.ver == 7 {
             // Ivy Bridge non dice quante unità ha: sono quelle del nome.
@@ -514,6 +517,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             let (all, subs) = (draw | work, work.count_ones());
             let quarters = (0..4).filter(|q| all >> (8 * q) & 0xff != 0).map(|q| 1 << q).sum();
             let first = all.trailing_zeros() & 31;
+            self.model.engine = [0x18000, 0x1a000, 0x1c000, 0x24000][first as usize / 8];
             return Units { first: (first / 4, first % 4), quarters, subs, eus: subs * eus, threads: subs * eus * 8, group: 128.min(eus * 8), ..Units::default() };
         }
         // EU accese di ogni sottofetta, un bit l'una; alla 12ª uno ogni due.
@@ -669,8 +673,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         // PAT: come le voci delle tabelle usano la cache.
         if m.ver > 11 {
-            for (i, v) in if m.is(ULTRA) { [0, 4, 12, 2, 3, 0, 0, 0] } else { [3, 1, 2, 0, 3, 3, 3, 3] }.into_iter().enumerate() {
-                self.io.w32(0x4800 + 4 * i as u32, v);
+            let pat: &[u32] = if m.is(ULTRA) { &[0, 4, 12, 2, 3] } else { &[3, 1, 2, 0, 3, 3, 3, 3] };
+            for (i, v) in (0..).zip(pat) {
+                self.io.w32(0x4800 + 4 * i, *v);
             }
         } else if m.ver == 11 {
             for (i, v) in [0x07, 0x09, 0x03, 0, 0x0b, 0x1b, 0x2b, 0x3b].into_iter().enumerate() {

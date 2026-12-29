@@ -10,14 +10,16 @@ impl Ink<'_> {
     /// Prepara chi calcola, a ogni invio: così non ci si deve fidare di ciò che il contesto ricorda.
     pub(super) fn begin(&mut self) -> Result<(), Error> {
         let (arc, m) = (self.model.card(), self.model.mocs()[0]);
+        // Dimentica stato, costanti e tessiture; le Arc anche le istruzioni (Wa_16013000631, Wa_14014427904).
+        let forget = STALL | 1 << 10 | 1 << 3 | 1 << 2 | (arc as u32) << 11;
         self.s.put(&[0x6904_9312])?;
         // Tutto al valore di partenza (le Arc prima vogliono finire, Wa_14015782607), e la cache L3 intera.
-        self.pc(STALL, 0, 0)?;
+        self.pc(forget, 0, 0)?;
         self.s.put(&[0x6105_0000, if arc { 0x0387_0000 } else { 0x039f_0000 }, 0x1100_0001, 0xb134, 1 << 9])?;
         self.pc(STALL, 0, 0)?;
         self.bases(0)?;
-        // Ciò che ricordava valeva per gli indirizzi di prima; le Arc anche delle istruzioni (Wa_16013000631).
-        self.pc(STALL | 1 << 10 | 1 << 3 | 1 << 2 | (arc as u32) << 11, 0, 0)?;
+        // Ciò che ricordava valeva per gli indirizzi di prima.
+        self.pc(forget, 0, 0)?;
         // Le tabelle dei buffer stanno negli slot, in fondo allo spazio.
         self.s.put(&[0x7919_0002, m, 0, (4 * SLOTS * (ROWS + SLOT)).next_multiple_of(PAGE as usize) as u32])?;
         self.pc(STALL | 1 << 10 | 1 << 2, 0, 0)?;

@@ -540,6 +540,10 @@ impl<H: Host, R: Regs> Render<H, R> {
         unsafe { write_volatile(self.image(7), self.tail as u32) };
         self.hw.clean(self.image(7) as usize, 4);
         fence(Ordering::SeqCst);
+        if ver == 13 {
+            // Una lettura non passa avanti a ciò che è stato scritto nella memoria della scheda.
+            self.hw.io.r32(self.hw.own(0x2080));
+        }
         // Valido, indirizzi a 48 bit, privilegi del kernel; da nuovo va caricato per forza.
         let low = self.at + (CONTEXT * PAGE as usize) as u32 | 1 | 3 << 3 | 1 << 8 | (self.fresh as u32) << 2 | if ver == 8 { 1 << 5 } else { 0 };
         // Il numero del contesto, che non può essere zero.
