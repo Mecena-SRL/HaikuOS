@@ -42,7 +42,8 @@ fn log(s: &str) {
     call(LOG, s.as_ptr() as u64, s.len() as u64);
 }
 
-const ARENA_LEN: usize = 80 << 20;
+// Il kernel tiene insieme la copia del programma e il processo nei suoi 160 MB di heap: di più non ci sta.
+const ARENA_LEN: usize = 64 << 20;
 static mut ARENA: [u8; ARENA_LEN] = [0; ARENA_LEN];
 static mut H: Heap = Heap::new();
 

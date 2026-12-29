@@ -61,7 +61,7 @@ impl Disco for Casa {
         chiedi(7, rel, core::ptr::null(), 0).unwrap_or(0)
     }
     fn memoria(&self) -> usize {
-        // L'arena è di 80 MB e la scrivania ne usa una parte.
+        // L'arena è di 64 MB e la scrivania ne usa una parte.
         32 << 20
     }
 }
