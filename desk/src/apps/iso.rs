@@ -31,7 +31,7 @@ pub const PROGS: [Prog; 31] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
-    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true, pix: false },
+    Prog { title: "Dizionario", w: 760, h: 540, kind: AppKind::Dictionary, vec: true, pix: false },
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true, pix: false },
     Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true, pix: false },
     Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true, pix: false },
@@ -68,6 +68,9 @@ pub const PROGS: [Prog; 31] = [
     Prog { title: "Console", w: 720, h: 520, kind: AppKind::Console, vec: true, pix: true },
     Prog { title: "Monitor attività", w: 1180, h: 740, kind: AppKind::Monitor, vec: true, pix: false },
 ];
+const DIZIONARIO: u8 = 3;
+/// «Cerca nel Dizionario» nel menu del tasto destro.
+const CERCA_PAROLA: u16 = 3799;
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
 pub const CONSOLE: u8 = 29;
@@ -1040,6 +1043,10 @@ impl Iso {
             }
             return Some(alloc::vec::Vec::new());
         }
+        if op == 53 && self.prog == DIZIONARIO {
+            // Il file del Dizionario, 4 KB per volta.
+            return Some(crate::dizionario::leggi(off));
+        }
         if op == 7 {
             // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
             // password), 0 = chiesta; se è giusta arriva poi il tasto `KEY_MENU | 0xFFFF`.
@@ -1366,7 +1373,17 @@ impl App for Iso {
     /// Tasto destro: l'app sceglie la voce lì sotto (clic con Maiusc e `SYS_DESTRO`) e il sistema
     /// apre il suo menu senza nome.
     fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<alloc::vec::Vec<MenuItem>> {
-        let items = self.d.menus.iter().find(|m| m.0.is_empty())?.1.clone();
+        let mut items = self.d.menus.iter().find(|m| m.0.is_empty()).map(|m| m.1.clone()).unwrap_or_default();
+        // Con del testo scelto, il Dizionario è a un clic da ogni app.
+        if self.prog != DIZIONARIO && self.d.scelta().is_some() {
+            if !items.is_empty() {
+                items.push(MenuItem::sep());
+            }
+            items.push(MenuItem::new("Cerca nel Dizionario", "", CERCA_PAROLA));
+        }
+        if items.is_empty() {
+            return None;
+        }
         let (ox, oy, k) = self.at;
         if self.ask == 0 && x >= ox && y >= oy {
             self.send(clic(((x - ox) / k, (y - oy) / k), Mods { shift: true, ..Mods::NONE }) | SYS_DESTRO);
@@ -1460,7 +1477,19 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
+    fn restore(&mut self, saved: &str) {
+        if let Some(t) = parola(saved).filter(|_| self.prog == DIZIONARIO) {
+            t.chars().for_each(|c| self.send(KEY_CTRL | KEY_ALT | c as u32));
+            self.send(K_INCOLLA);
+        }
+    }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if id == CERCA_PAROLA {
+            if let Some(t) = self.d.scelta() {
+                cx.reqs.push(Req::Dizionario(t.into()));
+            }
+            return;
+        }
         if let Some(&f) = id.checked_sub(ALLEGA).and_then(|k| self.allegabili.get(k as usize)) {
             if !self.files.contains(&f) {
                 self.files.push(f);
@@ -1663,7 +1692,8 @@ impl App for Iso {
             self.citta = cx.cfg.citta;
             self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
-        if let Some(h) = hooks() {
+        // Prima che l'app parta il kernel butterebbe i tasti: restano qui (la parola da cercare).
+        if let Some(h) = hooks().filter(|_| self.alive) {
             let q = self.coda.get_mut();
             let n = q.iter().take_while(|&&k| (h.key)(self.prog, k)).count();
             q.drain(..n);
@@ -2368,6 +2398,8 @@ pub struct Decl {
     pub fatto: Option<crate::app::Fatto>,
     /// Quello che «Copia» prende adesso (record 22): l'app usa gli appunti (`incolla`).
     pub copia: Option<String>,
+    /// La parola o le poche parole scelte (record 23), per «Cerca nel Dizionario».
+    parola: Option<String>,
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
@@ -2379,6 +2411,9 @@ pub struct Decl {
 }
 
 impl Decl {
+    fn scelta(&self) -> Option<&str> {
+        self.parola.as_deref().or(self.copia.as_deref()).and_then(parola)
+    }
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
@@ -2568,6 +2603,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
             }
+            23 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.parola = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
             22 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
                 d.copia = Some(text(&c[2..2 + c[1] as usize]).into());
                 c = &c[2 + c[1] as usize..];
@@ -2585,6 +2624,12 @@ pub fn decl(mut c: &[u8]) -> Decl {
         }
     }
     d
+}
+
+/// Il testo scelto, se è una parola o poche (da cercare nel Dizionario).
+fn parola(t: &str) -> Option<&str> {
+    let t = t.trim();
+    (!t.is_empty() && t.len() <= 60 && !t.contains('\n') && t.split_whitespace().count() <= 3).then_some(t)
 }
 
 /// Ctrl+C e Ctrl+V (o le voci del ☰) di un'app che ha dichiarato il record 22: copia qui,
