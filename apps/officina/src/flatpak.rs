@@ -2,6 +2,7 @@
 //! compressi (`deltas`), ogni file si controlla, e insieme all'app si prende la base su cui è fatta (`org.gnome.Platform`).
 //! L'app finisce in `app/`, la base in `usr/`, come se lo aspettano tutte e due.
 
+use crate::anteprime;
 use crate::app::{self, pronto, sgonfia, Da, Fabbrica, File};
 use crate::catalogo::{controlla, verifica, Catalogo};
 use crate::progetto::{elf, Pezzo};
@@ -668,6 +669,12 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     }
     // La scheda, le icone, la versione.
     let mut fuori = Vec::new();
+    let tipi = fab.file.keys().filter(|n| n.starts_with("usr/") && anteprime::serve(n)).cloned();
+    for n in tipi.chain(miei.iter().filter(|n| anteprime::serve(n)).cloned()).collect::<Vec<_>>() {
+        if let Ok(b) = fab.leggi(&n) {
+            fab.anteprime.nota(&n, &b);
+        }
+    }
     for n in miei {
         let s = n.replacen("app/", "usr/", 1);
         if s == format!("usr/share/applications/{id}.desktop") || s.starts_with("usr/share/icons/") && s.contains(&format!("/apps/{id}.")) || s.contains("/metainfo/") || s.contains("/appdata/") {
@@ -702,7 +709,7 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     let comando = chiede("command");
     let entry = fab.avvia(&format!("/app/bin/{comando}"), &desk.filter(|d| d.1 == comando).map_or(String::new(), |d| d.3), &versione, &anche);
     fab.link(&format!("usr/bin/{nome}"), &format!("/{entry}"));
-    let m = format!("id = \"linux.{nome}\"\nname = \"{come}\"\nversion = \"{versione}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{nome}\"\nwindow = \"640x480\"\n{icona}");
+    let m = format!("id = \"linux.{nome}\"\nname = \"{come}\"\nversion = \"{versione}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{nome}\"\nwindow = \"640x480\"\n{icona}{}", fab.righe_file(&fuori));
     haiku_pkg::Manifest::parse(&m).map_err(no("L'app ha un nome che qui non va bene."))?;
     Ok(Some((fab, m)))
 }
