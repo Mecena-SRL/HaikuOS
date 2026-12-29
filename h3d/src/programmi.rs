@@ -288,10 +288,12 @@ fn incontra<'a>(a: U<'a>, b: U<'a>, [primo, ultimo]: [U<'a>; 2]) -> B<'a> {
 }
 
 /// Un rettangolo di pixel può toccare il triangolo? Ogni lato si guarda dall'angolo che gli sta più dentro: il centro di un pixel, o se
-/// ha più campioni (`lisci`) un angolo del pixel. E se è un blocco intero, sta tutto dentro? Si guarda dall'angolo opposto.
-fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1]: [U<'a>; 4], lisci: bool) -> [B<'a>; 2] {
+/// ha più campioni (`lisci`) un angolo del pixel. E se è un blocco intero, sta tutto dentro? Si guarda dall'angolo opposto. I lati si
+/// chiedono uno per volta: tutti insieme sono troppi registri per una Adreno.
+fn tocca<'a>(g: &'a Writer, stato: U<'a>, lato: &dyn Fn(u32) -> [U<'a>; 3], [x0, y0, x1, y1]: [U<'a>; 4], lisci: bool) -> [B<'a>; 2] {
     let esatto = || {
-        let e = lati.map(|[a, b, c]| {
+        let e = [0, 1, 2].map(|k| {
+            let [a, b, c] = lato(k);
             let (e, largo) = (i(a).gt(0).sel(x1, x0) * a + i(b).gt(0).sel(y1, y0) * b + c, u(i(a).abs() + i(b).abs()));
             let e = if lisci { e + (largo >> 1) + 1 } else { e };
             [e, e - if lisci { largo * 8 + 2 } else { largo * 7 }]
@@ -301,7 +303,7 @@ fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1
     let mobile = || {
         let [x0, y0, x1, y1] = [(x0, -0.5), (y0, -0.5), (x1, 0.5), (y1, 0.5)].map(|(v, mezzo)| if lisci { v.f() + mezzo } else { v.f() });
         let e = [0, 1, 2].map(|k| {
-            let ([a, b, c], giro) = (lati[k].map(f), (stato & 1 << (GIRO + k as u32)).ne(0));
+            let ([a, b, c], giro) = (lato(k).map(f), (stato & 1 << (GIRO + k)).ne(0));
             let (destra, sotto) = (a.gt(0.0) ^ giro, b.gt(0.0) ^ giro);
             let e = |x: F<'a>, y: F<'a>| a * x + b * y + c;
             // Chi conta un pixel può arrotondare in un altro modo: per dire che è dentro ne deve restare.
@@ -551,7 +553,7 @@ fn prepara<'a>(g: &'a Writer, sottili: Option<Linea>, lisci: bool, sceglie: bool
         // Le tessere che tocca, una per una.
         let (tx0, ty0, tx1, ty1) = (x0 >> LATO, y0 >> LATO, x1 >> LATO, y1 >> LATO);
         let tante = ((tx1 - tx0) * (ty1 - ty0)).ne(0);
-        let (tx, ty) = (g.var(tx0), g.var(ty0));
+        let (tx, ty, suoi_bit) = (g.var(tx0), g.var(ty0), bit_fra(g, n >> 5, [n - t, n - t + p(TRIANGOLI)]));
         g.repeat(|| {
             let (a, b) = (tx.get(), ty.get());
             g.stop_if(b.gt(ty1));
@@ -560,16 +562,18 @@ fn prepara<'a>(g: &'a Writer, sottili: Option<Linea>, lisci: bool, sceglie: bool
             ty.set(b + fine.sel(1u32, 0u32));
             let (a0, b0) = (a << LATO, b << LATO);
             let qui = [a0.max(x0), b0.max(y0), (a0 + 63).min(x1), (b0 + 63).min(y1)];
-            g.when(tante, || g.next_if(!tocca(g, stato, lati, qui, lisci)[0]));
+            g.when(tante, || g.next_if(!tocca(g, stato, &|k| lati[k as usize], qui, lisci)[0]));
             let quale = b * riga + a;
-            let t = base + quale * passo;
-            maschere.atom(Or, t + 1 + (n >> 5), g.k(1u32) << n);
-            // Di solito questi ci sono già: prima si guarda.
-            let accendi = |dove: U<'a>, bit: U<'a>, f: &dyn Fn()| g.when((maschere.at(dove) & bit).eq(0), || g.when((maschere.atom(Or, dove, bit) & bit).eq(0), f));
-            accendi(t, g.k(1u32) << n / FINESTRA, &|| ());
-            accendi(segnate + (quale >> 5), g.k(1u32) << quale, &|| {
-                maschere.put(lista + maschere.atom(Add, conto, 1), a | b << 16);
-                [1, 2].into_iter().for_each(|k| maschere.put(conto + k, 1u32));
+            let (t, bit) = (base + quale * passo, g.k(1u32) << quale);
+            // Il resto tocca al primo di questo disegno in ogni parola: i suoi vicini di solito sono nelle stesse tessere.
+            let prima = maschere.atom(Or, t + 1 + (n >> 5), g.k(1u32) << n);
+            g.when((prima & suoi_bit).eq(0), || {
+                maschere.atom(Or, t, g.k(1u32) << n / FINESTRA);
+                g.when((maschere.atom(Or, segnate + (quale >> 5), bit) & bit).eq(0), || {
+                    let posto = maschere.atom(Add, conto, 1);
+                    maschere.put(lista + posto, a | b << 16);
+                    g.when(posto.eq(0), || [1, 2].into_iter().for_each(|k| maschere.put(conto + k, 1u32)));
+                });
             });
         });
     });
@@ -647,9 +651,10 @@ pub fn affina(lisci: bool) -> Shader {
                 let suo = [r(RETTANGOLO), r(RETTANGOLO + 1)];
                 let (basso, alto) = (|v: U<'a>| v & 0x7FFF, |v: U<'a>| v >> 16 & 0x7FFF);
                 let [x0, y0, x1, y1] = [x.max(basso(suo[0])), y.max(alto(suo[0])), (x + 7).min(basso(suo[1])), (y + 7).min(alto(suo[1]))];
-                let lati = [0, 1, 2].map(|i| [0, 1, 2].map(|k| r(LATI + i * 3 + k)));
-                let [tocca, copre] = tocca(g, r(STATO), lati, [x0, y0, x1, y1], lisci);
-                let (tocca, intero) = (tocca & incontra(x | y << 16, (x | y << 16) + 0x7_0007, suo), (x1 - x0 + (y1 - y0)).eq(14));
+                let lato = |i: u32| [0, 1, 2].map(|k| r(LATI + i * 3 + k));
+                let (vicino, intero) = (incontra(x | y << 16, (x | y << 16) + 0x7_0007, suo), (x1 - x0 + (y1 - y0)).eq(14));
+                let [tocca, copre] = tocca(g, r(STATO), &lato, [x0, y0, x1, y1], lisci);
+                let tocca = tocca & vicino;
                 let segna = |v: Var<'a, u32>, c: B<'a>| v.set(v.get() | c.sel(g.k(1u32) << visto, 0u32));
                 segna(toccano, tocca);
                 segna(coprono, tocca & intero & copre);
@@ -666,9 +671,10 @@ pub fn affina(lisci: bool) -> Shader {
         g.when(suo, || posto.set(comune.atom(Add, 1, 1)));
         g.barrier();
         let tutti = comune.at(1);
-        g.when(l.eq(0), || {
-            comune.put(0, scrivi.atom(Add, blocchi, tutti));
-            [1, 2].into_iter().for_each(|k| scrivi.put(blocchi + k, 1u32));
+        g.when(l.eq(0) & tutti.ne(0), || {
+            let prima = scrivi.atom(Add, blocchi, tutti);
+            comune.put(0, prima);
+            g.when(prima.eq(0), || [1, 2].into_iter().for_each(|k| scrivi.put(blocchi + k, 1u32)));
         });
         g.barrier();
         g.when(suo, || {
