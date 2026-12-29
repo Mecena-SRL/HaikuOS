@@ -841,6 +841,7 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 29/12: mouse PS/2 nella finestra «Macchina virtuale» (`vm/src/disp.rs`, `abi::TOPO`).
 - 29/12 console: apps/retro/snes (65816, SPC700, DSP, PPU)
 - DOS: zip e immagini di CD (ISO 9660) di qualunque grandezza, letti a pezzi (apps/dos/src/disco.rs, op 22 anche per il DOS, gioco::intervallo); prima il limite era 8 MB.
+- 29/12, audio: nuovi `haudio/src/sdw.rs` (`Line`, `Links`, `Lane`, `Io`, `Miss`) e `haudio/src/sdca.rs` (`Codecs`, `Out`, `Chip`, `Do`, `Way`, `Model`, tabelle `RT711`…`RT1318`), usati da `sof.rs` (`Gate`, `To`, `Tap`, `Shape`, `Kit::{lines, dell, log}`); `Card::late` in `hal.rs`; `Aml::soundwire` (`aml/src/lib.rs`), `battery::soundwire`, `sndhw::kit`; prove `haudio/tests/soundwire/mod.rs`, `aml/tests/soundwire.rs`.
 - 29/12 Dizionario: nuovo crate `dizionario/` (lettore, `fai.py`), `apps/dizionario`, `desk/src/dizionario.rs`, `x86/kernel/src/dizionario.rs`, record 23 (parola scelta) e `Req::Dizionario`.
 - 29/12 I programmi installati vedono foto e file rimasti sul disco: `View::{lungo,dal_disco,grande}` in `desk/src/linux.rs`, `importa::{di_foto,torna_foto,rifai}`, `Fs::suo`. Scaricamenti grandi: `cushion` `files::{Given, Tree::give}`, `Fs::consegna` in `desk/src/chiavette.rs`, `custodia::arrivato`.
 - DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).

@@ -26,6 +26,8 @@ pub mod nhlt;
 pub mod pipe;
 pub mod rate;
 pub mod sbc;
+pub mod sdca;
+pub mod sdw;
 pub mod smf;
 pub mod sof;
 #[cfg(target_has_atomic = "64")]
