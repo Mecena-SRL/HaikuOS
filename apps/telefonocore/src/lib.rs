@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 pub use haiku_contatti::{fold, initials, tel, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
 pub use haiku_phonecore::phone::{CallState, Phone, PhoneError};
-pub use haiku_phonecore::telephony::{Event, Modem, SimModem};
+pub use haiku_phonecore::telephony::{Act, Event, Modem, SimModem};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
@@ -102,7 +102,11 @@ pub enum Pagina {
     Scheda,
     Protezione,
     Bloccati,
+    Linea,
 }
+
+/// Campi dell'account telefonico: server, utente, password.
+pub const CAMPI: [(&str, &str); 3] = [("Server", "sip.operatore.it"), ("Utente", "Il nome o il numero dell'account"), ("Password", "La password dell'account")];
 
 pub const FILTRI: [&str; 5] = ["Tutte", "Perse", "Segreteria", "Registrate", "Spam"];
 pub const COMANDI: [&str; 6] = ["Muto", "Tastiera", "Vivavoce", "Registra", "Attesa", "Aspetta per me"];
@@ -145,6 +149,10 @@ pub(crate) enum Hit {
     Sblocca(usize),
     Ivr(char),
     Contatto(usize),
+    Linea,
+    Campo(u8),
+    Collega,
+    Scollega,
 }
 
 /// Solo cifre, `+`, `*` e `#`: così si confrontano e si compongono.
@@ -320,6 +328,15 @@ pub struct Telefono {
     pub avvisa: bool,
     pub trascrivi: bool,
     pub cur: Option<Corrente>,
+    /// C'è chi ascolta e registra la voce. Senza, assistente, registrazione, trascrizione e Aspetta per
+    /// me non si offrono: oggi esistono solo coi dati di prova.
+    pub motore: bool,
+    /// L'account della linea come è scritto nella pagina Linea, il campo col fuoco, come va; `collega`:
+    /// da dare a chi porta la linea (tutto vuoto = scollega).
+    pub conto: [String; 3],
+    pub campo: u8,
+    pub collega: bool,
+    pub stato_linea: String,
     pub pagina: Pagina,
     pub filtro: u8,
     /// Chiamata scelta (indice in `log`).
@@ -370,6 +387,11 @@ impl Telefono {
             avvisa: true,
             trascrivi: true,
             cur: None,
+            motore: false,
+            conto: Default::default(),
+            campo: 0,
+            collega: false,
+            stato_linea: String::new(),
             pagina: Pagina::Chiamate,
             filtro: 0,
             sel: None,
@@ -580,7 +602,7 @@ impl Telefono {
             self.log.push(Chiamata { num, esito: Esito::Fermata, at: self.now, dur: 0, reg: false, nota: nota.into(), righe: Vec::new() });
             return self.cambiato();
         }
-        let filtra = self.filtra && (spam > 0 || self.chi(&num).is_none());
+        let filtra = self.motore && self.filtra && (spam > 0 || self.chi(&num).is_none());
         self.cur = Some(Corrente { num, t0: self.sec, ..Default::default() });
         if filtra {
             self.filtra_ora();
@@ -715,6 +737,9 @@ impl Telefono {
 
     /// Comandi in chiamata, nell'ordine di `COMANDI`.
     pub fn comando(&mut self, k: u8) {
+        if !self.motore && matches!(k, 2 | 3 | 5) {
+            return;
+        }
         let (avvisa, sec) = (self.avvisa, self.sec);
         let Some(c) = self.cur.as_mut().filter(|c| !c.filtro) else { return };
         match k {
@@ -987,6 +1012,10 @@ impl Telefono {
                 }
             }
             Hit::Contatto(i) => self.chiama_trovato(i),
+            Hit::Linea => (self.pagina, self.campo) = (Pagina::Linea, 0),
+            Hit::Campo(k) => self.campo = k,
+            Hit::Collega => self.connetti(),
+            Hit::Scollega => self.scollega(),
             Hit::Nulla => {}
         }
     }
@@ -1028,6 +1057,9 @@ impl Telefono {
         let ctrl = k & K_CTRL != 0;
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if self.pagina == Pagina::Linea && self.cur.is_none() && !ctrl && k & K_ALT == 0 {
+            return self.scrivi_conto(b, ch);
+        }
         let call = self.cur.is_some();
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (13, _) if ctrl && call && !self.squilla() => self.termina(false),
@@ -1039,6 +1071,7 @@ impl Telefono {
             (_, Some('h')) if ctrl => self.comando(4),
             (_, Some('f')) if ctrl => self.cerca(true),
             (_, Some('b')) if ctrl => self.blocca(),
+            (_, Some('k')) if ctrl && !call => (self.pagina, self.campo) = (Pagina::Linea, 0),
             (_, Some('z')) if ctrl => self.rimetti(),
             _ if ctrl || k & K_ALT != 0 => return false,
             (_, Some(c)) if (c.is_ascii_digit() || matches!(c, '*' | '#' | '+')) && !self.finding => self.cifra(c),
@@ -1068,6 +1101,34 @@ impl Telefono {
         true
     }
 
+    /// I tasti nella pagina Linea: scrivono nel campo, Invio e Tab passano al prossimo, in fondo collega.
+    fn scrivi_conto(&mut self, b: u32, ch: Option<char>) -> bool {
+        let k = self.campo as usize % 3;
+        match (b, ch) {
+            (_, Some(c)) if self.conto[k].len() < 80 => self.conto[k].push(c),
+            (8 | K_PAROLA | K_TUTTO, _) => canc(&mut self.conto[k], b),
+            (13, _) if k == 2 => self.connetti(),
+            (9 | 13 | K_DOWN, _) => self.campo = (k as u8 + 1) % 3,
+            (K_UP, _) => self.campo = (k as u8 + 2) % 3,
+            (27, _) => return self.indietro(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn connetti(&mut self) {
+        if self.conto.iter().any(|c| c.trim().is_empty()) {
+            self.stato_linea = "Servono server, utente e password".into();
+            return;
+        }
+        (self.collega, self.stato_linea) = (true, "Mi collego…".into());
+    }
+
+    pub fn scollega(&mut self) {
+        self.conto = Default::default();
+        (self.collega, self.stato_linea, self.ph.modem.online) = (true, String::new(), false);
+    }
+
     /// Voci del ☰ e dei verbi (`declare`).
     pub fn menu(&mut self, id: u16) -> Option<bool> {
         match id {
@@ -1093,6 +1154,7 @@ impl Telefono {
             40 => self.promemoria(),
             41 => _ = self.indietro(),
             42 => self.svuota(),
+            43 => (self.pagina, self.campo) = (Pagina::Linea, 0),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -1123,6 +1185,7 @@ impl Telefono {
                 (true, true) => format!("{}: chiamata in arrivo", self.nome(&c.num)),
                 (true, _) => format!("{}: Ctrl+Invio risponde", self.nome(&c.num)),
                 (_, true) => format!("In chiamata con {}", self.nome(&c.num)),
+                _ if !self.motore => "Ctrl+M muto · Ctrl+Invio termina".into(),
                 _ => "Ctrl+M muto · Ctrl+R registra · Ctrl+Invio termina".into(),
             };
         }
@@ -1204,6 +1267,7 @@ impl Telefono {
     /// I dati delle tavole di docs/telefono.md §7 (nomi e numeri finti), per le anteprime e le prove:
     /// oggi alle 13:27 la cronologia è quella del telefono a tocco.
     pub fn esempio(&mut self) {
+        self.motore = true;
         for (n, p) in [("Mamma", "3471125590"), ("Giulia Bianchi", "3334821907"), ("Marco Rossi", "3357712046"), ("Studio Ferri", "0287345521"), ("Luca Moretti", "3392058813")] {
             let _ = self.ph.book.put(Contact { name: n.into(), phones: alloc::vec![p.into()], fav: true, ..Contact::default() });
         }
