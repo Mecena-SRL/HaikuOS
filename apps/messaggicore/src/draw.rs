@@ -454,6 +454,8 @@ impl Messaggi {
         item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
         item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
         item(o, 12, none, "", "Rinomina");
+        item(o, 18, none, "", "Copia di sicurezza");
+        item(o, 19, none, "", "Ripristina la copia");
         item(o, 14, !group as u8, "", "Esci dal gruppo");
         item(o, 15, 0, "", if self.receipts { "Conferme di lettura: spegni" } else { "Conferme di lettura: accendi" });
         let quiet = self.cur().map_or(0, |c| c.quiet);

@@ -37,13 +37,13 @@ class! { NSException: NSObject, 3 dies die3;
 unsafe fn objc_exception_throw_it(o: Ref) -> ! { core::mem::transmute::<*const (), unsafe extern "C" fn(Ref) -> !>(objc_exception_throw as *const ())(o) }
 unsafe extern "C" fn v_raise(c: Ref, _s: Sel, n: Ref, f: Ref, va: fmt::Va) { send!(c, "raise:format:arguments:", n, f, va => ()) }
 variadic! { _hmac_raise 4 v_raise; NSLog 1 NSLogv; }
-loose! { NSException; + "raise:format:" ";Ref;Ref" _hmac_raise; }
+loose! { NSException; + "raise:format:" "|Ref|Sel|Ref|Ref" _hmac_raise; }
 /// Lancia un'eccezione col nome e il motivo.
 pub unsafe fn raise(name: &str, why: &str) -> ! { objc_exception_throw_it(send!(&raw const NSException as Ref, "exceptionWithName:reason:userInfo:", words(name), words(why), 0usize)) }
 static mut LAST: usize = 0;
 /// Nessuno ha preso l'eccezione `o`.
 pub unsafe fn uncaught(o: Ref) {
-    if LAST != 0 { core::mem::transmute::<usize, extern "C" fn(Ref)>(LAST)(o); }
+    if LAST != 0 { core::mem::transmute::<usize, extern "C" fn(Ref)>(arm::to(LAST))(o); }
     let (n, r) = if is_kind(o, &NSException.class) { (t(field(o, 1)), t(field(o, 2))) } else { (name_of(o), shown(o)) };
     say!("*** Terminating app due to uncaught exception '{n}', reason: '{r}'\n");
 }
@@ -88,7 +88,7 @@ unsafe fn post(center: Ref, note: Ref) {
         match e.to {
             To::Sel(_, s) => { let o = objc_loadWeakRetained(e.who); if o != 0 { tell1(o, s, note); objc_release(o); } }
             To::Block(b, q) => if q == 0 { two(b, note, core::ptr::null_mut()) } else { send!(q, "addOperationWithBlock:", held_call(b, note) => ()) },
-            To::Fn(f, w) => core::mem::transmute::<usize, extern "C" fn(Ref, usize, Ref, Ref, Ref)>(f)(center, w, field(note, 1), about, field(note, 3)),
+            To::Fn(f, w) => core::mem::transmute::<usize, extern "C" fn(Ref, usize, Ref, Ref, Ref)>(arm::to(f))(center, w, field(note, 1), about, field(note, 3)),
         }
     }
 }
@@ -171,7 +171,7 @@ unsafe fn shout(o: Ref, l: &mut Look) {
 unsafe fn named_by(s: Sel) -> String { let n = text(s as *const u8); let n = n.trim_start_matches("set").trim_end_matches(':'); let mut c = n.chars(); c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect()) }
 macro_rules! setters { ($($n:ident $t:ty;)*) => { $( unsafe extern "C" fn $n(o: Ref, s: Sel, v: $t) {
     let (k, c) = (named_by(s), object_getClass(o) as *mut Class);
-    let f = core::mem::transmute::<usize, unsafe extern "C" fn(Ref, Sel, $t)>(runtime::class_getMethodImplementation((*c).up, s));
+    let f = core::mem::transmute::<usize, unsafe extern "C" fn(Ref, Sel, $t)>(arm::to(runtime::class_getMethodImplementation((*c).up, s)));
     moved(o, &k, false);
     f(o, s, v);
     moved(o, &k, true);
@@ -265,23 +265,18 @@ more! { NSObject;
     - "methodSignatureForSelector:"(o, s: Sel) -> Ref { let m = method(object_getClass(o) as *mut Class, s); if m.is_null() { 0 } else { shape((*m).types) } }
     - "forwardInvocation:"(o, i: Ref) { send!(o, "doesNotRecognizeSelector:", state::<Plan>(i, 1).args[1][0] => ()) }
 }
-/// Un messaggio che l'oggetto non ha: glielo si dà intero, perché lo passi a chi vuole. Falso: non sa che farne.
-pub unsafe fn hand_over(o: Ref, s: Sel, f: *mut Regs, st: usize) -> bool {
+/// Un messaggio che l'oggetto non ha: glielo si dà intero, perché lo passi a chi vuole. `take` prende gli argomenti di quei tipi, `give`
+/// dà la risposta. Falso: non sa che farne.
+pub unsafe fn hand_over(o: Ref, s: Sel, take: impl FnOnce(*mut ffi::Kind, &[*mut ffi::Kind]) -> Vec<Vec<u64>>, give: impl FnOnce(*mut ffi::Kind, &[u64])) -> bool {
     let sig = send!(o, "methodSignatureForSelector:", s);
     if sig == 0 { return false; }
-    let (i, r) = (planned(sig), &mut *f);
+    let i = planned(sig);
     let p = state::<Plan>(i, 1);
     let k: Vec<_> = p.types.iter().map(|t| ffi::of(&t[..t.len() - 1])).collect();
-    let mut all = [0u64; 14];
-    for k in 0..6 { all[k] = r.r[k] as u64; }
-    for k in 0..8 { all[6 + k] = r.x[k][0].to_bits(); }
-    for ((a, from), t) in p.args.iter_mut().zip(ffi::gather(k[0], &k[1..], &all, r.more.cast())).zip(&p.types[1..]) { core::ptr::copy_nonoverlapping(from.as_ptr().cast::<u8>(), a.as_mut_ptr().cast(), measure(t).0); }
+    for ((a, from), t) in p.args.iter_mut().zip(take(k[0], &k[1..])).zip(&p.types[1..]) { core::ptr::copy_nonoverlapping(from.as_ptr().cast::<u8>(), a.as_mut_ptr().cast(), measure(t).0); }
     p.args[0][0] = o as u64;
     send!(o, "forwardInvocation:", i => ());
-    let p = state::<Plan>(i, 1);
-    if st == 1 { core::ptr::copy_nonoverlapping(p.back.as_ptr().cast::<u8>(), r.r[0] as *mut u8, measure(&p.types[0]).0); r.rax = r.r[0]; return true; }
-    let (int, real) = ffi::scatter(k[0], &p.back);
-    (r.rax, r.r[2], r.x[0][0], r.x[1][0]) = (int[0] as usize, int[1] as usize, f64::from_bits(real[0]), f64::from_bits(real[1]));
+    give(k[0], &state::<Plan>(i, 1).back);
     true
 }
 
@@ -555,7 +550,7 @@ class! { NSProgress: NSObject, 5 dies gone_work;
     - "initWithParent:userInfo:"(o, _p: Ref, d: Ref) -> Ref { if d != 0 { let m = send!(d, "mutableCopy"); keep(o, 3, m); CFRelease(m); } o } - "addChild:withPendingUnitCount:"(o, c: Ref, n: i64) { CFRetain(c); climb(o).inside.push((c, n)); }
     - "totalUnitCount"(o) -> i64 { climb(o).total } - "setTotalUnitCount:"(o, n: i64) { climb(o).total = n; } - "completedUnitCount"(o) -> i64 { climb(o).done } - "setCompletedUnitCount:"(o, n: i64) { moved(o, "fractionCompleted", false); climb(o).done = n; moved(o, "fractionCompleted", true); }
     - "fractionCompleted"(o) -> f64 { part(o) } - "isFinished"(o) -> bool { let w = climb(o); w.total > 0 && part(o) >= 1.0 } - "isIndeterminate"(o) -> bool { let w = climb(o); w.total < 0 || w.done < 0 || w.total == 0 && w.done == 0 }
-    - "cancel"(o) { let w = climb(o); if !w.stopped { w.stopped = true; for &(c, _) in &w.inside { send!(c, "cancel" => ()); } let f = field(o, 5); if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref)>(*((f + 16) as *const usize))(f); } } } - "isCancelled"(o) -> bool { climb(o).stopped }
+    - "cancel"(o) { let w = climb(o); if !w.stopped { w.stopped = true; for &(c, _) in &w.inside { send!(c, "cancel" => ()); } let f = field(o, 5); if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref)>(arm::to(*((f + 16) as *const usize)))(f); } } } - "isCancelled"(o) -> bool { climb(o).stopped }
     - "pause"(o) { climb(o).held = true; } - "resume"(o) { climb(o).held = false; } - "isPaused"(o) -> bool { climb(o).held } - "setCancellationHandler:"(o, f: Ref) { let f = block::_Block_copy(f as *mut _) as usize; keep(o, 5, f); CFRelease(f); }
     - "kind"(o) -> Ref { field(o, 2) } - "setKind:"(o, k: Ref) { keep(o, 2, k) } - "localizedDescription"(o) -> Ref { field(o, 4) } - "setLocalizedDescription:"(o, t: Ref) { keep(o, 4, t) }
     - "userInfo"(o) -> Ref { if field(o, 3) == 0 { let m = empty_map(); keep(o, 3, m); CFRelease(m); } field(o, 3) } - "setUserInfoObject:forKey:"(o, v: Ref, k: Ref) { let m = send!(o, "userInfo"); if v == 0 { send!(m, "removeObjectForKey:", k => ()) } else { send!(m, "setObject:forKey:", v, k => ()) } }
@@ -599,7 +594,7 @@ class! { NSAssertionHandler: NSObject; + "currentHandler"(_c) -> Ref { static mu
 unsafe extern "C" fn v_wrong(_o: Ref, _s: Sel, m: Sel, w: Ref, file: Ref, va: fmt::Va) { let (line, f) = (fmt::next(va), fmt::next(va) as Ref); let r = if f == 0 { String::new() } else { string(auto(CFStringCreateWithFormatAndArguments(0, 0, f, va))) }; say!("*** Assertion failure in -[{} {}], {}:{}\n", name_of(w), text(m as *const u8), t(file), line); raise("NSInternalInconsistencyException", &r) }
 unsafe extern "C" fn v_wrong_f(_o: Ref, _s: Sel, n: Ref, file: Ref, line: usize, va: fmt::Va) { let f = fmt::next(va) as Ref; let r = if f == 0 { String::new() } else { string(auto(CFStringCreateWithFormatAndArguments(0, 0, f, va))) }; say!("*** Assertion failure in {}, {}:{}\n", t(n), t(file), line); raise("NSInternalInconsistencyException", &r) }
 variadic! { _hmac_wrong 5 v_wrong; _hmac_wrong_f 5 v_wrong_f; }
-loose! { NSAssertionHandler; - "handleFailureInMethod:object:file:lineNumber:description:" ";Sel;Ref;Ref;isize;Ref" _hmac_wrong; - "handleFailureInFunction:file:lineNumber:description:" ";Ref;Ref;isize;Ref" _hmac_wrong_f; }
+loose! { NSAssertionHandler; - "handleFailureInMethod:object:file:lineNumber:description:" "|Ref|Sel|Sel|Ref|Ref|isize|Ref" _hmac_wrong; - "handleFailureInFunction:file:lineNumber:description:" "|Ref|Sel|Ref|Ref|isize|Ref" _hmac_wrong_f; }
 
 fn span_of(t: &str) -> Vec<f64> { t.split(|c: char| !(c.is_ascii_digit() || ".-+eE".contains(c))).filter_map(|p| p.parse().ok()).collect() }
 c! {

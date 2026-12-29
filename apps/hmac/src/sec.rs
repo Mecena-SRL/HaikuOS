@@ -320,7 +320,7 @@ c! {
     }
     fn SSLNewContext(server: bool, o: *mut Ref) -> i32 { *o = SSLCreateContext(0, !server as i32, 0); 0 }
     fn SSLDisposeContext(s: Ref) -> i32 { cf::CFRelease(s); 0 }
-    fn SSLSetIOFuncs(s: Ref, r: usize, w: usize) -> i32 { let Some(s) = ssl(s) else { return -50 }; if r == 0 || w == 0 { return -50; } s.io = Some((core::mem::transmute::<usize, Io>(r), core::mem::transmute::<usize, Io>(w))); 0 }
+    fn SSLSetIOFuncs(s: Ref, r: usize, w: usize) -> i32 { let Some(s) = ssl(s) else { return -50 }; if r == 0 || w == 0 { return -50; } s.io = Some((core::mem::transmute::<usize, Io>(arm::to(r)), core::mem::transmute::<usize, Io>(arm::to(w)))); 0 }
     fn SSLSetConnection(s: Ref, c: usize) -> i32 { ssl(s).map_or(-50, |s| { s.who = c; 0 }) }
     fn SSLGetConnection(s: Ref, o: *mut usize) -> i32 { ssl(s).map_or(-50, |s| { *o = s.who; 0 }) }
     fn SSLSetPeerDomainName(s: Ref, p: *const u8, n: usize) -> i32 { let Some(s) = ssl(s) else { return -50 }; let t = String::from_utf8_lossy(core::slice::from_raw_parts(p, if p.is_null() { 0 } else { n })).trim_end_matches(['\0', '.']).to_string(); s.host = Some(t).filter(|t| !t.is_empty()); 0 }
@@ -403,8 +403,8 @@ c! {
     fn SSLGetBufferedReadSize(s: Ref, o: *mut usize) -> i32 { ssl(s).map_or(-50, |s| { *o = s.plain.len() - s.at; 0 }) }
 }
 
-/// Le sole cose che `getrandom` chiede alla libc: la chiamata di sistema dei numeri a caso e il suo errore, senza parole.
-#[no_mangle]
+// Le sole cose che `getrandom` chiede alla libc: la chiamata di sistema dei numeri a caso e il suo errore, senza parole.
+instead!(syscall, 8 + 1, syscall);
 unsafe extern "C" fn syscall(n: usize, a: usize, b: usize, c: usize) -> isize { let r = raw!(n, a, b, c); if r < 0 { ERR = -r as i32; -1 } else { r as isize } }
 static mut ERR: i32 = 0;
 #[no_mangle]

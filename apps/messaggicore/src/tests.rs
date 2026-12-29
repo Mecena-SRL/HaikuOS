@@ -307,7 +307,7 @@ fn trama_passa_dal_relay() {
         let mb: [u8; 32] = cifra::unhex(&peer).unwrap().try_into().unwrap();
         assert!(relay.put(mb, 5, &cifra::unhex(&wire).unwrap()));
     }
-    assert_eq!(relay.waiting(), 1);
+    assert_eq!(relay.waiting(), 2, "il nome e il messaggio");
     let mb = b.vault.as_ref().unwrap().mailbox();
     for blob in relay.take(&mb, 6) {
         assert!(b.receive_wire(&cifra::hex(&blob)));
@@ -705,7 +705,7 @@ fn carta_arriva_su_trama() {
     assert!(a.accept_invite(&b.invite().unwrap(), "B"));
     type_(&mut a, "/luogo Bar | via Roma");
     a.key(13);
-    assert_eq!(deliver(&mut a, &mut [&mut b]), 2, "la prechiave e la carta");
+    assert_eq!(deliver(&mut a, &mut [&mut b]), 3, "prechiave, nome e carta");
     b.accept();
     assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
 }
@@ -1088,6 +1088,7 @@ fn profilo_il_nome_arriva_con_la_tilde_e_resta() {
     let (mut a, mut b) = (trama(1), trama(2));
     meet(&mut a, &mut b);
     a.account = "Anna".into();
+    a.told.clear();
     a.sel = a.chats.last().map(|c| c.id);
     a.out.clear();
     a.compose = "ciao".into();
@@ -1107,4 +1108,65 @@ fn profilo_il_nome_arriva_con_la_tilde_e_resta() {
     s.receive(Chan::Sms, "+39 333 1234567", "+39 333 1234567", "ciao");
     assert!(s.from_book(|_| Some("Carla".into())));
     assert_eq!(s.chats[0].name, "Carla");
+}
+
+#[test]
+fn copia_e_ripristino_senza_sessioni() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    // La busta col nome e l'invito, rimasta in coda dal primo messaggio.
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    let give = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, _, w) in core::mem::take(&mut from.out) {
+            to.receive_wire(&w);
+        }
+    };
+    let scrivi = |m: &mut Messaggi, t: &str| {
+        m.sel = m.chats.first().map(|c| c.id);
+        m.compose = t.into();
+        m.send();
+    };
+    let has = |m: &Messaggi, t: &str| m.chats.iter().flat_map(|c| &c.msgs).any(|x| x.text == t);
+    give(&mut b, &mut a);
+    scrivi(&mut a, "prima");
+    give(&mut a, &mut b);
+    scrivi(&mut b, "risposta");
+    give(&mut b, &mut a);
+    let copy = a.copy_text();
+    assert!(!copy.lines().any(|l| l.starts_with("P ")), "{copy}");
+    let old = a.copy_text();
+    // Apparecchio nuovo, con un altro seme.
+    let mut n = trama(9);
+    n.restore(&old, 7);
+    assert_eq!(n.vault.as_ref().unwrap().address(), a.vault.as_ref().unwrap().address());
+    assert!(has(&n, "prima") && has(&n, "risposta"));
+    scrivi(&mut n, "dal nuovo");
+    give(&mut n, &mut b);
+    assert!(has(&b, "dal nuovo"));
+    scrivi(&mut b, "ti leggo");
+    give(&mut b, &mut n);
+    assert!(has(&n, "ti leggo"));
+    // Anche chi era stato invitato ricomincia: ha l'invito dell'altro, arrivato col nome.
+    let mut m = trama(8);
+    m.restore(&b.copy_text(), 9);
+    scrivi(&mut m, "anch'io");
+    give(&mut m, &mut n);
+    assert!(has(&n, "anch'io"));
+}
+
+#[test]
+fn profilo_senza_nome_manda_solo_l_invito() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.told.clear();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().all(|c| !c.name.starts_with('~')), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    assert!(b.names.is_empty(), "{:?}", b.names);
 }

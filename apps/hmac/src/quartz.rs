@@ -134,11 +134,11 @@ c! {
 // Byte presi e dati.
 /// Un pezzo di memoria e come renderlo: la funzione, il suo dato, che cosa passarle.
 pub enum Bytes { Theirs(*const u8, usize, usize, usize), Ours(Ref) }
-impl Drop for Bytes { fn drop(&mut self) { unsafe { match *self { Bytes::Theirs(p, n, f, i) => if f != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *const u8, usize)>(f)(i, p, n) }, Bytes::Ours(d) => objc_release(d) } } } }
+impl Drop for Bytes { fn drop(&mut self) { unsafe { match *self { Bytes::Theirs(p, n, f, i) => if f != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *const u8, usize)>(arm::to(f))(i, p, n) }, Bytes::Ours(d) => objc_release(d) } } } }
 impl Bytes { pub unsafe fn all(&self) -> &[u8] { match *self { Bytes::Theirs(p, n, ..) => if p.is_null() { &[] } else { core::slice::from_raw_parts(p, n) }, Bytes::Ours(d) => { let (p, n): (*const u8, usize) = (send!(d, "bytes" => *const u8), send!(d, "length")); if p.is_null() { &[] } else { core::slice::from_raw_parts(p, n) } } } } }
 pub enum Sink { Data(Ref), Calls(usize, usize, usize) }
-impl Sink { pub unsafe fn put(&self, b: &[u8]) { match *self { Sink::Data(d) => cf::CFDataAppendBytes(d, b.as_ptr(), b.len() as isize), Sink::Calls(i, f, _) => { core::mem::transmute::<usize, extern "C" fn(usize, *const u8, usize) -> usize>(f)(i, b.as_ptr(), b.len()); } } } }
-impl Drop for Sink { fn drop(&mut self) { unsafe { match *self { Sink::Data(d) => objc_release(d), Sink::Calls(i, _, f) => if f != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(i) } } } } }
+impl Sink { pub unsafe fn put(&self, b: &[u8]) { match *self { Sink::Data(d) => cf::CFDataAppendBytes(d, b.as_ptr(), b.len() as isize), Sink::Calls(i, f, _) => { core::mem::transmute::<usize, extern "C" fn(usize, *const u8, usize) -> usize>(arm::to(f))(i, b.as_ptr(), b.len()); } } } }
+impl Drop for Sink { fn drop(&mut self) { unsafe { match *self { Sink::Data(d) => objc_release(d), Sink::Calls(i, _, f) => if f != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(f))(i) } } } } }
 unsafe fn owned(b: Vec<u8>) -> Ref { thing(&CGDataProvider, Bytes::Ours(made(Data(b)))) }
 c! {
     fn CGDataProviderCreateWithData(i: usize, p: *const u8, n: usize, free: usize) -> Ref { thing(&CGDataProvider, Bytes::Theirs(p, n, free, i)) }
@@ -147,18 +147,18 @@ c! {
     fn CGDataProviderCreateWithFilename(p: *const u8) -> Ref { folder::slurp(&text(p)).map_or(0, |b| owned(b)) }
     // `version, getBytes, skip, rewind, release`: si legge tutto subito.
     fn CGDataProviderCreateSequential(i: usize, c: *const usize) -> Ref {
-        let (read, free) = (core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, usize) -> usize>(*c.add(1)), *c.add(4));
+        let (read, free) = (core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, usize) -> usize>(arm::to(*c.add(1))), *c.add(4));
         let (mut v, mut b) = (Vec::new(), alloc::vec![0u8; 65536]);
         loop { let n = read(i, b.as_mut_ptr(), b.len()); if n == 0 { break; } v.extend_from_slice(&b[..n.min(65536)]); }
-        if free != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(free)(i); }
+        if free != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(free))(i); }
         owned(v)
     }
     // `version, getBytePointer, releaseBytePointer, getBytesAtPosition, releaseInfo`.
     fn CGDataProviderCreateDirect(i: usize, n: i64, c: *const usize) -> Ref {
         let n = n.max(0) as usize;
-        let v = if *c.add(1) != 0 { let p = core::mem::transmute::<usize, extern "C" fn(usize) -> *const u8>(*c.add(1))(i); let v = core::slice::from_raw_parts(p, n).to_vec(); if *c.add(2) != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *const u8)>(*c.add(2))(i, p); } v }
-            else { let mut v = alloc::vec![0; n]; core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, i64, usize) -> usize>(*c.add(3))(i, v.as_mut_ptr(), 0, n); v };
-        if *c.add(4) != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(*c.add(4))(i); }
+        let v = if *c.add(1) != 0 { let p = core::mem::transmute::<usize, extern "C" fn(usize) -> *const u8>(arm::to(*c.add(1)))(i); let v = core::slice::from_raw_parts(p, n).to_vec(); if *c.add(2) != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *const u8)>(arm::to(*c.add(2)))(i, p); } v }
+            else { let mut v = alloc::vec![0; n]; core::mem::transmute::<usize, extern "C" fn(usize, *mut u8, i64, usize) -> usize>(arm::to(*c.add(3)))(i, v.as_mut_ptr(), 0, n); v };
+        if *c.add(4) != 0 { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(*c.add(4)))(i); }
         owned(v)
     }
     fn CGDataProviderCopyData(p: Ref) -> Ref { match inside::<Bytes>(p, &CGDataProvider) { Some(b) => made(Data(b.all().to_vec())), None => 0 } }
@@ -331,8 +331,8 @@ c! {
     fn CGPathGetBoundingBox(r: Ref) -> Rect { path(r).map_or(NONE, |q| q.frame()) } fn CGPathGetPathBoundingBox(r: Ref) -> Rect { path(r).map_or(NONE, |q| hull(q.flat(SAME).into_iter().flat_map(|l| l.0))) } fn CGPathIsRect(r: Ref, to: *mut Rect) -> bool { let Some(q) = path(r) else { return false }; let k = q.frame(); let mut s = Path::default(); s.rect(k); let is = q.0.len() == 5 && q.points().all(|a| (a.x == k.at.x || a.x == k.right()) && (a.y == k.at.y || a.y == k.top())); if is && !to.is_null() { *to = k; } is }
     fn CGPathContainsPoint(r: Ref, m: *const Affine, at: Point, even: bool) -> bool { path(r).is_some_and(|q| within(&q.flat(SAME), by(m).of(at), even)) }
     // A ogni pezzo: che cosa è (0 vai, 1 linea, 2 e 3 curve, 4 chiudi) e i suoi punti.
-    fn CGPathApply(r: Ref, i: usize, f: extern "C" fn(usize, *const (i32, *const Point))) { on!(r q for s in q.clone().0 { let v = s.list().1; f(i, &(kind_of(&s), v.as_ptr())) }) }
-    fn CGPathApplyWithBlock(r: Ref, b: usize) { let f = core::mem::transmute::<usize, extern "C" fn(usize, *const (i32, *const Point))>((*(b as *const block::Block)).run); CGPathApply(r, b, f) }
+    fn CGPathApply(r: Ref, i: usize, f: extern "C" fn(usize, *const (i32, *const Point))) { let f = arm::fun(f); on!(r q for s in q.clone().0 { let v = s.list().1; f(i, &(kind_of(&s), v.as_ptr())) }) }
+    fn CGPathApplyWithBlock(r: Ref, b: usize) { let f = core::mem::transmute::<usize, extern "C" fn(usize, *const (i32, *const Point))>(arm::to((*(b as *const block::Block)).run)); CGPathApply(r, b, f) }
 }
 fn kind_of(s: &Seg) -> i32 { match s { M(_) => 0, L(_) => 1, Q(..) => 2, C(..) => 3, Z => 4 } }
 #[allow(non_snake_case)] fn CGPathAddRectTo(q: &mut Path, m: Affine, r: Rect) { let mut k = Path::default(); k.rect(r); q.0.extend(k.through(m).0); }
@@ -511,7 +511,7 @@ fn blend(mode: i32, d: u32, s: u32) -> u32 {
 /// Una tela: i suoi punti (nostri o del programma), come sono scritti, e quello che si è scelto finora.
 pub struct Canvas { pub at: *mut u8, pub w: usize, pub h: usize, pub step: usize, form: Form, own: Vec<u32>, info: u32, depth: usize, bits: usize, space: Ref, s: State, old: Vec<State>, path: Path, tm: Affine, layers: Vec<(Vec<u32>, *mut u8, usize, Form)>, free: (usize, usize) }
 const BLACK: Ink = Ink { v: [0.0, 0.0, 0.0, 1.0], tile: 0, model: 0 };
-impl Drop for Canvas { fn drop(&mut self) { unsafe { objc_release(self.space); if self.free.0 != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *mut u8)>(self.free.0)(self.free.1, self.at); } } } }
+impl Drop for Canvas { fn drop(&mut self) { unsafe { objc_release(self.space); if self.free.0 != 0 { core::mem::transmute::<usize, extern "C" fn(usize, *mut u8)>(arm::to(self.free.0))(self.free.1, self.at); } } } }
 unsafe fn canvas(at: *mut u8, w: usize, h: usize, depth: usize, bits: usize, step: usize, sp: Ref, info: u32) -> Canvas {
     let step = if step == 0 { (w * bits).div_ceil(8).next_multiple_of(4) } else { step };
     let mut own = Vec::new();
@@ -568,7 +568,7 @@ impl Canvas {
         let (kx, ky) = (w as f64 / sx, h as f64 / sy);
         c.s.m = moved(-t.at.at.x, -t.at.at.y).then(sized(kx, ky));
         if !t.colored { c.color(i.v); }
-        if t.draw != 0 { core::mem::transmute::<usize, extern "C" fn(usize, Ref)>(t.draw)(t.info, own); }
+        if t.draw != 0 { core::mem::transmute::<usize, extern "C" fn(usize, Ref)>(arm::to(t.draw))(t.info, own); }
         let back = m.back();
         let fold = |v: f64, n: usize| { let n = n as f64; (v - floor(v / n) * n) as usize };
         let px = &c.own;
@@ -708,11 +708,11 @@ impl Canvas {
 }
 
 pub struct Tile { info: usize, at: Rect, m: Affine, step: Size, colored: bool, draw: usize, free: usize }
-impl Drop for Tile { fn drop(&mut self) { if self.free != 0 { unsafe { core::mem::transmute::<usize, extern "C" fn(usize)>(self.free)(self.info) } } } }
+impl Drop for Tile { fn drop(&mut self) { if self.free != 0 { unsafe { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(self.free))(self.info) } } } }
 /// 256 colori in fila.
 pub struct Ramp(Vec<u32>);
 pub struct Function { info: usize, outputs: usize, range: [f64; 2], call: usize, free: usize }
-impl Drop for Function { fn drop(&mut self) { if self.free != 0 { unsafe { core::mem::transmute::<usize, extern "C" fn(usize)>(self.free)(self.info) } } } }
+impl Drop for Function { fn drop(&mut self) { if self.free != 0 { unsafe { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to(self.free))(self.info) } } } }
 pub struct Shading { c: Vec<u32>, a: Point, ra: f64, b: Point, rb: f64, round: bool, how: u32 }
 /// I colori di una sfumatura: dove stanno, e in mezzo si mescola.
 pub unsafe fn blendings(c: &[[f64; 4]], at: impl Fn(usize) -> f64) -> Ref {
@@ -722,7 +722,7 @@ pub unsafe fn blendings(c: &[[f64; 4]], at: impl Fn(usize) -> f64) -> Ref {
 unsafe fn shading(s: Ref, f: Ref, a: Point, ra: f64, b: Point, rb: f64, round: bool, how: u32) -> Ref {
     let Some(f) = inside::<Function>(f, &CGFunction) else { return 0 };
     let m = model(s);
-    let c = (0..256).map(|i| { let t = f.range[0] + (f.range[1] - f.range[0]) * i as f64 / 255.0; let mut o = alloc::vec![1.0; f.outputs.max(5)]; core::mem::transmute::<usize, extern "C" fn(usize, *const f64, *mut f64)>(f.call)(f.info, &t, o.as_mut_ptr()); dot(rgb(m, &o[..f.outputs])) }).collect();
+    let c = (0..256).map(|i| { let t = f.range[0] + (f.range[1] - f.range[0]) * i as f64 / 255.0; let mut o = alloc::vec![1.0; f.outputs.max(5)]; core::mem::transmute::<usize, extern "C" fn(usize, *const f64, *mut f64)>(arm::to(f.call))(f.info, &t, o.as_mut_ptr()); dot(rgb(m, &o[..f.outputs])) }).collect();
     thing(&CGShading, Shading { c, a, ra, b, rb, round, how })
 }
 macro_rules! draw { ($($n:ident($c:ident $(, $a:ident: $t:ty)*) $b:block)*) => { c! { $( fn $n(r: Ref $(, $a: $t)*) { if let Some($c) = ctx(r) $b } )* } } }
