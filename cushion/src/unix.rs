@@ -139,6 +139,7 @@ impl Session {
     /// L'indirizzo di un socket Unix (nessuno), o quello di rete di uno che parla con la sua stessa app.
     pub(crate) fn addr_of(o: &Obj, other: bool) -> Vec<u8> {
         match o {
+            Obj::Pipe(Some(End(p, _)), _) if !other && !p.borrow().name.is_empty() => return [&[1, 0][..], &p.borrow().name].concat(),
             Obj::Pipe(Some(End(p, _)), _) => p.borrow().ports.map(|p| (p.0, if other { p.2 } else { p.1 })),
             Obj::Unix(n) if n.borrow().port.is_none() => return [&[1, 0][..], &n.borrow().path].concat(),
             Obj::Unix(n) => n.borrow().port,
@@ -210,6 +211,7 @@ impl Session {
                         None => return Err(Halt::E(ECONNREFUSED)),
                     };
                     s2.0.borrow_mut().pass = n.borrow().pass;
+                    s2.0.borrow_mut().name = n.borrow().path.clone();
                     n.borrow_mut().calls.as_mut().ok_or(ECONNREFUSED)?.push_back((s2, x));
                 }
                 self.open_of(t, a[0])?.borrow_mut().obj = Obj::Pipe(Some(r), Some(y));

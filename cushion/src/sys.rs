@@ -199,7 +199,8 @@ impl Session {
 
     pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
         let p = self.p(t)?;
-        let max = if p.windows() { HANDLES } else { FOPEN };
+        // Android ne tiene aperti a migliaia.
+        let max = if p.windows() { HANDLES } else if p.root { 8 * FOPEN } else { FOPEN };
         let v = &mut p.fds;
         let i = (from..max).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
         if v.len() <= i {
@@ -1315,7 +1316,8 @@ impl Session {
         if thread && flags & 0x100 == 0 || flags & 0x80000 != 0 && tls >= USER {
             return Err(Halt::E(EINVAL));
         }
-        if self.tasks.len() >= 256 {
+        // Android da solo ne tiene qualche centinaio.
+        if self.tasks.len() >= if self.p(t)?.root { 4096 } else { 256 } {
             return Err(Halt::E(EAGAIN));
         }
         let tid = self.pid();
@@ -1349,7 +1351,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, own: p.own.clone(), space, mem, fds, cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done, zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, own: p.own.clone(), space, mem, fds, cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done, zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root, uid: p.uid };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -2005,18 +2007,31 @@ impl Session {
             186 => Ok(self.tasks[t].tid as u64),
             // Il primo processo ha per padre chi lo ha avviato, che non è `init` (1): chi legge 1 si crede orfano e si chiude.
             110 => Ok(if self.tasks[t].pid == self.root { self.root - 1 } else { self.p(t)?.parent } as u64),
-            102 | 104 | 107 | 108 | 122 | 123 => Ok(if self.p(t)?.root { 0 } else { UID }),
+            102 | 104 | 107 | 108 | 122 | 123 => Ok(self.p(t).map(|p| if p.root { p.uid as u64 } else { UID })?),
             118 | 120 => {
-                let u = if self.p(t)?.root { 0 } else { UID as u32 };
+                let u = self.p(t).map(|p| if p.root { p.uid } else { UID as u32 })?;
                 for x in &a[..3] {
                     self.m(t)?.write(*x, &u.to_le_bytes())?;
                 }
                 Ok(0)
             }
-            105 | 106 | 113 | 114 | 116 | 117 | 119 => Ok(0),
+            // `setuid`, `setreuid`, `setresuid`: conta quello effettivo; -1 lascia com'è.
+            105 | 113 | 117 => {
+                let u = a[(nr != 105) as usize] as u32;
+                let p = self.p(t)?;
+                if p.root && u != u32::MAX {
+                    p.uid = u;
+                }
+                Ok(0)
+            }
+            106 | 114 | 116 | 119 => Ok(0),
             115 => Ok(0),
-            // Nessun privilegio.
-            125 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[0; 24]) }),
+            // Nessun privilegio, se non per l'amministratore (Android chiede di poter tenere sveglio il computer).
+            125 => {
+                // Per parte bassa e alta: effettivi, permessi, ereditabili.
+                let c: u32 = if self.p(t)?.root { !0 } else { 0 };
+                zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[c, c, 0, c, c, 0].map(u32::to_le_bytes).concat()) })
+            }
             // `capset`: non c'è niente da togliere.
             126 => Ok(0),
             // `inotify`: si accetta tutto ma non arriva niente, e chi guarda una cartella si aggiorna quando glielo dicono.
@@ -2486,6 +2501,9 @@ impl Session {
 }
 
 impl crate::binder::Peers for Session {
+    fn uid(&mut self, pid: i32) -> u32 {
+        self.procs.get(&pid).map_or(UID as u32, |p| if p.root { p.uid } else { UID as u32 })
+    }
     fn read(&mut self, pid: i32, at: u64, len: u64) -> Result<Vec<u8>, i64> {
         self.procs.get_mut(&pid).ok_or(ESRCH)?.mem.get(at, len)
     }

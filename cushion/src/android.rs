@@ -62,6 +62,11 @@ dalvik.vm.heapsize=256m
 ro.hardware.egl=angle
 ro.hardware.vulkan=pastel
 ro.property_service.version=2
+ro.sf.lcd_density=160
+waydroid.xdg_runtime_dir=/run/user/1000
+waydroid.wayland_display=wayland-0
+waydroid.stub_sensors_hal=1
+sys.use_memfd=true
 ";
 
 /// Mette `/system`, `/apex` e `/vendor` delle immagini nell'albero, con le proprietà di sistema e la configurazione del caricatore.
@@ -78,7 +83,7 @@ pub fn mount<D: Disk + 'static>(t: &mut Tree, disks: Vec<D>) -> Option<()> {
     }
     // Le cartelle che `init` prepara, dal suo copione.
     let init = whole(t, "/system/etc/init/hw/init.rc")?;
-    for d in init.lines().filter_map(|l| l.trim().strip_prefix("mkdir ")?.split_whitespace().next()).chain(["/tmp", "/data", "/mnt/user/0"]) {
+    for d in init.lines().filter_map(|l| l.trim().strip_prefix("mkdir ")?.split_whitespace().next()).chain(["/tmp", "/data", "/mnt/user/0", "/data/user_de/0", "/data/misc_de/0", "/data/misc_ce/0", "/data/system_de/0", "/data/system_ce/0"]) {
         if d.starts_with("/data") || d.starts_with("/mnt") || d == "/tmp" {
             // Un collegamento già lì (verso un'altra cartella) resta com'è.
             let _ = t.dirs(d);
@@ -88,6 +93,8 @@ pub fn mount<D: Disk + 'static>(t: &mut Tree, disks: Vec<D>) -> Option<()> {
     let vendor = whole(t, "/vendor/build.prop").unwrap_or_default();
     t.put("/dev/__properties__", What::File, properties(&[&prop, VENDOR, &vendor]), false).ok()?;
     t.put("/init.environ.rc", What::File, env, false).ok()?;
+    // Il nostro `netd` (`android/Netd.java`).
+    t.put("/netd.dex", What::File, include_bytes!("../android/netd.dex").to_vec(), false).ok()?;
     // Al posto di `linkerconfig`, che vuole anche `apexd`: uno spazio di nomi con tutte le librerie, e quelli che qualcuno
     // chiede per nome (`system` e uno per APEX) vi rimandano.
     let apex = t.dirs("/apex").ok()?;

@@ -201,6 +201,8 @@ pub(crate) struct Pipe {
     pass: bool,
     /// È un collegamento dell'app con sé stessa in rete (`127.0.0.1`): la porta di chi legge e quella dell'altro.
     ports: Option<(bool, u16, u16)>,
+    /// Il nome dove si è stati chiamati: `getsockname` di chi ha risposto (Android lo controlla).
+    name: Vec<u8>,
 }
 
 impl Pipe {
@@ -327,6 +329,8 @@ pub(crate) struct Proc {
     alone: bool,
     /// Si crede l'amministratore (`unshare(CLONE_NEWUSER)`): nel suo mondo lo è, fuori non cambia niente.
     root: bool,
+    /// Chi dice di essere un processo dell'amministratore: cambia con `setuid` (Android), i privilegi restano.
+    uid: u32,
 }
 
 impl Proc {
@@ -500,7 +504,7 @@ impl Session {
     pub(crate) fn born(&mut self, img: Loaded, from: Option<i32>, fds: Vec<Option<Fd>>, cwd: u64, now: u64) -> i32 {
         let pid = self.pid();
         let (group, alone) = from.and_then(|f| self.procs.get(&f)).map_or((pid, false), |p| (p.group, p.alone));
-        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, own: None, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, born: now, ran: 0, alone, root: false });
+        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, own: None, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, born: now, ran: 0, alone, root: false, uid: 0 });
         self.tasks.push(Task::new(pid, pid, img.cpu));
         pid
     }
