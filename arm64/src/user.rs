@@ -372,6 +372,50 @@ extern "C" fn user_irq(f: *const Frame) {
     }
 }
 
+/// L'app grande (`x86.rs`) in EL0: la sua regione, per controllare quello che chiede di scrivere.
+#[cfg(feature = "x86")]
+static mut BIG: (u64, u64) = (0, 0);
+
+/// Esegue l'app grande fino alla sua uscita, con gli interrupt chiusi: è la prova d'avvio, sul core 0 e da sola.
+#[cfg(feature = "x86")]
+pub fn run_big(ttbr: u64, pc: u64, sp: u64, mem: &[u8]) -> u64 {
+    // SAFETY: un core solo usa `BIG` e lo stack dell'app 0.
+    unsafe {
+        BIG = (mem.as_ptr() as u64, mem.len() as u64);
+        let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = 0;
+        *((top - 24) as *mut u64) = 0;
+        mmu::switch(ttbr);
+        let r = user_enter(pc, sp, 0, top, 0x3c0);
+        mmu::switch(mmu::kernel_ttbr());
+        BIG = (0, 0);
+        r
+    }
+}
+
+/// `svc` dell'app grande: 100 scrive sul seriale, 1 esce col suo codice.
+#[cfg(feature = "x86")]
+fn big_call(regs: *mut u64) -> bool {
+    // SAFETY: `regs` è il frame salvato; `BIG` non cambia mentre l'app gira.
+    unsafe {
+        let ((pa, len), nr, a, n) = (BIG, *regs.add(8), *regs, *regs.add(1));
+        if len == 0 {
+            return false;
+        }
+        match nr {
+            100 => {
+                let at = a.wrapping_sub(USER_BASE);
+                if at <= len && n <= len - at {
+                    core::slice::from_raw_parts((pa + at) as *const u8, n as usize).iter().for_each(|&c| crate::putc(c));
+                }
+            }
+            SYS_THREAD_END => user_leave(a),
+            _ => *regs = userland::EFAULT,
+        }
+        true
+    }
+}
+
 /// Eccezione da EL0. `regs` = x0..x30 salvati: per `svc` si scrive l'esito in x0 e si torna all'app.
 #[no_mangle]
 extern "C" fn user_trap(regs: *mut u64) {
@@ -383,6 +427,10 @@ extern "C" fn user_trap(regs: *mut u64) {
         asm!("mrs {}, far_el1", out(reg) far);
     }
     let ec = (esr >> 26) & 0x3f;
+    #[cfg(feature = "x86")]
+    if ec == 0x15 && big_call(regs) {
+        return;
+    }
     let app = current().0;
     if LIFE.dying(app) {
         // SAFETY: si arriva qui solo da EL0, quindi dopo `user_enter`.

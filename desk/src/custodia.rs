@@ -194,7 +194,8 @@ fn rel(fs: &Fs, id: Id) -> Option<String> {
         Some(s) if s != id && fs.is_within(id, s) => format!(".Shared/{}", fs.rel(s, id)?),
         _ => return None,
     };
-    let nascosto = r.split('/').enumerate().any(|(i, p)| p.starts_with('.') && !(i == 0 && (p == ".Trash" || p == ".Shared")));
+    // `.obsidian` è la cartella delle scelte di Obsidian: senza, la raccolta non torna com'era.
+    let nascosto = r.split('/').enumerate().any(|(i, p)| p.starts_with('.') && p != ".obsidian" && !(i == 0 && (p == ".Trash" || p == ".Shared")));
     (!nascosto && r != ".Trash" && r.split('/').next() != Some("Library")).then_some(r)
 }
 
@@ -248,6 +249,10 @@ pub fn carica(fs: &mut Fs, mut disco: Box<dyn Disco>) {
                 }
             }
         };
+        // I documenti letti prima di qui non hanno la data: la dà il disco.
+        if !v.cartella {
+            fs.node_mut(id).mtime = v.mtime;
+        }
         if fs.node(id).parent == fs.trash {
             let casa = fs.home;
             fs.node_mut(id).from = Some(casa);

@@ -76,6 +76,7 @@ fn matches(pattern: &str, name: &str) -> bool {
 
 impl Pc {
     /// Il percorso pieno di un nome come lo scrive il programma: senza disco per `C:`, con `D:` davanti per il CD.
+    fn is_dir(&self, p: &str) -> bool { self.files.iter().any(|f| f.name.strip_prefix(p).is_some_and(|r| r.starts_with('\\'))) }
     pub(crate) fn path(&self, name: &str) -> String {
         let mut name = name.to_ascii_uppercase().replace('/', "\\");
         let drive = if name.get(1..2) == Some(":") { name.drain(..2).next() } else { None };
@@ -354,9 +355,23 @@ impl Pc {
             }
             0x30 => { self.set(AX, 0x0005); self.set(BX, 0); }
             0x33 => self.set(DX, 0),
+            // Le cartelle stanno nei nomi dei file; una vuota è un segnaposto che finisce con `\`.
+            0x39 => {
+                let p = self.name(DS, dx);
+                if p.is_empty() || p.starts_with("D:") || self.is_dir(&p) || self.find_file(&p).is_some() { self.fail(5); }
+                else { self.files.push(File { name: p + "\\", data: Vec::new(), dirty: true, far: None }); self.changed = true; }
+            }
+            0x3a => {
+                let p = self.name(DS, dx) + "\\";
+                let inside = self.files.iter().filter(|f| f.name.starts_with(&p)).count();
+                match self.files.iter().position(|f| f.name == p) {
+                    Some(i) if inside == 1 => { let f = &mut self.files[i]; f.name.clear(); f.dirty = true; self.changed = true; }
+                    _ => self.fail(5),
+                }
+            }
             0x3b => {
                 let p = self.name(DS, dx);
-                if p.is_empty() || p == "D:" || self.files.iter().any(|f| f.name.strip_prefix(&p).is_some_and(|r| r.starts_with('\\'))) {
+                if p.is_empty() || p == "D:" || self.is_dir(&p) {
                     // Cambiare cartella sull'altro disco non cambia disco.
                     if p.starts_with("D:") == self.dos.cwd.starts_with("D:") { self.dos.cwd = p; } else { self.dos.other = p; }
                 } else { self.fail(NO_PATH); }
@@ -407,7 +422,9 @@ impl Pc {
             }
             0x43 => {
                 let p = self.name(DS, dx);
-                match self.find_file(&p) { Some(_) => self.set(CX, 0x20), None => self.fail(NO_FILE) }
+                if p.is_empty() || self.is_dir(&p) { self.set(CX, 0x10); }
+                else if self.find_file(&p).is_some() { self.set(CX, 0x20); }
+                else { self.fail(NO_FILE); }
             }
             // Informazioni sul dispositivo: la console o un file.
             0x44 => match al {
@@ -437,7 +454,7 @@ impl Pc {
             }
             0x4e | 0x4f => {
                 let (seg, off) = self.dos.dta;
-                let dta = ((seg as u32) << 4) + off as u32;
+                let dta = if self.cpu.protected { self.base_of(seg) } else { (seg as u32) << 4 } + off as u32;
                 if f == 0x4e {
                     let pattern = self.name(DS, dx);
                     self.poke(dta, 1, self.dos.finds.len() as u32);

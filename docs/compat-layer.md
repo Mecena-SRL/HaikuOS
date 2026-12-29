@@ -266,8 +266,16 @@ programma che lo tiene aggiornato e in un `.msi`, e si apre lo stesso. Confronta
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
 WinRAR 7.23, VLC 3.0.24, LibreOffice 26.8 (376 MB, 13 000 file: si leggono un pezzo per volta), Edge 159 (296 MB, 1 GB aperto: per prepararlo
 servono 2,2 GB di memoria). Delle lingue di un `.msi` si tengono italiano e
-inglese. **Non ancora:** setup chiusi con una password, divisi in più
-file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
+inglese.
+
+**Quelli che non sappiamo leggere girano** (fatti con InstallShield, Wise, o in casa; Inno Setup prima della 5.5; con una password; quelli che scaricano il
+resto). Il doppio clic li apre nella sandbox come programmi qualunque, con un disco `C:` vuoto: si seguono le loro pagine, e quando hanno finito
+quello che hanno lasciato lì (file, chiavi del registro, collegamenti del menu Start) diventa la scheda di Installa, e poi un `.hwin`
+(`Run::lascia` in `desk/src/linux.rs`, `raccolto` in `scarta/src/setup.rs`). Al computer non tocca niente: chi si ferma a metà non lascia tracce. L'app tiene i
+percorsi che il setup ha scritto nel registro. Un'app portatile, che si scompatta accanto al suo `.exe`, vale uguale. Servizi, driver e riavvii
+rispondono come a chi non può o ha già finito. Se si ferma un programma chiamato dal setup, la finestra dice quale funzione mancava.
+Provati facendoli girare apposta: 7-Zip 24.09 a 32 bit, WinRAR 7.01 a 32 bit, mGBA (Inno Setup, scritto in Delphi), VLC
+Portable (NSIS). **Non ancora:** quelli a 16 bit, e un `.msi` chiamato dal setup.
 
 **Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
 l'**officina** (§0), che gira nel layer con la memoria delle app e scrive il pacchetto a pezzi sul disco: stesso lettore (`scarta/`), stesso

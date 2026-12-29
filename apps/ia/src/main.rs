@@ -6,10 +6,12 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use haiku_ia::ascolto::{self, Ascolto, Finestra};
 use haiku_ia::ocr::{Immagine, Ocr, Riquadro};
 use haiku_ia::{chat::Da, gguf::Gguf, Chat, Model, Team, Tokenizer};
 use haiku_memcore::heap::Heap;
@@ -91,7 +93,10 @@ impl Team for Squadra {
 }
 
 static mut OCCHI: Option<Ocr<'static>> = None;
-static mut RIGHE: alloc::vec::Vec<Riquadro> = alloc::vec::Vec::new();
+static mut RIGHE: Vec<Riquadro> = Vec::new();
+static mut ORECCHIE: Option<Ascolto<'static>> = None;
+/// Il suono da trascrivere, dove si è arrivati e la finestra in corso.
+static mut SUONO: (Vec<f32>, usize, Option<Finestra>) = (Vec::new(), 0, None);
 
 /// La memoria di lavoro, data all'allocatore la prima volta.
 fn memoria(r: &abi::Richiesta) {
@@ -102,18 +107,57 @@ fn memoria(r: &abi::Richiesta) {
     }
 }
 
-/// I pezzi della zona dell'OCR: le due reti, i caratteri, l'immagine.
-fn zona(r: &abi::Richiesta) -> ([&'static [u8]; 3], Immagine<'static>) {
-    let mut at = abi::OCR_DATI;
-    let parti = r.ocr.map(|len| {
+/// I tre file di una zona che comincia a `at`, e dove comincia ciò che li segue.
+fn parti(r: &abi::Richiesta, mut at: u64) -> ([&'static [u8]; 3], u64) {
+    let parti = r.parti.map(|len| {
         // SAFETY: il kernel l'ha mappata, lunga quanto dice, e resta finché il processo vive.
         let p = unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) };
         at += len.next_multiple_of(4096);
         p
     });
+    (parti, at)
+}
+
+/// I pezzi della zona dell'OCR: le due reti, i caratteri, l'immagine.
+fn zona(r: &abi::Richiesta) -> ([&'static [u8]; 3], Immagine<'static>) {
+    let (parti, at) = parti(r, abi::OCR_DATI);
     let (w, h) = (r.larga as usize, r.alta as usize);
     // SAFETY: come sopra; allineata alla pagina.
     (parti, Immagine { px: unsafe { core::slice::from_raw_parts(at as *const u32, w * h) }, larga: w })
+}
+
+/// Un passo dell'ascolto: apre la finestra che viene o scrive il prossimo pezzo di testo.
+fn ascolta(r: &mut abi::Richiesta) -> Option<u64> {
+    // SAFETY: come per `CHAT`.
+    let (orecchie, (suono, at, finestra)) = unsafe { ((*addr_of_mut!(ORECCHIE)).as_ref()?, &mut *addr_of_mut!(SUONO)) };
+    let squadra = Squadra(1 + r.aiutanti as usize);
+    let mut testo = alloc::string::String::new();
+    r.len = 0;
+    match finestra {
+        Some(f) => {
+            if !orecchie.passo(f, &mut testo, &squadra)? {
+                *finestra = None;
+                testo.push('\n');
+            }
+        }
+        None => {
+            // ponytail: finestre da 30 s tagliate di netto; si taglia sulle pause se le parole spezzate danno noia.
+            let pezzo = &suono[*at..suono.len().min(*at + ascolto::FINESTRA)];
+            if pezzo.is_empty() {
+                return Some(abi::FINE);
+            }
+            *at += pezzo.len();
+            // Sul silenzio il modello inventa: si salta.
+            if pezzo.iter().any(|v| v.abs() > 0.02) {
+                *finestra = Some(orecchie.finestra(pezzo, &squadra)?);
+            }
+        }
+    }
+    // Un passo scrive un pezzo di parola: sta sempre nel buffer.
+    let n = testo.len().min(abi::TESTO);
+    r.testo[..n].copy_from_slice(&testo.as_bytes()[..n]);
+    r.len = n as u64;
+    Some(abi::ALTRO)
 }
 
 fn prepara(r: &abi::Richiesta) -> Option<Chat<'static, 'static>> {
@@ -203,6 +247,27 @@ pub extern "C" fn _start(r: &mut abi::Richiesta) -> ! {
                 None => abi::ROTTO,
             }
         }
+        abi::ASCOLTA => {
+            memoria(r);
+            static PIU: AtomicBool = AtomicBool::new(false);
+            if !PIU.swap(true, SeqCst) {
+                // SAFETY: la zona in più che il kernel ha mappato, sopra la memoria di lavoro.
+                solo_io(|h| unsafe { h.extend(abi::ASCOLTO_MEMORIA as usize, r.extra as usize) })
+            }
+            let ([codifica, scrivi, vocabolario], at) = parti(r, abi::ASCOLTO_DATI);
+            // SAFETY: come per `CHAT`.
+            let (orecchie, suono) = unsafe { (&mut *addr_of_mut!(ORECCHIE), &mut *addr_of_mut!(SUONO)) };
+            if orecchie.is_none() {
+                *orecchie = core::str::from_utf8(vocabolario).ok().and_then(|v| Ascolto::new(codifica, scrivi, v));
+            }
+            // SAFETY: i campioni che il kernel ha copiato, allineati alla pagina.
+            let campioni = unsafe { core::slice::from_raw_parts(at as *const i16, r.larga as usize) };
+            let campioni: Vec<f32> = campioni.iter().map(|&v| v as f32 / 32768.0).collect();
+            *suono = (ascolto::a_16k(&campioni, r.alta as usize), 0, None);
+            r.len = 0;
+            if orecchie.is_some() { abi::ALTRO } else { abi::ROTTO }
+        }
+        abi::ASCOLTA_PASSO => ascolta(r).unwrap_or(abi::ROTTO),
         _ => abi::ROTTO,
     };
     FINITO.store(r.giro, SeqCst);

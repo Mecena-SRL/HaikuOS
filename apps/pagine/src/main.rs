@@ -180,6 +180,12 @@ struct App {
     mark: Option<(usize, u32, [f32; 4])>,
     /// Menu a tendina aperto: pagina, campo, voce accesa.
     list: Option<(usize, Field, usize)>,
+    /// Testo letto con l'OCR dalle pagine che non ne hanno (scansioni).
+    scans: BTreeMap<usize, String>,
+    /// Pagina che l'OCR sta leggendo, e se il testo va negli appunti.
+    reading: Option<(usize, bool)>,
+    /// La ricerca aspetta che questa pagina sia letta.
+    want: Option<usize>,
 }
 
 /// I riquadri di una fila di lettere, uno per riga.
@@ -305,7 +311,17 @@ impl App {
         };
         let i = self.letters(p);
         let (_, t, c) = &self.letters[i];
-        let s = haiku_pdf::testo(t, &c[a.min(c.len())..b.min(c.len())]);
+        let mut s = haiku_pdf::testo(t, &c[a.min(c.len())..b.min(c.len())]);
+        if c.is_empty() {
+            // Una scansione: si legge con l'OCR, poi il sistema lo mette negli appunti.
+            match self.scans.get(&p) {
+                Some(t) if !t.is_empty() => s.clone_from(t),
+                _ => {
+                    self.scans.remove(&p);
+                    return self.read_page(out, p, true);
+                }
+            }
+        }
         let mut at = 0;
         // A pezzi: la richiesta porta pochi KB.
         for k in 0..s.len().div_ceil(4000).min(64) {
@@ -668,6 +684,8 @@ impl App {
         self.tiles.clear();
         self.thumbs.clear();
         self.fields.clear();
+        self.scans.clear();
+        (self.reading, self.want) = (None, None);
         (self.mark, self.list) = (None, None);
         self.note = "";
     }
@@ -680,29 +698,94 @@ impl App {
 
     /// Cerca in una pagina ancora da guardare; vero se ha lavorato. Spazi e maiuscole non contano.
     fn scan(&mut self) -> bool {
-        if self.query.is_empty() || self.next >= self.pages() || self.hits.len() >= 2000 {
+        if self.query.is_empty() || self.next >= self.pages() || self.hits.len() >= 2000 || self.reading.is_some() {
             return false;
         }
         let p = self.next;
-        self.next += 1;
         let want: String = self.query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
         let Some((t, c)) = self.doc.as_ref().map(|d| d.letters(p)) else { return false };
-        let (mut s, mut idx) = (String::new(), Vec::new());
-        for (k, ch) in c.iter().enumerate() {
-            for l in t.get(ch.at as usize..ch.at as usize + ch.len as usize).unwrap_or("").chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase) {
-                s.push(l);
-                idx.resize(s.len(), k as u32);
-            }
+        if c.is_empty() && !self.scans.contains_key(&p) {
+            self.want = Some(p);
+            return false;
         }
+        self.next += 1;
         let first = self.hits.is_empty();
-        if !want.is_empty() {
-            for (at, m) in s.match_indices(want.as_str()) {
-                self.hits.push((p, idx[at], idx[at + m.len() - 1]));
+        if c.is_empty() {
+            // Letta con l'OCR: si sa in che pagina, non dove.
+            let s: String = self.scans[&p].chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+            if !want.is_empty() {
+                self.hits.extend(s.match_indices(want.as_str()).map(|_| (p, u32::MAX, u32::MAX)));
+            }
+        } else {
+            let (mut s, mut idx) = (String::new(), Vec::new());
+            for (k, ch) in c.iter().enumerate() {
+                for l in t.get(ch.at as usize..ch.at as usize + ch.len as usize).unwrap_or("").chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase) {
+                    s.push(l);
+                    idx.resize(s.len(), k as u32);
+                }
+            }
+            if !want.is_empty() {
+                for (at, m) in s.match_indices(want.as_str()) {
+                    self.hits.push((p, idx[at], idx[at + m.len() - 1]));
+                }
             }
         }
         if first && !self.hits.is_empty() {
             self.show_hit();
         }
+        true
+    }
+
+    /// Disegna la pagina `p` e la dà all'OCR del sistema (op 26); `copy` = il testo va negli appunti.
+    fn read_page(&mut self, out: &mut Out, p: usize, copy: bool) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let (w, h) = d.size(p);
+        // Circa 150 punti per pollice, senza far scoppiare la memoria con fogli enormi.
+        let k = (2.0f32).min(1700.0 / w.max(h));
+        let (w, h) = ((w * k) as i32, (h * k) as i32);
+        let page = d.render(p, k, 0, 0, w.max(1), h.max(1));
+        let mut q = Cmds { b: &mut out.cmds, n: 0 };
+        q.req16(26, self.file, &(w.max(1) as u16).to_le_bytes(), copy as u32, &region(page.px.as_ptr().cast(), page.px.len() * 4), &mut out.reply);
+        let got = q.file_wait(&mut out.reply);
+        if got.is_some_and(|n| n > 0) && out.cmds[0] == 0 {
+            self.reading = Some((p, copy));
+            self.note = "Leggo il testo della scansione...";
+        } else {
+            self.scans.insert(p, String::new());
+            self.note = "Non riesco a leggere il testo della scansione.";
+        }
+    }
+
+    /// Un passo dell'OCR: a pagina finita il testo si tiene. Vero se c'è da ridisegnare.
+    fn poll(&mut self, out: &mut Out) -> bool {
+        let Some((p, copy)) = self.reading else { return false };
+        let mut ask = |off: u32| {
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(29, self.file, b"", off, &[], &mut out.reply);
+            d.file_wait(&mut out.reply).map(|n| out.cmds[..n].to_vec()).unwrap_or_default()
+        };
+        let first = ask(1);
+        if first.first() == Some(&0) {
+            return false;
+        }
+        let mut text = Vec::new();
+        if first.first() == Some(&1) {
+            for k in 2..32 {
+                let part = ask(k);
+                text.extend_from_slice(part.get(1..).unwrap_or_default());
+                if part.len() <= 4000 {
+                    break;
+                }
+            }
+        }
+        self.reading = None;
+        self.note = match (first.first(), copy, text.is_empty()) {
+            (Some(1), true, false) => "Testo copiato.",
+            (Some(1), true, true) => "In questa pagina non trovo testo.",
+            (Some(1), ..) => "",
+            _ => "Non riesco a leggere il testo della scansione.",
+        };
+        self.scans.insert(p, String::from_utf8_lossy(&text).into_owned());
         true
     }
 
@@ -1518,7 +1601,14 @@ extern "C" fn vai() -> ! {
             d.req16(15, 0, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
         }
-        if handled == 0 {
+        if a.reading.is_some() {
+            // Ogni giro una riga; i tasti arrivati intanto si prendono al giro dopo.
+            dirty = a.poll(out);
+            handled = 0;
+        } else if let Some(p) = a.want.take().filter(|_| handled == 0) {
+            a.read_page(out, p, false);
+            dirty = true;
+        } else if handled == 0 {
             let before = a.hits.len();
             dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages()) || a.more;
             call(&IDLE, &mut out.reply);

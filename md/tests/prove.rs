@@ -214,3 +214,17 @@ fn formule_e_totali() {
     let bad = View::parse("formula: x = prezzo * / 2\n");
     assert_eq!(bad.value(e, "x"), None);
 }
+
+#[test]
+fn obsidian_commenti_blocchi_e_lavagna() {
+    let n = haiku_md::parse("Uno %%nascosto%% due ^ab12\n\n%%\n# no\n%%\n\nTre x^2\n");
+    let t: Vec<String> = n.blocks.iter().map(|b| b.text()).collect();
+    assert_eq!(t, ["Uno  due", "Tre x^2"]);
+    let src = r#"{"nodes":[{"id":"g","type":"group","x":0,"y":0,"width":100,"height":100,"background":"a.png"}],"edges":[{"id":"e","fromNode":"g","fromSide":"right","toNode":"g","toEnd":"none"}],"metadata":{"v":[1]}}"#;
+    let c = haiku_md::canvas::Canvas::parse(src);
+    let out = c.write();
+    for k in [r#""background":"a.png""#, r#""fromSide":"right""#, r#""toEnd":"none""#, r#""metadata":{"v":[1]}"#] {
+        assert!(out.contains(k), "{out}");
+    }
+    assert_eq!(haiku_md::canvas::Canvas::parse(&out), c);
+}
