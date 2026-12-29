@@ -20,7 +20,7 @@ pub const BLUETOOTH: &str = "bluetooth";
 pub const SOF: &str = "audio-sof";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 28] = [
+const LIST: [(&str, &str, usize, &str); 30] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -54,6 +54,8 @@ const LIST: [(&str, &str, usize, &str); 28] = [
     (SOF, "ace1.tar.lzma", 521548, "40c5093595b95a8e4e25298f07e6a68cb8979552956db311282bcc17bdc6dd29"),
     (SOF, "ace2.tar.lzma", 496749, "f55b859ea18a190d27ea41c00964fedf1a1e40bc4513f87b49872620ce1a2568"),
     (SOF, "ace3.tar.lzma", 270724, "df6adbc4e5c5f00c32d4bc273bc6814522512c2f7969ecbf6e9f9e52bd6c50aa"),
+    (SOF, "cavs18.tar.lzma", 200379, "550a524b952bcb585c17f8bb2d39a45a342a6b9b1f33590bd33b5b5047fd6290"),
+    (SOF, "cavs20.tar.lzma", 215458, "5185b6cca90783ded4d30c9719d7cc78a66dae2c50a16b90df2ac95b10e1f151"),
     (SOF, "cavs25.tar.lzma", 313902, "bba71c35f20a3e79600bfe4ee70ed80cd73d4839dcf55b3fd5395f5e39a68fca"),
 ];
 

@@ -22,6 +22,7 @@ pub mod fmt;
 pub mod gm;
 pub mod hal;
 pub mod hda;
+mod ipc3;
 pub mod midi;
 pub mod nhlt;
 pub mod pipe;

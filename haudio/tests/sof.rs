@@ -1,6 +1,6 @@
 //! Il DSP dei portatili Intel contro uno finto: controller HDA con un codec da due altoparlanti, ROM, firmware che risponde ai
 //! messaggi, microfoni digitali, chip sul bus SoundWire. È severo dove lo è quello vero (l'ordine dell'accensione, il risparmio di energia, le conferme) e
-//! diverso per ognuna delle quattro generazioni. I fatti vengono da Linux `sound/soc/sof/intel`.
+//! diverso per ogni generazione; prima dell'undicesima il firmware parla un'altra lingua (IPC3). I fatti vengono da Linux `sound/soc/sof/intel`.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -36,8 +36,14 @@ const SW1C: usize = SW + 0x1C;
 const PP: usize = 0x800;
 const SPIB: usize = 0x700;
 
-/// Un firmware con tre moduli: il secondo copia. 96 e 192 fotogrammi per blocco costano diverso.
-fn firmware() -> Vec<u8> {
+/// Un firmware con tre moduli: il secondo copia. 96 e 192 fotogrammi per blocco costano diverso. Nella lingua di prima il file dice
+/// solo quanto è lunga la sua intestazione.
+fn firmware(gen: Gen) -> Vec<u8> {
+    if gen < Gen::Cavs25 {
+        let mut f = [&0x6E61_4D58u32.to_le_bytes()[..], &0x400u32.to_le_bytes(), &[0; 0x3F8], b"$CPD"].concat();
+        f.extend((0..0x4EFCu32).map(|i| (i * 7) as u8));
+        return f;
+    }
     let at = 0x400;
     let mut f = vec![0u8; at + 0x4F00];
     let mut put = |o: usize, v: u32| f[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -79,8 +85,24 @@ struct Chain {
     module: Option<Vec<u32>>,
 }
 
+/// La lingua di prima: i pezzi che ci sono (numero e genere: 16 è la catena), come sono uniti, le coppie di microfoni regolate, e a che
+/// punto è il flusso: 0 niente, 1 catena completa, 2 pronto, 3 va. Poi il flusso del controller.
+#[derive(Default)]
+struct Old {
+    parts: HashMap<u32, u32>,
+    links: Vec<(u32, u32)>,
+    pairs: u32,
+    stage: u8,
+    index: usize,
+    /// La risposta pronta, e da quando.
+    reply: Option<(u64, i32)>,
+}
+
 struct Model {
     gen: Gen,
+    was: Old,
+    /// I bit dei nuclei cambiati da poco: si vedono dopo un po'.
+    flip: u32,
     /// Flussi d'uscita del controller.
     outs: usize,
     now: u64,
@@ -112,18 +134,35 @@ struct Model {
     /// Niente codec HDA: come i portatili che hanno solo SoundWire.
     bare: bool,
     stuck: bool,
+    /// Il firmware cade invece di presentarsi, o al primo messaggio; o rifiuta un messaggio (quanti ne passano prima).
+    sick: bool,
+    fragile: bool,
+    refuse: Option<u32>,
     log: Vec<&'static str>,
 }
 
 impl Model {
     fn new(gen: Gen) -> Model {
+        // Chi c'era prima ha lasciato un messaggio.
+        let stale = if gen <= Gen::Cavs25 { HashMap::from([(0xC0, FULL | 0x1234)]) } else { HashMap::new() };
         Model {
-            gen, outs: 9, now: 0, hda: HashMap::from([(0x1030, 1 << 13), (0x1048, 0x9A)]), dsp: HashMap::new(), pci: HashMap::from([(0x48, 0x42), (0x44, 0x100)]), pages: vec![], code: vec![], rp: 0, said: vec![],
-            started: HashMap::new(), asked: HashMap::new(), rom: Rom::Off, out: VecDeque::new(), unread: false, chains: HashMap::new(), bound: vec![], flowing: HashMap::new(), passed: HashMap::new(), wire: Wire::new(gen), deaf: false, bare: false, stuck: false, log: vec![],
+            gen, was: Old::default(), flip: 0, outs: 9, now: 0, hda: HashMap::from([(0x1030, 1 << 13), (0x1048, 0x9A)]), dsp: stale, pci: HashMap::from([(0x48, 0x42), (0x44, 0x100)]), pages: vec![], code: vec![], rp: 0, said: vec![],
+            started: HashMap::new(), asked: HashMap::new(), rom: Rom::Off, out: VecDeque::new(), unread: false, chains: HashMap::new(), bound: vec![], flowing: HashMap::new(), passed: HashMap::new(), wire: Wire::new(gen), deaf: false, bare: false, stuck: false, sick: false, fragile: false, refuse: None, log: vec![],
         }
     }
     fn old(&self) -> bool {
-        self.gen == Gen::Cavs25
+        self.gen <= Gen::Cavs25
+    }
+    fn elder(&self) -> bool {
+        self.gen < Gen::Cavs25
+    }
+    /// I nuclei che hanno finito di accendersi: il primo è il più svelto.
+    fn lit(&self) -> u32 {
+        match self.asked.get(&5).map_or(1000, |t| self.now - t) { 0..50 => 0, 50..300 => 1, _ => 15 }
+    }
+    /// I nuclei comandati dal computer.
+    fn cores(&self) -> u32 {
+        match self.gen { Gen::Cavs18 | Gen::Cavs20 => 15, Gen::Cavs20n => 3, _ => 1 }
     }
     fn h(&self, o: usize) -> u32 {
         *self.hda.get(&o).unwrap_or(&0)
@@ -188,6 +227,7 @@ impl Model {
                 self.flowing.clear();
                 self.out.clear();
                 self.chains.clear();
+                self.was = Old::default();
                 [from[0], to[1], to[0]].iter().for_each(|r| _ = self.dsp.remove(r));
             }
             return;
@@ -199,7 +239,11 @@ impl Model {
                 assert_eq!(ask & !(15 << 9), FULL | 0x0100_4000, "la ROM non trova la richiesta");
                 if self.old() {
                     assert!(self.pci[&0x48] & 2 == 0 && self.pci[&0x44] & 4 == 4 && self.h(0x1030) >> 13 & 1 == 0, "parte col risparmio di energia acceso");
-                    assert!((0..3).all(|i| self.d(0x1_0004 + 0x1000 * i) & 0x0300_0000 == 0x0300_0000));
+                    let cores = self.cores();
+                    assert!(self.lit() & cores == cores, "la ROM parte prima che i nuclei siano accesi");
+                    assert_eq!((self.d(4) >> 16 & 15, self.d(4) & 15, self.d(4) >> 8 & 15), (cores, cores & !1, cores & !1), "i nuclei per la ROM");
+                    let serial = if matches!(self.gen, Gen::Cavs20 | Gen::Cavs20n) { 6 } else { 3 };
+                    assert!((0..serial).all(|i| self.d(0x1_0004 + 0x1000 * i) & 0x0300_0000 == 0x0300_0000));
                 }
                 self.rom = Rom::Asked(self.now + 3000, ask >> 9 & 15);
             }
@@ -209,7 +253,7 @@ impl Model {
                 self.rom = Rom::Ready(tag);
             }
             // Pronta solo dopo che si è letta la sua risposta.
-            Rom::Ready(tag) if self.d(to[1]) & FULL == 0 => {
+            Rom::Ready(tag) if self.d(to[1]) & FULL == 0 && (!self.old() || self.d(4) >> 16 & 15 == 1) => {
                 state(self, 1);
                 let i = INPUTS + tag as usize;
                 if self.dsp_stream(i) {
@@ -224,12 +268,17 @@ impl Model {
             Rom::Filling(t, tag) => {
                 let spare = 0x80 + 0x20 * (INPUTS - 1);
                 let steady = self.dsp_stream(INPUTS - 1) && self.h(spare + 8) == 4096 && self.h(0x1048) & 0x3F == 95 & 0x3F;
-                assert!(self.stuck || !self.old() || steady, "manca il flusso che tiene su l'alimentazione");
+                assert!(self.stuck || !matches!(self.gen, Gen::Cavs20 | Gen::Cavs25) || steady, "manca il flusso che tiene su l'alimentazione");
                 assert!(self.stuck || self.dsp_stream(INPUTS + tag as usize), "firmware interrotto a metà");
                 if self.now > t && !self.stuck {
                     state(self, 5);
+                    if self.gen == Gen::Cavs18 {
+                        self.dsp.insert(0x8_0000, 0xABBA_C0FE); // ci ha già scritto sopra
+                    }
                     self.rom = Rom::Running;
-                    self.out.push_back(27 << 24 | 8 << 16);
+                    let hello = if self.elder() { 7 << 28 } else { 27 << 24 | 8 << 16 };
+                    // Prima del saluto può arrivare un avviso che non interessa.
+                    self.out.extend(if self.sick { vec![self.death()] } else if self.elder() { vec![0x600A_0000, hello] } else { vec![hello] });
                 }
             }
             _ => {}
@@ -238,10 +287,21 @@ impl Model {
             if let Some(m) = self.out.pop_front() {
                 self.unread = true;
                 self.dsp.insert(from[0], m | FULL);
+                if self.elder() {
+                    self.dsp.extend([(0x8_1000, 112), (0x8_1004, m), (from[2], 0x80)]);
+                }
                 self.dsp.insert(from[1], if self.old() { 0 } else { FULL });
             }
         }
+        if let Some((_, r)) = self.was.reply.take_if(|r| self.now > r.0) {
+            self.dsp.extend([(0xA_0000, 12), (0xA_0004, 1 << 28), (0xA_0008, r as u32), (to[1], FULL), (to[0], 0)]);
+        }
         self.flow();
+    }
+
+    /// Come dice che è caduto.
+    fn death(&self) -> u32 {
+        if self.elder() { 0x0DEA_D00B } else { 27 << 24 | 10 << 16 }
     }
 
     /// Il suono che attraversa il DSP, un millesimo di secondo per volta. I microfoni danno un seno piano su un fondo fisso.
@@ -412,6 +472,116 @@ impl Model {
         }
     }
 
+    /// Un messaggio nella lingua di prima. Ritorna l'esito come lo dà il firmware: sotto zero non va.
+    fn obey3(&mut self, m: &[u32]) -> i32 {
+        assert!(m[0].is_multiple_of(4) && m[0] <= 384, "messaggio di {} byte", m[0]);
+        let b = &m[2..m[0] as usize / 4];
+        let kind = |s: &Model, id: u32| s.was.parts.get(&id).copied();
+        let find = |s: &Model, k: u32| s.was.parts.iter().find(|p| *p.1 == k).map(|p| *p.0);
+        let name = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).fold(0, |v, b| v << 8 | b as u128);
+        assert_eq!(m[1] & 0xFFFF, 0);
+        match (m[1] >> 28, m[1] >> 16 & 0xFFF) {
+            // Pezzi: numero, genere, catena, nucleo.
+            (3, 0x10) if self.was.parts.is_empty() => {
+                assert_eq!((b.len(), &b[3..]), (10, &[0, 1000, 0, 5000, 0, 0, 1][..]), "la catena lavora un millesimo per volta");
+                self.was.parts.insert(b[0], 16);
+                self.was.index = b[2] as usize; // per ora chi le dà il passo
+            }
+            (3, 1 | 0x20) if kind(self, b[0]).is_none() => {
+                assert_eq!((kind(self, b[2]), b[3]), (Some(16), 0), "pezzo fuori dalla catena");
+                match (m[1] >> 16 & 0xFFF, b[1]) {
+                    (1, 1) => {
+                        assert_eq!(&b[4..17], [16, 36, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0], "verso il computer");
+                        assert_eq!((b.len(), name(&b[17..])), (21, 0x0c109d8b786d8f4190a3e0e805d0852b));
+                    }
+                    (1, 2) => {
+                        assert_eq!(&b[4..18], [16, 36, 0, 2, 0, 0, 2, 0, 0, 0, 1, 0, 2, 0], "dai microfoni");
+                        assert_eq!((b.len(), name(&b[18..])), (22, 0x270db0c2bcff5041a51a245c79c5e54b));
+                        assert_eq!(b[0] as usize, self.was.index, "il passo lo danno i microfoni");
+                    }
+                    (0x20, 12) => {
+                        assert_eq!((b.len(), b[4], b[5], &b[6..]), (9, 0, 768 * self.was.pairs, &[113, 0, 0][..]), "serbatoio");
+                    }
+                    _ => return -22,
+                }
+                self.was.parts.insert(b[0], b[1]);
+            }
+            (3, 3) if b.len() == 2 && b[0] != b[1] => {
+                let (Some(from), Some(to)) = (kind(self, b[0]), kind(self, b[1])) else { return -22 };
+                if !matches!((from, to), (2, 12) | (12, 1)) || self.was.links.contains(&(b[0], b[1])) {
+                    return -22;
+                }
+                self.was.links.push((b[0], b[1]));
+            }
+            (3, 0x13) if b.len() == 1 && kind(self, b[0]) == Some(16) && self.was.links.len() == 2 && self.was.stage == 0 => self.was.stage = 1,
+            // Si toglie da fermo, ognuno col suo comando, e la catena per ultima.
+            (3, what @ (2 | 0x11 | 0x21)) if b.len() == 1 && self.was.stage <= 1 => {
+                assert!(what != 2 || kind(self, b[0]) != Some(2) || self.was.pairs == 0, "microfoni tolti senza averli lasciati");
+                let ok = match kind(self, b[0]) {
+                    Some(1 | 2) => what == 2,
+                    Some(12) => what == 0x21,
+                    Some(16) => what == 0x11 && self.was.parts.len() == 1,
+                    _ => false,
+                };
+                if !ok {
+                    return -22;
+                }
+                self.was.parts.remove(&b[0]);
+                self.was.links.retain(|l| l.0 != b[0] && l.1 != b[0]);
+                self.was.stage = 0;
+            }
+            // Le regolazioni dei microfoni: prima (1) e dopo (2).
+            (8, 1) if find(self, 2).is_some() && self.was.stage <= 1 => {
+                assert_eq!((b.len(), b[0], b[1], b[2] & 0xFF_FFFF, &b[3..11]), (52, 2, 0, 6, &[0; 8][..]));
+                let pairs = b[19];
+                assert_eq!(&b[11..28], [0, 1, 2_400_000, 4_800_000, 48_000, 0, 32, 40 | 60 << 16, pairs, 0, 0, 200, 0, 0, 0, 0, 0], "microfoni");
+                for (i, p) in b[28..].chunks(6).enumerate() {
+                    assert_eq!(p, if (i as u32) < pairs { [0, 1 << 16 | i as u32, 1, 0, 0, 0] } else { [0; 6] });
+                }
+                match b[2] >> 24 {
+                    1 => self.was.pairs = pairs,
+                    2 if self.was.pairs == pairs => self.was.pairs = 0,
+                    2 => return -22,
+                    n => panic!("quando? {n}"),
+                }
+            }
+            (6, 1) if self.was.stage == 1 && Some(b[0]) == find(self, 1) => {
+                let (ch, tag) = (2 * self.was.pairs, b[16] & 0xFFFF);
+                let sd = 0x80 + 0x20 * (tag as usize - 1);
+                let size = self.h(sd + 8);
+                assert_eq!((b.len(), &b[1..6], b[7], b[8], &b[9..12]), (25, &[0, 0, 0, 84, 0][..], size.div_ceil(4096), size, &[0; 3][..]));
+                assert_eq!((&b[12..16], b[16] >> 16, b[17], b[18]), (&[1, 2, 0, 48_000][..], ch, 0x4_0004, size / 2));
+                assert_eq!(&b[19..], [1, 0, 0, 0, 0, 0], "niente avvisi di posizione");
+                assert_eq!(b[6] as usize, self.pieces(tag as usize - 1)[0].as_ptr() as usize & 0xFFFF_FFFF);
+                assert_eq!((self.h(sd + 0x12), self.h(sd + 2) >> 4), (4 << 4 | (ch - 1), tag), "formato e numero del flusso");
+                (self.was.stage, self.was.index) = (2, tag as usize - 1);
+            }
+            (6, 4) if self.was.stage == 2 && b == [find(self, 1).unwrap()] => {
+                assert!(self.dsp_stream(self.was.index), "il flusso deve girare prima del via");
+                self.was.stage = 3;
+                // Da qui il suono passa come nelle altre generazioni.
+                let mut p = [0; 18];
+                (p[1], p[17]) = (384 * self.was.pairs, 1 << 8 | self.was.index as u32);
+                self.chains.insert(0, Chain { state: 4, module: Some(p.to_vec()) });
+                p[17] = 0xB << 8;
+                self.chains.insert(1, Chain { state: 4, module: Some(p.to_vec()) });
+                self.bound.push((1, 0));
+                self.out.push_back(0x600A_0000); // la posizione: non interessa
+            }
+            (6, 5) if self.was.stage == 3 && b == [find(self, 1).unwrap()] => {
+                self.was.stage = 2;
+                self.chains.clear();
+                self.bound.clear();
+            }
+            (6, 3) if self.was.stage == 2 && b == [find(self, 1).unwrap()] => {
+                assert!(!self.dsp_stream(self.was.index), "il flusso gira ancora");
+                self.was.stage = 1;
+            }
+            _ => return -22,
+        }
+        0
+    }
+
     /// Dai Core Ultra 200 V: il flusso dalla parte del collegamento gira già, e i microfoni sono lasciati al DSP.
     fn linked(&self, n: u32) -> bool {
         if self.gen < Gen::Ace2 {
@@ -450,7 +620,7 @@ impl Model {
     }
 
     fn s3(&mut self) {
-        assert!(self.chains.is_empty() && self.started.is_empty(), "si dorme coi flussi accesi");
+        assert!(self.chains.is_empty() && self.was.parts.is_empty() && self.started.is_empty(), "si dorme coi flussi accesi");
         (self.hda, self.started, self.rp) = (HashMap::from([(0x1030, 1 << 13), (0x1048, 0x9A)]), HashMap::new(), 0);
         self.dsp.clear();
         (self.rom, self.unread) = (Rom::Off, false);
@@ -595,7 +765,7 @@ impl Bus for Dsp {
         let v = m.d(off);
         match off {
             // Il reset del nucleo ci mette un po' a farsi vedere.
-            4 if m.old() => (v ^ m.asked.get(&4).is_some_and(|t| m.now - t < 100) as u32) & !(1 << 24) | (v >> 16 & 1) << 24,
+            4 if m.old() => (v ^ if m.asked.get(&4).is_some_and(|t| m.now - t < 100) { m.flip } else { 0 }) & 0xFF_FFFF | (v >> 16 & m.lit()) << 24,
             0x1000 if !m.old() => v & !(1 << 24) | (m.settled(off, v >> 16 & 1 == 1) as u32) << 24,
             0x17_8D04 => v & !(1 << 8) | (m.settled(off, v & 1 == 1) as u32) << 8,
             0x1D1C if m.gen != Gen::Ace3 => m.settled(0x1D18, m.d(0x1D18) & 1 == 1) as u32,
@@ -616,11 +786,16 @@ impl Bus for Dsp {
         let (from, to, mail) = m.doors();
         if off == 4 && m.old() {
             let (was, now) = (m.d(4), m.now);
-            if (was ^ v) & 1 == 1 {
-                m.asked.insert(4, now);
-            }
+            assert_eq!(v >> 16 & 15 & !m.cores(), 0, "nuclei che non ci sono");
             let slow = m.asked.get(&4).is_some_and(|t| now - t < 100);
-            assert!(!(slow && (was ^ v) & 0x1_0100 != 0), "il nucleo non ha ancora finito il reset");
+            if (was ^ v) & 15 != 0 {
+                m.asked.insert(4, now);
+                m.flip = (was ^ v) & 15;
+            }
+            if (was ^ v) >> 16 & 15 & v >> 16 != 0 {
+                m.asked.insert(5, now);
+            }
+            assert!(!(slow && (was ^ v) & 0xF_0F0F != 0), "il nucleo non ha ancora finito il reset");
         }
         if [0x1000, 0x1D18, 0x1D20, 0x17_8D04].contains(&off) && !m.old() {
             let bit = if off == 0x1000 { 1 << 16 } else { 1 };
@@ -641,12 +816,26 @@ impl Bus for Dsp {
             assert_eq!(m.d(from[0]) & FULL, 0, "conferma prima di aver letto");
             if v & FULL == if m.old() { FULL } else { 0 } {
                 m.unread = false;
+                m.dsp.insert(0x8_1004, !0); // la casella è già di un altro messaggio
             }
             m.dsp.insert(off, 0);
         } else if off == to[0] && m.rom == Rom::Running && v & FULL != 0 {
             assert!(m.d(to[0]) & FULL == 0 && m.d(to[1]) & FULL == 0, "messaggio sopra un altro");
             let body: Vec<u32> = (0..1024).map(|i| m.d(mail + 4 * i)).collect();
             let more = m.d(to[2]);
+            if m.fragile {
+                let m = &mut *m;
+                m.out.push_back(m.death());
+                return m.run();
+            }
+            if m.elder() {
+                assert_eq!((v, more, m.d(0x8_1004)), (FULL, 0, !0), "prima si legge il saluto");
+                let r = if m.refuse == Some(0) { -22 } else { m.obey3(&body) };
+                m.refuse = m.refuse.and_then(|n| n.checked_sub(1));
+                m.was.reply = Some((m.now + 300, r));
+                m.dsp.insert(to[0], v);
+                return m.run();
+            }
             let r = m.obey(v & !FULL, more, &body);
             m.dsp.insert(to[1], FULL);
             m.out.push_back(v & 0x5F00_0000 | 1 << 29 | r);
@@ -666,12 +855,14 @@ impl Bus for Dsp {
     }
 }
 
+/// Quelle coi microfoni, e quelle che sanno parlare anche ai chip SoundWire.
+const MICS: [Gen; 7] = [Gen::Cavs18, Gen::Cavs20, Gen::Cavs20n, Gen::Cavs25, Gen::Ace1, Gen::Ace2, Gen::Ace3];
 const ALL: [Gen; 4] = [Gen::Cavs25, Gen::Ace1, Gen::Ace2, Gen::Ace3];
 
 fn build(gen: Gen, ch: u8, bits: u8, spoil: impl Fn(&mut Model)) -> (Fake, Box<dyn Card>) {
     let mut model = Model::new(gen);
     spoil(&mut model);
-    let fw = firmware();
+    let fw = firmware(gen);
     model.code = fw[0x400..].to_vec();
     let f = Fake(Arc::new(Mutex::new(model)));
     let g = f.clone();
@@ -708,7 +899,7 @@ fn tidy(f: &Fake) {
 
 #[test]
 fn parte_su_ogni_generazione() {
-    for gen in ALL {
+    for gen in MICS {
         let (f, mut c) = build(gen, 2, 32, |_| ());
         let got: Vec<_> = c.ports().iter().map(|p| (p.input, p.kind, p.plugged)).collect();
         assert_eq!(got, [(false, Kind::Speaker, true), (false, Kind::Headphones, true), (true, Kind::Mic, false)], "{gen:?}: il microfono c'è ma non è pronto");
@@ -721,13 +912,16 @@ fn parte_su_ogni_generazione() {
         c.close(0);
         tidy(&f);
         assert_eq!(c.name(), "Realtek ALC287");
+        // Reset, fermi, accesi: uno per nucleo. Ice Lake tiene il quarto acceso ma fermo.
+        let cores = match gen { Gen::Cavs18 => 0x01_0E0E, Gen::Cavs20 => 0x09_0E06, Gen::Cavs20n => 0x01_0202, _ => 0x01_0000 };
+        assert!(gen > Gen::Cavs25 || f.m().d(4) & 0xF_FFFF == cores, "{gen:?} {:x}", f.m().d(4));
     }
 }
 
 /// La stessa prova di ogni scheda, su altoparlanti e microfono, con ogni forma dei microfoni.
 #[test]
 fn passa_la_prova_dei_driver() {
-    for (gen, ch, bits) in ALL.into_iter().flat_map(|g| [(g, 2, 32), (g, 4, 32), (g, 2, 16)]) {
+    for (gen, ch, bits) in MICS.into_iter().flat_map(|g| [(g, 2, 32), (g, 4, 32), (g, 2, 16)]) {
         let (f, mut c) = build(gen, ch, bits, |_| ());
         assert!(ready(&f, &mut *c));
         for port in [2, 0, 2] {
@@ -736,14 +930,14 @@ fn passa_la_prova_dei_driver() {
             assert!(r.tried >= 1 && r.ppm < 10_000, "{r:?}");
         }
         tidy(&f);
-        assert!(f.m().chains.is_empty() && f.m().bound.is_empty(), "il DSP resta vuoto");
+        assert!(f.m().chains.is_empty() && f.m().bound.is_empty() && f.m().was.parts.is_empty(), "il DSP resta vuoto");
     }
 }
 
 /// Dal microfono a chi registra: via il fondo, dieci volte più forte. Poi la macchina dorme e si sveglia, e chi ascoltava riprende.
 #[test]
 fn registra_e_riprende_dopo_il_sonno() {
-    for gen in ALL {
+    for gen in MICS {
         let (f, c) = build(gen, 2, 32, |_| ());
         let mut e = Engine::new();
         e.add_card(c);
@@ -784,7 +978,7 @@ fn registra_e_riprende_dopo_il_sonno() {
 #[test]
 fn pochi_flussi() {
     let c48 = Config::new(48_000, 2, Fmt::S16);
-    for gen in ALL {
+    for gen in MICS {
         let (f, mut c) = build(gen, 2, 32, |m| m.outs = 2);
         c.open(0, c48).unwrap();
         assert!(c.open(1, c48).is_err(), "{gen:?}");
@@ -797,7 +991,7 @@ fn pochi_flussi() {
 /// Se la ROM tace, o il firmware non entra, restano gli altoparlanti e tutto torna com'era.
 #[test]
 fn senza_dsp_restano_i_codec() {
-    for gen in ALL {
+    for gen in MICS {
         let (f, mut c) = build(gen, 2, 32, |m| m.deaf = true);
         assert_eq!(c.ports().len(), 2, "{gen:?}");
         assert_eq!(f.m().h(PP + 4), 0);
@@ -815,11 +1009,12 @@ fn senza_dsp_restano_i_codec() {
 /// Il firmware cade mentre si registra: il microfono sparisce, il resto va avanti, nessuno aspetta.
 #[test]
 fn il_firmware_che_cade() {
-    for gen in ALL {
+    for gen in MICS {
         let (f, mut c) = build(gen, 2, 32, |_| ());
         assert!(ready(&f, &mut *c));
         c.open(2, c.ports()[2].fit(Config::new(48_000, 2, Fmt::S32)).unwrap()).unwrap();
-        f.m().out.push_back(27 << 24 | 10 << 16);
+        let last = f.m().death();
+        f.m().out.push_back(last);
         f.later(1000);
         assert!(c.poll() && !c.ports()[2].plugged, "{gen:?}");
         let t = f.m().now;
@@ -830,16 +1025,74 @@ fn il_firmware_che_cade() {
     }
 }
 
+/// Cade invece di presentarsi, o mentre gli si parla: ci si accorge subito.
+#[test]
+fn il_firmware_che_cade_subito() {
+    for gen in MICS {
+        let (f, mut c) = build(gen, 2, 32, |m| m.sick = true);
+        assert!(!ready(&f, &mut *c));
+        let (f, mut c) = build(gen, 2, 32, |m| m.sick = true);
+        while f.m().rom != Rom::Running {
+            f.later(1000);
+            c.poll();
+        }
+        (0..3).for_each(|_| _ = c.poll());
+        assert!(f.m().rom == Rom::Off, "{gen:?}");
+        let (f, mut c) = build(gen, 2, 32, |m| m.fragile = true);
+        assert!(ready(&f, &mut *c));
+        let t = f.m().now;
+        assert!(c.open(2, Config::new(48_000, 2, Fmt::S32)).is_err() && !c.ports()[2].plugged);
+        assert!(f.m().now - t < 100_000, "{gen:?}: aspetta un morto");
+        tidy(&f);
+    }
+}
+
+/// Il firmware di prima rifiuta un messaggio qualunque: chi apre lo sa, non resta niente a metà, e la volta dopo va.
+#[test]
+fn un_messaggio_rifiutato() {
+    for n in 0..10 {
+        let (f, mut c) = build(Gen::Cavs18, 4, 32, |_| ());
+        assert!(ready(&f, &mut *c));
+        let cfg = Config::new(48_000, 4, Fmt::S32);
+        f.m().refuse = Some(n);
+        assert!(c.open(2, cfg).is_err(), "{n}");
+        assert!(f.m().was.parts.is_empty() && f.m().chains.is_empty(), "{n}");
+        tidy(&f);
+        assert!(c.open(2, cfg).is_ok() && c.ports()[2].plugged, "{n}");
+        c.close(2);
+        assert!(f.m().was.parts.is_empty());
+    }
+}
+
 /// Un file sbagliato, o tagliato in un punto qualunque, non ferma il resto.
 #[test]
 fn firmware_rotto() {
-    let (whole, mics) = (firmware(), Mics { ch: 2, bits: 32, index: 0, setup: SETUP.to_vec() });
-    for n in [0, 3, 8, 0x400, 0x2400, 0x2424, 0x2440, 0x24F0] {
-        let f = Fake(Arc::new(Mutex::new(Model { deaf: true, ..Model::new(Gen::Ace1) })));
-        f.m().pci.insert(0x48, 0);
-        let kit = Kit { gen: Gen::Ace1, dsp: Box::new(Dsp(f.clone())), pci: Box::new(|_, _, _| ()), firmware: whole[..n].to_vec(), mics: Some(mics.clone()), lines: vec![], dell: false, log: |_| () };
+    let mics = Mics { ch: 2, bits: 32, index: 0, setup: SETUP.to_vec() };
+    for (gen, n) in [Gen::Ace1, Gen::Cavs18].into_iter().flat_map(|g| [0, 3, 8, 0x400, 0x2400, 0x2424, 0x2440, 0x24F0].map(|n| (g, n))) {
+        let f = Fake(Arc::new(Mutex::new(Model { deaf: true, ..Model::new(gen) })));
+        let g = f.clone();
+        let pci = Box::new(move |r: u8, off: u32, on: u32| {
+            let mut m = g.m();
+            let v = m.pci[&r] & !off | on;
+            m.pci.insert(r, v);
+        });
+        let kit = Kit { gen, dsp: Box::new(Dsp(f.clone())), pci, firmware: firmware(gen)[..n].to_vec(), mics: Some(mics.clone()), lines: vec![], dell: false, log: |_| () };
         assert_eq!(card(Box::new(Ctl(f)), kit).unwrap().ports().len(), 2, "{n}");
     }
+}
+
+/// Prima dell'undicesima generazione i microfoni vanno a coppie e sempre a 32 bit; e per i soli chip SoundWire, che lì non si sanno
+/// usare, il DSP resta spento.
+#[test]
+fn la_generazione_di_prima() {
+    for (ch, got) in [(1, 0b10), (2, 0b10), (3, 0b1000), (4, 0b1000)] {
+        let (f, mut c) = build(Gen::Cavs18, ch, 16, |_| ());
+        assert!(ready(&f, &mut *c));
+        assert_eq!((c.ports()[2].ch, c.ports()[2].fmts), (got, Fmt::S32.bit()), "{ch}");
+    }
+    let (f, c) = build(Gen::Cavs20, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+    assert_eq!((c.ports().len(), c.late(), f.m().rom), (2, false, Rom::Off));
+    assert_eq!(f.m().dsp.len(), 1, "nessuno l'ha toccato");
 }
 
 // Da qui in poi i chip sul bus SoundWire.
