@@ -1,4 +1,5 @@
-//! IOMMU Intel VT-d: il DMA di ogni dispositivo vede solo la memoria che il monolite gli dà.
+//! IOMMU: il DMA di ogni dispositivo vede solo la memoria che il monolite gli dà. Qui Intel VT-d; sui PC AMD
+//! le stesse funzioni passano ad `amdvi.rs`.
 //!
 //! - Dominio di base (id 1) per tutti i bus: passaggio diretto se tutte le unità lo sanno fare, se
 //!   no identità su tutta la RAM. Così nulla si rompe, comprese le zone del firmware (RMRR).
@@ -7,19 +8,22 @@
 //! - `isolate`: un dispositivo passa a un dominio proprio, con un buco dove non deve scrivere.
 //! - `deny_buses`, `grant`, `revoke`: dispositivi collegati da fuori (`pcie.rs`).
 //!
+//! - Interrupt: accesa la rimappatura, un MSI vale solo se `msi` gli ha dato una voce, e solo dal suo
+//!   dispositivo. Un esterno non ne ha: non può fingere un interrupt scrivendo in `0xFEEx_xxxx`.
 //! - `confine`: una scheda interna col driver isolato vede solo la zona del suo driver.
 //!
 //! Formati in `haiku_mk::vtd`. Accesa con la voce «protezione DMA» del menu di avvio, con la feature
 //! `iommu` (prove), o quando un driver isolato la chiede: su hardware vero è **da verificare**.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 use haiku_discovery::acpi as tables;
 use haiku_gpu::host::Host;
 use haiku_mk::vtd::{self, Pages, R, W};
 
 use crate::gpus::Kern;
-use crate::{mem, pci};
+use crate::{amdvi, mem, pci};
 
 const GB4: u64 = 4 << 30;
 const CAP: usize = 0x08;
@@ -32,14 +36,19 @@ const FSTS: usize = 0x34;
 const PMEN: usize = 0x64;
 const IQT: usize = 0x88;
 const IQA: usize = 0x90;
+const IRTA: usize = 0xB8;
 const TE: u32 = 1 << 31;
 const SRTP: u32 = 1 << 30;
 /// Svuotamento del buffer di scrittura (chipset vecchi, CAP bit 4).
 const WBF: u32 = 1 << 27;
 /// Coda di invalidazione.
 const QIE: u32 = 1 << 26;
+/// Rimappatura degli interrupt, tabella letta, e permesso ai vecchi MSI senza voce (resta spento).
+const IRE: u32 = 1 << 25;
+const SIRTP: u32 = 1 << 24;
+const CFI: u32 = 1 << 23;
 
-struct Phys;
+pub struct Phys;
 
 impl Pages for Phys {
     fn alloc(&mut self) -> Option<u64> {
@@ -76,7 +85,14 @@ struct State {
     ctx: u64,
     /// Tabelle in identità del dominio di base; 0 = passaggio diretto.
     slpt: u64,
+    /// Tabella degli interrupt; 0 = non rimappati, e allora niente esterni.
+    irt: u64,
 }
+
+/// Tabella degli interrupt in uso. La legge anche il core di rete.
+static IRT: AtomicU64 = AtomicU64::new(0);
+/// Chi manda interrupt: rid << 16 | APIC << 8 | vettore. Il posto è il numero della voce; lo 0 resta vuoto.
+static ROUTES: [AtomicU32; vtd::IRQS] = [const { AtomicU32::new(0) }; vtd::IRQS];
 
 static mut STATE: Option<State> = None;
 /// `init` è già fallita: non si riprova.
@@ -85,22 +101,22 @@ static mut FAILED: bool = false;
 fn r32(b: usize, o: usize) -> u32 {
     unsafe { core::ptr::read_volatile((b + o) as *const u32) }
 }
-fn r64(b: usize, o: usize) -> u64 {
+pub fn r64(b: usize, o: usize) -> u64 {
     unsafe { core::ptr::read_volatile((b + o) as *const u64) }
 }
 fn w32(b: usize, o: usize, v: u32) {
     unsafe { core::ptr::write_volatile((b + o) as *mut u32, v) }
 }
-fn w64(b: usize, o: usize, v: u64) {
+pub fn w64(b: usize, o: usize, v: u64) {
     unsafe { core::ptr::write_volatile((b + o) as *mut u64, v) }
 }
 
-fn wait(ok: impl FnMut() -> bool) -> bool {
+pub fn wait(ok: impl FnMut() -> bool) -> bool {
     crate::blkdev::wait_until(100_000, ok)
 }
 
 /// Le tabelle devono arrivare in memoria prima che l'IOMMU le legga (se non è coerente).
-fn flush(pa: u64) {
+pub fn flush(pa: u64) {
     Kern.clean(pa as usize, 4096);
 }
 
@@ -113,17 +129,17 @@ pub fn wanted() -> bool {
 impl Unit {
     /// Comando globale: accende `on` o spegne `off`, un bit per volta come vuole la specifica, e attende.
     fn command(&self, on: u32, off: u32) -> bool {
-        let keep = r32(self.base, GSTS) & (TE | QIE | 1 << 25 | 1 << 23); // anche IRE e CFI
+        let keep = r32(self.base, GSTS) & (TE | QIE | IRE | CFI);
         w32(self.base, GCMD, (keep | on) & !off);
         // WBF torna a 0 da solo; gli altri si leggono nello stato.
         wait(|| if on == WBF { r32(self.base, GSTS) & WBF == 0 } else { r32(self.base, GSTS) & (on | off) == on })
     }
 
     /// Accende l'unità con la radice `root`, da qualunque stato l'abbia lasciata il firmware.
-    fn start(&mut self, root: u64) -> bool {
+    fn start(&mut self, root: u64, irt: u64) -> bool {
         let st = r32(self.base, GSTS);
         // La coda del firmware punta a memoria sua; gli interrupt rimappati li gestiva lui.
-        for bit in [1 << 25, QIE] {
+        for bit in [IRE, CFI, QIE] {
             if st & bit != 0 && !self.command(0, bit) {
                 return false;
             }
@@ -136,8 +152,14 @@ impl Unit {
                 return false;
             }
         }
+        if irt != 0 {
+            w64(self.base, IRTA, vtd::irq_table(irt));
+            if !self.command(SIRTP, 0) || !self.submit(&[vtd::QI_INTERRUPTS]) {
+                return false;
+            }
+        }
         w64(self.base, RTADDR, root);
-        if !self.command(SRTP, 0) || !self.invalidate() || !self.command(TE, 0) {
+        if !self.command(SRTP, 0) || !self.invalidate() || !self.command(TE, 0) || irt != 0 && !self.command(IRE, 0) {
             return false;
         }
         // Zone protette del firmware: ora comanda la traduzione, e lì il DMA sarebbe rifiutato.
@@ -159,9 +181,14 @@ impl Unit {
             w64(self.base, self.iotlb, 1 << 63 | 1 << 60 | (self.cap >> 54 & 3) << 48);
             return c && wait(|| r64(self.base, self.iotlb) >> 63 == 0);
         }
+        self.submit(&[vtd::QI_CONTEXT, vtd::qi_iotlb(self.cap)])
+    }
+
+    /// Mette i descrittori nella coda e aspetta che l'unità li abbia eseguiti.
+    fn submit(&mut self, what: &[[u64; 2]]) -> bool {
         self.mark = self.mark.wrapping_add(1).max(1);
         let done = self.queue + 4096;
-        for d in [vtd::QI_CONTEXT, vtd::qi_iotlb(self.cap), vtd::qi_wait(done, self.mark)] {
+        for d in what.iter().copied().chain([vtd::qi_wait(done, self.mark)]) {
             let at = self.queue + self.tail as u64 * 16;
             // SAFETY: pagina della coda, `tail` < 256.
             unsafe { core::ptr::write_volatile(at as *mut [u64; 2], d) };
@@ -181,10 +208,13 @@ fn invalidate(s: &mut State) -> bool {
 /// Accende la traduzione con il dominio di base. `false` = nessuna IOMMU, non richiesta o non
 /// utilizzabile. Una seconda chiamata non rifà nulla.
 pub fn init() -> bool {
-    if wanted() { turn_on() } else { state().is_some() }
+    if wanted() { turn_on() } else { state().is_some() || amdvi::on() }
 }
 
 fn turn_on() -> bool {
+    if crate::acpi::table(b"DMAR").is_none() {
+        return amdvi::turn_on();
+    }
     // SAFETY: un solo core tocca l'IOMMU (avvio e ciclo principale).
     unsafe {
         if state().is_some() || FAILED {
@@ -246,37 +276,85 @@ fn build() -> Option<State> {
     }
     flush(ctx);
     flush(root);
-    let mut s = State { units, levels, big, root, ctx, slpt };
+    let remap = tables::dmar(t).is_some_and(|d| d.0.flags & tables::DMAR_INTR_REMAP != 0);
+    // Ogni unità deve saperli rimappare (ECAP bit 3) e avere la coda, che serve a dimenticare le voci.
+    let remap = remap && units.iter().all(|u| u.queue != 0 && r64(u.base, ECAP) >> 3 & 1 != 0);
+    let irt = if remap { p.alloc()? } else { 0 };
+    let mut s = State { units, levels, big, root, ctx, slpt, irt };
     if !start(&mut s) {
         crate::console::puts("[avviso] IOMMU: un'unità VT-d non parte, protezione spenta\n");
         return None;
     }
     crate::console::puts(&alloc::format!(
-        "[ok] IOMMU: {} unità VT-d accese, {} livelli, interni {}, invalidazione {}\n",
+        "[ok] IOMMU: {} unità VT-d accese, {} livelli, interni {}, invalidazione {}, interrupt {}\n",
         s.units.len(),
         levels,
         if direct { "a passaggio diretto" } else { "in identità" },
         if s.units.iter().all(|u| u.queue != 0) { "a coda" } else { "a registri" },
+        if irt != 0 { "rimappati" } else { "NON rimappabili (esterni bloccati)" },
     ));
     Some(s)
 }
 
 /// Tutte o nessuna: una sola unità accesa darebbe un'idea falsa di protezione.
 fn start(s: &mut State) -> bool {
-    let root = s.root;
-    let ok = s.units.iter_mut().all(|u| u.start(root));
+    let (root, irt) = (s.root, s.irt);
+    if irt != 0 {
+        // Prima la tabella, poi le voci: chi chiede un MSI in mezzo, da un altro core, ne scrive una sua.
+        IRT.store(irt, SeqCst);
+        (1..vtd::IRQS).for_each(|n| route(irt, n, ROUTES[n].load(SeqCst)));
+    }
+    let ok = s.units.iter_mut().all(|u| u.start(root, irt));
     if !ok {
+        IRT.store(0, SeqCst);
         for u in &s.units {
+            u.command(0, IRE);
             u.command(0, TE);
         }
+    }
+    // Chi aveva già un MSI lo riscrive nella forma nuova (o in quella vecchia, se è andata male).
+    if irt != 0 {
+        crate::nic::reroute();
     }
     ok
 }
 
+fn route(irt: u64, n: usize, key: u32) {
+    if key == 0 {
+        return;
+    }
+    let e = vtd::irq_entry((key >> 16) as u16, (key >> 8) as u8, key as u8);
+    let at = (irt + n as u64 * 16) as *mut u64;
+    // SAFETY: tabella degli interrupt, `n` < IRQS. La metà col bit «presente» per ultima.
+    unsafe {
+        at.add(1).write_volatile(e[1]);
+        core::sync::atomic::fence(SeqCst);
+        at.write_volatile(e[0]);
+    }
+    flush(irt);
+}
+
+/// Indirizzo e dato con cui il dispositivo interno `rid` manda il vettore `vec` all'APIC `apic`. Da
+/// qualunque core. Se la IOMMU si accende dopo, va richiesto (`nic::reroute`).
+pub fn msi(rid: u16, apic: u8, vec: u8) -> (u64, u32) {
+    let key = (rid as u32) << 16 | (apic as u32) << 8 | vec as u32;
+    let n = (1..vtd::IRQS).find(|&n| ROUTES[n].compare_exchange(0, key, SeqCst, SeqCst).map_or_else(|k| k == key, |_| true));
+    match (IRT.load(SeqCst), n) {
+        (irt, Some(n)) if irt != 0 => {
+            route(irt, n, key);
+            vtd::irq_message(n as u16)
+        }
+        _ => haiku_pcie::msi::x86_message(apic, vec),
+    }
+}
+
 /// Dopo S3 i registri sono azzerati, le tabelle in RAM no. Prima che i dispositivi facciano DMA.
 pub fn wake() {
-    let Some(s) = state() else { return };
-    let ok = start(s);
+    let ok = match state() {
+        Some(s) => start(s),
+        None if amdvi::on() => amdvi::wake(),
+        None => return,
+    };
     crate::console::puts(if ok { "[ok] IOMMU: ripristinata dopo S3\n" } else { "[ERRORE] IOMMU: non riparte dopo S3\n" });
     if !ok {
         // SAFETY: un solo core. Da qui `covers` risponde falso: gli esterni restano bloccati.
@@ -307,6 +385,9 @@ fn state() -> Option<&'static mut State> {
 /// Con `hole_len == 0` il bus 0 torna al dominio di base.
 #[cfg_attr(not(feature = "iommu"), allow(dead_code))]
 pub fn isolate(dev: u8, func: u8, hole: u64, hole_len: u64) -> bool {
+    if amdvi::on() {
+        return amdvi::isolate((dev as u16) << 3 | func as u16, hole, hole_len);
+    }
     let Some(u) = state() else { return false };
     let mut p = Phys;
     if hole_len == 0 {
@@ -337,6 +418,9 @@ pub fn isolate(dev: u8, func: u8, hole: u64, hole_len: u64) -> bool {
 /// La scheda `bus:dev.func` fa DMA **solo** in `[phys, phys + len)`, in un dominio tutto suo, anche se è
 /// interna. Falso: non c'è un'IOMMU che la copra. Accende l'IOMMU se è ancora spenta.
 pub fn confine(bus: u8, dev: u8, func: u8, phys: u64, len: u64) -> bool {
+    if crate::acpi::table(b"DMAR").is_none() {
+        return amdvi::confine((bus as u16) << 8 | (dev as u16) << 3 | func as u16, phys, len);
+    }
     // La DMAR nomina ciò che sta sul bus 0: per una scheda dietro un ponte conta il ponte.
     let mut porta = (bus == 0).then_some((dev, func));
     pci::scan(|d| {
@@ -392,6 +476,9 @@ fn take_did(s: &State) -> Option<u16> {
 
 /// Primo guasto registrato (bus:dev.fn, motivo, indirizzo, scrittura), poi lo cancella.
 pub fn take_fault() -> Option<(u16, u8, u64, bool)> {
+    if amdvi::on() {
+        return amdvi::take_fault();
+    }
     for u in &state()?.units {
         for i in 0..u.nfr {
             let o = u.fro + 16 * i;
@@ -413,16 +500,23 @@ static mut DENY: u64 = 0;
 /// Domini in uso (bit = id), al massimo 64: 0 riservato, 1 di base, 2 delle prove.
 static mut DIDS: u64 = 0b111;
 
-/// Vero se la traduzione è attiva e copre ciò che sta sotto il bridge `dev.func` del bus 0.
-pub fn covers(dev: u8, func: u8) -> bool {
+/// Vero se la traduzione è attiva e copre ciò che sta sotto il bridge `dev.func` del bus 0, bus
+/// `[first, last]`, interrupt compresi.
+pub fn covers(dev: u8, func: u8, first: u8, last: u8) -> bool {
+    if amdvi::on() {
+        return amdvi::covers((dev as u16) << 3 | func as u16, first, last);
+    }
     let Some(t) = crate::acpi::table(b"DMAR") else { return false };
     let base = tables::table(crate::acpi::bytes(t), b"DMAR").ok().and_then(|t| tables::unit_below(t, dev, func));
-    state().is_some_and(|s| s.units.iter().any(|u| base == Some(u.base as u64)))
+    state().is_some_and(|s| s.irt != 0 && s.units.iter().any(|u| base == Some(u.base as u64)))
 }
 
 /// I bus `[first, last]` (dietro una porta hotplug) non fanno DMA finché il monolite non concede
 /// una finestra: la loro voce radice punta a una tabella di contesto vuota.
 pub fn deny_buses(first: u8, last: u8) -> bool {
+    if amdvi::on() {
+        return amdvi::deny_buses(first, last);
+    }
     let Some(u) = state() else { return false };
     let mut p = Phys;
     // SAFETY: un solo core tocca le tabelle dell'IOMMU (avvio e ciclo principale).
@@ -444,6 +538,9 @@ pub fn deny_buses(first: u8, last: u8) -> bool {
 /// Concede al dispositivo `rid` (bus << 8 | dev << 3 | fn) la finestra `[phys, phys + len)`, in
 /// identità (indirizzo del dispositivo = fisico). Solo per bus negati con `deny_buses`.
 pub fn grant(rid: u16, phys: u64, len: u64, write: bool) -> bool {
+    if amdvi::on() {
+        return amdvi::grant(rid, phys, len, write);
+    }
     let Some(u) = state() else { return false };
     let mut p = Phys;
     let (bus, f) = ((rid >> 8) as usize, (rid & 0xFF) as usize);
@@ -488,6 +585,9 @@ pub fn grant(rid: u16, phys: u64, len: u64, write: bool) -> bool {
 /// Falso se un'unità non conferma: il dispositivo potrebbe ancora arrivare alle pagine, che non si
 /// devono riusare.
 pub fn revoke(rid: u16) -> bool {
+    if amdvi::on() {
+        return amdvi::revoke(rid);
+    }
     let Some(u) = state() else { return true };
     let mut p = Phys;
     let (bus, f) = ((rid >> 8) as usize, (rid & 0xFF) as usize);

@@ -96,7 +96,7 @@ pub use pc::{alerts, hooks, poll, sleep, wake};
 /// senza IOMMU resta bloccato, quindi il permesso non si dà nemmeno.
 mod pc {
     use super::{Dma, Hw};
-    use crate::{console, iommu, pci, timer};
+    use crate::{console, pci, timer};
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -331,8 +331,8 @@ mod pc {
     }
 
     fn allow(num: u32) -> Result<(), &'static str> {
-        // Senza IOMMU `pcie.rs` lo terrebbe spento, ma il collegamento sarebbe già aperto: meglio di no.
-        if !iommu::init() {
+        // Senza una IOMMU sicura (interrupt compresi) `pcie.rs` lo terrebbe spento, ma il collegamento sarebbe già aperto: meglio di no.
+        if !crate::pcie::protected() {
             return Err("serve la protezione DMA: riavvia e scegli «HaikuOS (protezione DMA, in prova)»");
         }
         let (n, id) = ((num.wrapping_sub(1) as usize) % MAX, num.wrapping_sub(1) / MAX as u32 + 1);

@@ -1,6 +1,6 @@
 # PCIe, Thunderbolt e USB4
 
-> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**. Il router Thunderbolt/USB4 (NHI) ha un driver solo sui Mac del 2013, e solo all'accensione ([thunderbolt.md](thunderbolt.md)). Nulla è stato provato su hardware reale.
+> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**, con IOMMU Intel e AMD. Il router Thunderbolt/USB4 (NHI) ha un driver solo sui Mac del 2013, e solo all'accensione ([thunderbolt.md](thunderbolt.md)). Nulla è stato provato su hardware reale.
 > Legato a [hardware-vocabulary.md](hardware-vocabulary.md), [resource-microkernels.md](resource-microkernels.md), [memory-security.md](memory-security.md) e [firmware-sandbox.md](firmware-sandbox.md).
 
 ## 1. Idea
@@ -34,13 +34,16 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 | Parte | Dove | Prova |
 |---|---|---|
 | Enumerazione di tutti i bus, capability classiche ed estese, collegamento fino a Gen 6, MSI/MSI-X, BAR, macchina a stati dello slot, politica DMA | crate `pcie/` | 25 test sull'host |
-| Tabelle ACPI: MCFG (ECAM), DMAR (Intel), IVRS (AMD) | `discovery/src/acpi.rs` | 6 test sull'host |
+| Tabelle ACPI: MCFG (ECAM), DMAR (Intel), IVRS (AMD) | `discovery/src/acpi.rs` | test sull'host |
 | Dock (switch): numeri di bus e indirizzi per tutto ciò che contiene | `tbolt/src/pci.rs`, `pcie.rs` | `test-pcie.sh`, scenario d |
 | USB esterno: controller xHCI e ciò che ha attaccato | `xhci.rs` (`hot`), `usbhid.rs` (`hot`, `unplug`) | `test-pcie.sh`, scenario d |
 | Accesso ECAM, interrupt MSI-X delle porte, inserimento e rimozione, piano `haiku-mk` | `x86/kernel/src/pcie.rs` | `test-pcie.sh` |
 | SSD NVMe a caldo | `x86/kernel/src/hotdisk.rs`, `nvme.rs` (`hot`) | `test-pcie.sh`, scenario c |
 | Dialogo col firmware Thunderbolt dei PC Intel, permesso della persona | `tbolt/src/icm.rs`, `x86/kernel/src/tbolt.rs` (`pc`), `desk/src/tbolt.rs` | 9 test sull'host; `test-thunderbolt.sh` |
 | Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` | `test-pcie.sh`, scenario a; `test-iommu.sh`; `test-iommu-s3.sh` |
+| Lo stesso sui PC AMD (AMD-Vi) | `mk/src/amdvi.rs`, `x86/kernel/src/amdvi.rs` | `test-pcie.sh`, scenari e, f, g; `test-iommu.sh`; `test-iommu-s3.sh`; `test-driver.sh` |
+| Interrupt falsi scartati | `mk/src/vtd.rs`, `iommu.rs` (`msi`), `amdvi.rs` | `test-pcie.sh`, scenari a ed e |
+| Porte con slot dentro un dock, scheda audio USB dietro un dock | `pcie.rs` (`inner`), `tbolt/src/pci.rs` (`assign_dock`), `usbsnd.rs` | `test-pcie.sh`, scenari d e g |
 
 **Inserimento:** interrupt della porta → bus negato nell'IOMMU → enumerazione → BAR assegnate nella finestra della porta → microkernel nel piano.
 
@@ -54,6 +57,10 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 2. **Senza IOMMU: fail closed.** Bus master spento sul dispositivo e sulla porta, nessun driver, nessuna finestra.
 3. **IOMMU presente ma non sicura per quella porta:** come se mancasse. Le unità VT-d si accendono tutte o nessuna; se la DMAR non dice quale copre la porta, la porta resta bloccata.
 4. **ACS** (se la porta lo ha): la porta scarta richieste con mittente falso. Senza ACS un dispositivo ostile potrebbe fingersi un dispositivo interno. Il log dice `ACS ASSENTE`.
+5. **Interrupt.** Un interrupt MSI è una scrittura in `0xFEEx_xxxx`: senza controllo, chi può scrivere può fingerne uno. Ora un esterno non ne manda nessuno.
+   - **Intel:** la rimappatura è accesa. Un MSI vale solo se il kernel gli ha dato una voce (`iommu::msi`), e solo dal dispositivo giusto. La usano le porte hotplug e la rete virtio, le sole sorgenti di MSI del kernel.
+   - **AMD:** la voce del dispositivo esterno li scarta tutti. Gli interni non cambiano.
+   - Se un'unità Intel non sa rimappare, o il firmware lo vieta (DMAR), gli esterni restano **bloccati**.
 
 ### Misurato in QEMU 8.2.2 con il dispositivo `edu`
 
@@ -61,6 +68,9 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 - Con la finestra il DMA passa. Fuori dalla finestra la memoria resta illeggibile.
 - Una finestra in sola lettura rifiuta la scrittura. In questo caso QEMU non registra il guasto: su hardware reale **da verificare**.
 - Dopo la revoca il DMA è di nuovo rifiutato.
+- **Interrupt falsi** (`edu` manda un MSI con l'indirizzo che vuole). Con VT-d: la voce di un altro dispositivo e una voce vuota sono rifiutate, con il guasto registrato; la voce propria passa. Con AMD-Vi: rifiutato. Senza IOMMU: arriva alla CPU.
+- La forma vecchia degli MSI, senza voce, con VT-d **passa in QEMU 8.2**, che non emula quel divieto. La specifica la rifiuta: **da verificare** su hardware reale.
+- L'unità AMD di QEMU 8.2 non registra mai i guasti. Il rifiuto si vede dalla memoria intatta; il registro dei guasti AMD è **da verificare**.
 - Senza IOMMU, il bus master spento **sul dispositivo** ferma il DMA.
 - Spegnerlo **solo sulla porta** non lo ferma in QEMU. La specifica PCIe lo prevede: **da verificare** su hardware reale. Fino ad allora, senza IOMMU un dispositivo che ignora il proprio bus master non è fermato con certezza.
 
@@ -68,7 +78,8 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 
 Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce normale la IOMMU resta spenta e ogni dispositivo inserito resta bloccato.
 
-- **Interni:** passaggio diretto se tutte le unità lo sanno fare, altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
+- **Intel e AMD:** la stessa voce accende VT-d o AMD-Vi, secondo la tabella ACPI che trova (DMAR o IVRS).
+- **Interni:** passaggio diretto se tutte le unità lo sanno fare (su AMD sempre), altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
 - **Firmware:** se ha lasciato accese le sue protezioni (code, interrupt rimappati, zone protette), si spengono prima di passare alle nostre.
 - **Invalidazione:** a coda dove c'è, altrimenti con i registri. I PC recenti vogliono la coda.
 - **Sospensione S3:** i dispositivi esterni si lasciano andare prima; al risveglio la IOMMU riparte prima di ogni driver, poi si ritrovano come appena inseriti. Provato in QEMU con un disco interno; il ritorno di un esterno dopo S3 è **da verificare**.
@@ -76,9 +87,9 @@ Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce 
 ### Prova su un PC vero
 
 1. Crea la ISO con `x86/scripts/mkiso.sh` e scrivila su una chiavetta (`install-usb.sh`). Dalla chiavetta i dischi interni non si montano e non si scrivono.
-2. Nel BIOS accendi VT-d. Su un portatile cerca anche «Kernel DMA Protection».
+2. Nel BIOS accendi VT-d (Intel) o IOMMU (AMD: «Auto» può voler dire spenta). Su un portatile cerca anche «Kernel DMA Protection».
 3. Scegli la voce «protezione DMA, in prova».
-4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese`. Se c'è `[avviso] IOMMU: un'unità VT-d non parte`, il sistema va avanti senza protezione e gli esterni restano bloccati.
+4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese` (o `AMD-Vi`), e su Intel `interrupt rimappati`. Se c'è `[avviso] IOMMU: un'unità … non parte`, il sistema va avanti senza protezione e gli esterni restano bloccati.
 5. Controlla schermo, tastiera, rete e audio: un problema che con la voce normale non c'è viene dalla IOMMU.
 6. Collega un SSD o un dock e guarda se compare in Dischi.
 
@@ -91,8 +102,8 @@ Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri 
 ### Limiti noti
 
 - I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort`.
-- Nessuna rimappatura degli interrupt: un dispositivo con bus master acceso può scrivere nell'area `0xFEEx_xxxx` e generare interrupt falsi. **Da fare.**
-- AMD-Vi: la tabella si legge, il driver manca. Su AMD gli esterni restano bloccati.
+- **Dentro un dock** le porte spesso non hanno ACS: due dispositivi dello stesso dock possono parlarsi senza passare dalla IOMMU. Uno ostile può toccare i registri del vicino, non la memoria del PC. Collega allo stesso dock solo cose di cui ti fidi.
+- AMD con SEV-SNP acceso dal firmware (server): regole diverse per le voci, **da verificare**.
 - L'IOMMU non difende da una tastiera falsa: un dispositivo USB può sempre fingersi una tastiera e scrivere comandi.
 
 ## 4-bis. SSD NVMe esterni
@@ -117,17 +128,19 @@ Limiti: durante una richiesta la scrivania aspetta il disco, come per i dischi i
 
 Un dock è uno **switch PCIe** con dentro altri dispositivi. Il kernel aspetta mezzo secondo che i collegamenti interni siano pronti (**da verificare**), assegna bus e indirizzi dentro lo spazio che il firmware ha riservato alla porta, poi tratta ogni dispositivo per conto suo: ognuno ha la propria finestra.
 
-- **Controller USB:** una finestra da 4 MB per lui e per tutto ciò che ha attaccato. Tastiere, mouse, hub, chiavette, stampanti, webcam, rete, Wi-Fi e Bluetooth usano i driver di sempre, con la memoria presa da lì. Provate: tastiera, chiavetta e stampante.
+- **Controller USB:** una finestra da 4 MB per lui e per tutto ciò che ha attaccato. Tastiere, mouse, hub, chiavette, stampanti, webcam, rete, Wi-Fi e Bluetooth usano i driver di sempre, con la memoria presa da lì. Provate: tastiera, chiavetta, stampante e scheda audio.
 - **Il controller non è creduto:** i registri che dichiara devono stare nella sua BAR, e gli eventi hanno un limite per giro.
 - **Staccato:** tutti i suoi dispositivi si fermano insieme. Se smette di rispondere non si aspetta ogni volta il tempo massimo.
+- **Audio:** la scheda usa memoria della finestra. Quando il dock va via, il motore la lascia con i giri fermi, prima che la memoria torni libera. In un millesimo si leggono al massimo 512 eventi. Vale anche per il microfono di una webcam.
+- **Porte con slot del dock:** ciò che vi si collega dopo si tratta come il dock stesso, anche se è un altro dock. Il kernel divide fra loro i bus e la memoria che avanzano. Le guarda ogni 50 ms: da fuori non accetta interrupt.
 - I bus dietro le porte hotplug sono invisibili ai driver di avvio, che darebbero loro memoria di sistema.
 
-Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera, una chiavetta e una stampante. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
+Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera, una chiavetta, una stampante e una scheda audio. A dock acceso si aggiunge un secondo SSD, si legge e si toglie; poi va via tutto mentre la scheda suona. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
 
 Limiti:
 
-- **Audio USB** dietro un dock: spento. Gira da un interrupt e non si fermerebbe in tempo.
-- **Seconda fila:** un dispositivo PCIe aggiunto a un dock già collegato non viene visto. Quelli USB sì.
+- Un altro dock in seconda fila non è provato: serve che il firmware abbia riservato abbastanza bus.
+- Il microfono di una webcam dietro un dock usa lo stesso codice della scheda audio, ma non è provato. **Da verificare**, come la qualità del suono con dock veri.
 - Se il firmware non ha riservato bus o memoria alla porta, il contenuto del dock resta spento e il log lo dice.
 - L'uscita video del dock passa da DisplayPort, non da PCIe: serve il driver NHI o quello del firmware.
 
@@ -184,15 +197,14 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 |---|---|
 | ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`) | NHI, router, tunnel |
 | Hotplug nativo (`pcie-root-port`, `device_add`, `device_del`) | Rimozione a sorpresa staccando il cavo |
-| IOMMU VT-d, finestre, guasti, S3 | Più unità VT-d, coerenza delle cache, RMRR |
+| IOMMU VT-d e AMD-Vi, finestre, interrupt falsi, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
 
 Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh` (con la ISO vera). Su q35 lo script spegne l'hotplug ACPI, altrimenti QEMU non usa quello nativo.
 
 ## 7. Prossimi passi, in ordine
 
-1. **Prova su PC veri** della voce «protezione DMA» (§4). Se regge, diventa quella normale.
-2. **Rimappatura degli interrupt** e `ExternalFacingPort`: chiudono i due buchi noti.
-3. **Seconda fila** di dispositivi dietro un dock, audio USB e rete PCIe a caldo.
-4. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
-5. **AMD-Vi**, poi SMMU su ARM64.
+1. **Prova su PC veri**, Intel e AMD, della voce «protezione DMA» (§4). Se regge, diventa quella normale.
+2. **`ExternalFacingPort`**: chiude il buco dei dispositivi già collegati all'avvio.
+3. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
+4. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.

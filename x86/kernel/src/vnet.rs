@@ -82,6 +82,7 @@ pub struct Net {
     pub mac: [u8; 6],
     /// Voce 0 della tabella MSI-X (interrupt della coda RX), se la scheda la offre.
     msix: Option<usize>,
+    rid: u16,
 }
 
 /// Capacità MSI-X (PCI id 0x11) nella configurazione: indirizzo della tabella, già mappato.
@@ -199,7 +200,7 @@ impl Net {
         r.w8(cc::STATUS, st::ACK | st::DRIVER | st::FEATURES_OK | st::DRIVER_OK);
         // Buffer: QN voci RX da BUF byte, poi il buffer TX (64 KB in tutto).
         let data = Dma::new(4).ok_or(Error::QueueSize)?;
-        let mut n = Net { rx, tx, _data: data, mac, msix };
+        let mut n = Net { rx, tx, _data: data, mac, msix, rid: (d.bus as u16) << 8 | (d.dev as u16) << 3 | d.func as u16 };
         let base = n._data.phys;
         for i in 0..QN {
             n.rx_push(base + (i * BUF) as u64)?;
@@ -259,11 +260,13 @@ impl Net {
     /// Manda l'interrupt della coda RX al core con ID APIC `apic`, vettore `vec`. Falso senza MSI-X.
     pub fn route_irq(&mut self, apic: u32, vec: u8) -> bool {
         let Some(t) = self.msix else { return false };
+        let (addr, data) = crate::iommu::msi(self.rid, apic as u8, vec);
         // SAFETY: tabella MSI-X mappata (msix_table); voce 0: indirizzo, dati, controllo.
         unsafe {
-            write_volatile(t as *mut u32, 0xFEE0_0000 | apic << 12);
-            write_volatile((t + 4) as *mut u32, 0);
-            write_volatile((t + 8) as *mut u32, vec as u32);
+            write_volatile((t + 12) as *mut u32, 1); // mascherata mentre cambia
+            write_volatile(t as *mut u32, addr as u32);
+            write_volatile((t + 4) as *mut u32, (addr >> 32) as u32);
+            write_volatile((t + 8) as *mut u32, data);
             write_volatile((t + 12) as *mut u32, 0);
         }
         true
