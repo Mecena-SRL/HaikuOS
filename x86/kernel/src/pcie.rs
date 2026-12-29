@@ -1063,17 +1063,24 @@ mod test {
         }
     }
 
-    /// La scheda audio del dock suona due secondi senza vuoti, poi resta accesa: verrà staccata mentre suona.
+    /// La scheda audio del dock suona due secondi senza vuoti, e resta accesa: verrà staccata mentre suona. La
+    /// velocità non si giudica: qui l'emulatore può restare indietro (la misura `test-audio.sh`, da sola).
     fn sound() {
         usbhid::sounds();
-        crate::snd::selftest();
-        result(!crate::snd::names().is_empty() && iommu::take_fault().is_none(), "dock: scheda audio accesa, nessun accesso fuori dalla finestra");
         let cfg = haudio::hal::Config::new(crate::snd::RATE, 2, haudio::fmt::Fmt::S32);
         let on = crate::snd::with(|e| {
             let d = e.ports().find(|p| !p.2.input).map(|p| p.0)?;
-            e.attach(crate::snd::SYSTEM, haudio::engine::To::Port(d), cfg, haudio::engine::Source::Live(alloc::boxed::Box::new(Nota(0)))).ok()
+            Some((d, e.attach(crate::snd::SYSTEM, haudio::engine::To::Port(d), cfg, haudio::engine::Source::Live(alloc::boxed::Box::new(Nota(0)))).ok()?))
         });
-        result(on.flatten().is_some(), "dock: la scheda audio suona mentre si stacca");
+        let Some((d, id)) = on.flatten() else { return result(false, "dock: scheda audio assente") };
+        let end = timer::now_us() + 2_000_000;
+        while timer::now_us() < end {
+            crate::snd::poll();
+            crate::apic::idle();
+        }
+        let (frames, xruns) = crate::snd::with(|e| Some((e.status(id)?.frames, e.health(d)?.xruns))).flatten().unwrap_or((0, 1));
+        log(format!("[misura] audio dietro il dock: {} fotogrammi in 2 s, vuoti {}\n", frames, xruns));
+        result(frames > crate::snd::RATE as u64 / 2 && xruns == 0 && iommu::take_fault().is_none(), "dock: la scheda audio suona, nessun accesso fuori dalla finestra");
     }
 
     /// Dock: tastiera e chiavetta dietro il suo controller USB.

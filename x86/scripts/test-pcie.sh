@@ -167,8 +167,7 @@ hub() { # log, disco
   common $1
   for p in "[ok] disco esterno est" "[ok] USB esterno" "[ok] prova: dock: tastiera USB accesa" "[ok] prova: dock: chiavetta USB letta" "format: PwgRaster" \
     "[ok] prova: dock: nessun accesso USB fuori dalla finestra" "dentro il dock, bus" "[ok] prova: dock già collegato: il secondo SSD arriva e si legge" \
-    "[ok] prova: secondo SSD tolto, il resto del dock resta" "[ok] prova: dock: scheda audio accesa, nessun accesso fuori dalla finestra" \
-    ": suonati" "[ok] prova: dock: la scheda audio suona mentre si stacca" \
+    "[ok] prova: secondo SSD tolto, il resto del dock resta" "[ok] prova: dock: la scheda audio suona, nessun accesso fuori dalla finestra" \
     "[ok] prova: disco esterno: 576 KB scritti, svuotati e riletti" "[ok] prova: disco tolto: errore subito" "[ok] prova: rimosso, nessuna quota rimasta" \
     "[ok] prova: dock tolto: niente più USB, né scheda audio" "[ok] prova: dock tolto: le sue porte non ci sono più"; do
     check $1 "$p"
