@@ -341,3 +341,23 @@ fn guide_e_colore_della_lavagna() {
     a.dai_colore(None);
     assert!(!a.notes[a.cur.unwrap()].1.contains("color"));
 }
+
+#[test]
+fn rinomina_sposta_e_nome_dal_titolo() {
+    let n = |p: &str, s: &str| (String::from(p), String::from(s));
+    let mut a = Appunti::new(vec![n("Idee", "# Idee\n\n![[Piano.png]] [[Piano|il piano]]\n```\n[[Piano]]\n```\n"), n("Lavoro/Piano", "Vedi [[idee]] e [[Lavoro/Piano#Due]].\n"), n("T.canvas", r#"{"nodes":[{"id":"a","type":"file","file":"Lavoro/Piano.md","x":0,"y":0,"width":90,"height":90}],"edges":[]}"#)], "2026-12-29");
+    a.open(1);
+    assert!(!a.rename("Idee") && !a.rename("a/../b") && !a.rename("x[y]"));
+    assert!(a.rename("Archivio/Programma"));
+    assert_eq!(a.notes[0].1, "# Idee\n\n![[Piano.png]] [[Programma|il piano]]\n```\n[[Piano]]\n```\n");
+    assert_eq!(a.notes[1], n("Archivio/Programma", "Vedi [[idee]] e [[Archivio/Programma#Due]].\n"));
+    assert!(a.notes[2].1.contains("Archivio/Programma.md"), "{}", a.notes[2].1);
+    assert_eq!(a.want_move, [1]);
+    // Nota nuova in una cartella: nasce lì e, lasciata, prende il nome dal titolo.
+    a.filter = Filter::Folder("Archivio".into());
+    a.new_note();
+    a.t.type_str("Spesa: sabato");
+    a.key(K_SHIFT);
+    a.open(0);
+    assert!(a.notes.iter().any(|x| x.0 == "Archivio/Spesa  sabato"), "{:?}", a.notes.iter().map(|x| &x.0).collect::<Vec<_>>());
+}

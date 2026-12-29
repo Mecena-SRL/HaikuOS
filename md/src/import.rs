@@ -20,7 +20,7 @@ pub fn is_notion(names: &[&str]) -> bool {
     names.iter().any(|p| p.split('/').any(|c| clean_name(c).len() != c.len()))
 }
 
-fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let mut o = Vec::with_capacity(b.len());
     let mut i = 0;

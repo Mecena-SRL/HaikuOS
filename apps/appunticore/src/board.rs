@@ -127,7 +127,7 @@ impl Appunti {
             n += 1;
         };
         let mut c = Canvas::default();
-        c.nodes.push(haiku_md::canvas::Node { id: c.fresh_id(1), kind: NodeKind::Text, x: 0, y: 0, w: 260, h: 120, text: String::from("## Idea\nScrivi qui: un clic sceglie, un altro clic scrive."), color: String::new() });
+        c.nodes.push(haiku_md::canvas::Node { id: c.fresh_id(1), kind: NodeKind::Text, x: 0, y: 0, w: 260, h: 120, text: String::from("## Idea\nScrivi qui: un clic sceglie, un altro clic scrive."), color: String::new(), extra: String::new() });
         self.filter = Filter::All;
         self.create(&name, &c.write());
     }
@@ -141,7 +141,8 @@ impl Appunti {
             }
         }
         let s = b.c.write();
-        if s != self.notes[i].1 {
+        // Solo aprirla non la riscrive: conta il contenuto, non com'è impaginato il file.
+        if s != self.notes[i].1 && b.c != Canvas::parse(&self.notes[i].1) {
             self.notes[i].1 = s;
             if !self.changed.contains(&i) {
                 self.changed.push(i);
@@ -173,7 +174,7 @@ impl Appunti {
             Some(f) => (NodeKind::File, format!("{f}.md"), 150),
             None => (NodeKind::Text, String::new(), 110),
         };
-        b.c.nodes.push(haiku_md::canvas::Node { id, kind, x: cx + k, y: cy + k, w: 260, h, text, color: String::new() });
+        b.c.nodes.push(haiku_md::canvas::Node { id, kind, x: cx + k, y: cy + k, w: 260, h, text, color: String::new(), extra: String::new() });
         let i = b.c.nodes.len() - 1;
         b.sel = Some(i);
         b.pick = false;

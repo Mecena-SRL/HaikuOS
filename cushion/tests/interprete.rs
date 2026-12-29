@@ -1,4 +1,4 @@
-//! I programmi a 32 bit con l'interprete al posto del processore (`apps/x86lin`): è la strada per un computer che non è x86.
+//! I programmi x86 con l'interprete al posto del processore (`apps/x86lin`): è la strada per un computer che non è x86.
 mod host;
 
 use host::{mono, Real};
@@ -35,6 +35,18 @@ fn pagine_istruzioni_e_figli() {
     assert!(gcc.success());
     let (testo, err, code) = run(out);
     assert_eq!((testo.as_str(), code), ("interprete ok\n", 0), "{err}");
+}
+
+/// x86-64 con la libreria C, thread, segnali, `fork`, SSE2 e x87, confrontato col processore vero.
+#[test]
+fn programma_a_64_bit_come_sul_processore() {
+    let out = concat!(env!("CARGO_TARGET_TMPDIR"), "/interprete-x86_64");
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/interprete64.c");
+    let gcc = std::process::Command::new("gcc").args(["-static", "-O2", "-o", out, src, "-lm", "-lpthread"]).status().expect("gcc");
+    assert!(gcc.success());
+    let vero = std::process::Command::new(out).output().unwrap();
+    let (testo, err, code) = run(out);
+    assert_eq!((testo, code), (String::from_utf8(vero.stdout).unwrap(), 0), "{err}");
 }
 
 /// `PROVA=/percorso cargo test --release --test interprete prova -- --ignored --nocapture`.
