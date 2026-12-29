@@ -408,3 +408,33 @@ fn comando_adb() {
     t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
     assert!(TEL.lock().unwrap().0.is_none());
 }
+
+/// Il comando `thunderbolt`: elenco, permesso a uno solo, errori del kernel.
+#[test]
+fn comando_thunderbolt() {
+    use haiku_desk::tbolt::{set_ganci, Dispositivo, Ganci, Stato};
+    use std::sync::Mutex;
+    static V: Mutex<Vec<Dispositivo>> = Mutex::new(Vec::new());
+    static SI: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    let mut t = T::new();
+    assert!(t.run("thunderbolt").contains("nessun controller"));
+    set_ganci(Ganci {
+        elenco: || Ok(V.lock().unwrap().clone()),
+        consenti: |id| {
+            SI.lock().unwrap().push(id);
+            if id == 9 { Err("serve la protezione DMA") } else { Ok(()) }
+        },
+    });
+    assert!(t.run("thunderbolt").contains("niente di collegato"));
+    assert!(t.run("thunderbolt consenti").contains("nessun dispositivo aspetta"));
+    let d = |id, stato| Dispositivo { id, nome: format!("Dock{id}"), stato };
+    *V.lock().unwrap() = vec![d(2, Stato::Aperto), d(5, Stato::Aspetta)];
+    let s = t.run("thunderbolt");
+    assert!(s.contains("Dock2  collegato") && s.contains("5  Dock5  aspetta il tuo permesso"), "{s}");
+    assert!(t.run("thunderbolt consenti").contains("Permesso dato"));
+    V.lock().unwrap().push(d(9, Stato::Aspetta));
+    assert!(t.run("thunderbolt consenti").contains("scrivi il numero"));
+    assert!(t.run("thunderbolt consenti 77").contains("non c'è"));
+    assert!(t.run("thunderbolt consenti 9").contains("serve la protezione DMA"));
+    assert_eq!(*SI.lock().unwrap(), [5, 9]);
+}

@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod adb;
+pub mod tbolt;
 pub mod art;
 pub mod bidi;
 pub mod banco;
