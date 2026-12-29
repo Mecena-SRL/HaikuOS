@@ -327,6 +327,22 @@ pub fn big_space(pa: u64, blocks: usize, code: usize) -> Option<u64> {
     }
 }
 
+/// Il blocco `i` dell'app grande passa a eseguibile (e di sola lettura) o torna scrivibile (e non eseguibile): mai insieme.
+#[cfg(feature = "x86")]
+pub fn big_exec(i: usize, on: bool) {
+    const PERM: u64 = 0b11 << 6 | 1 << 54;
+    // SAFETY: tabella dell'app 0, l'app grande, ferma nella sua chiamata su questo core.
+    unsafe {
+        let e = &mut (*addr_of_mut!(AL2))[0].0[i & 511];
+        let pa = *e & 0x0000_FFFF_FFE0_0000;
+        if on {
+            sync_icache(pa, MB2);
+        }
+        *e = *e & !PERM | if on { 0b11 << 6 } else { 0b01 << 6 | 1 << 54 };
+        asm!("dsb ishst", "tlbi vmalle1", "dsb nsh", "isb");
+    }
+}
+
 /// TTBR0 del kernel (senza zona delle app).
 pub fn kernel_ttbr() -> u64 {
     // SAFETY: solo l'indirizzo.
