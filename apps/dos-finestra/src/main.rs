@@ -132,6 +132,8 @@ impl Finestra {
             breve
         };
         pc.restore(salvati);
+        // Un gioco già installato su C: parte al posto dell'installatore del CD.
+        let programma = pc.installed().filter(|_| basso.ends_with(".iso")).unwrap_or(programma);
         pc.start(&programma, "")?;
         self.pc = Some(pc);
         Ok(())
