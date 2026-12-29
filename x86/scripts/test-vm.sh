@@ -2,11 +2,12 @@
 # La macchina virtuale su un processore finto: HaikuOS avvia da un'immagine ISO un Linux vero fino alla
 # shell, che legge il disco virtuale. AMD-V in QEMU (`-cpu qemu64,+svm,+npt`); VT-x in Bochs, se `BOCHS` è il suo eseguibile
 # (QEMU non lo finge; Bochs va compilato con `--enable-vmx=2 --enable-x86-64 --enable-avx --enable-evex`).
-# Uso: [BOCHS=...] test-vm.sh [vmlinuz] [busybox statico]. Senza argomenti prende /boot/vmlinuz e
+# Uso: [BOCHS=...] test-vm.sh [vmlinuz] [busybox statico] [psmouse.ko: con FINESTRA=1 prova anche il mouse]. Senza argomenti prende /boot/vmlinuz e
 # /bin/busybox. Con `FINESTRA=1` l'immagine si apre dalla scrivania, nella finestra «Macchina virtuale», si
 # scrive un comando e si fotografa (build/vm-finestra.png). Lascia in build/ il kernel di prova: poi rifare build.sh.
 set -uo pipefail
 kernel=$(realpath "${1:-$(ls /boot/vmlinuz-* | tail -1)}") busybox=$(realpath "${2:-/bin/busybox}")
+topo=${3:+$(realpath "$3")}
 cd "$(dirname "$0")/.."
 (cd ../apps/vm && RUSTC_BOOTSTRAP=1 cargo build -q --release) || exit 1
 cp ../apps/vm/target/x86_64-scrivania/release/vm ../apps/bin/vm-x86_64.elf
@@ -16,6 +17,12 @@ cp "$busybox" $r/bin/busybox
 printf '#!/bin/busybox sh\nb=/bin/busybox\n$b mount -t proc p /proc\n$b mount -t devtmpfs d /dev\necho "ospite pronto: $($b uname -sr)"\nexec $b sh </dev/ttyS0 >/dev/ttyS0 2>&1\n' > $r/init
 # Nella finestra la shell sta sullo schermo, non sulla seriale.
 [ -n "${FINESTRA:-}" ] && sed -i 's|</dev/ttyS0 >/dev/ttyS0|</dev/tty0 >/dev/tty0|' $r/init
+if [ -n "${FINESTRA:-}" ] && [ -n "$topo" ]; then
+  # Gli spostamenti che l'ospite riceve, scritti sullo schermo.
+  cp "$topo" $r/psmouse.ko
+  printf '$b insmod /psmouse.ko; $b hexdump -v -e %s /dev/input/mice >/dev/tty0 &\n' "'3/1 \"%02x \" \"\\n\"'" > build/vm-topo
+  sed -i '/^echo/r build/vm-topo' $r/init
+fi
 chmod +x $r/init
 # Un'ISO come quelle vere: kernel, initrd e il `grub.cfg` che li nomina.
 i=build/vm-iso-dir; rm -rf $i; mkdir -p $i/boot/grub $i/casper
@@ -46,7 +53,9 @@ def shot(n):
 cmd("qmp_capabilities"); time.sleep(6); [key(c) for c in "prova"]; key("ret"); time.sleep(8)  # accesso
 key("meta_l"); time.sleep(2); [key(c) for c in "prova"]; time.sleep(2); shot("vm-cerca"); key("down"); key("ret")
 time.sleep(90); shot("vm-avvio"); time.sleep(90)
-[key({" ": "spc", "-": "minus"}.get(c, c)) for c in "uname -a"]; key("ret"); time.sleep(20); shot("vm-finestra")
+[key({" ": "spc", "-": "minus"}.get(c, c)) for c in "uname -a"]; key("ret"); time.sleep(20)
+def rel(x, y): cmd("input-send-event", {"events": [{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", x), ("y", y))]}); time.sleep(1)
+[rel(20, 10) for _ in range(5)]; time.sleep(8); shot("vm-finestra")
 P
   kill $pid; wait $pid 2>/dev/null
   grep -a -E "PANIC|ECCEZIONE|sandbox|\[vm\]" build/vm.log | grep -a -v "app fermata: vettore 1[34] rip=0x0000008000000000" | tail -5

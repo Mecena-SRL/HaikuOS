@@ -10,6 +10,7 @@ mod studiomode;
 mod diskmode;
 mod installmode;
 mod pacco;
+mod dizionario;
 mod grandi;
 mod update;
 mod ata;

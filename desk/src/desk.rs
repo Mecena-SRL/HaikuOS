@@ -3128,6 +3128,12 @@ impl Desk {
                         self.wins[i].app.go(&to);
                     }
                 }
+                Req::Dizionario(w) => {
+                    let id = self.open(AppKind::Dictionary, None);
+                    if let Some(i) = self.index(id) {
+                        self.wins[i].app.restore(&w);
+                    }
+                }
                 Req::Tab(k, keep) => {
                     let from = self.top_index().map(|i| self.wins[i].id);
                     let id = self.open(k, None);
