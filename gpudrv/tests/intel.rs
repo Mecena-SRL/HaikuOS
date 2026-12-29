@@ -240,14 +240,15 @@ impl Dev {
         Dev {
             k,
             now: 1000,
-            dice: Rng(k.name.len() as u64),
+            dice: Rng(k.name.len() as u64 + k.device as u64),
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             regs,
             // Ciò che il firmware ha messo lì per conto suo.
             table: (0..if k.ver == 7 { 512 << 10 } else { 2 << 20 }).map(|i| i << 12 | 1).collect(),
             flushed: false,
-            later: if k.name == "Meteor Lake" { vec![(1050, 0xfd0, 0, 1)] } else { vec![(0, 0xfd0, 0, 1)] },
+            // Su un Core Ultra il selettore può averlo ancora in mano il firmware.
+            later: vec![(if k.name == "Meteor Lake" { 1050 } else { 0 }, 0xfd0, 0, 1)],
             ctx: None,
             root: 0,
             ring: 0,
@@ -462,7 +463,12 @@ impl Dev {
         if at >= self.bar() / 2 {
             return self.table[(at - self.bar() / 2) as usize / 4];
         }
-        let open = matches!(at, 0x941c | 0x10_1008 | 0x145998 | 0x138000 | 0x138170 | 0x182168 | 0x10_1010 | 0x10_80c0 | 0x10_80c4) && (at < 0x10_1010 || self.k.fixed.iter().any(|f| f.0 == at)) || self.wakes().iter().any(|w| w.1 == at);
+        // Ciò che risponde anche se dorme; i registri della memoria solo dove una memoria c'è.
+        let open = match at {
+            0x941c | 0x10_1008 | 0x145998 | 0x138000 | 0x138170 | 0x182168 => true,
+            0x10_1010 | 0x10_80c0 | 0x10_80c4 => self.k.fixed.iter().any(|f| f.0 == at),
+            _ => self.wakes().iter().any(|w| w.1 == at),
+        };
         let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
         if at == 0xa180 && !up {
             return 0; // Ivy Bridge, addormentata: non dice quale richiesta vuole
@@ -577,7 +583,7 @@ impl Dev {
                 if at == 0x209c && v & 1 << 8 != 0 && self.k.ver > 9 && (self.k.ver < 13 || xe::arc(self.k)) && self.dice.next() % 2 == 0 {
                     // Aveva chiesto una sveglia, che deve ancora arrivare.
                     self.regs.extend([(0x8000, 1 << 25 | 1 << 9), (0xa2a0, 0)]);
-                    self.later.push((n + 30, 0xa2a0, 0, 1));
+                    self.later.push((n + 300, 0xa2a0, 0, 1));
                 }
                 if at == 0x20d0 {
                     self.later.push(if v & 1 == 1 { (n + 4, at, 0, 2) } else { (n + 1, at, 2, 0) });
@@ -1186,9 +1192,14 @@ impl Regs for Fake {
             d.chosen(at, false);
         }
         let v = d.get(at);
-        // Dove si chiede di scegliere le copie: leggerlo libero vuol dire averlo preso.
-        if at == 0xfd0 && v == 1 && !xe::arc(d.k) {
+        // Dove si chiede di scegliere le copie: leggerlo libero vuol dire averlo preso, ma il firmware può arrivare prima.
+        if at == 0xfd0 && v & 1 == 1 && !xe::arc(d.k) {
             d.regs.insert(at, 0);
+            if v == 1 && d.dice.next() % 2 == 0 {
+                let when = d.now + 5 + d.dice.next() as u64 % 40;
+                d.later.push((when, at, 0, 3));
+                return 0;
+            }
             d.sem = true;
         }
         assert!(at != 0xe420 || d.k.ver < 13, "un registro che si può solo scrivere");
@@ -1364,8 +1375,9 @@ fn limiti() {
     for k in &KINDS {
         let (f, lines) = (Fake::new(k), lines());
         let mut g = banco::Fake::power(&f, lines).unwrap();
-        let m = g.alloc(4096, Heap::Shared).unwrap();
-        for (block, n) in [(64, 70), (1024, 1)] {
+        let m = g.alloc(8192, Heap::Shared).unwrap();
+        for (block, n) in [(64, 70), (1024, 1), (1024, 70)] {
+            let lanes = if n > 1 { 8 } else { 16 };
             let mut p = Program::<512>::new();
             p.block = block;
             let (l, four) = (p.lid(), p.konst(4));
@@ -1382,15 +1394,15 @@ fn limiti() {
             p.store(0, at, sum);
             let pipe = match g.pipeline(p.code().unwrap()) {
                 Err(e) => {
-                    assert!(e == Error::Program(haiku_gpu::Error::TooBig) && block > 16 * k.team, "{}: {e:?}", k.name);
+                    assert!(e == Error::Program(haiku_gpu::Error::TooBig) && block > lanes * k.team, "{}: {e:?}", k.name);
                     continue;
                 }
                 Ok(pipe) => pipe,
             };
-            run(&mut g, lines, &[Cmd::Fill { dst: all(m, 1024), value: 3 }, Cmd::Barrier { after: Work::ALL, before: Work::ALL }]);
-            run(&mut g, lines, &[Cmd::Dispatch { pipe, params: &[], bufs: &[all(m, 1024)], first: 0, threads: block }]);
+            run(&mut g, lines, &[Cmd::Fill { dst: all(m, 2048), value: 3 }, Cmd::Barrier { after: Work::ALL, before: Work::ALL }]);
+            run(&mut g, lines, &[Cmd::Dispatch { pipe, params: &[], bufs: &[all(m, 2048)], first: 0, threads: block }]);
             assert_eq!(words(&mut g, lines, m, block as usize), (0..block).map(|i| i + 3 * n).collect::<Vec<_>>(), "{}", k.name);
-            assert_eq!(f.0.borrow().lanes, if n > 1 { 8 } else { 16 });
+            assert_eq!(f.0.borrow().lanes, lanes);
         }
         if k.ver == 7 {
             // Gli stessi 16 MB, visti da tanti posti.

@@ -47,13 +47,14 @@ pub const HOLES: Kind = Kind {
     window: 8 << 30,
     ..ARC
 };
-/// Manca tutto il primo quarto; chi disegna ha meno sottofette di chi calcola.
+/// Manca tutto il primo quarto, e del secondo ci sono solo le ultime due sottofette, che possono calcolare e non
+/// disegnare.
 pub const LATER: Kind = Kind {
     name: "Arc A730M",
     device: 0x5691,
-    fixed: &[(0x913c, 0xffff_f000), (0x9144, 0xffff_f100), (0x9134, 0xff), (0x9114, 0xe << 16), (0x9118, 0xc), (0xd00, 0x1c), (0x145998, 6 << 16 | 41), (0x4910, 0x2_f400 << 8), (0x10_80c0, 0xf600_0000), (0x10_80c4, 2), (0x10_1010, 0x80)],
-    eus: 336,
-    threads: 2688,
+    fixed: &[(0x913c, 0xffff_0000), (0x9144, 0xffff_c000), (0x9134, 0xff), (0x9114, 0xe << 16), (0x9118, 0xc), (0xd00, 0x1c), (0x145998, 6 << 16 | 41), (0x4910, 0x2_f400 << 8), (0x10_80c0, 0xf600_0000), (0x10_80c4, 2), (0x10_1010, 0x80)],
+    eus: 288,
+    threads: 2304,
     speeds: [18 << 23, 123 << 23],
     window: 12 << 30,
     ..ARC
@@ -469,7 +470,7 @@ impl Dev {
                 assert_eq!((w[1], w[2], w[3] & !(1 << 6), w[4], w[5]), (0, 0, self.k.threads << 16 | 2 << 14 | 1 << 3, 0, 0));
                 self.st.vfe = self.k.threads;
             }
-            0x7208_0025 => self.walk13_(w),
+            0x7208_0025 => self.launch13(w),
             0 | 0x0500_0000 => return false,
             c => panic!("comando {c:#x}"),
         }
@@ -504,7 +505,7 @@ impl Dev {
     }
 
     /// Il lancio, che porta tutto con sé.
-    fn walk13_(&mut self, w: &[u32]) {
+    fn launch13(&mut self, w: &[u32]) {
         let k = self.k;
         assert!(self.st.gpgpu && self.st.based && self.st.mode && self.st.pool > 0 && self.st.vfe > 0 && self.clean, "non è pronta");
         assert!(self.st.regs.contains_key(&0xb134) && self.st.forget == 0, "ricorda ancora gli indirizzi di prima: {:#x}", self.st.forget);
