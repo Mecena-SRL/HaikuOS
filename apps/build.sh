@@ -28,6 +28,9 @@ cp ciao/target/i686-unknown-linux-gnu/release/ciao bin/ciao-i686.elf
 # App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
 (cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
+# Monitor attività: solo x86-64, dove il kernel misura.
+(cd monitor && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp monitor/target/x86_64-unknown-none/release/monitor bin/monitor-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
@@ -53,7 +56,7 @@ cp pagine/target/x86_64-scrivania/release/pagine bin/pagine-x86_64.elf
 (cd studio && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp studio/target/x86_64-unknown-none/release/studio bin/studio-x86_64.elf
 # I giochi in finestra: con la virgola mobile vera, come la scrivania.
-for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos-finestra; do
+for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos-finestra console; do
     (cd $g && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
     n=${g%-finestra} # dos-finestra si chiama dos
     cp $g/target/x86_64-scrivania/release/$n bin/$n-x86_64.elf

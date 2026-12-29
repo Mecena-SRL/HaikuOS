@@ -4,7 +4,7 @@ quello che arriva con SMTP finisce nell'Arrivo di questo server. Utente prova@ha
 
   posta-prova.py [IMAP SMTP [--tls cert.pem chiave.pem] [--tanti N]]   (porte 0 = libere, stampate all'avvio)
 """
-import base64, email, json, re, socketserver, ssl, sys, threading, urllib.parse
+import base64, email, json, re, select, socketserver, ssl, sys, threading, urllib.parse
 from email.message import EmailMessage
 
 UTENTE, PASSWORD = "prova@haiku.test", "prova pw"
@@ -91,7 +91,7 @@ class Imap(Capo):
                 cmd = "UID " + cmd.upper()
             ok = f"{tag} OK fatto"
             if cmd == "CAPABILITY":
-                self.dì("* CAPABILITY IMAP4rev1 MOVE SPECIAL-USE AUTH=XOAUTH2", ok)
+                self.dì("* CAPABILITY IMAP4rev1 MOVE IDLE SPECIAL-USE AUTH=XOAUTH2", ok)
             elif cmd in ("LOGIN", "AUTHENTICATE"):
                 p = pezzi(arg)
                 if cmd == "LOGIN":
@@ -103,6 +103,17 @@ class Imap(Capo):
                 return self.dì("* BYE", ok)
             elif not dentro:
                 self.dì(f"{tag} NO prima l'accesso")
+            elif cmd == "IDLE":
+                # In ascolto: dice quando la cartella cresce, finché arriva DONE.
+                n = len(posta[scelta])
+                self.dì("+ in ascolto")
+                while not select.select([self.request], [], [], 0.05)[0]:
+                    if len(posta[scelta]) != n:
+                        n = len(posta[scelta])
+                        self.dì(f"* {n} EXISTS")
+                if self.riga() != "DONE":
+                    raise ConnectionError
+                self.dì(ok)
             elif cmd == "LIST":
                 self.dì(*[f'* LIST ({s}) "/" "{c}"' for c, s in CARTELLE.items()], ok)
             elif cmd == "SELECT":

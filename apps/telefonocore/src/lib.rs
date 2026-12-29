@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 pub use haiku_contatti::{fold, initials, tel, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
-pub use haiku_phonecore::phone::{CallState, Phone};
+pub use haiku_phonecore::phone::{CallState, Phone, PhoneError};
 pub use haiku_phonecore::telephony::{Event, Modem, SimModem};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
@@ -109,6 +109,8 @@ pub const COMANDI: [&str; 6] = ["Muto", "Tastiera", "Vivavoce", "Registra", "Att
 /// Risposte pronte del filtro: la parola sul pulsante, la frase che l'assistente dice.
 pub const PRONTE: [(&str, &str); 2] = [("Non mi interessa", "Non mi interessa, grazie. Buona giornata."), ("Mi scriva", "Può scrivermi un messaggio? Grazie.")];
 pub const SALUTO: &str = "Ciao, risponde l'assistente. Chi parla e perché chiama?";
+/// Finché non c'è un account o un telefono collegato: nessuna chiamata finta.
+pub const SENZA_LINEA: &str = "Nessuna linea: le chiamate non partono ancora";
 pub const AVVISO: &str = "La chiamata viene registrata.";
 const GIORNI: [&str; 7] = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
 /// Dopo tanti squilli senza risposta la chiamata è persa.
@@ -142,6 +144,7 @@ pub(crate) enum Hit {
     Bloccati,
     Sblocca(usize),
     Ivr(char),
+    Contatto(usize),
 }
 
 /// Solo cifre, `+`, `*` e `#`: così si confrontano e si compongono.
@@ -450,6 +453,31 @@ impl Telefono {
         f && (q.is_empty() || fold(&self.nome(&c.num)).contains(&q) || cifre(&c.num).contains(q.as_str()))
     }
 
+    /// Cercando: chi in rubrica ha quel nome o quel numero, anche se non si è mai sentito.
+    pub fn in_rubrica(&self) -> Vec<(&str, &str)> {
+        let q = fold(&self.find);
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let ha = |c: &Contact| fold(&c.name).contains(&q) || c.phones.iter().any(|p| cifre(p).contains(q.as_str()));
+        self.ph.book.all().iter().filter(|c| ha(c)).filter_map(|c| Some((c.name.as_str(), c.phones.first()?.as_str()))).take(20).collect()
+    }
+
+    fn chiama_trovato(&mut self, i: usize) {
+        if let Some(n) = self.in_rubrica().get(i).map(|c| String::from(c.1)) {
+            self.chiama(&n);
+        }
+    }
+
+    pub fn svuota(&mut self) {
+        if self.log.is_empty() {
+            return;
+        }
+        self.tolte = core::mem::take(&mut self.log).into_iter().enumerate().rev().collect();
+        (self.sel, self.pagina, self.fatti) = (None, Pagina::Chiamate, self.fatti.wrapping_add(1));
+        self.cambiato();
+    }
+
     /// Righe dell'elenco, dalla più recente; le perse di fila dallo stesso numero nello stesso giorno
     /// diventano una sola («Studio Ferri (2)»).
     pub fn refresh(&mut self) {
@@ -535,9 +563,9 @@ impl Telefono {
                 self.cur = Some(Corrente { num: n, esce: true, t0: self.sec, ..Default::default() });
                 self.pagina = Pagina::Chiamate;
             }
-            Err(_) => {
+            Err(e) => {
                 self.ph.dial_buf = old;
-                self.note = "Numero non valido".into();
+                self.note = if matches!(e, PhoneError::Modem(_)) { SENZA_LINEA } else { "Numero non valido" }.into();
             }
         }
     }
@@ -958,6 +986,7 @@ impl Telefono {
                     c.ivr.clear();
                 }
             }
+            Hit::Contatto(i) => self.chiama_trovato(i),
             Hit::Nulla => {}
         }
     }
@@ -1020,6 +1049,7 @@ impl Telefono {
             }
             (8 | K_PAROLA | K_TUTTO, _) => self.cancella(b),
             (27, _) => return self.indietro(),
+            (13, _) if self.finding && self.rows.is_empty() => self.chiama_trovato(0),
             (13, _) if self.finding => self.finding = false,
             (13, _) if call && !self.squilla() && self.forma() == 0 => self.comando(2),
             (13, _) if !call && self.forma() == 1 && self.pagina == Pagina::Chiamate && self.ph.dial_buf.is_empty() && self.sel.is_some() => {
@@ -1062,6 +1092,7 @@ impl Telefono {
             30..=33 => self.interr((id - 30) as u8),
             40 => self.promemoria(),
             41 => _ = self.indietro(),
+            42 => self.svuota(),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -1082,6 +1113,9 @@ impl Telefono {
         }
         if !self.note.is_empty() {
             return self.note.clone();
+        }
+        if !self.ph.modem.online && self.cur.is_none() {
+            return SENZA_LINEA.into();
         }
         // Sul telefono (a tocco) niente tasti da suggerire.
         if let Some(c) = &self.cur {
@@ -1105,7 +1139,7 @@ impl Telefono {
     pub fn save(&self) -> String {
         let pulito = |s: &str| s.replace(['\n', '\t'], " ");
         let b = |v: bool| v as u8;
-        let mut s = format!("telefono 1\nf {} {} {} {}\n", b(self.filtra), b(self.blocca_spam), b(self.avvisa), b(self.trascrivi));
+        let mut s = format!("telefono 2\nf {} {} {} {}\n", b(self.filtra), b(self.blocca_spam), b(self.avvisa), b(self.trascrivi));
         for n in &self.bloccati {
             s += &format!("b {n}\n");
         }
@@ -1134,8 +1168,12 @@ impl Telefono {
         nuova
     }
 
+    /// La versione 1 partiva da una cronologia inventata e il modem era finto: di quella restano solo
+    /// le scelte e i numeri bloccati dalla persona.
     pub fn load(&mut self, s: &str) {
-        for l in s.lines() {
+        let finta = s.starts_with("telefono 1\n");
+        let vera = |l: &&str| !finta || l.starts_with("f ") || l.starts_with("b ") && !["b +390212345678", "b 3401112223"].contains(l);
+        for l in s.lines().filter(vera) {
             let (Some(k), Some(v)) = (l.get(..2), l.get(2..)) else { continue };
             let f: Vec<&str> = v.split('\t').collect();
             let n = |i: usize| f.get(i).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);

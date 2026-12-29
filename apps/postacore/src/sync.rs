@@ -449,12 +449,17 @@ impl Posta {
         for e in core::mem::take(&mut imap.eventi) {
             self.evento(e);
         }
+        if core::mem::take(&mut imap.novita) {
+            self.linea.visto = 0;
+        }
         if imap.fermo() {
             self.allinea(&mut imap, &mut out);
         }
         if imap.fermo() {
             if let Some(l) = self.prossimo(ora) {
                 imap.chiedi(l, &mut out);
+            } else if let Some(c) = self.sul_server(ARRIVO) {
+                imap.attendi(c, &mut out);
             }
         }
         if !out.is_empty() {

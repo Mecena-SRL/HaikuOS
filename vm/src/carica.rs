@@ -1,6 +1,8 @@
 //! Carica un `bzImage` di Linux nella memoria dell'ospite e prepara il processore virtuale
 //! (protocollo di avvio a 64 bit, `Documentation/arch/x86/boot.rst`).
 use crate::abi::*;
+use crate::iso::Avvio;
+use crate::Disco;
 
 const GDT: usize = 0x500;
 const PARAMETRI: usize = 0x1_0000;
@@ -16,8 +18,19 @@ fn metti(ram: &mut [u8], a: usize, v: u64, n: usize) {
     ram[a..a + n].copy_from_slice(&v.to_le_bytes()[..n]);
 }
 
-/// `ram` è tutta la memoria dell'ospite, a zero. Torna lo stato da cui partire.
-pub fn linux(ram: &mut [u8], kernel: &[u8], initrd: &[u8], riga: &[u8]) -> Result<Stato, &'static str> {
+/// Il kernel aggiunge questo a ciò che chiede l'immagine: la console è la seriale, niente ACPI né APIC.
+const NOSTRA: &[u8] = b"console=ttyS0 acpi=off noapic nolapic nokaslr reboot=k panic=-1 ";
+
+/// `ram` è tutta la memoria dell'ospite, a zero; kernel e initrd vengono dal `disco`. Torna lo stato da
+/// cui partire.
+pub fn linux(ram: &mut [u8], disco: &mut dyn Disco, avvio: &Avvio) -> Result<Stato, &'static str> {
+    const TRONCO: &str = "immagine troncata";
+    // Intestazione del kernel: sta nei primi 4 KB.
+    let mut kernel = [0u8; 4096];
+    if avvio.kernel.lungo < 4096 || !disco.leggi(avvio.kernel.da, &mut kernel) {
+        return Err(TRONCO);
+    }
+    let kernel = &kernel[..];
     if u(kernel, 0x202, 4) != 0x5372_6448 || u(kernel, 0x206, 2) < 0x20C || u(kernel, 0x236, 2) & 1 == 0 {
         return Err("non è un kernel Linux a 64 bit");
     }
@@ -26,27 +39,32 @@ pub fn linux(ram: &mut [u8], kernel: &[u8], initrd: &[u8], riga: &[u8]) -> Resul
     }
     let setup = match u(kernel, 0x1F1, 1) {
         0 => 4,
-        n => n as usize,
+        n => n,
     };
-    let corpo = kernel.get((setup + 1) * 512..).ok_or("kernel troncato")?;
+    let inizio = (setup + 1) * 512;
+    let corpo = avvio.kernel.lungo.checked_sub(inizio).ok_or(TRONCO)?;
     let dove = match u(kernel, 0x258, 8) {
         0 => PREFERITO,
         a => a,
     };
-    let occupa = u(kernel, 0x260, 4).max(corpo.len() as u64);
-    let fine = dove.checked_add(occupa).ok_or("kernel troppo grande")?;
+    let fine = dove.checked_add(u(kernel, 0x260, 4).max(corpo)).ok_or("kernel troppo grande")?;
     // L'initrd in cima, a pagina intera, sopra il kernel.
     let cima = (ram.len() as u64).min(u(kernel, 0x22C, 4) + 1);
-    let rd = cima.saturating_sub(initrd.len() as u64) & !0xFFF;
+    let rd = cima.saturating_sub(avvio.initrd.lungo) & !0xFFF;
     if dove < 0x10_0000 || fine > rd {
         return Err("memoria dell'ospite troppo piccola");
     }
-    let (dove, rd) = (dove as usize, rd as usize);
-    ram[dove..dove + corpo.len()].copy_from_slice(corpo);
-    ram[rd..rd + initrd.len()].copy_from_slice(initrd);
+    let (dove, rd, quanto) = (dove as usize, rd as usize, avvio.initrd.lungo as usize);
+    if !disco.leggi(avvio.kernel.da + inizio, &mut ram[dove..dove + corpo as usize]) || !disco.leggi(avvio.initrd.da, &mut ram[rd..rd + quanto]) {
+        return Err(TRONCO);
+    }
     let max = (u(kernel, 0x238, 4) as usize).min(PAGINE - RIGA - 1);
-    let riga = &riga[..riga.len().min(max)];
-    ram[RIGA..RIGA + riga.len()].copy_from_slice(riga);
+    let mut n = 0;
+    for (&b, dst) in NOSTRA.iter().chain(avvio.riga()).take(max).zip(&mut ram[RIGA..]) {
+        *dst = b;
+        n += 1;
+    }
+    ram[RIGA + n] = 0;
 
     // boot_params: l'intestazione del kernel com'è, poi quello che scrive chi carica.
     let testa = 0x202 + usize::from(kernel[0x201]);
@@ -55,7 +73,7 @@ pub fn linux(ram: &mut [u8], kernel: &[u8], initrd: &[u8], riga: &[u8]) -> Resul
     let p = PARAMETRI;
     metti(ram, p + 0x210, 0xFF, 1); // type_of_loader
     metti(ram, p + 0x218, rd as u64, 4);
-    metti(ram, p + 0x21C, initrd.len() as u64, 4);
+    metti(ram, p + 0x21C, quanto as u64, 4);
     metti(ram, p + 0x228, RIGA as u64, 4);
     // Mappa della memoria: sotto 640 KB e da 1 MB alla fine.
     let voci = [(0u64, 0x9_FC00u64), (0x10_0000, ram.len() as u64 - 0x10_0000)];

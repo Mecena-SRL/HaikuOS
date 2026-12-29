@@ -30,7 +30,26 @@ pub const ACCENTS: [u32; 14] = [
     0x8A_5A_2B, // 13 legno (seme di bastoni)
 ];
 
+/// Temi di colore: stessi quattro token (T0..T3) con valori diversi. Tema 0 è il riferimento (bibbia §3).
+/// Da verificare la leggibilità dei temi 1 e 2.
+pub const THEMES: [[u32; 4]; 3] = [
+    [0x08_10_31, 0xFF_FF_FF, 0xFF_84_00, 0x00_A5_FF],
+    [0x0B_2E_1C, 0xF2_F7_F2, 0x7F_D1_7F, 0x2E_8B_57],
+    [0x1E_1E_1E, 0xEE_EE_EE, 0xFF_B0_00, 0x5A_5A_5A],
+];
+
 impl Tok {
+    /// Colore sugli schermi x86: T0..T3 dal tema, `A(k)` accento fisso.
+    pub const fn tema(self, pal: &[u32; 4]) -> u32 {
+        match self {
+            Tok::T0 => pal[0],
+            Tok::T1 => pal[1],
+            Tok::T2 => pal[2],
+            Tok::T3 => pal[3],
+            Tok::A(k) => ACCENTS[k as usize % ACCENTS.len()],
+        }
+    }
+
     /// Formato GBA 15 bit: r | g<<5 | b<<10. `A(_)` non esiste su GBA: vale T2.
     pub const fn gba(self) -> u16 {
         match self {
