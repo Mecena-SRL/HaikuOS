@@ -1026,11 +1026,23 @@ impl Io {
         if !self.autotrim {
             return;
         }
-        if let Some(d) = self.devs.get_mut(dev as usize).and_then(|s| s.dev.as_mut()) {
-            if d.discard(addr, n).is_ok() {
-                self.stats.trimmed += n;
-            }
+        if self.trim_run(dev as usize, addr, n) {
+            self.stats.trimmed += n;
         }
+    }
+
+    /// Un TRIM che non riesce non rovina niente, ma può essere l'unico segno che il disco è morto: se non
+    /// risponde nemmeno alla barriera, esce dal pool.
+    fn trim_run(&mut self, d: usize, addr: u64, n: u64) -> bool {
+        let Some(s) = self.devs.get_mut(d).filter(|s| s.alive()) else { return false };
+        let Some(dev) = s.dev.as_mut() else { return false };
+        if dev.discard(addr, n).is_ok() {
+            return true;
+        }
+        if dev.flush().is_err() && dev.flush().is_err() {
+            self.fail(d);
+        }
+        false
     }
 
     /// TRIM di tutto lo spazio libero (fuori dalla quarantena): come `fstrim`.
@@ -1050,10 +1062,8 @@ impl Io {
                 while i < end && !self.devs[d].avail.get(i) {
                     i += 1;
                 }
-                if let Some(dv) = self.devs[d].dev.as_mut() {
-                    if dv.discard(s, i - s).is_ok() {
-                        total += i - s;
-                    }
+                if self.trim_run(d, s, i - s) {
+                    total += i - s;
                 }
             }
         }
