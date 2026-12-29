@@ -792,6 +792,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12: accesso con password sul kernel i686 (`carta::casa` e `Fs::cambia_persona` comuni ai due kernel; `rng.rs` anche a 32 bit).
 - 28/12: dischi SATA sul kernel i686: `x86/kernel/src/{ahci,pci}.rs` comuni, `blkbase.rs` (MMIO, DMA, attese), `kernel32/src/blkdev.rs`; `BlkDisk` in `atadisk.rs`.
 - 29/12: rete sul kernel i686: `kernel32/src/{nic,libc}.rs`; comuni `e1000.rs`, `nicpci.rs`, `porta.rs` (nuovo), `netio.rs`, `tlsio.rs` (identità del NAS passata in `nasd.rs`); `rng::stir`.
+- 29/12: audio sul kernel i686: comuni `snd.rs`, `sndpci.rs`, `synth.rs`, `sndregs.rs` (nuovo, da `sndhw.rs`); `kernel32/src/sndhw.rs`; il giro del motore lo fa il ciclo della scrivania; feature `audio-test` anche a 32 bit.
 - 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
@@ -840,3 +841,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 29/12 I programmi installati vedono foto e file rimasti sul disco: `View::{lungo,dal_disco,grande}` in `desk/src/linux.rs`, `importa::{di_foto,torna_foto,rifai}`, `Fs::suo`. Scaricamenti grandi: `cushion` `files::{Given, Tree::give}`, `Fs::consegna` in `desk/src/chiavette.rs`, `custodia::arrivato`.
 - DOS: il CD è il lettore D: (MSCDEX, INT 2Fh 15xx) con il programma installato su C: al posto del setup; Windows 3.1 ha i file, i `.INI`, le cartelle di Windows e `WinExec` di un Win32 che ferma la macchina (`Pc::launched`) (apps/dos/src/win16/files.rs).
 - DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
+- Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
