@@ -386,6 +386,22 @@ impl Velo {
     }
 }
 
+/// Il video da mostrare: pixel già fatti, o il fotogramma com'è uscito dal decoder.
+#[derive(Clone, Copy)]
+pub enum Quadro<'a> {
+    Foto(&'a crate::paint::Bitmap),
+    Film(&'a hdraw::Film),
+}
+
+impl Quadro<'_> {
+    pub fn misura(&self) -> (i32, i32) {
+        match self {
+            Quadro::Foto(b) => (b.w, b.h),
+            Quadro::Film(f) => (f.w, f.h),
+        }
+    }
+}
+
 /// Un video che si guarda: riempie il foglio, al buio, coi tasti sopra e quelli della tastiera. È quello
 /// di `cx.media`; lo usano la Musica della scrivania e le app isolate che lo dichiarano (record 13).
 #[derive(Default)]
@@ -411,15 +427,19 @@ impl Visione {
     pub fn luce(&self) -> i32 {
         self.luce
     }
-    /// `video`: i pixel di chi lo decodifica; se no il video di `cx.media`, dalle miniature.
-    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, video: Option<&crate::paint::Bitmap>) {
+    /// `video`: il fotogramma di chi lo decodifica; se no il video di `cx.media`, dalle miniature.
+    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, video: Option<Quadro>) {
         self.pieno = r.h >= cx.screen.1;
         p.fill(r, if self.pieno { rgb(0) } else { cx.th.window });
-        if let Some(b) = video {
-            if b.w > 0 && b.h > 0 {
+        if let Some(q) = video {
+            let (bw, bh) = q.misura();
+            if bw > 0 && bh > 0 {
                 p.fill(r, rgb(0));
-                let (w, h) = if r.w as i64 * b.h as i64 <= r.h as i64 * b.w as i64 { (r.w, (r.w as i64 * b.h as i64 / b.w as i64) as i32) } else { ((r.h as i64 * b.w as i64 / b.h as i64) as i32, r.h) };
-                p.image(b, r.centered(w, h), 0);
+                let (w, h) = if r.w as i64 * bh as i64 <= r.h as i64 * bw as i64 { (r.w, (r.w as i64 * bh as i64 / bw as i64) as i32) } else { ((r.h as i64 * bw as i64 / bh as i64) as i32, r.h) };
+                match q {
+                    Quadro::Foto(b) => p.image(b, r.centered(w, h), 0),
+                    Quadro::Film(f) => p.film(f, r.centered(w, h)),
+                }
             }
             return self.tasti(cx, p, r);
         }

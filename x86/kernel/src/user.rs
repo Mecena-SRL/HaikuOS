@@ -1157,15 +1157,15 @@ pub fn iso_seq(prog: u8) -> Option<u32> {
     with_mono(|m| Some(m.front[app as usize].seq).filter(|&s| s != 0))
 }
 
-/// Ultima bitmap finita dell'app isolata `prog`, letta sul posto: `f(pixel, larghezza, altezza, riga in
-/// pixel, contatore)`. Falso se l'app non c'è o non ne ha consegnata una. Il monolite resta bloccato
+/// Ultima bitmap finita dell'app isolata `prog`, letta sul posto: `f(pixel, larghezza, altezza, riga,
+/// tipo)` come in `mk::Front`. Falso se l'app non c'è o non ne ha consegnata una. Il monolite resta bloccato
 /// finché `f` gira: `f` non deve chiamarlo (il lucchetto non è rientrante), solo leggere. Solo dal core 0.
 pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) -> bool {
     let Some(app) = iso_slot(prog) else { return false };
     with_mono(|m| {
         let mut sp = space(app);
         let Some((px, fr)) = m.surface(app, &mut sp) else { return false };
-        f(px, fr.sw, fr.sh, fr.stride as usize, fr.seq);
+        f(px, fr.sw, fr.sh, fr.stride as usize, fr.tipo);
         true
     })
 }

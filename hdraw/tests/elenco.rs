@@ -5,7 +5,7 @@ use hdraw::raster::{Mask, Seg};
 use haiku_gpu::hal::{Error, Gpu, Lines, Part, Point};
 use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{Code, Op};
-use hdraw::{Bitmap, Come, Cosa, Costo, Dove, Lista, Pittore, Scheda, Schede};
+use hdraw::{Bitmap, Come, Cosa, Costo, Dove, Film, Lista, Pittore, Scheda, Schede};
 use hvideo::Team;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,6 +69,12 @@ impl Caso {
         let opaca = self.n(2) == 0;
         let px: Vec<u32> = (0..w * h).map(|_| self.n(1 << 24) as u32 | if opaca { 255 << 24 } else { (self.n(3) as u32 * 127) << 24 }).collect();
         Bitmap { w, h, px: px.into() }
+    }
+    /// Un fotogramma largo `w` e alto `h`.
+    fn film(&mut self, w: i32, h: i32) -> Film {
+        let passo = (w + 7 & !7) + 8 * self.n(3);
+        let px: Vec<u32> = (0..Film::parole(passo, h)).map(|_| self.colore() ^ self.colore() << 9).collect();
+        Film::nuovo((w, h), passo, self.n(2) == 0, self.n(2) == 0, px.into()).unwrap()
     }
     fn maschera(&mut self) -> Arc<Mask> {
         let (w, h) = (self.n(30) + 1, self.n(24) + 1);
@@ -134,6 +140,14 @@ fn voce(c: &mut Caso, w: i32, h: i32, dentro: Rect) -> Voce {
             v.push(Seg::Z);
             Voce::Curva(clip, op, v, [r.w as f32 / 100.0, r.h as f32 / 100.0, r.x as f32, r.y as f32], c.colore())
         }
+        12 => {
+            let (w, h) = match c.n(4) {
+                0 => (r.w.max(1), r.h.max(1)),
+                1 => (c.n(400) + 1, c.n(300) + 1),
+                _ => (c.n(60) + 1, c.n(60) + 1),
+            };
+            una(Cosa::Film { f: c.film(w, h), r, rad })
+        }
         _ => Voce::Luce(r.intersect(&clip)),
     }
 }
@@ -145,7 +159,7 @@ fn sposta(v: &mut Voce, x: i32, y: i32) {
         Voce::Una(a, _, cosa) => {
             va(a);
             match cosa {
-                Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => va(r),
+                Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Film { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => va(r),
                 Cosa::Ombra { r, buco, .. } => (va(r), va(buco)).0,
                 Cosa::Segmento { a, .. } => *a = (a.0 + 16 * x, a.1 + 16 * y),
                 Cosa::Maschera { x: a, y: b, .. } => (*a, *b) = (*a + x, *b + y),
@@ -203,6 +217,7 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
             Cosa::Maschera { m, c: v, .. } => if quale == 2 { *v = col } else { *m = c.maschera() },
             Cosa::Immagine { come: Come::Da(x, _), .. } if quale == 2 => *x += k,
             Cosa::Immagine { b, .. } => { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF }
+            Cosa::Film { f, r, .. } => if quale == 2 { *r = r.inset(-1) } else { let i = c.n(f.px.len() as i32) as usize; f.px[i] ^= 0x4040_4040 },
             Cosa::Vetro { tinta, passate, .. } => if quale == 2 { *tinta = col } else { *passate ^= 1 },
             _ => {}
         },
@@ -369,7 +384,7 @@ fn gli_stessi_pixel_di_chi_ridisegna_tutto() {
 fn gli_stessi_pixel_su_una_scheda_video() {
     semi(40, |seme| {
         let (linee, mut ram, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
-        let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
+        let mut gpu = Soft::<16, 8>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
         prova(seme, seme % 2 == 0, Some((&mut gpu, &linee)))
     });
 }
@@ -377,7 +392,7 @@ fn gli_stessi_pixel_su_una_scheda_video() {
 /// Lo stesso elenco dipinto dal processore, e a turno dal processore e dalla scheda. `disegna` ci mette i disegni di un fotogramma.
 fn due_pittori(giri: i32, disegna: impl Fn(&mut Lista, i32)) {
     let (linee, mut mem, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
-    let mut gpu = Soft::<16, 4>::new("finta", &mut mem, &mut ops, &linee, || 0).with(1, compila);
+    let mut gpu = Soft::<16, 8>::new("finta", &mut mem, &mut ops, &linee, || 0).with(1, compila);
     let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
     let n = 320 * 192;
     let (mut a, mut b, mut mie, mut sue) = (vec![0u32; n], vec![0u32; n], Lista::default(), Lista::default());
@@ -444,7 +459,7 @@ fn una_forma_tonda_non_copre_gli_angoli() {
 fn la_gara_guarda_anche_i_pixel() {
     let gara = |compila: fn(Code<'_>) -> Option<Box<Run>>| {
         let (linee, mut ram, mut ops, ora) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096], AtomicUsize::new(0));
-        let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
+        let mut gpu = Soft::<16, 8>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
         let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
         let r = s.gara(&mut gpu, &|_, p| if linee.reached(p) { Ok(()) } else { Err(Error::Lost) }, &Quattro, &|| ora.fetch_add(500, Ordering::Relaxed) as u64);
         s.libera(&mut gpu);
@@ -457,7 +472,7 @@ fn la_gara_guarda_anche_i_pixel() {
 
 /// Le schede di un sistema finto: una sola, lenta o svelta quanto si vuole, che si può guastare.
 struct Finte {
-    gpu: RefCell<Soft<'static, 16, 4>>,
+    gpu: RefCell<Soft<'static, 16, 8>>,
     linee: &'static Lines,
     /// L'orologio, quante volte l'hanno guardato, e quanto ci mette la scheda; il processore 1000.
     ora: Cell<[u64; 3]>,
@@ -503,7 +518,7 @@ fn il_pittore_e_chi_lo_sostituisce() {
     let n = 320 * 192;
     let (vera, altra) = (vec![0u32; n].leak(), vec![0u32; n].leak());
     let tela = Part { addr: vera.as_ptr() as usize, len: 4 * n };
-    // Chi perde la gara rende tutto: la scheda finta ha solo quattro posti per i programmi.
+    // Chi perde la gara rende tutto: la scheda finta ha solo otto posti per i programmi.
     for _ in 0..5 {
         // SAFETY: `vera` c'è per sempre.
         assert!(unsafe { Pittore::scegli(s, tela) }.is_none() && detto("dipinge sempre il processore"));

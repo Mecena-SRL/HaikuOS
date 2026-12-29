@@ -1,5 +1,6 @@
 //! La gara fra il processore e una scheda video: lo stesso foglio di prova, con un po' di tutto, dipinto da tutti e due. Dice se
 //! i pixel sono gli stessi e quanto costa a ognuno, così a ogni fotogramma dipinge chi ci mette meno.
+use crate::film::Film;
 use crate::geom::Rect;
 use crate::lista::Lista;
 use crate::px::Bitmap;
@@ -32,8 +33,8 @@ impl Costo {
 const LATO: i32 = 512;
 const TUTTO: Rect = Rect { x: 0, y: 0, w: LATO, h: LATO };
 
-/// Una finestra con la sua ombra, immagini, parole e fili sopra una foto, e una barra di vetro. Ogni `giro` è diverso in `dove`.
-fn foglio(l: &mut Lista, foto: &Bitmap, lettere: &[Arc<Mask>], giro: u32, dove: Rect) {
+/// Una finestra con la sua ombra, immagini, parole e fili sopra una foto, una barra di vetro e un filmato. Ogni `giro` è diverso in `dove`.
+fn foglio(l: &mut Lista, foto: &Bitmap, film: &Film, lettere: &[Arc<Mask>], giro: u32, dove: Rect) {
     let (f, barra) = (Rect::new(40, 40, 380, 330), Rect::new(70, 390, 372, 56));
     let piena = |r, a, b| Cosa::Piena { r, rad: 0, c: [a, b] };
     let immagine = |r, rad, come| Cosa::Immagine { b: foto.clone(), r, rad, come, opaca: false };
@@ -57,6 +58,10 @@ fn foglio(l: &mut Lista, foto: &Bitmap, lettere: &[Arc<Mask>], giro: u32, dove: 
     }
     l.rendi(TUTTO);
     l.metti(TUTTO, 255, Cosa::Vetro { r: barra, rad: 18, tinta: 0xA0FF_FFFF, f: 6, passate: 2, n: 0 });
+    // A grandezza naturale e no, in tessere tutte loro e no.
+    for r in [Rect::new(448, 448, 64, 64), Rect::new(330, 448, 118, 64)] {
+        l.metti(TUTTO, 255, Cosa::Film { f: film.clone(), r, rad: 0 });
+    }
 }
 
 impl Scheda {
@@ -65,6 +70,7 @@ impl Scheda {
     pub fn gara(&mut self, gpu: &mut dyn Gpu, aspetta: Aspetta, team: &dyn Team, ora: &dyn Fn() -> u64) -> Result<Option<[Costo; 2]>, Error> {
         let n = (LATO * LATO) as usize;
         let foto = Bitmap { w: LATO, h: LATO, px: (0..n as u32).map(|i| (i ^ i >> 9).wrapping_mul(0x1_0307) | 0xFF << 24).collect::<Vec<_>>().into() };
+        let film = Film { w: 64, h: 64, passo: 64, bt709: true, pieni: false, px: foto.px[..Film::parole(64, 64)].to_vec().into(), pieghe: None };
         let lettere: Vec<_> = (1..40).map(|k: u32| Arc::new(Mask::new(0, 0, 7, 11, (0..77).map(|i| (i * k * 37 >> 2) as u8).collect()))).collect();
         let (mut a, mut b, mut mie, mut sue) = (vec![0u32; n], vec![0u32; n], Lista::default(), Lista::default());
         // SAFETY: `b` c'è finché c'è `uscita`, e la si guarda solo quando la scheda ha finito.
@@ -75,7 +81,7 @@ impl Scheda {
             for giro in 0..7 {
                 let k = (giro > 3) as usize;
                 for l in [&mut mie, &mut sue] {
-                    foglio(l, &foto, &lettere, giro, [Rect::new(128, 128, 128, 128), TUTTO][k]);
+                    foglio(l, &foto, &film, &lettere, giro, [Rect::new(128, 128, 128, 128), TUTTO][k]);
                 }
                 let (quante, t0) = (mie.quante(self)[0], ora());
                 mie.dipingi(&mut a, LATO as usize, team);

@@ -366,6 +366,11 @@ pub struct Iso {
     pix: Pix,
 }
 
+/// Bit del tipo di una consegna (`mk::userland::Front`): il fotogramma di un filmato, i suoi colori, i suoi livelli.
+pub const FILM: u32 = 1;
+pub const FILM_709: u32 = 2;
+pub const FILM_PIENI: u32 = 4;
+
 /// Stato di un'app a bitmap: l'ultima bitmap consegnata che la scrivania ha visto, l'area mandata
 /// all'app (pixel veri), la scala dello schermo (1/256) e il puntatore che aspetta il suo turno
 /// (un solo messaggio per fotogramma; il clic e il rilascio partono subito).
@@ -373,6 +378,8 @@ struct Pix {
     seq: u32,
     /// Copia dell'ultima bitmap consegnata, quella che si disegna.
     foto: crate::paint::Bitmap,
+    /// Al suo posto, il fotogramma di un filmato.
+    film: Option<hdraw::Film>,
     area: (i32, i32),
     scale: i32,
     /// Ultimo tema mandato (`SYS_TEMA`).
@@ -382,13 +389,19 @@ struct Pix {
     di: Option<Id>,
 }
 
+impl Pix {
+    fn quadro(&self) -> crate::player::Quadro<'_> {
+        self.film.as_ref().map_or(crate::player::Quadro::Foto(&self.foto), crate::player::Quadro::Film)
+    }
+}
+
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), ocr: Default::default(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, incolla: false, letto_appunti: false, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), ocr: Default::default(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, incolla: false, letto_appunti: false, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), film: None, area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -1310,7 +1323,7 @@ impl App for Iso {
             if pix {
                 self.area(cx, r);
             }
-            return self.vis.draw(cx, p, r, pix.then_some(&self.pix.foto));
+            return self.vis.draw(cx, p, r, pix.then(|| self.pix.quadro()));
         }
         if self.prog == PROIETTORE {
             // Un film che non si legge, o ancora nessuno.
@@ -1834,8 +1847,17 @@ impl App for Iso {
             let nuova = (h.seq)(self.prog).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
             // Un'app a comandi usa la bitmap sopra i suoi fondi: dove è trasparente si vede la finestra.
             let opaco = if PROGS.get(self.prog as usize).is_some_and(|p| !p.pix) { 0 } else { 0xFF00_0000 };
-            let foto = &mut self.pix.foto;
-            nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, _| {
+            let (foto, film) = (&mut self.pix.foto, &mut self.pix.film);
+            nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, tipo| {
+                // Si copia nella memoria del fotogramma di prima.
+                let prima = film.take();
+                if tipo & FILM != 0 {
+                    let mut v = prima.map(|f| f.px.riusa()).unwrap_or_default();
+                    v.clear();
+                    v.extend_from_slice(px);
+                    *film = hdraw::Film::nuovo((sw as i32, sh as i32), stride as i32, tipo & FILM_709 != 0, tipo & FILM_PIENI != 0, v.into());
+                    return;
+                }
                 let (w, sh) = (sw as usize, sh as usize);
                 if (foto.w, foto.h) != (w as i32, sh as i32) {
                     *foto = crate::paint::Bitmap::new(w as i32, sh as i32, 0);
@@ -1846,7 +1868,7 @@ impl App for Iso {
             })
         });
         // Un film nuovo: la finestra prende le sue proporzioni.
-        let forma = (self.pix.foto.w, self.pix.foto.h);
+        let forma = self.pix.quadro().misura();
         if fresh && self.prog == PROIETTORE && core::mem::replace(&mut self.pix.di, cx.media.track) != cx.media.track && forma.0 > 0 {
             cx.reqs.push(Req::Forma(forma.0 * 256 / self.pix.scale, forma.1 * 256 / self.pix.scale));
         }
