@@ -5,7 +5,7 @@
 //! chip vuole i suoi registri, in ordine, e qualche attesa mentre si tara. Qui ogni modello è una tabella di passi e una di porte.
 //! Registri, valori e ordine sono fatti ricavati dal comportamento di Linux (`sound/soc/codecs/rt*`, GPL: studiati); il codice è nostro.
 
-use alloc::{vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
 use crate::hal::Kind;
 use crate::sdw::{Io, Lane, Line, Links, Miss};
@@ -179,7 +179,7 @@ const RT721: &[Do] = &[
     e(0x61, 0x07, 3, 0), e(0x61, 0x02, 0x1C00, 0), e(0x09, 0x06, 0xC000, 0xC000), e(0x5B, 0x1_0017, 0x1C, 4), e(0x09, 0x07, 7, 4), e(0x0A, 0x04, 0xF, 3),
     Byte(0x4048_0000, 0x20), Rest(500),
     // Cuffie, famiglia U.
-    Only(0xF0, 0x10, 47),
+    Only(0xF0, 0x10, 49),
     w(0x5F, 0x10, 0xFFB7), w(0x5F, 0x20, 0xFFB7), w(0x5F, 0x30, 0xFFB7), w(0x5F, 0x44, 0x6048), w(0x61, 0x0D, 0x8011), w(0x61, 0x1A, 0xCF00),
     w(0x61, 0x1B, 0x000F), w(0x61, 0x18, 0x1100), w(0x61, 0x1C, 0x0C12), w(0x09, 0x07, 0xC004), w(0x40, 0, 0x0B00), w(0x40, 0, 0x0B40),
     w(0x5F, 0x45, 0x333B), w(0x58, 0x1_0135, 0x8036), w(0x58, 0x1_0130, 0xEE03), w(0x58, 0x1_0133, 0x6000), w(0x0C, 0x05, 0x4140), w(0x58, 0x1_0100, 0x0006),
@@ -450,9 +450,13 @@ impl Codecs {
         self.outs.iter_mut().for_each(|o| o.plugged = false);
     }
 
-    /// I chip trovati, per il registro del sistema: collegamento, produttore, modello, versione, e se si sa farlo suonare.
-    pub fn found(&self) -> impl Iterator<Item = (u8, u16, u16, u32, bool)> + '_ {
-        self.chips.iter().map(|c| (self.bus.number(c.link), u16::from_be_bytes([c.id[1], c.id[2]]), u16::from_be_bytes([c.id[3], c.id[4]]), c.version & 0xFFFF, c.model.is_some()))
+    /// I chip trovati, per il registro del sistema: collegamento, produttore, modello, versione, e se si sa farli suonare.
+    pub fn found(&self) -> impl Iterator<Item = String> + '_ {
+        self.chips.iter().map(|c| {
+            let [_, a, b, p, q, _] = c.id;
+            let (tag, what) = if c.model.is_some() { ("audio", "") } else { ("avviso", ": manca il driver") };
+            format!("[{tag}] SoundWire {}: chip {a:02x}{b:02x}:{p:02x}{q:02x}, versione {:x}{what}", self.bus.number(c.link), c.version & 0xFFFF)
+        })
     }
 
     /// Il numero di una parte di un'uscita per il DSP, e il collegamento.

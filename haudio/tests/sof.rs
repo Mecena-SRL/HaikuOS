@@ -13,7 +13,12 @@ use haudio::sdw::Line;
 use haudio::sof::{card, Gen, Kit};
 
 mod soundwire;
-use soundwire::{Chip, Wire};
+use soundwire::{Chip, Crystal, Wire};
+
+thread_local! {
+    /// Ciò che il driver scrive nel registro del sistema.
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
 
 const INPUTS: usize = 7;
 const FULL: u32 = 1 << 31;
@@ -22,6 +27,12 @@ const SETUP: [u32; 5] = [1, 0xFFFF_3210, 3, 0x0038_0003, 0x1234_5678];
 
 // Le parti facoltative del controller, in un ordine qualunque.
 const ML: usize = 0xC00;
+/// Nell'elenco dei collegamenti: prima i microfoni, poi SoundWire (e i registri che contano).
+const DM: usize = 0xC80;
+const DM20: usize = DM + 0x20;
+const SW: usize = 0xCC0;
+const SW4: usize = SW + 4;
+const SW1C: usize = SW + 0x1C;
 const PP: usize = 0x800;
 const SPIB: usize = 0x700;
 
@@ -412,7 +423,7 @@ impl Model {
         let index = tag as usize - 1 + if p[17] >> 8 == 0x10 { INPUTS } else { 0 };
         let far = PP + 0x10 + 0x10 * (INPUTS + self.outs + index);
         let ch = if p[5] == 16 { p[9] % 256 / 2 } else { p[9] % 256 };
-        (!mics || self.h(ML + 0xC4) >> 4 & 1 == 1) && self.h(far) == tag << 20 | 2 && self.h(far + 4) == 4 << 4 | (ch - 1)
+        (!mics || self.h(DM + 4) >> 4 & 1 == 1) && self.h(far) == tag << 20 | 2 && self.h(far + 4) == 4 << 4 | (ch - 1)
     }
 
     fn codec(&mut self, v: u32) -> u32 {
@@ -479,15 +490,15 @@ impl Bus for Ctl {
             PP => 3 << 16 | SPIB as u32,
             SPIB => 4 << 16 | 0x500,
             0x500 => 1 << 16,
-            // Collegamenti: codec, SoundWire, microfoni.
+            // Collegamenti: codec, microfoni, SoundWire.
             0xC04 => 2,
-            0xC80 => 1 << 28,
-            0xC84 | 0xC9C if m.gen >= Gen::Ace2 => {
+            SW => 1 << 28,
+            SW4 | SW1C if m.gen >= Gen::Ace2 => {
                 m.wire.now = m.now;
-                m.wire.ml_read(off - 0xC80)
+                m.wire.ml_read(off - SW)
             }
-            0xCC0 => 1 << 28 | (m.gen >= Gen::Ace2) as u32 * (1 << 26),
-            0xCE0 => 0xC100_0000,
+            DM => 1 << 28 | (m.gen >= Gen::Ace2) as u32 * (1 << 26),
+            DM20 => 0xC100_0000,
             0x0E => !m.bare as u32,
             0x58 => m.rp as u32,
             0x5C => m.h(0x5C) & 1,
@@ -523,9 +534,9 @@ impl Bus for Ctl {
             }
         }
         m.hda.insert(off, v);
-        if m.gen >= Gen::Ace2 && (off == 0xC84 || off == 0xC9C) {
+        if m.gen >= Gen::Ace2 && (off == SW4 || off == SW1C) {
             m.wire.now = m.now;
-            m.wire.ml_write(off - 0xC80, v);
+            m.wire.ml_write(off - SW, v);
         }
         if off == 0x48 && v != 0 {
             let base = m.h(0x40) as u64 | (m.h(0x44) as u64) << 32;
@@ -672,8 +683,10 @@ fn build(gen: Gen, ch: u8, bits: u8, spoil: impl Fn(&mut Model)) -> (Fake, Box<d
     let mics = (ch != 0).then(|| Mics { ch, bits, index: 0, setup: SETUP.to_vec() });
     let mut n: Vec<usize> = f.m().wire.chips.iter().map(|c| c.link).collect();
     n.dedup();
-    let lines = n.into_iter().map(|n| Line::new(n as u8)).collect();
-    let c = card(Box::new(Ctl(f.clone())), Kit { gen, dsp: Box::new(Dsp(f.clone())), pci, firmware: fw, mics, lines, dell: false }).expect("scheda");
+    let line = if f.m().wire.crystal == Crystal::Fast { Line { mclk: 24_000_000, clock: 6_000_000, rows: 125, ..Line::new(0) } } else { Line::new(0) };
+    let dell = f.m().wire.dell;
+    let lines = n.into_iter().map(|n| Line { n: n as u8, ..line }).collect();
+    let c = card(Box::new(Ctl(f.clone())), Kit { gen, dsp: Box::new(Dsp(f.clone())), pci, firmware: fw, mics, lines, dell, log: |s| SAID.with(|l| l.borrow_mut().push(s.into())) }).expect("scheda");
     (f, c)
 }
 
@@ -824,7 +837,7 @@ fn firmware_rotto() {
     for n in [0, 3, 8, 0x400, 0x2400, 0x2424, 0x2440, 0x24F0] {
         let f = Fake(Arc::new(Mutex::new(Model { deaf: true, ..Model::new(Gen::Ace1) })));
         f.m().pci.insert(0x48, 0);
-        let kit = Kit { gen: Gen::Ace1, dsp: Box::new(Dsp(f.clone())), pci: Box::new(|_, _, _| ()), firmware: whole[..n].to_vec(), mics: Some(mics.clone()), lines: vec![], dell: false };
+        let kit = Kit { gen: Gen::Ace1, dsp: Box::new(Dsp(f.clone())), pci: Box::new(|_, _, _| ()), firmware: whole[..n].to_vec(), mics: Some(mics.clone()), lines: vec![], dell: false, log: |_| () };
         assert_eq!(card(Box::new(Ctl(f)), kit).unwrap().ports().len(), 2, "{n}");
     }
 }
@@ -877,6 +890,54 @@ fn soundwire_ogni_chip_su_ogni_generazione() {
             }
         }
     }
+}
+
+/// Ogni versione ha le sue parti: chi non ha altoparlanti, chi non ha microfoni, chi li lascia fare a un altro chip. E ognuna ha il
+/// suo avvio: chi dice al chip che è pronto lo dice una volta sola.
+#[test]
+fn soundwire_ogni_versione() {
+    let [speaker, phones, mic, lid] = [(false, Kind::Speaker, true), (false, Kind::Headphones, false), (true, Kind::Mic, false), (true, Kind::Mic, true)];
+    let amp = |link| Chip::new(link, 0x1316, link as u8, 0);
+    let cases = [
+        (vec![Chip::new(0, 0x712, 0, 0x7000)], vec![speaker, phones, mic]),
+        (vec![Chip::new(0, 0x713, 0, 0x7000)], vec![phones, mic]),
+        (vec![Chip::new(0, 0x713, 0, 0x7100), amp(1), amp(2)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x722, 0, 0x100), amp(1)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x721, 0, 0x10)], vec![speaker, phones, mic, lid]),
+        (vec![Chip::new(0, 0x721, 0, 0x03)], vec![speaker, phones, mic, lid]),
+        (vec![amp(3)], vec![speaker]),
+        (vec![Chip::new(2, 0x711, 0, 1)], vec![phones, mic]),
+    ];
+    for dell in [false, true] {
+        for (chips, want) in &cases {
+            let (f, mut c) = build(Gen::Ace1, 0, 32, |m| (m.wire.chips, m.wire.dell) = (chips.clone(), dell));
+            awake(&f, &mut *c, want.len());
+            assert_eq!(kinds(&*c), *want);
+            for chip in &f.m().wire.chips {
+                let part = u16::from_be_bytes([chip.id[3], chip.id[4]]);
+                let times = [0x4048_0000, 0x4088_0000, 0x4108_0000].map(|at| chip.log.iter().filter(|l| l.0 == at).count());
+                let old = chip.version == 0x7000;
+                assert_eq!(times, match part { 0x721 | 0x722 => [1; 3], 0x712 | 0x713 if !old => [1; 3], _ => [0; 3] }, "{part:x} {:x}", chip.version);
+                // Si cambiano solo i bit che contano.
+                assert!(part != 0x722 || chip.words[&0x0610_0000] == 0x8FEE);
+                // La presa dei Dell è sul secondo filo.
+                assert_eq!(chip.words.get(&0x0200_0011).is_some(), dell && part == 0x711);
+            }
+            if want[0] == speaker {
+                c.open(2, Config::new(48_000, 2, Fmt::S32)).unwrap();
+                f.later(50_000);
+                c.poll();
+                let m = f.m();
+                let who: Vec<bool> = m.wire.chips.iter().map(|c| !c.heard[0].is_empty()).collect();
+                let amps = chips.iter().any(|c| c.id[3] == 0x13);
+                assert_eq!(who, chips.iter().map(|c| (c.id[3] == 0x13) == amps).collect::<Vec<_>>());
+                if let [alone] = &m.wire.chips.iter().filter(|c| c.id[3] == 0x13).collect::<Vec<_>>()[..] {
+                    assert_eq!(alone.b(0x4100_0100 | 0x8_0000), 9, "da solo suona i due canali");
+                }
+            }
+        }
+    }
+    assert!(SAID.take().contains(&"[audio] SoundWire 0: chip 025d:0712, versione 7000".into()));
 }
 
 /// Il volume con cui un canale è arrivato, se è lo stesso suono senza buchi: 1 kHz a sinistra, 500 Hz a destra.
@@ -1002,7 +1063,7 @@ fn soundwire_passa_la_prova_dei_driver() {
             }
             tidy(&f);
             let m = f.m();
-            assert!(m.chains.is_empty() && m.bound.is_empty(), "il DSP resta vuoto");
+            assert!(m.chains.is_empty() && m.bound.is_empty() && m.wire.loose(), "il DSP resta vuoto");
             for c in &m.wire.chips {
                 assert!(!c.speaks(), "{gen:?} {name}: il chip resta acceso");
             }
@@ -1057,6 +1118,25 @@ fn soundwire_e_microfoni_del_dsp() {
     }
 }
 
+/// Un altro cristallo: altri orologi, altra forma del fotogramma, e ci sta un suono in meno.
+#[test]
+fn soundwire_col_cristallo_a_24() {
+    for gen in ALL {
+        let (f, mut c) = build(gen, 0, 32, |m| (m.wire.chips, m.wire.crystal) = (vec![Chip::new(0, 0x722, 0, 0x100)], Crystal::Fast));
+        f.m().wire.chips[0].jack = 5;
+        awake(&f, &mut *c, 4);
+        let cfg = Config::new(48_000, 2, Fmt::S32);
+        c.open(2, cfg).unwrap();
+        c.open(4, cfg).unwrap();
+        assert!(c.open(3, cfg).is_err());
+        f.later(100_000);
+        c.poll();
+        assert!((4500..5500).contains(&f.m().wire.chips[0].heard[0].len()), "{gen:?}");
+        (2..5).for_each(|p| c.close(p));
+        tidy(&f);
+    }
+}
+
 /// Un chip che perde il passo si ripresenta senza numero: si ricomincia da capo e chi suonava torna a suonare.
 #[test]
 fn soundwire_un_chip_che_si_perde() {
@@ -1072,6 +1152,49 @@ fn soundwire_un_chip_che_si_perde() {
         f.m().wire.chips[0].heard = Default::default();
         spin(&f, &mut e, 300);
         close_to(clean(&f.m().wire.chips[0].heard[0], 0, 48, "dopo"), 0.25, "dopo");
+        // Se non torna più, le sue porte si spengono e chi c'era si ferma lì.
+        f.m().wire.chips[0].slow = u64::MAX / 2;
+        f.m().wire.chips[0].lose();
+        spin(&f, &mut e, 5000);
+        assert!(e.ports().all(|p| !p.2.plugged), "{gen:?}");
+        // Chi apre mentre il chip non c'è lo sa subito.
+        let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);
+        awake(&f, &mut *c, 4);
+        f.m().wire.chips[0].lose();
+        assert_eq!(c.open(2, Config::new(48_000, 2, Fmt::S32)), Err(haudio::hal::Error::Lost));
+        tidy(&f);
+    }
+}
+
+/// Un portatile senza codec HDA non ha porte finché i chip non si presentano: un'altra scheda, intanto, non gli prende il posto.
+#[test]
+fn soundwire_il_posto_resta_suo() {
+    let (f, c) = build(Gen::Ace2, 0, 32, |m| (m.wire.chips, m.bare) = (vec![Chip::new(0, 0x722, 0, 0x100)], true));
+    let mut e = Engine::new();
+    e.add_card(c);
+    e.add_card(build(Gen::Ace2, 2, 32, |_| ()).1);
+    spin(&f, &mut e, 5000);
+    assert!(e.ports().any(|p| p.2.kind == Kind::Speaker && p.2.plugged) && e.ports().count() == 4 + 3);
+}
+
+/// Un contatto che balla nella presa non sposta il suono, e un chip che non finisce mai di tararsi si usa com'è.
+#[test]
+fn soundwire_presa_e_taratura() {
+    for (name, mut chips) in boards() {
+        chips[0].stuck = true;
+        let (f, mut c) = build(Gen::Ace1, 0, 32, |m| m.wire.chips = chips.clone());
+        for _ in 0..12_000 {
+            f.later(1000);
+            c.poll();
+        }
+        assert!(c.ports().len() > 4, "{name}");
+        let mut news = 0;
+        for i in 0..200 {
+            f.m().wire.chips[0].jack = if i % 50 < 25 { 5 } else { 0 };
+            f.later(10_000);
+            news += c.poll() as u32;
+        }
+        assert_eq!(news, 0, "{name}");
     }
 }
 
@@ -1082,9 +1205,11 @@ fn soundwire_rotto() {
         let (f, mut c) = build(gen, 0, 32, |m| (m.wire.chips, m.wire.jam) = (vec![Chip::new(0, 0x722, 0, 0x100)], true));
         awake(&f, &mut *c, 0);
         // Sconosciuto: si vede e basta.
+        SAID.take();
         let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x700, 0, 0)]);
         awake(&f, &mut *c, 0);
         assert_eq!(f.m().wire.chips[0].n, 1);
+        assert_eq!(SAID.take(), ["[avviso] SoundWire 0: chip 025d:0700, versione 0: manca il driver"]);
         // Il bus che si ferma mentre si suona, e il firmware che cade.
         for firmware in [false, true] {
             let (f, mut c) = build(gen, 0, 32, |m| m.wire.chips = vec![Chip::new(0, 0x722, 0, 0x100)]);

@@ -79,6 +79,8 @@ pub struct Kit {
     /// I collegamenti SoundWire, e se il computer è un Dell (cambia il filo di una presa).
     pub lines: Vec<Line>,
     pub dell: bool,
+    /// Il registro del sistema: ci si scrive che chip hanno risposto.
+    pub log: fn(&str),
 }
 
 // Registri aggiunti al controller HDA. Le parti facoltative sono in una catena: numero e indirizzo della prossima.
@@ -212,6 +214,7 @@ pub struct Sof {
     gates: Vec<Gate>,
     /// Le porte sono cambiate e il motore non lo sa ancora.
     news: bool,
+    log: fn(&str),
     /// Com'era `LTRP` prima della partenza.
     guard: u32,
 }
@@ -260,14 +263,14 @@ pub fn card(bus: Box<dyn Bus>, kit: Kit) -> Option<Box<dyn Card>> {
 }
 
 impl Sof {
-    fn new(hda: Hda, Kit { gen, dsp, pci, mics, lines, dell, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
+    fn new(hda: Hda, Kit { gen, dsp, pci, mics, lines, dell, log, .. }: Kit, image: Image, code: Mem, size: usize) -> Sof {
         let r = match gen {
             Gen::Cavs25 => &CAVS,
             Gen::Ace1 => &ACE1,
             _ => &ACE2,
         };
         let chips = Codecs::new(gen, None, &[], dell, false);
-        let mut s = Sof { hda, dsp, pci, gen, r, code, size, image, mics, chips, pp: 0, spib: 0, links: None, state: State::Off, gates: vec![], news: false, guard: 0 };
+        let mut s = Sof { hda, dsp, pci, gen, r, code, size, image, mics, chips, pp: 0, spib: 0, links: None, state: State::Off, gates: vec![], news: false, log, guard: 0 };
         s.parts();
         // Flussi per il DSP, per verso: uno, o due se ci sono le cuffie con gli altoparlanti. In tutto ce ne sono sette e nove.
         let kept = 1 + !lines.is_empty() as usize;
@@ -691,6 +694,9 @@ impl Sof {
 
     /// Le porte dei chip SoundWire com'è adesso ogni presa; la prima volta nascono.
     fn mirror(&mut self) {
+        if self.chips.ready() && !self.gates.iter().any(|g| g.to != To::Mics) {
+            self.chips.found().for_each(|c| (self.log)(&c));
+        }
         for (o, out) in self.chips.outs.iter().enumerate() {
             let port = match self.gates.iter().find(|g| g.to == To::Chip(o)) {
                 Some(g) => g.port,

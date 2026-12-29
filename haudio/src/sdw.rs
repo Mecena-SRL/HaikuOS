@@ -9,7 +9,7 @@
 //! `sound/soc/sof/intel/hda-mlink.c` (GPL-2.0-only OR BSD-3-Clause, Copyright Intel Corporation), usati secondo la BSD-3-Clause: il
 //! testo è in `haudio/LICENSE-sof`.
 
-use alloc::{vec, vec::Vec};
+use alloc::{format, vec, vec::Vec};
 
 use crate::hal::{wait, Bus};
 use crate::sof::{edit, rest, until, Gen};
@@ -31,8 +31,30 @@ impl Line {
         Line { n, mclk: 19_200_000, clock: 4_800_000, rows: 50, act: 1 << 1 | 3 << 3 | 1 << 5 }
     }
 
+    /// Dai valori che il firmware dà al collegamento `n` (`_DSD`, norma MIPI DisCo). `None`: è spento.
+    pub fn read(n: u8, get: impl Fn(&str) -> Option<u64>) -> Option<Line> {
+        // I tempi del segnale: primo bit e quanti sono.
+        const ACT: [(&str, u16, u16); 9] = [
+            ("dods", 1, 1), ("dodse", 2, 1), ("doais", 3, 2), ("doaise", 5, 1), ("clss", 6, 1), ("clds", 7, 5), ("dodse2", 12, 2), ("doaise2", 14, 1), ("clde", 15, 1),
+        ];
+        if get("intel-quirk-mask").unwrap_or(0) & 2 != 0 {
+            return None;
+        }
+        let l = Line::new(n);
+        let num = |name, or| get(name).map_or(or, |v| v.min(1 << 30) as u32);
+        let act = ACT.iter().fold(l.act, |a, &(name, at, len)| {
+            let mask = (1 << len) - 1;
+            get(&format!("intel-sdw-{name}")).map_or(a, |v| a & !(mask << at) | (v as u16 & mask) << at)
+        });
+        // L'orologio che entra è scritto doppio.
+        Some(Line { n, mclk: num("intel-sdw-ip-clock", 2 * l.mclk) / 2, clock: num("mipi-sdw-max-clock-frequency", l.clock), rows: num("mipi-sdw-default-frame-row-size", l.rows as u32) as u16, act })
+    }
+
     /// Righe e colonne di un fotogramma: un campione ogni fotogramma.
     fn shape(&self) -> Option<(u16, u16)> {
+        if self.clock == 0 || self.mclk == 0 || self.mclk % self.clock != 0 {
+            return None;
+        }
         let bits = 2 * self.clock / 48_000;
         let cols = |r: &u16| bits.checked_div(*r as u32).filter(|c| c * *r as u32 == bits && c % 2 == 0 && (2..=16).contains(c));
         let all = ROWS.iter().filter(|r| cols(r).is_some());
@@ -288,10 +310,6 @@ impl Links {
     /// Mette in coda fino a otto comandi.
     fn queue(&self, io: &Io, k: usize, cmds: &[u32]) {
         let Link { base, more, .. } = self.v[k];
-        // Risposte vecchie, di qualcuno che non le ha aspettate.
-        for i in 0..io.dsp.read(base + COUNT, 4) as usize & 0x3F {
-            io.dsp.read(base + more + FIFO + 4 * (i % 8), 4);
-        }
         cmds.iter().enumerate().for_each(|(i, c)| io.dsp.write(base + more + FIFO + 4 * i, 4, *c));
     }
 
@@ -484,5 +502,18 @@ mod tests {
         // Righe che non stanno con l'orologio: le più vicine che ci stanno.
         assert_eq!(Line { rows: 77, ..line }.shape(), Some((50, 4)));
         assert_eq!(Line { clock: 4_810_000, ..line }.shape(), None);
+        // Orologi che non si dividono, o che non ci sono.
+        assert_eq!(Line { mclk: 24_000_000, clock: 9_600_000, ..line }.shape(), None);
+        assert_eq!(Line { mclk: 0, ..line }.shape().or(Line { clock: 0, ..line }.shape()), None);
+    }
+
+    #[test]
+    fn i_valori_del_firmware() {
+        let of = |v: &'static [(&str, u64)]| Line::read(2, |name| v.iter().find(|p| p.0 == name).map(|p| p.1));
+        assert_eq!(of(&[]), Some(Line::new(2)));
+        assert_eq!(of(&[("intel-quirk-mask", 2)]), None);
+        assert_eq!(of(&[("intel-quirk-mask", 1), ("intel-sdw-ip-clock", 24_576_000), ("mipi-sdw-max-clock-frequency", 6_144_000), ("mipi-sdw-default-frame-row-size", 64)]), Some(Line { mclk: 12_288_000, clock: 6_144_000, rows: 64, ..Line::new(2) }));
+        // Registro 0x0E: DODS 1, DODSE 2, DOAIS 3-4, DOAISE 5, CLSS 6, CLDS 7-11, DODSE2 12-13, DOAISE2 14, CLDE 15.
+        assert_eq!(of(&[("intel-sdw-doais", 1), ("intel-sdw-dods", 0), ("intel-sdw-clds", 0x15), ("intel-sdw-dodse2", 7)]).map(|l| l.act), Some(1 << 3 | 1 << 5 | 0x15 << 7 | 3 << 12));
     }
 }

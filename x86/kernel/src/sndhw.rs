@@ -1,12 +1,13 @@
 //! Le schede audio di un PC (PCI, porte di I/O) e ciò che `snd` chiede a questo kernel. Il suo gemello è
 //! `arm64/src/sndhw.rs`.
-use alloc::{boxed::Box, format};
+use alloc::{boxed::Box, format, vec::Vec};
 
 use haiku_gpu::host::{Dma, Host};
 use haudio::ac97::{self, Ac97};
 use haudio::hal::{Bus, Card, Mem};
 use haudio::hda::Hda;
 use haudio::nhlt::Mics;
+use haudio::sdw::Line;
 use haudio::sof::{self, Kit};
 
 use crate::gpus::Kern;
@@ -101,16 +102,21 @@ pub fn hda(d: pci::Dev, at: usize) -> Option<Box<dyn Card>> {
     }
 }
 
-/// Ciò che serve al DSP. `None`: non c'è, o non ha microfoni suoi, e allora resta spento.
+/// Ciò che serve al DSP. `None`: non c'è, o non ha niente di suo (microfoni, chip su SoundWire), e allora resta spento.
 fn kit(d: pci::Dev) -> Option<Kit> {
     let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
     let (gen, archive, file) = (d.vendor == 0x8086 && d.sub != 3).then(|| sof::chip(id))??;
-    let mics = Mics::find(acpi::bytes(acpi::table(b"NHLT")?))?;
+    let mics = acpi::table(b"NHLT").and_then(|t| Mics::find(acpi::bytes(t)));
+    let lines: Vec<Line> = crate::battery::soundwire().iter().filter_map(|(n, v)| Line::read(*n, |name| v.get(name).copied())).collect();
+    if mics.is_none() && lines.is_empty() {
+        return None;
+    }
     let (bar, len) = pci::bar(d, 4);
     let dsp = regs(window(bar, len).filter(|_| len >= gen.span())?);
-    let tar = fwbox::open(fwbox::SOF, archive).map_err(|e| kprintln!(&format!("[avviso] microfoni interni: {e}"))).ok()?;
+    let tar = fwbox::open(fwbox::SOF, archive).map_err(|e| kprintln!(&format!("[avviso] processore audio: {e}"))).ok()?;
     let pci = Box::new(move |r, off: u32, on| pci::write(d.bus, d.dev, d.func, r, pci::read(d.bus, d.dev, d.func, r) & !off | on));
-    Some(Kit { gen, dsp, pci, firmware: fwbox::find(&tar, file)?.to_vec(), mics })
+    let dell = pci::read(d.bus, d.dev, d.func, 0x2C) as u16 == 0x1028;
+    Some(Kit { gen, dsp, pci, firmware: fwbox::find(&tar, file)?.to_vec(), mics, lines, dell, log: |s| kprintln!(s) })
 }
 
 /// Le schede che ci sono solo nei PC.
