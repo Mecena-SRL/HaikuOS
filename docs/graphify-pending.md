@@ -826,6 +826,7 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
 - DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
 - 28/12 Console d'epoca (2): `apps/retro/src/gb.rs` (Game Boy e Color), `nes.rs`, `nes/apu.rs`, `nes/cart.rs`.
+- Casa su disco fuori dal kernel: `apps/scrivania/src/casa.rs` (`Disco` di `custodia`) ↔ `kfs::CasaDisco` via 0x13E.
 - DOS: mouse nella finestra (INT 33h con funzione a eventi, DPMI 0303), registro delle interruzioni in servizio, 32 MB estesi, file fino a 8 MB; si gioca il campo minato FreeBASIC a 1024x768 (apps/dos, apps/dos-finestra).
 - 29/12 console: apps/retro sms.rs (Master System, Game Gear), z80.rs e sn76489.rs comuni (riusabili dal Mega Drive)
 - 29/12 console: apps/retro md.rs (Mega Drive), m68k.rs (68000, riusabile) e ym2612.rs
