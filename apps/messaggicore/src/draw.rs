@@ -128,9 +128,10 @@ impl Messaggi {
         if self.req_open && !self.requests.is_empty() {
             let (lh, sm) = (self.m.lh, self.small());
             let (addr, _) = &self.requests[0];
-            avatar(o, x + w / 2, y + lh * 3, lh * 3 / 2 + 4, addr);
+            let name = self.name_of(addr);
+            avatar(o, x + w / 2, y + lh * 3, lh * 3 / 2 + 4, &name);
             label(o, x + 12, y + lh * 5 + 4, w - 24, self.m.fs as u8, TEXT, 1 | 4, "Vuole scriverti con Trama");
-            fit(o, x + 12, y + lh * 6 + 8, w - 24, sm, TEXT2, false, &format!("Indirizzo {}…", cut(addr, 12)));
+            fit(o, x + 12, y + lh * 6 + 8, w - 24, sm, TEXT2, false, &format!("{name} · indirizzo {}…", cut(addr, 12)));
             label(o, x + 12, y + lh * 7 + 12, w - 24, sm, TEXT3, 4 | 8, "Il messaggio si legge dopo «Accetta». Se rifiuti, resta tutto com'è.");
             let (bw, by) = ((w - 36) / 2, y + lh * 9 + 8);
             let (ba, br) = ([x + 12, by, bw, lh + 12], [x + 24 + bw, by, bw, lh + 12]);
@@ -230,7 +231,10 @@ impl Messaggi {
             }
             voci.extend([(101, "Copia"), (102, "Inoltra")]);
             if vivo && m.mine {
-                voci.extend([(103, "Modifica"), (104, "Elimina per tutti")]);
+                if m.att == 0 {
+                    voci.push((103, "Modifica"));
+                }
+                voci.push((104, "Elimina per tutti"));
             }
             voci.push((105, "Elimina per me"));
             let largo = |s: &str| self.m.largo(s, sm as i32) + 24;
@@ -402,6 +406,14 @@ impl Messaggi {
     pub(crate) fn composi(&self, o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, [x, y, w, h]: [i32; 4], trama: bool) -> i32 {
         let d = if self.m.dito { 44 } else if self.m.h < 320 { 28 } else { 32 };
         let (riga, bx, bw) = (self.m.fs * 3 / 2, x + 10, w - 20);
+        if let Some(s) = self.voice {
+            let by = y + h - d - 16;
+            rect(o, [bx, by, bw, d + 8], 14, INCAVO);
+            hits.push((tondo(o, [bx + 4, by + 4, d], S_CESTINO, TONDO_NUDO, "Butta il vocale"), Hit::Annulla));
+            label(o, bx + d + 12, by + (d + 8 - riga) / 2, bw - 2 * d - 24, self.m.fs as u8, TEXT, 0, &format!("Sto registrando {}:{:02}", s / 60, s % 60));
+            hits.push((tondo(o, [bx + bw - 4 - d, by + 4, d], S_INVIA, TONDO_PIENO, "Invia il vocale"), Hit::Send));
+            return by;
+        }
         let righe = |w: i32| self.m.a_capo(&self.compose, w - 2 * NUDO[0] - 2, self.m.fs).len() as i32;
         let da = if trama { d + 6 } else { 6 };
         let sola = bw - da - d - 8;
@@ -418,7 +430,13 @@ impl Messaggi {
             hits.push((tondo(o, [bx + 4, cy, d], S_ALLEGA, TONDO_NUDO, "Allega una foto"), Hit::Allega));
         }
         let vuoto = self.compose.trim().is_empty();
-        hits.push((tondo(o, [bx + bw - 4 - d, cy, d], S_INVIA, if vuoto { TONDO_SPENTO } else { TONDO_PIENO }, "Invia"), Hit::Send));
+        // A campo vuoto, in una chat cifrata, al posto di «Invia» c'è il microfono.
+        let (segno, stile, nome, hit) = match (vuoto, trama) {
+            (true, true) => (S_MICRO, TONDO_NUDO, "Registra un vocale", Hit::Micro),
+            (true, false) => (S_INVIA, TONDO_SPENTO, "Invia", Hit::Send),
+            _ => (S_INVIA, TONDO_PIENO, "Invia", Hit::Send),
+        };
+        hits.push((tondo(o, [bx + bw - 4 - d, cy, d], segno, stile, nome), hit));
         by
     }
 
@@ -436,6 +454,8 @@ impl Messaggi {
         item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
         item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
         item(o, 12, none, "", "Rinomina");
+        item(o, 18, none, "", "Copia di sicurezza");
+        item(o, 19, none, "", "Ripristina la copia");
         item(o, 14, !group as u8, "", "Esci dal gruppo");
         item(o, 15, 0, "", if self.receipts { "Conferme di lettura: spegni" } else { "Conferme di lettura: accendi" });
         let quiet = self.cur().map_or(0, |c| c.quiet);

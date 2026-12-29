@@ -160,8 +160,14 @@ fn close_all(n: &mut Nasd) {
     }
 }
 
+/// Uno dei servizi per gli altri computer è acceso.
+pub fn acceso() -> bool {
+    st().is_some_and(|n| [DAV, SFTP, HNET].iter().any(|s| n.reg.is_on(s)))
+}
+
 /// Un giro: da chiamare dopo `nic::poll_all()`.
 pub fn poll() {
+    let _t = crate::misure::qui(crate::misure::NAS);
     let Some(n) = st() else { return };
     crate::hotspot::apply(n.reg.is_on("hotspot"), n.reg.is_on("dhcp"));
     let open: Vec<(u8, u16)> = [(DAV, 6u8), (SFTP, 6), (HNET, 6), ("vpn", 17), ("dhcp", 17)].iter().filter(|(id, _)| n.reg.is_on(id)).map(|&(id, p)| (p, n.reg.port(id))).collect();

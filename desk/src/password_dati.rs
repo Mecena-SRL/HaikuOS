@@ -148,18 +148,24 @@ pub fn wifi_save(ssid: &str, pw: &str, now_ms: u64) {
 /// Note con cui un account di posta (e poi calendario e contatti) sta nella cassaforte: voce «Accesso»
 /// normale (si vede e si cambia in Password), i server nelle note.
 const CONTO: &str = "account di rete";
+/// La linea telefonica (SIP) sta a parte, così Posta non la scambia per una casella; ce n'è una sola.
+pub const LINEA: &str = "linea telefonica";
 
 /// Salva un account: `indirizzo\x1dpassword\x1dimap\x1dsmtp` (`haiku_account::Conto::salva`).
-pub fn conto_save(dati: &str, now_ms: u64) -> bool {
+pub fn conto_save(dati: &str, now_ms: u64, tel: bool) -> bool {
     let f: Vec<&str> = dati.split('\x1d').collect();
     let (Some(mut v), [a, pw, imap, smtp]) = (items(), &f[..]) else { return false };
     if !a.contains('@') {
         return false;
     }
     let mut r = rng();
-    let note = alloc::format!("{CONTO}\n{imap}\n{smtp}");
+    let marca = if tel { LINEA } else { CONTO };
+    if tel {
+        v.retain(|i| !i.get(Field::Notes).is_some_and(|n| n.starts_with(LINEA.as_bytes())));
+    }
+    let note = alloc::format!("{marca}\n{imap}\n{smtp}");
     let campi = [(Field::Title, *a), (Field::User, *a), (Field::Secret, *pw), (Field::Notes, note.as_str())];
-    match v.iter_mut().find(|i| i.kind == Kind::Login && i.get(Field::Title) == Some(a.as_bytes()) && i.get(Field::Notes).is_some_and(|n| n.starts_with(CONTO.as_bytes()))) {
+    match v.iter_mut().find(|i| i.kind == Kind::Login && i.get(Field::Title) == Some(a.as_bytes()) && i.get(Field::Notes).is_some_and(|n| n.starts_with(marca.as_bytes()))) {
         Some(i) => campi.iter().for_each(|&(k, x)| i.set(k, x.as_bytes(), now_ms)),
         None => {
             let mut id = [0u8; 16];
@@ -172,7 +178,7 @@ pub fn conto_save(dati: &str, now_ms: u64) -> bool {
 }
 
 /// Tutti gli account, nella forma di `conto_save`, separati da `\x1e`.
-pub fn conti() -> String {
+pub fn conti(tel: bool) -> String {
     let t = |i: &Item, f| i.get(f).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let v: Vec<String> = items()
         .unwrap_or_default()
@@ -180,7 +186,7 @@ pub fn conti() -> String {
         .filter(|i| i.kind == Kind::Login)
         .filter_map(|i| {
             let note = t(i, Field::Notes);
-            let mut n = note.strip_prefix(CONTO)?.lines().skip(1);
+            let mut n = note.strip_prefix(if tel { LINEA } else { CONTO })?.lines().skip(1);
             Some(alloc::format!("{}\x1d{}\x1d{}\x1d{}", t(i, Field::User), t(i, Field::Secret), n.next()?, n.next()?))
         })
         .collect();

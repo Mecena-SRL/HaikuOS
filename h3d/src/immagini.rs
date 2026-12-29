@@ -36,12 +36,14 @@ pub struct Lettura {
     pub pixel: bool,
     /// Le tre parole dopo [`Lettura::stato`] contano: quanto si somma al livello, e i suoi limiti.
     pub limiti: bool,
+    /// Un'immagine piana vista di sbieco: al più quanti punti si leggono lungo il lato lungo di ciò che copre un pixel, da 2 a 16.
+    pub tanti: u32,
 }
 /// Parole di chi dice come leggere: [`Lettura::stato`], quanto si somma al livello, il minimo e il massimo, il colore del bordo.
 pub const LETTORE: u32 = 8;
 impl Default for Lettura {
     fn default() -> Lettura {
-        Lettura { bordo: [Bordo::Fermo; 3], sfuma: [true; 2], sfuma_livelli: true, confronta: None, pixel: false, limiti: false }
+        Lettura { bordo: [Bordo::Fermo; 3], sfuma: [true; 2], sfuma_livelli: true, confronta: None, pixel: false, limiti: false, tanti: 0 }
     }
 }
 const SFUMA: [u32; 3] = [0, 1, 2];
@@ -50,6 +52,9 @@ const CONFRONTA: u32 = 12;
 const IN_PIXEL: u32 = 16;
 const LIMITI: u32 = 17;
 const COLORATO: u32 = 18;
+const TANTI: u32 = 19;
+/// Un lato lungo appena più dell'altro non vale un punto in più.
+const QUASI: f32 = 0.2;
 impl Lettura {
     pub fn stato(&self) -> u32 {
         let bit = |c: bool, k: u32| (c as u32) << k;
@@ -57,6 +62,7 @@ impl Lettura {
         bit(self.sfuma[0], SFUMA[0]) | bit(self.sfuma[1], SFUMA[1]) | bit(self.sfuma_livelli, SFUMA[2]) | (u | v << 3 | w << 6) << BORDI
             | self.confronta.map_or(0, |c| 1 << CONFRONTA | c << (CONFRONTA + 1))
             | bit(self.pixel, IN_PIXEL) | bit(self.limiti, LIMITI) | bit(self.bordo.contains(&Bordo::Colore), COLORATO)
+            | self.tanti.min(16) << TANTI
     }
 }
 
@@ -526,17 +532,40 @@ impl<'a> Vista<'a> {
         (Posto { p: [s, t, z], fetta: Some(fetta), faccia: Some(n), sposta: None, ordine: false }, lontana)
     }
 
+    /// Quanti pixel copre andando a destra, e in giù: i quadrati.
+    fn coperti(&self, lett: &Lettore<'a>, c: [[F<'a>; 3]; 2]) -> [F<'a>; 2] {
+        let lati = self.lati(None).map(|v| v.f());
+        let quanti = [1, 2, 3, 2, 1][self.forma as usize];
+        c.map(|c| (0..quanti).map(|k| lett.stato.bit(IN_PIXEL).sel(c[k], c[k] * lati[k])).map(|v| v * v).reduce(|a, b| a + b).unwrap())
+    }
+    /// Il quadrato del lato corto di ciò che copre, tanto allungato da bastarci i punti di chi guarda di sbieco. Niente se non ci si pensa.
+    fn corto(&self, lett: &Lettore<'a>, [a, b]: [F<'a>; 2]) -> Option<(F<'a>, F<'a>)> {
+        let tanti = lett.stato.pezzo(TANTI, 5);
+        if self.intera || !matches!(self.forma, Forma::Piana | Forma::Cubo) || matches!(tanti, Parola::Nota(0 | 1)) {
+            return None;
+        }
+        let tanti = tanti.v(self.g).f().max(1.0);
+        Some((a.min(b).max(a.max(b) * (tanti * tanti).rcp()), tanti))
+    }
+    /// Quanti punti si leggono di sbieco, e di quanto ci si sposta dal primo all'ultimo. Chi copre poco si accontenta di un punto per pixel.
+    fn sbieco(&self, lett: &Lettore<'a>, d: &Domanda<'a>, l: Lontana<'a>) -> Option<(F<'a>, [F<'a>; 3])> {
+        let (Lontana::Cambia(c), Some(Lontana::Cambia(per))) = (l, d.lontana) else { return None };
+        let [a, b] = self.coperti(lett, c);
+        let (corto, tanti) = self.corto(lett, [a, b])?;
+        let quanti = ((a.max(b) / corto.max(1.0)).sqrt() - QUASI).ceil().max(1.0).min(tanti);
+        let lungo = a.ge(b);
+        Some((quanti, [0, 1, 2].map(|k| lungo.sel(per[0][k], per[1][k]))))
+    }
+
     /// Di quanti livelli è rimpicciolita, prima di fermarla fra quelli che ci sono; poi lo stesso senza i limiti del lettore.
     fn lontana(&self, lett: &Lettore<'a>, d: &Domanda<'a>, l: Lontana<'a>) -> [F<'a>; 2] {
         let g = self.g;
         let mut l = match l {
             Lontana::Livello(l) => l,
             Lontana::Cambia(c) => {
-                let lati = self.lati(None).map(|v| v.f());
-                let quanti = [1, 2, 3, 2, 1][self.forma as usize];
-                let [a, b] = c.map(|c| (0..quanti).map(|k| lett.stato.bit(IN_PIXEL).sel(c[k], c[k] * lati[k])).map(|v| v * v).reduce(|a, b| a + b).unwrap());
+                let lati = self.coperti(lett, c);
                 // Il quadrato di una distanza: il suo logaritmo si dimezza.
-                a.max(b).log2() * 0.5
+                self.corto(lett, lati).map_or(lati[0].max(lati[1]), |c| c.0).log2() * 0.5
             }
         };
         let limiti = lett.stato.bit(LIMITI);
@@ -557,9 +586,9 @@ impl<'a> Vista<'a> {
         let (posto, lontana) = self.posto(d);
         let bit = |k: u32| if self.intera { Caso::Certo(false) } else { lett.stato.bit(k) };
         let [ing, rimp, tra] = SFUMA.map(bit);
-        let quadro = |l: U<'a>, sfuma: Caso<'a>| -> [U<'a>; 4] {
+        let quadro = |posto: &Posto<'a>, l: U<'a>, sfuma: Caso<'a>| -> [U<'a>; 4] {
             let come = |s: bool| {
-                let (v, pesi) = self.vicini(lett, &posto, l, s);
+                let (v, pesi) = self.vicini(lett, posto, l, s);
                 let mut c = self.mescola(lett, &v, &pesi, fine);
                 c.resize(4, g.k(0u32));
                 [c[0], c[1], c[2], c[3]]
@@ -571,8 +600,9 @@ impl<'a> Vista<'a> {
             (Caso::Certo(a), Caso::Certo(b)) => Caso::Certo(a == b),
             (a, b) => Caso::Forse((a.b(g).mask() ^ b.b(g).mask()).eq(0)),
         };
-        let inutile = self.come.bit(UNO_SOLO).e(uguali);
-        let Some(l) = lontana.filter(|_| !matches!(inutile, Caso::Certo(true))) else { return quadro(g.k(0), ing) };
+        let sbieco = lontana.and_then(|l| self.sbieco(lett, d, l));
+        let inutile = self.come.bit(UNO_SOLO).e(uguali).e(Caso::Certo(sbieco.is_none()));
+        let Some(l) = lontana.filter(|_| !matches!(inutile, Caso::Certo(true))) else { return quadro(&posto, g.k(0), ing) };
         let [l, _] = self.lontana(lett, d, l);
         let vicina = l.le(0.0);
         let l = l.clamp(0.0, (self.livelli() - 1).f());
@@ -581,14 +611,29 @@ impl<'a> Vista<'a> {
             _ => Caso::Forse(vicina.sel(ing.b(g).mask(), rimp.b(g).mask()).ne(0)),
         };
         let sotto = tra.sel(l.floor(), (l + 0.5).ceil() - 1.0).max(0.0);
-        let a = quadro(sotto.u(), sfuma);
-        if let Caso::Certo(false) = tra {
-            return a;
-        }
-        // Il secondo livello si guarda solo se conta qualcosa.
-        let (v, t) = (a.map(|a| g.var(a)), tra.sel(l - sotto, g.k(0.0)));
-        g.when(t.gt(0.0), || quadro(sotto.u() + 1, sfuma).into_iter().zip(a).zip(v).for_each(|((b, a), v)| v.set(verso(a, b, t))));
-        v.map(|v| v.get())
+        let uno = |posto: &Posto<'a>| {
+            let a = quadro(posto, sotto.u(), sfuma);
+            if let Caso::Certo(false) = tra {
+                return a;
+            }
+            // Il secondo livello si guarda solo se conta qualcosa.
+            let (v, t) = (a.map(|a| g.var(a)), tra.sel(l - sotto, g.k(0.0)));
+            g.when(t.gt(0.0), || quadro(posto, sotto.u() + 1, sfuma).into_iter().zip(a).zip(v).for_each(|((b, a), v)| v.set(verso(a, b, t))));
+            v.map(|v| v.get())
+        };
+        let Some((quanti, lungo)) = sbieco else { return uno(&posto) };
+        // La media dei punti lungo il lato lungo.
+        let (somma, passo) = ([0; 4].map(|_| g.var(0.0f32)), (quanti + 1.0).rcp());
+        g.each(quanti.u(), |i| {
+            let (t, mut punto) = ((i + 1).f().mad(passo, -0.5), d.punto);
+            for k in 0..if self.forma == Forma::Cubo { 3 } else { 2 } {
+                punto[k] = lungo[k].mad(t, punto[k]);
+            }
+            let (posto, _) = self.posto(&Domanda { punto, lontana: None, ..*d });
+            uno(&posto).into_iter().zip(somma).for_each(|(c, s)| s.set(s.get() + c.bits::<f32>()));
+        });
+        let per = quanti.rcp();
+        somma.map(|s| (s.get() * per).bits())
     }
 
     /// Il colore in un punto: i bit di quattro float, o quattro interi.

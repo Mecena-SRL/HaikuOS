@@ -12,20 +12,20 @@ struct Target { dc: Cell<usize>, at: Cell<Rect>, turn: Cell<Matrix> }
 struct Brush(Cell<[f32; 4]>);
 
 const FACTORY: [Id; 1] = [(0x06152247, 0x07)];
-static FACTORY_T: Table<17> = table!(ask::<()> add::<()> release::<()> fine dpi none none none none none none none none none none none target);
+const fn fine(n: usize) -> *const () { com::mute::<0>(n) }
+const fn none(n: usize) -> *const () { com::mute::<NOT_DONE>(n) }
+static FACTORY_T: Table<17> = table!(ask::<()> add::<()> release::<()> fine(1) dpi none(3) none(3) none(3) none(5) none(4) none(2) none(5) none(4) none(4) none(4) none(4) target);
 static THE: Com<()> = Com::fixed(&FACTORY_T, &FACTORY, ());
-static TARGET_T: Table<58> = table!(ask::<Target> add::<Target> release::<Target> factory none none none none brush none none none none none none
-    fine fine fine fine fine fine fine fine fine fine fine fine fine fine run turn turned fine fine fine fine fine fine fine fine fine fine fine fine fine
-    fine fine fine fine fine format fine dpi size pixels most fine bind);
-static BRUSH_T: Table<10> = table!(ask::<Brush> add::<Brush> release::<Brush> factory fine fine full turned_0 color colored);
+static TARGET_T: Table<58> = table!(ask::<Target> add::<Target> release::<Target> factory none(7) none(4) none(5) none(5) brush none(6) none(5) none(5) none(6) none(3) none(2)
+    fine(8) fine(5) fine(3) fine(5) fine(3) fine(5) fine(3) fine(5) fine(4) fine(3) fine(6) fine(6) fine(8) fine(6) run turn turned fine(2) fine(1) fine(2) fine(1) fine(2) fine(2) fine(5) fine(3) fine(3) fine(1) fine(3) fine(2) fine(2)
+    fine(3) fine(1) fine(2) fine(1) fine(3) format fine(3) dpi size pixels most fine(2) bind);
+static BRUSH_T: Table<10> = table!(ask::<Brush> add::<Brush> release::<Brush> factory fine(2) fine(2) full turned_0 color colored);
 
 w! {
     fn D2D1CreateFactory(_how: u32, g: *const u8, _o: usize, o: *mut *mut Com<()>) -> u32 { ask(&THE as *const _ as *mut Com<()>, g, o) }
 }
 
 com! {
-    fn fine() -> u32 { 0 }
-    fn none() -> u32 { NOT_DONE }
     fn factory(_t: usize, o: *mut *const Com<()>) { *o = &THE }
     fn dpi(_t: usize, x: *mut f32, y: *mut f32) { (*x, *y) = (96.0, 96.0) }
     fn target(_t: usize, _p: usize, o: *mut *mut Com<Target>) -> u32 {

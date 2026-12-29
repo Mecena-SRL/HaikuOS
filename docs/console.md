@@ -1,0 +1,31 @@
+# Console d'epoca
+
+Ivan (28/12/2026): giocare ai giochi delle console d'epoca aprendo i propri file.
+
+- `apps/retro`: le macchine, scritte da noi (Rust `no_std`), senza BIOS né codice altrui.
+- `apps/a32`: processore ARM7TDMI, riusabile dal traduttore ARM a 32 bit.
+- `apps/console`: la finestra (app isolata a pixel). Salvataggi in `NOME.salvati` nella cartella dell'app.
+
+| Console | Stato |
+| --- | --- |
+| Game Boy Advance (`.gba`, `.agb`) | gira |
+| Game Boy, Game Boy Color (`.gb`, `.gbc`) | gira (MBC1, 2, 3, 5) |
+| NES (`.nes`) | gira (schede 0, 1, 2, 3, 4, 7, 11, 66) |
+| SNES, Mega Drive, altre | da fare |
+
+Le console con giochi cifrati restano fuori.
+
+**Tasti:** frecce; A = X o Invio; B = Z o Spazio; Start = V o Esc; Select = C o Cancella; L = A; R = S.
+
+**Manca:** orologio di MBC3, cavo, Game Boy sul GBA; sul NES i casi limite dei tempi (prove `ppu_vbl_nmi`,
+`apu_test`, `mmc3_test` e istruzioni non ufficiali immediate non passano).
+
+**Manca nel GBA:** mosaico, orologio della cartuccia, cavo di collegamento, salvataggio di stato. I tempi del
+processore sono approssimati.
+
+**Prove:** `cargo test --release` in `apps/retro`; `examples/gira` salva l'immagine di un gioco dopo N fotogrammi.
+Passate il 28/12: `arm`, `thumb`, `memory`, `save/*`, `unsafe` di jsmolka/gba-tests (non passano `bios` e `nes`,
+casi limite) e 12 giochi liberi di gbadev-org/games, avviati e guardati per 700 fotogrammi. In QEMU: aperto un
+gioco, comandi e immagine a posto. Il suono non è mai stato ascoltato.
+Game Boy (28/12): `cpu_instrs`, `instr_timing`, `halt_bug`, `dmg-acid2` e 16 giochi liberi di gbdev/database.
+NES (28/12): `nestest`, `official_only`, `cpu_timing_test6`, `sprite_hit basics` e demo libere di nes-test-roms.

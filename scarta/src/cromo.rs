@@ -1,5 +1,5 @@
 //! I programmi che si installano come Chrome: tutto sta in un `.7z` fra le risorse dell'`.exe` (`B7`). Edge lo chiude una volta di
-//! più dentro a chi lo tiene aggiornato: risorsa `B`, LZMA con il filtro BCJ2, e poi un tar.
+//! più dentro a chi lo tiene aggiornato: risorsa `B`, LZMA con il filtro BCJ2, e poi un tar. Chi si apre da solo, come 7-Zip, ha il `.7z` in coda.
 use crate::app::{presenta, Pe};
 use crate::{lzma, n32, sette, ROTTO, TROPPO, Esito, Voce};
 use alloc::borrow::Cow;
@@ -15,7 +15,11 @@ enum Che<'a> {
 fn dentro(b: &[u8]) -> Option<Che<'_>> {
     let pe = Pe::apri(b)?;
     let r = |t: &str| pe.risorse(t).into_iter().map(|r| r.1);
-    r("B7").find(|r| r.starts_with(sette::FIRMA)).map(Che::Sette).or_else(|| r("B").filter(|r| r.starts_with(&[0x5D, 0, 0])).max_by_key(|r| r.len()).map(Che::Chiuso))
+    r("B7").find(|r| r.starts_with(sette::FIRMA)).map(Che::Sette).or_else(|| r("B").filter(|r| r.starts_with(&[0x5D, 0, 0])).max_by_key(|r| r.len()).map(Che::Chiuso)).or_else(|| {
+        // Prima dell'archivio può esserci un testo che dice che cosa fare.
+        let c = pe.coda();
+        (0..c.len().min(1 << 16)).find(|&i| c[i..].starts_with(sette::FIRMA)).map(|i| Che::Sette(&c[i..]))
+    })
 }
 pub fn riconosci(b: &[u8]) -> bool {
     dentro(b).is_some()

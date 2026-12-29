@@ -2,7 +2,7 @@
 """Scrive src/vk.rs dal registro pubblico di Vulkan: solo i tipi, le costanti e le firme che i sorgenti qui accanto nominano, la tabella
 delle funzioni `vk...` che definiscono, e come sono fatti i formati.
 
-  vk.py [vk.xml]     (nel pacchetto libvulkan-dev; Khronos Group, Apache-2.0 OR MIT)"""
+  vk.py [vk.xml]     (nel pacchetto libvulkan-dev, dalla versione 1.4.363; Khronos Group, Apache-2.0 OR MIT)"""
 import os, re, sys
 import xml.etree.ElementTree as ET
 QUI = os.path.dirname(os.path.abspath(__file__))
@@ -14,7 +14,7 @@ OPACHI = {'Display', 'wl_display', 'wl_surface', 'xcb_connection_t', 'SECURITY_A
 tipi, costanti, comandi = {}, {}, {}
 
 for t in R.findall('types/type'):
-    nome = t.get('name') or t.findtext('name')
+    nome = t.get('name') or t.findtext('name') or t.findtext('proto/name')
     if nome and nostra(t) and nome not in tipi: tipi[nome] = t
 def numero(v):
     v = v.strip('()'); inv = v.startswith('~'); v = v.lstrip('~')
@@ -119,13 +119,13 @@ use std::ffi::{c_char, c_ulong, c_void};
 """
 def formato(f):
     """Numero, byte, da che bit comincia ogni canale e quanti ne ha, che numeri sono. Solo quelli coi pixel sciolti e un tipo solo."""
-    pezzi = [(c.get('name'), c.get('bits'), c.get('numericFormat')) for c in f.findall('component')]; n = f.get('name')
-    if f.get('compressed') or f.get('chroma') or 'X6' in n or 'X4' in n or len({p[2] for p in pezzi}) != 1 or {p[0] for p in pezzi} - set('RGBAD') or len(pezzi) > 4: return
+    n = f.get('name'); pezzi = [(c.get('name'), c.get('bits'), 'SRGB' if '_SRGB' in n else c.get('numericFormat')) for c in f.findall('component')]
+    if f.get('compressed') or f.get('chroma') or re.search('X[246]|FPENCODING', n) or len({p[2] for p in pezzi}) != 1 or {p[0] for p in pezzi} - set('RGBAD') or len(pezzi) > 4: return
     da, posti = 0, {}
     # Quelli impacchettati si scrivono dal bit più alto, gli altri dal primo byte.
     for nome, bit, _ in reversed(pezzi) if f.get('packed') else pezzi: posti['R' if nome == 'D' else nome] = (da, int(bit)); da += int(bit)
     numeri = 'EFLOAT' if n.startswith('VK_FORMAT_E5') else pezzi[0][2]
-    if numeri not in ('FIXED5',) and da <= 128: return n, f"    ({valori_f[n]}, {f.get('blockSize')}, [{', '.join(str(posti.get(c, (0, 0))) for c in 'RGBA')}], \"{numeri}\"),\n"
+    if numeri not in ('SFIXED5', 'BOOL') and da <= 128: return n, f"    ({valori_f[n]}, {f.get('blockSize')}, [{', '.join(str(posti.get(c, (0, 0))) for c in 'RGBA')}], \"{numeri}\"),\n"
 valori_f = {n: v[1] for n, v in costanti.items() if v and v[0] == 'VkFormat'}
 formati = 'pub static FORMATI: &[(VkFormat, u8, [(u8, u8); 4], &str)] = &[\n' + ''.join(r[1] for r in map(formato, R.findall('formats/format')) if r and r[0] in valori_f) + '];\n'
 tabella = 'pub type Funzione = unsafe extern "system" fn();\n/// Le nostre funzioni, in ordine di nome.\npub static COMANDI: &[(&str, Funzione)] = &[\n' + ''.join(

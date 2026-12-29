@@ -124,6 +124,10 @@ let y = gruppo::nota(p, x, y, w, "Che cosa comporta.", th);
 
 **Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
 
+**Un numero nel tempo** (comando 27, `ui::andamento`, `draw::andamento`): linea di 2 punti, velo sotto, il punto di adesso; con la griglia un filo a ogni quarto. Dove il valore manca la linea si interrompe. Prima app il Monitor attività.
+
+**Cartellino** (comando 28, `draw::cartellino`): fermandosi su un riquadro il sistema dice che cos'è, anche dentro il contenuto di un'app isolata.
+
 **Domande**: `draw::domanda` (velo, foglietto con curva 14), poi `campo` e i due pulsanti, «Annulla» a sinistra e il verbo a destra.
 
 ## 5. Come si migra un'app

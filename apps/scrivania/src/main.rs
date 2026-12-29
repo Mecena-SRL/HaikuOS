@@ -19,6 +19,8 @@ const RTC: u64 = 0x102;
 const FLUSH: u64 = 0x103;
 const IDLE: u64 = 0x104;
 const LOG: u64 = 0x105;
+const BATTERIA: u64 = 0x106;
+const ALIMENTA: u64 = 0x107;
 const DOCS: u64 = 0x110;
 const OPEN: u64 = 0x120;
 const WRITE: u64 = 0x122;
@@ -110,19 +112,32 @@ fn apri(modo: u8, percorso: &str) -> Option<u64> {
     Some(call(OPEN, m.as_ptr() as u64, m.len() as u64)).filter(|&h| h != u64::MAX)
 }
 
-/// Le impostazioni salvate (al più 1 MB l'una).
+/// I tavoli (nomi e fogli aperti), come quelli interni.
+const TAVOLI: &str = "casa:/Library/Tables";
+
+/// Un testo salvato (al più 1 MB).
+fn leggi(percorso: &str) -> Option<alloc::string::String> {
+    let h = apri(0, percorso)?;
+    let mut buf = alloc::vec![0u8; call(SIZE, h, 0).min(1 << 20) as usize];
+    let args = [0, buf.as_mut_ptr() as u64, buf.len() as u64];
+    let n = call(READ, h, args.as_ptr() as u64);
+    call(CLOSE, h, 0);
+    (n == buf.len() as u64).then(|| alloc::string::String::from_utf8(buf).ok()).flatten()
+}
+
+/// Le impostazioni salvate.
 fn impostazioni() {
     for v in &haiku_desk::salvate::VOCI {
-        let Some(h) = apri(0, &alloc::format!("impostazioni:/{}", v.nome)) else { continue };
-        let mut buf = alloc::vec![0u8; call(SIZE, h, 0).min(1 << 20) as usize];
-        let args = [0, buf.as_mut_ptr() as u64, buf.len() as u64];
-        if call(READ, h, args.as_ptr() as u64) == buf.len() as u64 {
-            if let Ok(t) = core::str::from_utf8(&buf) {
-                (v.carica)(t);
-            }
+        if let Some(t) = leggi(&alloc::format!("impostazioni:/{}", v.nome)) {
+            (v.carica)(&t);
         }
-        call(CLOSE, h, 0);
     }
+}
+
+/// Spegnimento e riavvio dal menu: prima i tavoli.
+fn spegni(riavvia: bool, tavoli: &str) {
+    scrivi(TAVOLI, tavoli.as_bytes(), true);
+    call(ALIMENTA, riavvia as u64, 0);
 }
 
 /// Riscrive quelle cambiate.
@@ -152,6 +167,12 @@ pub extern "C" fn _start(arg: u64) -> ! {
     rete::collega();
     haiku_desk::apps::iso::set_hooks(iso::HOOKS);
     docs(&mut d);
+    if let Some(t) = leggi(TAVOLI) {
+        d.load_tables(&t);
+    }
+    d.power = Some(spegni);
+    d.can_sleep = call(BATTERIA, 0, 0) & 0x100 != 0;
+    let mut coperchio = false;
     d.office_store = Some(salva);
     let mut dec = Ps2::new();
     dec.wheel = arg >> 48 & 1 != 0;
@@ -186,6 +207,23 @@ pub extern "C" fn _start(arg: u64) -> ! {
             sec = t.sec;
             d.set_time(t);
             salva_impostazioni();
+            let b = call(BATTERIA, 0, 0);
+            let carica = Some(b as u8).filter(|&c| c != 255);
+            if carica != d.battery {
+                d.battery = carica;
+                d.invalidate();
+            }
+            // Coperchio chiuso adesso (non trovato chiuso): si dorme.
+            let chiuso = b & 0x600 == 0x200;
+            if d.can_sleep && chiuso && !coperchio {
+                d.ask_sleep();
+            }
+            coperchio = chiuso;
+            if sec % 5 == 0 {
+                if let Some(t) = d.take_tables_change() {
+                    scrivi(TAVOLI, t.as_bytes(), true);
+                }
+            }
             call(0x133, d.media.volume as u64, 0);
         }
         if d.tick((now / 1000) as u32) || moved {
@@ -198,6 +236,14 @@ pub extern "C" fn _start(arg: u64) -> ! {
                 first = false;
                 log("[scrivania] primo fotogramma\n");
             }
+        }
+        if d.take_sleep() {
+            d.custodisci();
+            salva_impostazioni();
+            scrivi(TAVOLI, d.tables_text().as_bytes(), true);
+            call(ALIMENTA, 2, 0);
+            d.invalidate();
+            moved = true;
         }
     }
 }

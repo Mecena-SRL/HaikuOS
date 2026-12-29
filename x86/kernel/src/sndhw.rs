@@ -21,6 +21,7 @@ pub use crate::usersnd::{poll, tick};
 
 /// Un core secondario dorme fino al prossimo interrupt: un lavoro, o il suo timer.
 pub fn nap() {
+    let _t = crate::misure::riposo();
     // SAFETY: interrupt accesi solo per l'attesa, come in `nic::net_loop`.
     unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
 }

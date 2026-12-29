@@ -192,7 +192,8 @@ fn metrics(s: &mut State, f: &Face) -> ([i32; 11], u8) {
 
 unsafe fn outline(h: usize, n: u32, to: *mut u8, wide: bool) -> u32 {
     // Le misure del testo, poi quelle del disegno: salita, discesa, altezza, spessore e posto delle righe.
-    let (size, base) = (232, if wide { 60 } else { 56 });
+    let base = if wide { 60 } else { 56 };
+    let size = off(232, 156 + base) as u32;
     if to.is_null() || n < size { return if to.is_null() { size } else { 0 }; }
     core::ptr::write_bytes(to, 0, size as usize);
     *(to as *mut u32) = size;
@@ -338,7 +339,7 @@ w! {
         let mut k = 0;
         let r = GetTextExtentExPointW(h, v.as_ptr(), v.len() as i32, max, if fit.is_null() { fit } else { &mut k }, d.as_mut_ptr(), to);
         let (mut at, mut n) = (0, 0);
-        for c in String::from_utf8_lossy(b).chars() {
+        for c in char::decode_utf16(testo(b)).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)) {
             if !fit.is_null() && at >= k as usize { break; }
             at += c.len_utf16();
             for _ in 0..c.len_utf8().min(b.len() - n) {
@@ -355,8 +356,8 @@ w! {
     /// `GCP_RESULTS`: ogni lettera al suo posto, nell'ordine in cui è scritta.
     fn GetCharacterPlacementW(h: usize, t: *const u16, n: i32, _max: i32, r: *mut u8, _how: u32) -> u32 {
         let t = slice(t, n);
-        let room = (*(r.add(56) as *const u32) as usize).min(t.len());
-        let field = |i: usize| *(r.add(8 * i) as *const *mut u8);
+        let room = (*(r.add(7 * P) as *const u32) as usize).min(t.len());
+        let field = |i: usize| *(r.add(P * i) as *const *mut u8);
         let (mut z, mut d) = ((0, 0), Vec::from_iter(core::iter::repeat_n(0i32, t.len())));
         GetTextExtentExPointW(h, t.as_ptr(), t.len() as i32, 0, core::ptr::null_mut(), d.as_mut_ptr(), &mut z);
         let mut x = 0;
@@ -370,8 +371,8 @@ w! {
             if !field(6).is_null() { *(field(6) as *mut u16).add(i) = t[i]; }
             x = d[i];
         }
-        *(r.add(56) as *mut u32) = room as u32;
-        *(r.add(60) as *mut i32) = room as i32;
+        *(r.add(7 * P) as *mut u32) = room as u32;
+        *(r.add(7 * P + 4) as *mut i32) = room as i32;
         z.0 as u32 & 0xFFFF | (z.1 as u32) << 16
     }
     /// `CHARSETINFO` di un insieme di lettere: da noi un testo stretto è sempre UTF-8.

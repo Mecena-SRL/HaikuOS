@@ -21,8 +21,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 pub use haiku_contatti::{fold, initials, tel, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
-pub use haiku_phonecore::phone::{CallState, Phone};
-pub use haiku_phonecore::telephony::{Event, Modem, SimModem};
+pub use haiku_phonecore::phone::{CallState, Phone, PhoneError};
+pub use haiku_phonecore::telephony::{Act, Event, Modem, SimModem};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
@@ -102,13 +102,19 @@ pub enum Pagina {
     Scheda,
     Protezione,
     Bloccati,
+    Linea,
 }
+
+/// Campi dell'account telefonico: server, utente, password.
+pub const CAMPI: [(&str, &str); 3] = [("Server", "sip.operatore.it"), ("Utente", "Il nome o il numero dell'account"), ("Password", "La password dell'account")];
 
 pub const FILTRI: [&str; 5] = ["Tutte", "Perse", "Segreteria", "Registrate", "Spam"];
 pub const COMANDI: [&str; 6] = ["Muto", "Tastiera", "Vivavoce", "Registra", "Attesa", "Aspetta per me"];
 /// Risposte pronte del filtro: la parola sul pulsante, la frase che l'assistente dice.
 pub const PRONTE: [(&str, &str); 2] = [("Non mi interessa", "Non mi interessa, grazie. Buona giornata."), ("Mi scriva", "Può scrivermi un messaggio? Grazie.")];
 pub const SALUTO: &str = "Ciao, risponde l'assistente. Chi parla e perché chiama?";
+/// Finché non c'è un account o un telefono collegato: nessuna chiamata finta.
+pub const SENZA_LINEA: &str = "Nessuna linea: le chiamate non partono ancora";
 pub const AVVISO: &str = "La chiamata viene registrata.";
 const GIORNI: [&str; 7] = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
 /// Dopo tanti squilli senza risposta la chiamata è persa.
@@ -142,6 +148,11 @@ pub(crate) enum Hit {
     Bloccati,
     Sblocca(usize),
     Ivr(char),
+    Contatto(usize),
+    Linea,
+    Campo(u8),
+    Collega,
+    Scollega,
 }
 
 /// Solo cifre, `+`, `*` e `#`: così si confrontano e si compongono.
@@ -317,6 +328,15 @@ pub struct Telefono {
     pub avvisa: bool,
     pub trascrivi: bool,
     pub cur: Option<Corrente>,
+    /// C'è chi ascolta e registra la voce. Senza, assistente, registrazione, trascrizione e Aspetta per
+    /// me non si offrono: oggi esistono solo coi dati di prova.
+    pub motore: bool,
+    /// L'account della linea come è scritto nella pagina Linea, il campo col fuoco, come va; `collega`:
+    /// da dare a chi porta la linea (tutto vuoto = scollega).
+    pub conto: [String; 3],
+    pub campo: u8,
+    pub collega: bool,
+    pub stato_linea: String,
     pub pagina: Pagina,
     pub filtro: u8,
     /// Chiamata scelta (indice in `log`).
@@ -367,6 +387,11 @@ impl Telefono {
             avvisa: true,
             trascrivi: true,
             cur: None,
+            motore: false,
+            conto: Default::default(),
+            campo: 0,
+            collega: false,
+            stato_linea: String::new(),
             pagina: Pagina::Chiamate,
             filtro: 0,
             sel: None,
@@ -448,6 +473,31 @@ impl Telefono {
         };
         let q = fold(&self.find);
         f && (q.is_empty() || fold(&self.nome(&c.num)).contains(&q) || cifre(&c.num).contains(q.as_str()))
+    }
+
+    /// Cercando: chi in rubrica ha quel nome o quel numero, anche se non si è mai sentito.
+    pub fn in_rubrica(&self) -> Vec<(&str, &str)> {
+        let q = fold(&self.find);
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let ha = |c: &Contact| fold(&c.name).contains(&q) || c.phones.iter().any(|p| cifre(p).contains(q.as_str()));
+        self.ph.book.all().iter().filter(|c| ha(c)).filter_map(|c| Some((c.name.as_str(), c.phones.first()?.as_str()))).take(20).collect()
+    }
+
+    fn chiama_trovato(&mut self, i: usize) {
+        if let Some(n) = self.in_rubrica().get(i).map(|c| String::from(c.1)) {
+            self.chiama(&n);
+        }
+    }
+
+    pub fn svuota(&mut self) {
+        if self.log.is_empty() {
+            return;
+        }
+        self.tolte = core::mem::take(&mut self.log).into_iter().enumerate().rev().collect();
+        (self.sel, self.pagina, self.fatti) = (None, Pagina::Chiamate, self.fatti.wrapping_add(1));
+        self.cambiato();
     }
 
     /// Righe dell'elenco, dalla più recente; le perse di fila dallo stesso numero nello stesso giorno
@@ -535,9 +585,9 @@ impl Telefono {
                 self.cur = Some(Corrente { num: n, esce: true, t0: self.sec, ..Default::default() });
                 self.pagina = Pagina::Chiamate;
             }
-            Err(_) => {
+            Err(e) => {
                 self.ph.dial_buf = old;
-                self.note = "Numero non valido".into();
+                self.note = if matches!(e, PhoneError::Modem(_)) { SENZA_LINEA } else { "Numero non valido" }.into();
             }
         }
     }
@@ -552,7 +602,7 @@ impl Telefono {
             self.log.push(Chiamata { num, esito: Esito::Fermata, at: self.now, dur: 0, reg: false, nota: nota.into(), righe: Vec::new() });
             return self.cambiato();
         }
-        let filtra = self.filtra && (spam > 0 || self.chi(&num).is_none());
+        let filtra = self.motore && self.filtra && (spam > 0 || self.chi(&num).is_none());
         self.cur = Some(Corrente { num, t0: self.sec, ..Default::default() });
         if filtra {
             self.filtra_ora();
@@ -687,6 +737,9 @@ impl Telefono {
 
     /// Comandi in chiamata, nell'ordine di `COMANDI`.
     pub fn comando(&mut self, k: u8) {
+        if !self.motore && matches!(k, 2 | 3 | 5) {
+            return;
+        }
         let (avvisa, sec) = (self.avvisa, self.sec);
         let Some(c) = self.cur.as_mut().filter(|c| !c.filtro) else { return };
         match k {
@@ -958,6 +1011,11 @@ impl Telefono {
                     c.ivr.clear();
                 }
             }
+            Hit::Contatto(i) => self.chiama_trovato(i),
+            Hit::Linea => (self.pagina, self.campo) = (Pagina::Linea, 0),
+            Hit::Campo(k) => self.campo = k,
+            Hit::Collega => self.connetti(),
+            Hit::Scollega => self.scollega(),
             Hit::Nulla => {}
         }
     }
@@ -999,6 +1057,9 @@ impl Telefono {
         let ctrl = k & K_CTRL != 0;
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if self.pagina == Pagina::Linea && self.cur.is_none() && !ctrl && k & K_ALT == 0 {
+            return self.scrivi_conto(b, ch);
+        }
         let call = self.cur.is_some();
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (13, _) if ctrl && call && !self.squilla() => self.termina(false),
@@ -1010,6 +1071,7 @@ impl Telefono {
             (_, Some('h')) if ctrl => self.comando(4),
             (_, Some('f')) if ctrl => self.cerca(true),
             (_, Some('b')) if ctrl => self.blocca(),
+            (_, Some('k')) if ctrl && !call => (self.pagina, self.campo) = (Pagina::Linea, 0),
             (_, Some('z')) if ctrl => self.rimetti(),
             _ if ctrl || k & K_ALT != 0 => return false,
             (_, Some(c)) if (c.is_ascii_digit() || matches!(c, '*' | '#' | '+')) && !self.finding => self.cifra(c),
@@ -1020,6 +1082,7 @@ impl Telefono {
             }
             (8 | K_PAROLA | K_TUTTO, _) => self.cancella(b),
             (27, _) => return self.indietro(),
+            (13, _) if self.finding && self.rows.is_empty() => self.chiama_trovato(0),
             (13, _) if self.finding => self.finding = false,
             (13, _) if call && !self.squilla() && self.forma() == 0 => self.comando(2),
             (13, _) if !call && self.forma() == 1 && self.pagina == Pagina::Chiamate && self.ph.dial_buf.is_empty() && self.sel.is_some() => {
@@ -1036,6 +1099,34 @@ impl Telefono {
             _ => return false,
         }
         true
+    }
+
+    /// I tasti nella pagina Linea: scrivono nel campo, Invio e Tab passano al prossimo, in fondo collega.
+    fn scrivi_conto(&mut self, b: u32, ch: Option<char>) -> bool {
+        let k = self.campo as usize % 3;
+        match (b, ch) {
+            (_, Some(c)) if self.conto[k].len() < 80 => self.conto[k].push(c),
+            (8 | K_PAROLA | K_TUTTO, _) => canc(&mut self.conto[k], b),
+            (13, _) if k == 2 => self.connetti(),
+            (9 | 13 | K_DOWN, _) => self.campo = (k as u8 + 1) % 3,
+            (K_UP, _) => self.campo = (k as u8 + 2) % 3,
+            (27, _) => return self.indietro(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn connetti(&mut self) {
+        if self.conto.iter().any(|c| c.trim().is_empty()) {
+            self.stato_linea = "Servono server, utente e password".into();
+            return;
+        }
+        (self.collega, self.stato_linea) = (true, "Mi collego…".into());
+    }
+
+    pub fn scollega(&mut self) {
+        self.conto = Default::default();
+        (self.collega, self.stato_linea, self.ph.modem.online) = (true, String::new(), false);
     }
 
     /// Voci del ☰ e dei verbi (`declare`).
@@ -1062,6 +1153,8 @@ impl Telefono {
             30..=33 => self.interr((id - 30) as u8),
             40 => self.promemoria(),
             41 => _ = self.indietro(),
+            42 => self.svuota(),
+            43 => (self.pagina, self.campo) = (Pagina::Linea, 0),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -1083,12 +1176,16 @@ impl Telefono {
         if !self.note.is_empty() {
             return self.note.clone();
         }
+        if !self.ph.modem.online && self.cur.is_none() {
+            return SENZA_LINEA.into();
+        }
         // Sul telefono (a tocco) niente tasti da suggerire.
         if let Some(c) = &self.cur {
             return match (self.squilla(), self.forma() == 1) {
                 (true, true) => format!("{}: chiamata in arrivo", self.nome(&c.num)),
                 (true, _) => format!("{}: Ctrl+Invio risponde", self.nome(&c.num)),
                 (_, true) => format!("In chiamata con {}", self.nome(&c.num)),
+                _ if !self.motore => "Ctrl+M muto · Ctrl+Invio termina".into(),
                 _ => "Ctrl+M muto · Ctrl+R registra · Ctrl+Invio termina".into(),
             };
         }
@@ -1105,7 +1202,7 @@ impl Telefono {
     pub fn save(&self) -> String {
         let pulito = |s: &str| s.replace(['\n', '\t'], " ");
         let b = |v: bool| v as u8;
-        let mut s = format!("telefono 1\nf {} {} {} {}\n", b(self.filtra), b(self.blocca_spam), b(self.avvisa), b(self.trascrivi));
+        let mut s = format!("telefono 2\nf {} {} {} {}\n", b(self.filtra), b(self.blocca_spam), b(self.avvisa), b(self.trascrivi));
         for n in &self.bloccati {
             s += &format!("b {n}\n");
         }
@@ -1134,8 +1231,12 @@ impl Telefono {
         nuova
     }
 
+    /// La versione 1 partiva da una cronologia inventata e il modem era finto: di quella restano solo
+    /// le scelte e i numeri bloccati dalla persona.
     pub fn load(&mut self, s: &str) {
-        for l in s.lines() {
+        let finta = s.starts_with("telefono 1\n");
+        let vera = |l: &&str| !finta || l.starts_with("f ") || l.starts_with("b ") && !["b +390212345678", "b 3401112223"].contains(l);
+        for l in s.lines().filter(vera) {
             let (Some(k), Some(v)) = (l.get(..2), l.get(2..)) else { continue };
             let f: Vec<&str> = v.split('\t').collect();
             let n = |i: usize| f.get(i).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
@@ -1166,6 +1267,7 @@ impl Telefono {
     /// I dati delle tavole di docs/telefono.md §7 (nomi e numeri finti), per le anteprime e le prove:
     /// oggi alle 13:27 la cronologia è quella del telefono a tocco.
     pub fn esempio(&mut self) {
+        self.motore = true;
         for (n, p) in [("Mamma", "3471125590"), ("Giulia Bianchi", "3334821907"), ("Marco Rossi", "3357712046"), ("Studio Ferri", "0287345521"), ("Luca Moretti", "3392058813")] {
             let _ = self.ph.book.put(Contact { name: n.into(), phones: alloc::vec![p.into()], fav: true, ..Contact::default() });
         }

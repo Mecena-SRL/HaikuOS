@@ -234,25 +234,33 @@ ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
   pacchetto e li vede solo lei, coi loro nomi, grassetti e corsivi; lo stesso per `AddFontResourceEx`. Solo TrueType (`.ttf`). I file si guardano dove sono:
   in memoria va quello che si usa.
 
-**Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
+**Programmi a 32 bit, da Windows XP in poi** (28/12). Girano come gli altri, sulla stessa base di quelli Linux a 32 bit (§0): stesse chiamate, servite
+dallo stesso codice. Di diverso c'è, in `cushion/src/win/x86.rs`, come passano gli argomenti (sullo stack, e li toglie chi è chiamato: ogni funzione
+nostra deve dichiararne il numero giusto), il `TEB` in FS, lo stack e gli errori della CPU. `hcrt` e `huser` sono gli stessi sorgenti compilati due volte;
+quello che cambia sta in `hcrt/src/{x86,seh32,cxx32}.rs` (eccezioni C e C++). Ogni struttura deve avere **la misura esatta** di Windows a 32 bit:
+quattro byte di troppo e la guardia dello stack del programma lo chiude. `hcrt/src/old.rs` ha quello che chiamavano i programmi di allora (`msvcrt.dll`: testi
+`_mbs…`, tabelle, `_ecvt`, `_spawn…`); il testo stretto che non è UTF-8 si legge come pagina 1252. Provati sul banco, dai siti ufficiali: WinRAR 7.01,
+7-Zip 24.09, VLC 3.0 (riproduce un video) e mGBA (35-42 fotogrammi al secondo). Se un pacchetto ha le due versioni si apre quella a 64 bit.
+
+**Non c'è, e il programma lo dice col nome della funzione:** libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-porte seriali, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, .NET, programmi a 16 bit (§0.5). **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
 (gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma con tutta la sua cartella (se è dentro
 `bin`, quella sopra) e la scheda lo dice; se invece sta fra le cose della persona (Download, Documenti, Scrivania…) prende lui e le `.dll` che importa. Nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
 casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Il programma parte dalla sua cartella, e quello che ci scrive (molti tengono lì le impostazioni) sta coi suoi
-file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
-o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
+file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è
+.NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 **Programmi di installazione.** Un `.msi` o un setup fatto con NSIS, Inno Setup o RAR **non si esegue**: `scarta/` lo legge e ne prende i file, il
 nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
-chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
+chiavi del registro, collegamenti) non succede. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
 riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre; quelli fatti come Chrome
-(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe` (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
+(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe`, o in coda come il setup di 7-Zip (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
 programma che lo tiene aggiornato e in un `.msi`, e si apre lo stesso. Confrontati file per file con `msiextract`,
 7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
@@ -325,7 +333,7 @@ alle altre app, e chi vuole sapere quando cambiano (`AddClipboardFormatListener`
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo lo dice rispondendo a `WM_NCHITTEST`: `heads` in `msg.rs` ne misura la riga, `screen::Head`, che sparisce coi suoi tasti; le schede che ha lì le mostra il sistema a destra, `App::schede`, e quello che non è un elenco di schede sale com'è con la barra unica. Regola di Ivan, 22/12/2026: le funzioni restano dove le mette il programma, l'aspetto è il nostro); i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
-`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente DirectX e OpenGL.
 Nel titolo c'è solo quello che scrive il programma: il nome dell'app non si aggiunge (`App::solo_titolo`).
 
 **I giochi.** Il suono (`waveOut*` in `wave.rs`, DirectSound in `dsound.rs`) passa da un mescolatore solo per programma (`mix.rs`), che lo
@@ -595,11 +603,12 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
   `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
-  premuti da soli, mouse, joystick.
-- **Windows 3.1, primo pezzo** (`apps/dos/src/win16.rs`): un programma NE si carica e gira in modo protetto, con KERNEL,
-  USER e GDI nostre per una finestra con testo, rettangoli, tasti, orologio e `MessageBox` (prova: `tests/finestra.asm`,
-  vista anche in QEMU). Mancano risorse, menu, dialoghi, mouse, DLL e quasi tutte le funzioni: un programma vero si ferma
-  alla prima che non c'è e la dice.
+  premuti da soli, mouse del DOS, joystick.
+- **Windows 3.1** (`apps/dos/src/win16/`): programmi NE in modo protetto con KERNEL, USER e GDI nostre: memoria globale
+  e locale, risorse, finestre con menu, barre di scorrimento, dialoghi e comandi, immagini, disegno, timer e mouse.
+  Schermo 640×480 a 256 colori, ogni finestra col suo disegno. Provati tre programmi veri (esempi Win16 di Open Watcom:
+  `watzee`, `shootgal`, `life`, fuori dal repo), `watzee` anche in QEMU. Mancano DLL, caratteri veri, suono, stampa, file
+  di Windows e molte funzioni: un programma si ferma alla prima che non c'è e la dice.
 - **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata

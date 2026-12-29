@@ -85,7 +85,17 @@ impl Pc {
                 p => parts.push(p),
             }
         }
-        parts.join("\\")
+        // Come il DOS vero: i nomi lunghi si tagliano a 8+3.
+        let breve = |p: &str| {
+            let (base, ext) = p.split_once('.').map_or((p, None), |(b, e)| (b, Some(e)));
+            let mut out: String = base.chars().take(8).collect();
+            if let Some(e) = ext {
+                out.push('.');
+                out.extend(e.chars().take_while(|&c| c != '.').take(3));
+            }
+            out
+        };
+        parts.into_iter().map(breve).collect::<Vec<_>>().join("\\")
     }
     /// La stringa a DS:DX, chiusa da zero.
     fn name(&mut self, seg: usize, off: u16) -> String {
@@ -117,7 +127,7 @@ impl Pc {
         if image.starts_with(b"MZ") {
             let ne = image.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             if ne != 0 && image.get(ne..ne.saturating_add(2)) == Some(b"NE") {
-                self.start_ne(&image, ne)?;
+                self.start_ne(&image, ne, name)?;
                 return Ok(());
             }
         }

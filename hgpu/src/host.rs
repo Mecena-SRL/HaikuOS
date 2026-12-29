@@ -52,4 +52,11 @@ pub trait Host {
     fn clean(&self, _at: usize, _len: usize) {}
 
     fn now_us(&self) -> u64;
+
+    /// Per chi si sta lavorando adesso, e quanto ha lavorato la scheda `k` per qualcuno: per chi tiene i conti
+    /// (docs/monitor.md).
+    fn who(&self) -> u8 {
+        0
+    }
+    fn worked(&mut self, _k: usize, _who: u8, _us: u64) {}
 }

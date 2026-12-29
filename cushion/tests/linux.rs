@@ -35,44 +35,40 @@ fn binder() {
     assert_eq!((d.out.as_str(), d.code), ("codice 42 da figlio: ciao\nrisposta eccomi\ndal descrittore passato\n", 0), "{} {}", d.err, d.missing);
 }
 
-/// Programmi veri di un'immagine Android (LineageOS di Waydroid), col nostro binder e le nostre proprietà, fino a un
-/// programmino Java su ART (`tests/android/`). `ANDROID` è la cartella dove è stata estratta `system.img`; serve una macchina
-/// da buttare: crea `/system`, `/apex`, `/linkerconfig` e `/dev/__properties__`.
 #[test]
-#[ignore]
+#[ignore = "vuole l'immagine di Android: ANDROID=…/system.img"]
 fn android() {
-    let root = std::env::var("ANDROID").expect("ANDROID");
-    for (from, to) in [("system", "/system"), ("system/apex", "/apex")] {
-        let _ = std::os::unix::fs::symlink(format!("{root}/{from}"), to);
+    struct Img(std::fs::File);
+    impl haiku_vol::Disk for Img {
+        fn len(&self) -> u64 {
+            self.0.metadata().unwrap().len()
+        }
+        fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), haiku_vol::Error> {
+            std::os::unix::fs::FileExt::read_exact_at(&self.0, buf, off).map_err(|_| haiku_vol::Error::Io)
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> Result<(), haiku_vol::Error> {
+            Err(haiku_vol::Error::Io)
+        }
+        fn flush(&mut self) -> Result<(), haiku_vol::Error> {
+            Ok(())
+        }
     }
+    let img = std::env::var("ANDROID").expect("ANDROID");
+    let mut tree = haiku_cushion::files::Tree::default();
+    haiku_cushion::android::mount(&mut tree, Img(std::fs::File::open(img).unwrap())).expect("non è Android");
+    tree.put("/data/ciao.jar", haiku_cushion::files::What::File, include_bytes!("android/ciao.jar").to_vec(), false).unwrap();
     std::env::set_var("ADMIN", "1");
     std::env::set_var("LIMITE", "20");
-    let prop = std::fs::read_to_string("/system/build.prop").unwrap();
-    std::fs::write("/dev/__properties__", haiku_cushion::android::properties(&[&prop])).unwrap();
-    // Al posto di `linkerconfig`, che vuole anche `apexd`: uno spazio di nomi con tutte le librerie, e due che vi rimandano.
-    let libs: Vec<String> = std::fs::read_dir("/apex").unwrap().map(|d| d.unwrap().path().join("lib64")).filter(|d| d.is_dir()).map(|d| d.to_str().unwrap().into()).collect();
-    let mut ld = format!("dir.all = {root}\ndir.all = /system\ndir.all = /apex\n[all]\nadditional.namespaces = system,com_android_art\nnamespace.default.visible = true\nnamespace.default.search.paths = /system/lib64:{root}/system/lib64:{}\n", libs.join(":"));
-    for n in ["system", "com_android_art"] {
-        ld += &format!("namespace.{n}.visible = true\nnamespace.{n}.links = default\nnamespace.{n}.link.default.allow_all_shared_libs = true\n");
-    }
-    std::fs::create_dir_all("/linkerconfig").unwrap();
-    std::fs::write("/linkerconfig/ld.config.txt", ld).unwrap();
-    let sh = |c: &str| {
-        let d = run(&mut Real::new(), "/tmp", &[SH, "-c", c], "", None, |_| {});
+    let mut sh = |c: &str| {
+        let d = run(&mut tree, "/tmp", &["/system/bin/sh", "-c", c], "", None, |_| {});
         println!("{c}\n{}{}", d.out, d.err);
         d.out
     };
     assert_eq!(sh("/system/bin/getprop ro.build.version.sdk"), "33\n");
     // `servicemanager` non finisce mai: lo chiude il limite di tempo.
-    assert!(sh("/system/bin/servicemanager & sleep 2; /system/bin/service check manager; kill $!").contains("found"));
-    let java = format!(
-        "while read -r e n v; do [ \"$e\" = export ] && export \"$n=$v\"; done < /system/../init.environ.rc
-        /apex/com.android.sdkext/bin/derive_classpath /tmp/classpath && while read -r e n v; do export \"$n=$v\"; done < /tmp/classpath
-        export ANDROID_DATA=/tmp/android-data; mkdir -p $ANDROID_DATA
-        /apex/com.android.art/bin/dalvikvm64 -cp {}/tests/android/ciao.jar Ciao",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    assert_eq!(sh(&java.replace("/system/../init.environ.rc", &format!("{root}/init.environ.rc"))), "Ciao da Java su Android, somma 5050\n");
+    assert!(sh("/system/bin/servicemanager & /system/bin/sleep 2; /system/bin/service check manager; kill $!").contains("found"));
+    let java = format!("{}/apex/com.android.art/bin/dalvikvm64 -cp /data/ciao.jar Ciao", haiku_cushion::android::ENV);
+    assert_eq!(sh(&java), "Ciao da Java su Android, somma 5050\n");
 }
 
 #[test]
