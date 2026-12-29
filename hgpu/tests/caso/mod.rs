@@ -746,6 +746,12 @@ pub fn angoli(esatta: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec
         vec![x, i]
     });
     check("condizioni che restano", false, &p, &[]);
+    let p = build(&|p, [a, b, c]| {
+        // Un confronto tra float sceglie tra interi pronti da un pezzo, e serve ancora dopo.
+        let less = p.bin(FLt, a, b);
+        vec![p.sel(less, b, c), less]
+    });
+    check("un float sceglie tra interi", false, &p, &[]);
     let atoms = [AtomOp::Add, AtomOp::And, AtomOp::Or, AtomOp::Xor, AtomOp::Min, AtomOp::Max, AtomOp::IMin, AtomOp::IMax, AtomOp::Swap];
     for (o, shared, used) in atoms.into_iter().map(Some).chain([None]).flat_map(|o| [(o, true, true), (o, false, true), (o, false, false)]) {
         // Ogni filo la sua parola, dall'ultima: l'indirizzo non serve più e lascia il registro al valore che torna.
@@ -782,6 +788,19 @@ pub fn angoli(esatta: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec
         }
         check(&format!("{o:?} {m:?}"), false, &p, &[]);
     }
+    // Chi riscrive la memoria del blocco non arriva prima di chi la sta leggendo.
+    let mut p = Box::new(P::new());
+    p.group = p.block;
+    let (g, l, two) = (p.gid(), p.lid(), p.konst(2));
+    let (at, own) = (p.shl(g, two), p.shl(l, two));
+    let [a, b] = [0, 1].map(|b| p.load(b, at));
+    p.gstore(own, a);
+    let x = p.gload(own);
+    p.gstore(own, b);
+    let y = p.gload(own);
+    p.store(3, at, x);
+    p.store(0, at, y);
+    check("riletta e riscritta", false, &p, &[]);
 }
 
 /// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app; quella
