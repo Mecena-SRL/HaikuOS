@@ -48,8 +48,8 @@ impl Pc {
         if let Some(v) = self.kernel_files(n, a) { return Out::Ret(v); }
         Out::Ret(match n {
             3 => 0x0500_0a03,
-            5 => { let ds = self.cpu.seg[DS].sel; self.local_alloc(ds, a.w(1), a.w(0) & 0x40 != 0) as u32 }
-            7 => { let ds = self.cpu.seg[DS].sel; self.local_free(ds, a.w(0)); 0 }
+            5 => { let ds = self.cpu.seg[DS].sel | 1; self.local_alloc(ds, a.w(1), a.w(0) & 0x40 != 0) as u32 }
+            7 => { let ds = self.cpu.seg[DS].sel | 1; self.local_free(ds, a.w(0)); 0 }
             15 => self.global_alloc(a.l(1)) as u32,
             16 => {
                 let Some((old, from, len)) = block(self, a.w(0)) else { return Out::Ret(0) };
@@ -114,12 +114,18 @@ impl Pc {
             }
             // DOS3Call: INT 21h; serve solo per la fine del programma, la data e poco altro.
             102 => {
-                if self.ah() == 0x4c { let code = self.al(); self.quit(code); }
-                else { self.service(0x21); }
+                if self.ah() == 0x4c { let code = self.al(); self.quit(code); return Out::Done; }
+                // La chiamata lontana diventa il telaio di un `INT`, così il riporto torna al chiamante.
+                let (ip, cs) = (self.cpu.pop(&mut self.hw, 2), self.cpu.pop(&mut self.hw, 2));
+                for v in [self.cpu.flags, cs, ip] { self.cpu.push(&mut self.hw, 2, v); }
+                self.service(0x21);
+                let (ip, cs, flags) = (self.cpu.pop(&mut self.hw, 2), self.cpu.pop(&mut self.hw, 2), self.cpu.pop(&mut self.hw, 2));
+                self.cpu.flags = self.cpu.flags & !0xffff | flags;
+                for v in [cs, ip] { self.cpu.push(&mut self.hw, 2, v); }
                 return Out::Done;
             }
-            131 => (self.win.psp as u32) << 16 | 0x100,
-            132 => 0x0413,
+            131 => (self.win.env as u32) << 16,
+            132 => 0x0425,
             _ => 0,
         })
     }
