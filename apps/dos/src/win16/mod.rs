@@ -3,6 +3,7 @@
 //! un tappo `HLT` in F000 a cui si risponde in Rust. Le finestre si tengono ognuna il suo disegno e si compongono su
 //! uno schermo 640×480 a 256 colori (RGB 3-3-2, così AND e OR dei bit fanno quello che i programmi si aspettano).
 //! Alla prima funzione che manca il programma si ferma e la dice.
+mod dde;
 mod files;
 mod gdi;
 mod kernel;
@@ -14,6 +15,7 @@ mod user;
 use crate::*;
 use alloc::collections::VecDeque;
 use alloc::string::String;
+pub use dde::Shortcut;
 pub(crate) use gdi::{Dc, Obj, Surf};
 pub(crate) use user::{Class, Window};
 
@@ -24,7 +26,7 @@ const KERNEL: u8 = 0;
 const USER: u8 = 1;
 const GDI: u8 = 2;
 /// Dal quarto in poi i moduli ci sono solo di nome: rispondono zero.
-const MODULES: [&str; 6] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG"];
+const MODULES: [&str; 7] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG", "DDEML"];
 
 /// Un passo in coda da fare nel programma prima di tornare a chi ha chiamato.
 pub(crate) enum Step {
@@ -63,6 +65,10 @@ pub(crate) struct Win {
     /// Le finestre di primo livello, dalla più sotto alla più sopra.
     order: Vec<u16>,
     queue: VecDeque<[u32; 4]>,
+    /// DDE: atomi, dati preparati e gruppo del Program Manager in uso.
+    atoms: Vec<String>,
+    dde_data: Vec<Vec<u8>>,
+    group: String,
     timers: Vec<(u16, u16, u64, u64, u32)>,
     cont: Vec<Cont>,
     objs: Vec<Option<Obj>>,
@@ -99,9 +105,9 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
             (57, "l"), (62, "wwww"), (64, "wwwww"), (65, "wwll"), (66, "w"), (68, "ww"), (76, "ll"), (79, "lll"),
             (81, "wlw"), (82, "wl"), (84, "wwww"), (85, "wlwlw"), (87, "wlwl"), (88, "ww"), (89, "wlwl"), (90, "wl"),
             (91, "ww"), (92, "wwl"), (94, "wwww"), (95, "wwlw"), (96, "wwww"), (97, "www"), (107, "wwwl"),
-            (108, "lwww"), (109, "lwwww"), (111, "wwwl"), (113, "l"), (114, "l"), (124, "w"), (125, "wlw"),
+            (108, "lwww"), (109, "lwwww"), (110, "wwwl"), (111, "wwwl"), (113, "l"), (114, "l"), (124, "w"), (125, "wlw"),
             (133, "ww"), (135, "ww"), (136, "wwl"), (151, ""), (154, "www"), (155, "www"), (157, "w"), (173, "wl"),
-            (174, "wl"), (175, "wl"), (179, "w"), (239, "wlwll"), (262, "ww"), (282, "www"), (283, "w"),
+            (174, "wl"), (175, "wl"), (179, "w"), (239, "wlwll"), (262, "ww"), (268, "l"), (269, "w"), (270, "l"), (271, "wlw"), (282, "www"), (283, "w"),
             (411, "wwwl"), (414, "wwwwl"), (420, "")],
         GDI => &[(1, "wl"), (2, "ww"), (3, "ww"), (4, "ww"), (9, "wl"), (19, "www"), (20, "www"), (27, "wwwww"), (48, "wwwwl"),
             (29, "wwwwwl"), (33, "wwwlw"), (34, "wwwwwwwwl"), (35, "wwwwwwwwwwl"), (45, "ww"), (49, "l"),
@@ -111,6 +117,8 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
         // Suono dell'altoparlantino, tastiera e finestre comuni: per ora non fanno niente.
         4 => &[(1, ""), (2, ""), (3, "ww"), (4, "wwww"), (5, "wwwww"), (8, "ww"), (9, ""), (10, "")],
         3 => &[(132, "")],
+        6 => &[(2, "llll"), (3, "l"), (7, "llll"), (8, "l"), (11, "llllwwll"), (14, "lllllww"), (19, "l"), (20, "l"),
+            (21, "llw"), (22, "ll"), (27, "llww")],
         _ => &[(1, "l"), (2, "l")],
     };
     table.iter().find(|e| e.0 == n).map(|e| e.1)
@@ -229,6 +237,7 @@ impl Pc {
             GDI => self.gdi(n, &a),
             // GetKBCodePage.
             3 => Out::Ret(437),
+            6 => Out::Ret(self.ddeml(n, &a)),
             _ => Out::Ret(0),
         };
         match out {

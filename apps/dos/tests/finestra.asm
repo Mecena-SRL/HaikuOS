@@ -14,7 +14,7 @@ ne:     db 'NE', 5, 1
         dw 1024, 4096           ; heap e pila
         dw start-code, 1        ; CS:IP
         dw 0, 2                 ; SS:SP
-        dw 2, 3                 ; segmenti, moduli
+        dw 2, 4                 ; segmenti, moduli
         dw 0
         dw segments-ne, segments_end-ne, names-ne, modules-ne, names-ne
         dd 0
@@ -25,11 +25,12 @@ segments:
         dw (code-$$)/16, code_end-code, 0x0100, code_end-code
         dw (data-$$)/16, data_end-data, 0x0001, data_end-data
 segments_end:
-modules: dw k-names, u-names, g-names
+modules: dw k-names, u-names, g-names, d-names
 names:  db 0
 k:      db 6, 'KERNEL'
 u:      db 4, 'USER'
 g:      db 3, 'GDI'
+d:      db 5, 'DDEML'
 entries: db 0
 
 ; Una chiamata a una funzione importata: la correzione mette l'indirizzo al posto di 0:FFFF.
@@ -97,7 +98,17 @@ giro:   push ds
         push word msg-data
         api 2, 114              ; DispatchMessage
         jmp giro
-fine:   push ds                 ; scrive P.INI, lo rilegge e aggiunge il numero al codice d'uscita
+fine:   push ds                 ; chiede un gruppo e un'icona al Program Manager (DDEML, XTYP_EXECUTE)
+        push word dde-data
+        push dword dde_end-dde
+        push dword 1
+        push dword 0
+        push word 1
+        push word 0x4050
+        push dword 1000
+        push dword 0
+        api 4, 11               ; DdeClientTransaction
+        push ds                 ; scrive P.INI, lo rilegge e aggiunge il numero al codice d'uscita
         push word sez-data
         push ds
         push word chiave-data
@@ -209,6 +220,8 @@ sez:    db 'P', 0
 chiave: db 'n', 0
 sette:  db '7', 0
 ini:    db 'P.INI', 0
+dde:    db '[CreateGroup(Prove)][AddItem(C:\P\A.EXE -x,"Uno, due",,,,,C:\P)]', 0
+dde_end:
 msg:    times 18 db 0
 ps:     times 32 db 0
 data_end:
