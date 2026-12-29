@@ -239,6 +239,11 @@ pub trait Card: Send {
         true
     }
 
+    /// Vero: adesso può non avere porte, ma gliene possono nascere (chip che si presentano dopo). Il posto è suo.
+    fn late(&self) -> bool {
+        false
+    }
+
     /// Falso: la scheda è stata staccata. Il motore la chiude e la toglie.
     fn alive(&self) -> bool {
         true
