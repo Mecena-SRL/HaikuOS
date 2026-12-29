@@ -659,6 +659,8 @@ pub struct ComputedStyle {
     pub overflow: [u8; 2],
     /// `object-fit`: 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down.
     pub object_fit: u8,
+    /// `image-rendering`: da 2 in su si vedono i quadretti di un'immagine ingrandita.
+    pub rendering: u8,
     pub object_pos: (Lp, Lp),
     /// `pointer-events: none` e `cursor` (0 auto, 1 mano, 2 testo, 3 freccia, 4 spostamento, 5 vietato).
     /// `scrollbar-width: none`.
@@ -824,6 +826,7 @@ impl ComputedStyle {
             bottom: Size::Auto,
             overflow: [0; 2],
             object_fit: 0,
+            rendering: 0,
             object_pos: (Lp::pct(50.0), Lp::pct(50.0)),
             bar_none: false,
             pointer_none: false,

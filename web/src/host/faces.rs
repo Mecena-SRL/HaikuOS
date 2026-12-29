@@ -9,7 +9,7 @@ use crate::dom::{Element, Namespace};
 pub struct Face(pub Def, pub &'static str, pub &'static str, pub &'static str, pub &'static [Def]);
 
 pub fn illegal(it: &mut Interp, _: &Value, _: &[Value]) -> Res {
-    let name = it.callee.map_or("", |c| if let Kind::Native(d) = it.heap[c].kind { d.0 } else { "" });
+    let name = it.called();
     it.fail("TypeError", &brief!("Failed to construct '{name}': Illegal constructor"))
 }
 /// Un'interfaccia che la pagina non può costruire.
@@ -62,7 +62,12 @@ pub static FACES: &[Face] = &[
     h("HTMLBRElement", "br", "clear"),
     e("HTMLButtonElement", "button", "?disabled @formAction !formEnctype:,application/x-www-form-urlencoded,multipart/form-data,text/plain !formMethod:,get,post,dialog ?formNoValidate formTarget name !type:submit,reset,button value \
         !popoverTargetAction:toggle,show,hide", form::BUTTON),
-    e("HTMLCanvasElement", "canvas", "#width:300 #height:150", form::CANVAS),
+    e("HTMLCanvasElement", "canvas", "", canvas::ELEMENT),
+    g("CanvasRenderingContext2D", "", "", "", canvas::CONTEXT),
+    g("CanvasGradient", "", "", "", canvas::GRADIENT),
+    g("CanvasPattern", "", "", "", canvas::PATTERN),
+    g("TextMetrics", "", "", "", canvas::METRICS),
+    Face(Def("Path2D", 0, canvas::path_ctor), "", "", "", canvas::PATH2D),
     h("HTMLDataElement", "data", "value"),
     e("HTMLDataListElement", "datalist", "", form::DATALIST),
     h("HTMLDetailsElement", "details", "?open name"),

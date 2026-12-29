@@ -112,11 +112,9 @@ impl Raster {
         let (dir, a, b) = if a.1 < b.1 { (1, a, b) } else { (-1, b, a) };
         let end = b.1.min(self.h << 8);
         let mut y = a.1.max(0);
-        if y >= end {
-            return;
-        }
-        self.left -= (20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w)) as i64;
-        if self.left < 0 {
+        // anche un lato fuori dal foglio costa qualcosa
+        self.left -= if y < end { 20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w) } else { 4 } as i64;
+        if y >= end || self.left < 0 {
             return;
         }
         // Ascissa con 16 bit in più, per non perdere la pendenza.
@@ -230,6 +228,8 @@ pub struct Gradient {
     pub spread: u8,
     /// In ordine, almeno una.
     pub stops: Vec<(f32, Color)>,
+    /// I colori si mescolano com'erano prima dell'alfa (SVG e `<canvas>`), non già premoltiplicati (CSS).
+    pub raw: bool,
 }
 
 impl Gradient {
@@ -237,7 +237,7 @@ impl Gradient {
     pub fn ramp(&self, to: &M) -> Option<Ramp> {
         // Il colore di un pixel è quello del suo centro.
         let inv = mul(&invert(&mul(to, &self.m))?, &[1.0, 0.0, 0.0, 1.0, 0.5, 0.5]);
-        Some(Ramp::new(&self.stops, self.spread, self.kind, &inv))
+        Some(Ramp::new(&self.stops, self.spread, self.kind, self.raw, &inv))
     }
 }
 
@@ -253,8 +253,8 @@ enum Along {
     Line(i64, i64, i64),
     /// Coordinate in 1/2²⁴ di raggio, poi 1/65536 di voce per raggio e prima voce.
     Ring { u: [i64; 3], v: [i64; 3], k: i64, t: i64 },
-    /// Radiale col fuoco fuori centro: conti per pixel.
-    Focus { m: M, f: (f32, f32), k: f32, t: f32 },
+    /// Fra due cerchi (vedi `Kind::Cone`): conti per pixel.
+    Cone { m: M, c: [f32; 4], k: f32, t: f32 },
     /// Conica: l'angolo per pixel.
     Turn { m: M, k: f32, t: f32 },
 }
@@ -266,36 +266,40 @@ pub enum Kind {
     Line,
     /// Distanza dall'origine, vista dal fuoco.
     Ring((f32, f32)),
+    /// Da un cerchio nell'origine a un altro: dove sta il secondo, il primo raggio e quanto cresce.
+    Cone([f32; 4]),
     /// Giro in senso orario dall'alto.
     Turn,
 }
 
 impl Ramp {
     /// `inv` porta i pixel nello spazio della sfumatura.
-    fn new(stops: &[(f32, Color)], spread: u8, kind: Kind, inv: &M) -> Ramp {
+    fn new(stops: &[(f32, Color)], spread: u8, kind: Kind, raw: bool, inv: &M) -> Ramp {
         let (first, last) = (stops.first().map_or(0.0, |s| s.0), stops.last().map_or(1.0, |s| s.0));
         let len = (last - first).max(1e-4);
         // Una voce per pixel della linea, entro limiti ragionevoli.
         let per = match kind {
             Kind::Line => hypot(inv[0], inv[2]),
-            Kind::Ring(_) => sqrt((inv[0] * inv[3] - inv[1] * inv[2]).abs()),
+            Kind::Ring(_) | Kind::Cone(_) => sqrt((inv[0] * inv[3] - inv[1] * inv[2]).abs()),
             Kind::Turn => 1.0 / 720.0,
         };
         let n = (len / per.max(1e-6)).clamp(64.0, 2048.0) as usize;
-        let ch = |c: Color| [c.r as f32 * c.a as f32 / 255.0, c.g as f32 * c.a as f32 / 255.0, c.b as f32 * c.a as f32 / 255.0, c.a as f32];
+        let by = |a: f32, on: bool| if on { a / 255.0 } else { 1.0 };
+        let ch = |c: Color| [c.r, c.g, c.b].map(|v| v as f32 * by(c.a as f32, !raw));
         let mut lut = Vec::with_capacity(n);
         let mut s = 0;
         for i in 0..n {
             // La prima e l'ultima voce sono i colori esatti delle fermate.
             let t = first + i as f32 / (n - 1) as f32 * len;
-            while s + 1 < stops.len() && stops[s + 1].0 <= t {
+            while i > 0 && s + 1 < stops.len() && stops[s + 1].0 <= t {
                 s += 1;
             }
             let (a, b) = (stops[s], stops[(s + 1).min(stops.len() - 1)]);
             let k = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
             let (p, q) = (ch(a.1), ch(b.1));
-            let v = |i: usize| (p[i] + (q[i] - p[i]) * k + 0.5) as u32;
-            lut.push(v(3) << 24 | v(0) << 16 | v(1) << 8 | v(2));
+            let alpha = a.1.a as f32 + (b.1.a as f32 - a.1.a as f32) * k;
+            let v = |i: usize| ((p[i] + (q[i] - p[i]) * k) * by(alpha, raw) + 0.5) as u32;
+            lut.push(((alpha + 0.5) as u32) << 24 | v(0) << 16 | v(1) << 8 | v(2));
         }
         let fix = (n - 1) as f32 / len * 65536.0;
         // Fin dove i conti sui pixel non traboccano.
@@ -307,11 +311,13 @@ impl Ramp {
                 Along::Ring { u: [big(inv[4]), big(inv[0]), big(inv[2])], v: [big(inv[5]), big(inv[1]), big(inv[3])], k: (fix / 256.0).min(1e9) as i64, t: int(-first * fix) }
             }
             Kind::Ring(f) => {
-                // Il fuoco sta sempre dentro il cerchio.
+                // Il fuoco sta sempre dentro il cerchio: è un cerchio senza raggio.
                 let r = hypot(f.0, f.1).max(1e-6);
                 let q = if r > 0.99 { 0.99 / r } else { 1.0 };
-                Along::Focus { m: *inv, f: (f.0 * q, f.1 * q), k: fix, t: first }
+                let (x, y) = (f.0 * q, f.1 * q);
+                Along::Cone { m: [inv[0], inv[1], inv[2], inv[3], inv[4] - x, inv[5] - y], c: [-x, -y, 0.0, 1.0], k: fix, t: first }
             }
+            Kind::Cone(c) => Along::Cone { m: *inv, c, k: fix, t: first },
             Kind::Turn => Along::Turn { m: *inv, k: fix, t: first },
         };
         Ramp { lut, spread, how }
@@ -327,11 +333,15 @@ impl Ramp {
                 let (u, v) = (c(u), c(v));
                 t + (((u * u + v * v) as u64).isqrt() as i64 * k >> 8)
             }
-            Along::Focus { m, f, k, t } => {
+            Along::Cone { m, c: [ex, ey, r, dr], k, t } => {
+                // Dei due cerchi della famiglia che passano di qui vale il più avanti che esiste.
                 let p = at(m);
-                let d = (p.0 - f.0, p.1 - f.1);
-                let (fd, a) = (f.0 * d.0 + f.1 * d.1, 1.0 - f.0 * f.0 - f.1 * f.1);
-                (((sqrt(fd * fd + (d.0 * d.0 + d.1 * d.1) * a) + fd) / a - t) * k) as i64
+                let (a, b, c) = (ex * ex + ey * ey - dr * dr, p.0 * ex + p.1 * ey + r * dr, p.0 * p.0 + p.1 * p.1 - r * r);
+                let d = b * b - a * c;
+                let q = sqrt(d) / a.abs();
+                let two = if a.abs() < 1e-5 { [c / (2.0 * b); 2] } else { [b / a + q, b / a - q] };
+                let Some(u) = two.into_iter().find(|u| d >= 0.0 && r + u * dr >= 0.0) else { return 0 };
+                ((u - t) * k) as i64
             }
             Along::Turn { m, k, t } => {
                 let p = at(m);
@@ -414,36 +424,61 @@ fn average(px: &mut [u32], tmp: &mut [u32], base: usize, step: usize, len: usize
 /// Pixel premoltiplicati letti attraverso una matrice, mescolando i quattro vicini.
 pub struct Sampler<'a> {
     px: &'a [u32],
+    stride: i64,
     size: (i64, i64),
     /// Punto di partenza e passi a destra e in basso, in 1/65536 di pixel.
     o: (i64, i64),
     dx: (i64, i64),
     dy: (i64, i64),
-    /// Si ripete come una mattonella.
-    tile: bool,
+    /// Oltre i bordi, in largo e in alto: 0 niente, 1 si ripete, 2 resta l'ultimo pixel.
+    wrap: [u8; 2],
+    /// Vale il pixel più vicino.
+    near: bool,
 }
 
 impl<'a> Sampler<'a> {
     /// `m` porta i pixel di `px` (largo `w`) in quelli di chi legge.
     pub fn new(px: &'a [u32], w: usize, m: &M, tile: bool) -> Option<Sampler<'a>> {
-        let i = invert(m)?;
+        Sampler::part(px, w, (w as i32, (px.len() / w.max(1)) as i32), m, [tile as u8; 2], false)
+    }
+
+    /// Una parte grande `size` di un foglio che ha righe da `stride`, dal suo primo pixel.
+    pub fn part(px: &'a [u32], stride: usize, size: (i32, i32), m: &M, wrap: [u8; 2], near: bool) -> Option<Sampler<'a>> {
+        let i = invert(m).filter(|_| size.0 > 0 && size.1 > 0 && px.len() >= (size.1 as usize - 1) * stride + size.0 as usize)?;
         let fix = |v: f32| (v * 65536.0).clamp(-1e12, 1e12) as i64;
         // Dal centro del pixel d'arrivo agli angoli fra i pixel di partenza.
         let o = put(&i, (0.5, 0.5));
-        Some(Sampler { px, size: (w as i64, (px.len() / w.max(1)) as i64), o: (fix(o.0) - 32768, fix(o.1) - 32768), dx: (fix(i[0]), fix(i[1])), dy: (fix(i[2]), fix(i[3])), tile })
+        Some(Sampler { px, stride: stride as i64, size: (size.0 as i64, size.1 as i64), o: (fix(o.0) - 32768, fix(o.1) - 32768), dx: (fix(i[0]), fix(i[1])), dy: (fix(i[2]), fix(i[3])), wrap, near })
     }
 
     fn get(&self, x: i64, y: i64) -> u32 {
-        let (w, h) = self.size;
-        let (x, y) = if self.tile { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x, y) };
-        if x < 0 || y < 0 || x >= w || y >= h { 0 } else { self.px[(y * w + x) as usize] }
+        let fold = |v: i64, n: i64, how: u8| match how {
+            _ if (0..n).contains(&v) => v,
+            1 => v.rem_euclid(n),
+            2 => v.clamp(0, n - 1),
+            _ => -1,
+        };
+        let (x, y) = (fold(x, self.size.0, self.wrap[0]), fold(y, self.size.1, self.wrap[1]));
+        if x < 0 || y < 0 { 0 } else { self.px[(y * self.stride + x) as usize] }
+    }
+
+    /// Gli `n` pixel che vanno in fila da `(x, y)` in poi, se stanno già uno accanto all'altro e nessuno si mescola.
+    pub fn row(&self, x: i32, y: i32, n: usize) -> Option<&[u32]> {
+        let (u, v) = (self.o.0 + ((x as i64) << 16), self.o.1 + y as i64 * self.dy.1);
+        let still = (self.dx, self.dy.0) == ((1 << 16, 0), 0) && (self.near || (u | v) & 0xffff == 0);
+        let half = if self.near { 1 << 15 } else { 0 };
+        let (u, v) = (u + half >> 16, v + half >> 16);
+        (still && u >= 0 && u + n as i64 <= self.size.0 && (0..self.size.1).contains(&v)).then(|| &self.px[(v * self.stride + u) as usize..][..n])
     }
 
     pub fn at(&self, x: i32, y: i32) -> u32 {
         let (x, y) = (x as i64, y as i64);
         let (u, v) = (self.o.0 + x * self.dx.0 + y * self.dy.0, self.o.1 + x * self.dx.1 + y * self.dy.1);
+        if self.near {
+            return self.get(u + (1 << 15) >> 16, v + (1 << 15) >> 16);
+        }
         let (ix, iy) = (u >> 16, v >> 16);
-        if !self.tile && (ix < -1 || iy < -1 || ix >= self.size.0 || iy >= self.size.1) {
+        if self.wrap[0] == 0 && (ix < -1 || ix >= self.size.0) || self.wrap[1] == 0 && (iy < -1 || iy >= self.size.1) {
             return 0;
         }
         let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
@@ -587,7 +622,7 @@ mod tests {
     #[test]
     fn gradients_follow_their_matrix() {
         let two = alloc::vec![(0.0, Color::rgb(0, 0, 0)), (1.0, Color::rgb(255, 0, 0))];
-        let g = Gradient { kind: Kind::Line, m: [100.0, 0.0, 0.0, 100.0, 10.0, 0.0], spread: 0, stops: two.clone() };
+        let g = Gradient { kind: Kind::Line, m: [100.0, 0.0, 0.0, 100.0, 10.0, 0.0], spread: 0, stops: two.clone(), raw: false };
         let r = g.ramp(&ID).unwrap();
         let red = |c: u32| c >> 16 & 255;
         assert_eq!((red(r.at(0, 5)), red(r.at(200, 5))), (0, 255));
