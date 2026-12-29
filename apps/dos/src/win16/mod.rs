@@ -97,6 +97,8 @@ pub(crate) struct Win {
     /// Mouse sullo schermo e se il tasto è giù.
     at: (i32, i32),
     down: bool,
+    /// Si aspetta la fine di un suono.
+    playing: bool,
     quit: Option<u16>,
     /// Lo schermo va ricomposto.
     pub(crate) dirty: bool,
@@ -120,7 +122,7 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
             (101, "wwwwl"), (119, ""), (120, ""), (121, "wl"), (122, "lwwwl"), (150, "wl"), (152, "w"), (159, "ww"),
             (177, "wl"), (178, "wwl"), (180, "w"), (218, "wwwl"), (219, "wlwl"), (232, "wwwwwww"), (234, "wl"),
             (235, "wwll"), (243, ""), (250, "www"), (263, "w"), (264, "ww"), (404, "wll"), (433, "w"), (434, "w"),
-            (452, "llllwwwwwwwl"), (471, "ll"), (291, "wlww"), (292, "l"), (293, "lwwl"), (1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
+            (452, "llllwwwwwwwl"), (471, "ll"), (104, "w"), (291, "wlww"), (292, "l"), (293, "lwwl"), (1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
             (33, "wl"), (34, "ww"), (37, "wl"), (39, "wl"), (40, "wl"), (41, "lllwwwwwwwl"), (42, "ww"), (53, "w"),
             (57, "l"), (62, "wwww"), (64, "wwwww"), (65, "wwll"), (66, "w"), (68, "ww"), (76, "ll"), (79, "lll"),
             (81, "wlw"), (82, "wl"), (84, "wwww"), (85, "wlwlw"), (87, "wlwl"), (88, "ww"), (89, "wlwl"), (90, "wl"),
@@ -141,6 +143,8 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
         11 => &[(65, "lw"), (73, "wlw"), (74, "w")],
         6 => &[(2, "llll"), (3, "l"), (7, "llll"), (8, "l"), (11, "llllwwll"), (14, "lllllww"), (19, "l"), (20, "l"),
             (21, "llw"), (22, "ll"), (27, "llww")],
+        // MMSYSTEM: sndPlaySound e il dispositivo dei campioni.
+        8 => &[(2, "lw"), (201, ""), (401, ""), (404, "lwllll")],
         _ => &[(1, "l"), (2, "l")],
     };
     table.iter().find(|e| e.0 == n).map(|e| e.1)
