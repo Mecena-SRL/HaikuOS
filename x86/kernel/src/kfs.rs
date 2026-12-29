@@ -124,10 +124,13 @@ struct State {
     foto: Vec<String>,
     /// Gli altri file di casa che la scrivania conosce (percorsi veri).
     segui: Vec<String>,
+    /// La ricerca in corso fra i file cancellati: il suo numero e, per una condivisione, la cartella.
+    caccia: Option<(u64, kintsugi::Hunt, Option<String>)>,
+    cacce: u64,
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(),
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(), caccia: None, cacce: 0,
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -1250,6 +1253,15 @@ pub fn musica_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     musica_pezzo(&nome, 0, n).ok_or("Il disco non risponde")
 }
 
+/// La casa aperta è di questo utente: anche ciò che scrive da qui conta nel suo limite di spazio.
+pub fn casa_di(uid: u32) {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.as_ref(), s.pool.as_mut()) else { return };
+    if let Err(e) = p.give(s.fs, h, uid).and_then(|_| p.save()) {
+        kprintln!(&format!("[avviso] Kintsugi: la casa aperta non è ancora del suo utente ({:?})", e));
+    }
+}
+
 /// La casa di chi è entrato per la scrivania (`haiku_desk::custodia`). Senza utenti: `/carta/.casa`, con i
 /// documenti e la musica dove stanno già.
 pub struct CasaDisco;
@@ -1263,6 +1275,23 @@ fn in_casa(rel: &str) -> String {
         _ => return format!("{}/{rel}", st().home.clone().unwrap_or_else(|| format!("{CARTA}/.casa"))),
     };
     resto.map_or_else(|| base.clone(), |r| format!("{base}/{r}"))
+}
+
+/// Dove sta in casa un percorso del disco, come lo dice `in_casa`; `None` se la scrivania non lo mostra.
+fn da_casa(path: &str) -> Option<String> {
+    let mut basi: Vec<(String, &str)> = [".Shared", "Documents", "Music"].iter().map(|n| (in_casa(n), *n)).collect();
+    basi.push((in_casa("").trim_end_matches('/').into(), ""));
+    basi.sort_by_key(|b| core::cmp::Reverse(b.0.len()));
+    let (rel, nome) = basi.iter().find_map(|(b, n)| Some((path.strip_prefix(&b[..])?.strip_prefix('/')?, *n)))?;
+    let rel: String = if nome.is_empty() { rel.into() } else { format!("{nome}/{rel}") };
+    mostrato(&rel).then_some(rel).filter(|r| r != ".Trash" && r != ".Shared")
+}
+
+/// La scrivania mostra questo percorso della casa?
+fn mostrato(rel: &str) -> bool {
+    let nascosto = rel.split('/').enumerate().any(|(i, n)| n.starts_with('.') && n != ".obsidian" && !(i == 0 && (n == ".Trash" || n == ".Shared")));
+    let dentro = |d: &str| rel.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    !nascosto && !dentro("Library") && !dentro("Music/Diapason")
 }
 
 /// Il file di casa numero `h`, intero, se in memoria c'è posto.
@@ -1308,13 +1337,28 @@ impl haiku_desk::custodia::Disco for CasaDisco {
         st().home.clone().unwrap_or_default()
     }
 
-    fn lista(&mut self) -> Vec<haiku_desk::custodia::Voce> {
+    fn lista(&mut self, da: &str) -> Vec<haiku_desk::custodia::Voce> {
         use haiku_desk::custodia::Voce;
-        st().segui.clear();
+        let voce = |rel: String| {
+            let path = in_casa(&rel);
+            let s = st();
+            let p = s.pool.as_mut()?;
+            let x = p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok()?;
+            let cartella = x.ftype == kintsugi::FileType::Dir;
+            (cartella || x.ftype == kintsugi::FileType::File).then(|| Voce { rel, cartella, size: x.size, mtime: ((x.mtime - 1_767_225_600).max(0) / 60) as u32 })
+        };
         let mut out: Vec<Voce> = Vec::new();
+        if da.is_empty() {
+            st().segui.clear();
+        } else {
+            out.extend(voce(da.into()));
+            if !out.first().is_some_and(|v| v.cartella) {
+                return out;
+            }
+        }
         // In ampiezza: ogni cartella viene prima di quello che contiene.
-        let mut i = 0;
-        let mut dir = String::new();
+        let mut i = out.len();
+        let mut dir = String::from(da);
         loop {
             let path = in_casa(&dir);
             let s = st();
@@ -1326,17 +1370,9 @@ impl haiku_desk::custodia::Disco for CasaDisco {
                 nomi.dedup();
             }
             for nome in nomi {
-                let rel = if dir.is_empty() { nome.clone() } else { format!("{dir}/{nome}") };
-                if nome.starts_with('.') && nome != ".obsidian" && rel != ".Trash" && rel != ".Shared" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
-                    continue;
-                }
-                let path = in_casa(&rel);
-                let s = st();
-                let Some(p) = s.pool.as_mut() else { break };
-                let Ok(x) = p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)) else { continue };
-                let cartella = x.ftype == kintsugi::FileType::Dir;
-                if cartella || x.ftype == kintsugi::FileType::File {
-                    out.push(Voce { rel, cartella, size: x.size, mtime: ((x.mtime - 1_767_225_600).max(0) / 60) as u32 });
+                let rel = if dir.is_empty() { nome } else { format!("{dir}/{nome}") };
+                if mostrato(&rel) && out.len() < 8192 {
+                    out.extend(voce(rel));
                 }
             }
             while i < out.len() && !out[i].cartella {
@@ -1352,6 +1388,18 @@ impl haiku_desk::custodia::Disco for CasaDisco {
             crate::console::puts(&format!("[casa] {} tra file e cartelle\n", out.len()));
         }
         out
+    }
+
+    fn cerca_cancellati(&mut self, testo: &str) -> Option<u64> {
+        caccia(st().fs, "/", testo, None)
+    }
+
+    fn cancellati(&mut self, ricerca: u64) -> Option<Vec<haiku_desk::apps::server::Cancellato>> {
+        deleted_next(ricerca)
+    }
+
+    fn rimetti(&mut self, rel: &str, copia: u64) -> Result<u32, &'static str> {
+        riporta(st().fs, &in_casa(rel), copia)
     }
 
     fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>> {
@@ -2207,25 +2255,41 @@ pub fn set_space_limit(path: &str, uid: Option<u32>, max: u64) -> bool {
     true
 }
 
-/// I file cancellati sotto `path` che le copie hanno ancora, con `text` nel nome: uno più di quanti se ne mostrano.
-pub fn deleted_files(path: &str, text: &str) -> Vec<haiku_desk::apps::server::Cancellato> {
-    use haiku_desk::apps::server::{Cancellato, MOSTRATI};
-    let Some((ds, inner)) = PoolStore::route(path) else { return Vec::new() };
-    let Some(p) = st().pool.as_mut() else { return Vec::new() };
-    let l = p.deleted(ds, &inner, text, MOSTRATI + 1).unwrap_or_else(|e| {
-        crate::console::puts(&format!("[errore] Kintsugi: file cancellati di {path}: {}\n", why(e)));
-        Vec::new()
-    });
-    let inner = inner.trim_end_matches('/');
-    l.into_iter()
-        .map(|d| Cancellato {
-            nome: d.path.strip_prefix(inner).unwrap_or(&d.path).trim_start_matches('/').into(),
-            cartella: d.ftype == kintsugi::FileType::Dir,
-            quando: ((d.mtime - 1_767_225_600).max(0) / 60) as u32,
-            byte: d.size,
-            copia: d.snap,
-        })
-        .collect()
+/// Comincia a cercare i file cancellati sotto `path` che le copie hanno ancora, con `text` nel nome; la ricerca
+/// di prima si ferma.
+pub fn deleted_find(path: &str, text: &str) -> Option<u64> {
+    let (ds, inner) = PoolStore::route(path)?;
+    caccia(ds, &inner, text, Some(inner.trim_end_matches('/').into()))
+}
+
+fn caccia(ds: DsId, dir: &str, text: &str, base: Option<String>) -> Option<u64> {
+    let s = st();
+    let h = s.pool.as_mut()?.hunt(ds, dir, text).ok()?;
+    s.cacce += 1;
+    s.caccia = Some((s.cacce, h, base));
+    Some(s.cacce)
+}
+
+/// Quelli della prossima copia; `None` alla fine o se la ricerca non è più questa.
+pub fn deleted_next(n: u64) -> Option<Vec<haiku_desk::apps::server::Cancellato>> {
+    let s = st();
+    let (_, h, base) = s.caccia.as_mut().filter(|c| c.0 == n)?;
+    let Some(l) = s.pool.as_mut().and_then(|p| p.hunt_step(h)) else {
+        s.caccia = None;
+        return None;
+    };
+    let nome = |path: &str| match &*base {
+        Some(b) => path.strip_prefix(&b[..]).map(|p| p.trim_start_matches('/').into()),
+        None => da_casa(path),
+    };
+    Some(l.into_iter().filter_map(|d| Some(haiku_desk::apps::server::Cancellato {
+        nome: nome(&d.path)?,
+        cartella: d.ftype == kintsugi::FileType::Dir,
+        quando: ((d.mtime - 1_767_225_600).max(0) / 60) as u32,
+        byte: d.size,
+        copia: d.snap,
+        file: d.file,
+    })).collect())
 }
 
 /// Prova in QEMU: un file della condivisione, cancellato dopo una copia, si ritrova e torna.
@@ -2242,16 +2306,24 @@ pub fn prova_cancellati() {
     let _ = s.write(f, b"cara anna", None);
     let copia = PoolStore::volume("Prova").zip(st().pool.as_mut()).is_some_and(|(ds, p)| p.snapshot(ds, "prova").is_ok());
     let _ = s.remove(f);
-    let l = deleted_files("/volumi/Prova", "LETTERA");
-    let ok = copia && s.stat(f).is_none() && l.len() == 1 && l[0].nome == "Persi/lettera.txt" && bring_back(f, l[0].copia) == Ok(1) && s.stat(f).is_some_and(|e| e.size == 9) && deleted_files("/volumi/Prova", "").is_empty();
+    let trova = |t: &str| {
+        let n = deleted_find("/volumi/Prova", t).unwrap_or(0);
+        core::iter::from_fn(|| deleted_next(n)).flatten().collect::<Vec<_>>()
+    };
+    let l = trova("LETTERA");
+    let ok = copia && s.stat(f).is_none() && l.len() == 1 && l[0].nome == "Persi/lettera.txt" && bring_back(f, l[0].copia) == Ok(1) && s.stat(f).is_some_and(|e| e.size == 9) && trova("").is_empty();
     crate::console::puts(if ok { "[ok] Kintsugi: file cancellato ritrovato nella copia\n" } else { "[ERRORE] Kintsugi: file cancellato non ritrovato\n" });
 }
 
 /// Rimette un file cancellato com'era nella copia `snap`. I nomi e la grandezza non finiscono sul log.
 pub fn bring_back(path: &str, snap: u64) -> Result<u32, &'static str> {
     let (ds, inner) = PoolStore::route(path).ok_or("Non riuscito")?;
+    riporta(ds, &inner, snap)
+}
+
+fn riporta(ds: DsId, path: &str, snap: u64) -> Result<u32, &'static str> {
     let p = st().pool.as_mut().ok_or("Non riuscito")?;
-    p.bring_back(ds, snap, &inner).and_then(|n| p.save().map(|_| n)).map_err(|e| match e {
+    p.bring_back(ds, snap, path).and_then(|n| p.save().map(|_| n)).map_err(|e| match e {
         Error::NoSpace => "Non c'è abbastanza spazio",
         Error::Quota => "Supera il limite di spazio",
         Error::Exists => "Lì c'è già un file con questo nome",

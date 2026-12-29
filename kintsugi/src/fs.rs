@@ -272,8 +272,9 @@ pub struct DsInfo {
     pub hold: i64,
     /// Snapshot automatici del volume.
     pub plan: Option<Plan>,
-    /// Txg dell'ultimo ritorno a uno snapshot (0: mai). Da lì in poi ogni snapshot viene da quello prima, e
-    /// cancellarne uno non chiede di guardare tutto il pool. `None`: volume di un kernel che non lo segnava.
+    /// Txg dell'ultima volta che il volume ha ripreso blocchi da uno snapshot ([`Pool::rollback`],
+    /// [`Pool::bring_back`]; 0: mai). Da lì in poi ogni snapshot viene da quello prima, e per cancellarne uno
+    /// basta guardare quello dopo. `None`: volume di un kernel che non lo segnava.
     linear: Option<u64>,
 }
 
@@ -286,6 +287,20 @@ pub struct Deleted {
     pub ftype: FileType,
     pub mtime: i64,
     pub size: u64,
+    /// Lo stesso file in un altro posto (spostato e poi cancellato) ha lo stesso valore.
+    pub file: (Ino, u64),
+}
+
+/// Una ricerca fra i cancellati, uno snapshot alla volta ([`Pool::hunt`]).
+pub struct Hunt {
+    ds: DsId,
+    dir: String,
+    text: String,
+    /// Gli snapshot da guardare; l'ultimo è il più recente.
+    left: Vec<DsId>,
+    /// Quello guardato per ultimo, o il volume.
+    next: DsId,
+    seen: BTreeSet<String>,
 }
 
 /// Un file com'era in uno snapshot ([`Pool::versions`]).
@@ -609,6 +624,8 @@ pub struct Pool {
     logging: bool,
     /// Di chi sono i file nuovi ([`Pool::set_owner`]).
     owner: u32,
+    /// Può esserci spazio che ritrova solo `gc` ([`Pool::may_leak`]): si guarda prima di dire che è pieno.
+    orphans: bool,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -892,7 +909,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial), logging: true, owner: 0,
+            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true,
             damaged: Vec::new(),
             pass: None,
             replayed: 0,
@@ -1100,7 +1117,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -1730,6 +1747,8 @@ impl Pool {
                 }
                 if p.birth > prev {
                     self.io.free(&p);
+                } else if h.info.linear != Some(0) {
+                    self.orphans = true;
                 }
                 // Altrimenti il blocco appartiene anche a uno snapshot: lo recupera il GC.
             }
@@ -1932,6 +1951,12 @@ impl Pool {
             // Lo spazio appena lasciato torna libero dopo la quarantena.
             let coming = self.io.in_flight() + self.left() + self.waiting();
             if tries == 3 || (!over && coming == 0) || (!over && room + coming < need) {
+                // Prima di dire che è pieno: può esserci spazio che nessuno tiene più.
+                if core::mem::take(&mut self.orphans) && self.may_leak() {
+                    self.gc()?;
+                    tries = 0;
+                    continue;
+                }
                 return Err(Error::NoSpace);
             }
             self.sync()?;
@@ -2233,9 +2258,29 @@ impl Pool {
         Self::count_one(io, h, Limit { of: LimitOf::User(uid), max, used, up: 0 }, 0)
     }
 
-    /// Di chi sono i file che nascono da ora in poi (0: del sistema).
+    /// Di chi sono i file che nascono da ora in poi. 0: di chi è la cartella dove nascono.
     pub fn set_owner(&mut self, uid: u32) {
         self.owner = uid;
+    }
+
+    /// Dà a `uid` una cartella e ciò che contiene, tranne quello che è già di qualcuno. Se la cartella è già sua
+    /// non guarda altro.
+    pub fn give(&mut self, ds: DsId, path: &str, uid: u32) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        if self.stat(ds, ino)?.uid == uid {
+            return Ok(());
+        }
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let (all, zones) = Self::below(io, h, ino, true)?;
+        // La cartella per ultima: se ci si ferma a metà, la volta dopo si riprende.
+        for i in all.into_iter().chain(zones).filter(|i| *i != ino).chain([ino]) {
+            let st = Self::stat_in(io, h, i)?;
+            if st.uid == 0 || i == ino {
+                Self::put_stat(io, h, &Stat { uid, ..st })?;
+            }
+        }
+        Ok(())
     }
 
     /// Le zone e i conti che i file dicono davvero, per ogni inode e per ogni limite.
@@ -2479,7 +2524,7 @@ impl Pool {
         let ino = val_u64(&h.t()?.get(io, &sk)?.ok_or(Error::Corrupt)?)?;
         h.rw()?.insert(io, sk, u64_val(ino + 1))?;
         let nlink = if t == FileType::Dir { 2 } else { 1 };
-        let st = Stat { ino, ftype: t, mode, acl: false, uid: *owner, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir, zone: dst.zone };
+        let st = Stat { ino, ftype: t, mode, acl: false, uid: if *owner > 0 { *owner } else { dst.uid }, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir, zone: dst.zone };
         Self::put_acl(io, h, st, &acl)?;
         // Dentro una cassaforte il figlio ne fa parte, con un nonce (quindi una chiave) suo.
         let vault = Self::vault_of(io, h, dir)?;
@@ -3337,7 +3382,10 @@ impl Pool {
         let size = self.stat(ds, sino)?.size;
         let new = match self.lookup(ds, dst) {
             Ok(i) => self.stat(ds, i)?,
-            Err(Error::NotFound) => Stat { size: 0, uid: self.owner, ..self.stat(ds, ddir)? },
+            Err(Error::NotFound) => {
+                let dir = self.stat(ds, ddir)?;
+                Stat { size: 0, uid: if self.owner > 0 { self.owner } else { dir.uid }, ..dir }
+            }
             Err(e) => return Err(e),
         };
         {
@@ -3592,7 +3640,8 @@ impl Pool {
     }
 
     /// I blocchi che solo lo snapshot `s` tiene in vita: nati dopo quello prima e assenti da quello dopo (o dal
-    /// volume). Si leggono solo i nodi cambiati fra i due. `None` se non basta e serve il giro completo.
+    /// volume); da tutti quelli dopo, se nel frattempo il volume ha ripreso qualcosa da uno snapshot. Si leggono
+    /// solo i nodi cambiati. `None` se non basta e serve il giro completo.
     fn only_in(&mut self, s: &DsInfo) -> Result<Option<Vec<BlockPtr>>, Error> {
         let Some(fs) = self.infos.get(&s.origin).cloned() else { return Ok(None) };
         if !self.damaged.is_empty() {
@@ -3601,11 +3650,18 @@ impl Pool {
         let others = || self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == s.origin && i.id != s.id);
         let base = self.infos.get(&fs.origin).map_or(0, |o| o.created_txg);
         let prev = others().map(|i| i.created_txg).filter(|&t| t <= s.created_txg).max().unwrap_or(0).max(base);
-        if !fs.linear.is_some_and(|l| l == 0 || prev >= l) {
+        let linear = fs.linear;
+        if linear.is_none() {
             return Ok(None);
         }
-        let next = others().filter(|i| i.created_txg > s.created_txg).min_by_key(|i| i.created_txg).map_or(fs.root, |i| i.root);
-        let (Some(root), Some(next)) = (s.root, next) else { return Ok(None) };
+        let mut after: Vec<(u64, BlockPtr)> = others().filter(|i| i.created_txg > s.created_txg).filter_map(|i| Some((i.created_txg, i.root?))).collect();
+        after.sort_unstable_by_key(|x| x.0);
+        after.extend(fs.root.map(|r| (u64::MAX, r)));
+        if linear.is_some_and(|l| l == 0 || prev >= l) {
+            // Ciò che manca a quello dopo manca anche ai seguenti.
+            after.truncate(1);
+        }
+        let (Some(root), false) = (s.root, after.is_empty()) else { return Ok(None) };
         // Nel volume cifrato e chiuso la tabella della deduplica non si può ripulire.
         let locked = self.heads.get(&s.origin).map_or(fs.crypt.is_some(), |h| h.tree.is_none());
         if locked && fs.props.dedup {
@@ -3621,14 +3677,16 @@ impl Pool {
             return Ok(None);
         }
         let mut seen = BTreeSet::new();
-        btree::walk(&mut self.io, &next, &mut |p| {
-            full |= seen.len() >= OWN_MAX;
-            if full || p.birth <= prev {
-                return false;
-            }
-            mine.remove(&p.key());
-            seen.insert(p.key())
-        })?;
+        for (_, next) in after {
+            btree::walk(&mut self.io, &next, &mut |p| {
+                full |= seen.len() >= OWN_MAX;
+                if full || p.birth <= prev {
+                    return false;
+                }
+                mine.remove(&p.key());
+                seen.insert(p.key())
+            })?;
+        }
         if full {
             return Ok(None);
         }
@@ -3667,15 +3725,27 @@ impl Pool {
         self.sync()
     }
 
-    /// Usa lo snapshot `snap` di `ds` con le cassaforti che in `ds` sono aperte, e poi le richiude.
+    /// Usa lo snapshot `snap` di `ds` con la chiave e le cassaforti che in `ds` sono aperte, e poi li richiude.
     fn in_snapshot<T>(&mut self, ds: DsId, snap: DsId, f: impl FnOnce(&mut Pool) -> Result<T, Error>) -> Result<T, Error> {
         if !self.infos.get(&snap).is_some_and(|i| i.kind == DsKind::Snapshot && i.origin == ds) {
             return Err(Error::NotFound);
         }
-        let open = self.head(ds)?.v.open.clone();
-        let had = core::mem::replace(&mut self.head(snap)?.v.open, open);
+        let live = self.head(ds)?;
+        let (open, keys, nk, salt) = (live.v.open.clone(), live.keys.clone(), live.name_key, live.salt);
+        let disks = self.io.ndevs();
+        let h = self.head(snap)?;
+        let had = core::mem::replace(&mut h.v.open, open);
+        let shut = h.tree.is_none();
+        if shut {
+            h.tree = Some(Tree::open(h.info.root.ok_or(Error::Corrupt)?, ds_cfg(&h.info.goal(), Some(keys.clone().ok_or(Error::Locked)?), disks)));
+            (h.keys, h.name_key, h.salt) = (keys, nk, salt);
+        }
         let r = f(self);
-        self.head(snap)?.v.open = had;
+        if shut {
+            self.heads.remove(&snap);
+        } else {
+            self.head(snap)?.v.open = had;
+        }
         r
     }
 
@@ -3713,28 +3783,45 @@ impl Pool {
     /// cancellata si dà solo lei, non ciò che conteneva. Si leggono solo le parti cambiate fra uno snapshot e
     /// l'altro. Ciò che sta in una cassaforte chiusa non c'è.
     pub fn deleted(&mut self, ds: DsId, dir: &str, text: &str, max: usize) -> Result<Vec<Deleted>, Error> {
-        self.sync()?;
-        let live = self.info(ds)?.root.ok_or(Error::Corrupt)?;
-        let mut under = String::from("/");
-        under.push_str(&split_path(dir).join("/"));
-        let text = fold(text);
-        let mut snaps: Vec<(u64, DsId, BlockPtr)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).filter_map(|i| Some((i.created_txg, i.id, i.root?))).collect();
-        snaps.sort_unstable_by_key(|s| core::cmp::Reverse(s.0));
-        let (mut out, mut seen, mut next) = (Vec::new(), BTreeSet::new(), live);
-        for (_, snap, root) in snaps {
-            if out.len() >= max {
-                break;
-            }
-            // Una copia che non si legge non nasconde le altre: la prossima si confronta con quella di prima.
-            let r = self.in_snapshot(ds, snap, |p| p.gone_between(ds, snap, &root, &next, &under, &text, &mut seen));
-            if let Ok(mut l) = r {
-                l.sort_by(|a, b| a.path.cmp(&b.path));
-                out.extend(l);
-                next = root;
-            }
+        let mut h = self.hunt(ds, dir, text)?;
+        let mut out = Vec::new();
+        while let Some(l) = self.hunt_step(&mut h).filter(|_| out.len() < max) {
+            out.extend(l);
         }
         out.truncate(max);
         Ok(out)
+    }
+
+    /// [`Pool::deleted`] uno snapshot alla volta, con [`Pool::hunt_step`].
+    pub fn hunt(&mut self, ds: DsId, dir: &str, text: &str) -> Result<Hunt, Error> {
+        self.info(ds)?;
+        let dir = alloc::format!("/{}", split_path(dir).join("/"));
+        let mut left: Vec<(u64, DsId)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).map(|i| (i.created_txg, i.id)).collect();
+        left.sort_unstable();
+        Ok(Hunt { ds, dir, text: fold(text), left: left.into_iter().map(|x| x.1).collect(), next: ds, seen: BTreeSet::new() })
+    }
+
+    /// I cancellati che ha lo snapshot dopo, andando indietro nel tempo; `None` quando sono finiti. Fra un passo
+    /// e l'altro il volume può cambiare, e gli snapshot andarsene.
+    pub fn hunt_step(&mut self, h: &mut Hunt) -> Option<Vec<Deleted>> {
+        let snap = h.left.pop()?;
+        // Una copia che non si legge non nasconde le altre: la prossima si confronta con quella di prima.
+        let Ok(mut l) = self.hunt_in(h, snap) else { return Some(Vec::new()) };
+        l.sort_by(|a, b| a.path.cmp(&b.path));
+        h.next = snap;
+        Some(l)
+    }
+
+    fn hunt_in(&mut self, h: &mut Hunt, snap: DsId) -> Result<Vec<Deleted>, Error> {
+        if !self.infos.contains_key(&h.next) {
+            h.next = h.ds;
+        }
+        if h.next == h.ds {
+            self.sync()?;
+        }
+        let next = self.info(h.next)?.root.ok_or(Error::Corrupt)?;
+        let root = self.info(snap)?.root.ok_or(Error::Corrupt)?;
+        self.in_snapshot(h.ds, snap, |p| p.gone_between(h.ds, snap, &root, &next, &h.dir, &h.text, &mut h.seen))
     }
 
     /// `deleted` per uno snapshot: i nomi che ha e che in `next`, quello dopo, non ci sono più.
@@ -3785,7 +3872,7 @@ impl Pool {
             let path = alloc::format!("{}/{}", at.trim_end_matches('/'), name);
             // Un altro file ha preso il suo nome (chi salva scrive un file nuovo): è una versione, non un cancellato.
             if inside && self.lookup(ds, &path).is_err() && seen.insert(path.clone()) {
-                out.push(Deleted { path, snap, ftype, mtime: st.mtime, size: st.size });
+                out.push(Deleted { path, snap, ftype, mtime: st.mtime, size: st.size, file: (ino, st.gen) });
             }
         }
         Ok(out)
@@ -3837,6 +3924,7 @@ impl Pool {
         }
         self.mkdir_all(ds, &parent_and_name(path)?.0.join("/"))?;
         let r = self.in_snapshot(ds, snap, |p| {
+            let taken = p.taken(ds, snap)?;
             let mut todo = alloc::vec![String::from(path)];
             let mut n = 0;
             while let Some(f) = todo.pop() {
@@ -3862,7 +3950,7 @@ impl Pool {
                     }
                     FileType::File => {
                         let new = p.create(ds, &f)?;
-                        let mut at = 0;
+                        let mut at = if p.share_back(ds, snap, i, new, taken.as_ref())? { st.size } else { 0 };
                         while at < st.size {
                             let b = p.read(snap, i, at, 1 << 20)?;
                             if b.is_empty() {
@@ -3891,6 +3979,78 @@ impl Pool {
             self.remove_all(ds, path)?;
         }
         r
+    }
+
+    /// I blocchi dello snapshot `snap` che il volume ha in foglie nate dopo; `None` se è cambiato troppo.
+    fn taken(&mut self, ds: DsId, snap: DsId) -> Result<Option<BTreeSet<(u64, u64)>>, Error> {
+        self.sync()?;
+        let s = self.info(snap)?;
+        let (made, root) = (s.created_txg, s.root.ok_or(Error::Corrupt)?);
+        let live = self.info(ds)?.root.ok_or(Error::Corrupt)?;
+        let keys = self.head(snap)?.keys.clone();
+        let Some([_, theirs]) = btree::differ(&mut self.io, &root, &live, OWN_MAX)? else { return Ok(None) };
+        let mut out = BTreeSet::new();
+        for l in theirs {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_EXTENT {
+                    out.extend(val_ptr(&v).filter(|p| p.birth <= made).map(|p| p.key()));
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Il contenuto del file `sino` dello snapshot in `dino`, nuovo e vuoto, senza copiare niente: i blocchi
+    /// tornano anche del volume. Falso, e niente di fatto, se qualcuno potrebbe averlo già un altro file: il
+    /// volume tiene il conto solo di quelli di più file (`K_REFCNT`).
+    fn share_back(&mut self, ds: DsId, snap: DsId, sino: Ino, dino: Ino, taken: Option<&BTreeSet<(u64, u64)>>) -> Result<bool, Error> {
+        /// Record per volta (256 MB).
+        const STEP: u64 = 4096;
+        let Some(taken) = taken else { return Ok(false) };
+        let size = self.stat(snap, sino)?.size;
+        let part = |p: &mut Pool, at: u64| -> Result<Vec<(Key, Vec<u8>)>, Error> {
+            let Pool { io, heads, .. } = p;
+            heads.get_mut(&snap).unwrap().t()?.range(io, Key::new(sino, K_EXTENT, at), Key::new(sino, K_EXTENT, at + STEP))
+        };
+        let steps = || (0..blocks_of(size)).step_by(STEP as usize);
+        for at in steps() {
+            for (_, v) in part(self, at)? {
+                let Some(q) = val_ptr(&v) else { continue };
+                let Pool { io, heads, .. } = self;
+                if taken.contains(&q.key()) || heads.get_mut(&snap).unwrap().t()?.get(io, &Key::new(0, K_REFCNT, q.id()))?.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        self.grows(ds, dino, size)?;
+        let vault = {
+            let Pool { io, heads, .. } = self;
+            Self::vinfo(io, heads.get_mut(&snap).unwrap(), sino)?
+        };
+        for at in steps() {
+            let l = part(self, at)?;
+            let data: u64 = l.iter().filter_map(|(_, v)| val_ptr(v)).map(|p| p.psize as u64 * BS as u64).sum();
+            let names = l.len() as u64 * 128;
+            self.admit(ds, &|_, _| Ok((data + names, names, 0)))?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            h.names += names;
+            h.info.linear = Some(io.txg);
+            h.info_dirty = true;
+            if let Some(v) = &vault {
+                h.rw()?.insert(io, Key::new(dino, K_VAULT, 0), v.clone())?;
+            }
+            for (k, v) in l {
+                h.charge(val_ptr(&v).map_or(0, |p| p.psize as u64));
+                h.rw()?.insert(io, Key::new(dino, K_EXTENT, k.off), v)?;
+            }
+        }
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let mut st = Self::stat_in(io, h, dino)?;
+        st.size = size;
+        Self::put_stat(io, h, &st)?;
+        Ok(true)
     }
 
     /// Toglie un file, o una cartella con tutto ciò che contiene.
@@ -4276,10 +4436,10 @@ impl Pool {
         self.meta.commit(&mut self.io).ok()
     }
 
-    /// Dopo un ritorno a uno snapshot, con altri snapshot del ramo abbandonato, ciò che il volume lascia può
-    /// restare occupato anche se non lo tiene più nessuno: lo ritrova `gc`.
+    /// Dopo che il volume ha ripreso blocchi da uno snapshot, ciò che lascia può restare occupato anche se non lo
+    /// tiene più nessuno: lo ritrova `gc`.
     pub fn may_leak(&self) -> bool {
-        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0 && f.prev_snap > 0))
+        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0))
     }
 
     /// Raccolta dello spazio: libera i blocchi che nessuna radice raggiunge più (dopo la
@@ -4346,6 +4506,10 @@ impl Pool {
                         t.remove(io, &k)?;
                     }
                 }
+            }
+            if h.info.prev_snap == 0 {
+                // Senza snapshot non resta niente da ricordare.
+                h.info.linear = Some(0);
             }
             h.info.dedup_gen = gen;
             h.info_dirty = true;
