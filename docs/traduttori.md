@@ -66,7 +66,8 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
 | `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
-| `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
+| `apps/a32` | thread del GBA | Android |
+| `apps/ppc` | thread del Mac (dal 28/12) | Mac vecchi |
 
 ## Ordine
 
