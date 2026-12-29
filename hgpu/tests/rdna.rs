@@ -209,12 +209,13 @@ fn funzioni_lente() {
         let other = (0..n).fold(at, |a, _| p.xor(a, g));
         let sum = p.xor(y, other);
         p.store(1, at, sum);
-        let z = p.un(o, x);
+        let z = p.un(o, y);
         p.begin_if(zero);
-        p.set(out, z);
+        let v = p.and(z, g);
+        p.set(out, v);
         p.begin_else();
-        let z = p.xor(z, g);
-        p.set(out, z);
+        let v = p.xor(z, g);
+        p.set(out, v);
         p.end_if();
         p.store(2, at, out);
         let mut bufs = [(1..=64).map(|k| (k as f32 / 8.0).to_bits()).collect(), vec![0; 64], vec![0; 64]];
@@ -321,7 +322,7 @@ fn registri_finiti() {
         p.store(1, at, sum);
         p
     };
-    for (gen, n, block) in GENS.iter().flat_map(|g| [(*g, 40, 64), (*g, 240, 64), (*g, 40, 1024)]) {
+    for (gen, n, block) in GENS.iter().flat_map(|g| [(*g, 130, 64), (*g, 240, 64), (*g, 40, 1024)]) {
         let p = make(n, block);
         let k = emit(gen, p.code().unwrap()).unwrap();
         let threads = 1024;

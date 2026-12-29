@@ -849,3 +849,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - DOS/Win16, motore per gli installatori: `pc.saved()` (solo C:), `pc.shortcuts` (Program Manager: DDEML e `WM_DDE_*`, apps/dos/src/win16/dde.rs), `pc.launched` (WinExec di un PE). Mancano: DLL, `resume`, file `.grp`.
 - Disegno dell'accesso fuori dal kernel in `docs/scrivania-fuori.md` (programma `apps/accesso`, da fare).
 - Windows 3.1: librerie DLL NE (apps/dos/src/win16/load.rs: moduli, importazioni per numero e nome, LibMain, LoadLibrary, GetProcAddress, mucchio locale per segmento); prova apps/dos/tests/libreria.asm.
+- 2026-12-29 AMD RDNA 3 e 4 nel traduttore (docs/gpu-amd.md §1-3): `hgpu/src/rdna.rs` (`Gen::{Rdna3, Rdna4}`; `W::{hot, told, cool, ask}`: attese dopo le funzioni lente e dopo un confronto), simulatore `hgpu/tests/wave/mod.rs` (`VALU3`, `OTHERS3`: i numeri nuovi), prova `funzioni_lente` in `hgpu/tests/rdna.rs`. Il driver non le accende ancora.
