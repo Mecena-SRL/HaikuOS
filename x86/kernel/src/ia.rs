@@ -25,6 +25,11 @@ const PAGE: usize = 4096;
 
 /// I file dell'OCR, tra i file grandi (`ia/scarica.sh`).
 const OCR: [&str; 3] = ["ocr-trova-v6.onnx", "ocr-leggi-v6.onnx", "ocr-caratteri-v6.yml"];
+/// I file dell'ascolto (Whisper base).
+const ORECCHIE: [&str; 3] = ["ascolto-codifica-base.onnx", "ascolto-scrivi-base.onnx", "ascolto-vocabolario-base.json"];
+/// Il posto per il suono da trascrivere (un quarto d'ora a 44,1 kHz) e la memoria in più per le reti.
+const SUONO: usize = 80 << 20;
+const MEMORIA_ASCOLTO: usize = 768 << 20;
 /// Il posto per l'immagine da leggere: uno schermo 4K ci sta.
 const IMMAGINE: usize = 40 << 20;
 
@@ -73,11 +78,11 @@ struct Modello {
     pagine: Pagine,
 }
 
-/// Le reti dell'OCR e l'immagine in corso.
-struct Occhi {
+/// Le reti dell'OCR o dell'ascolto, e l'immagine (o il suono) in corso.
+struct Reti {
     lunghi: [u64; 3],
     /// Dove comincia l'immagine nella zona.
-    immagine: usize,
+    dati: usize,
     larga: usize,
     alta: usize,
     pagine: Pagine,
@@ -87,7 +92,10 @@ struct Servizio {
     p: Processo,
     memoria: Pagine,
     modello: Option<Modello>,
-    occhi: Option<Occhi>,
+    occhi: Option<Reti>,
+    orecchie: Option<Reti>,
+    /// La memoria in più dell'ascolto.
+    extra: Pagine,
     tabelle: Vec<Box<paging::Table>>,
 }
 
@@ -97,6 +105,8 @@ enum Lavoro {
     Risposta,
     Immagine,
     Righe,
+    Suono,
+    Parole,
 }
 
 static mut S: Option<Servizio> = None;
@@ -110,12 +120,12 @@ pub fn ci_sta(byte: u64) -> bool {
     unimem::capacity() as u64 >= (byte + MEMORIA as u64 + (3 << 29)) / PAGE as u64
 }
 
-pub const HOOKS: Hooks = Hooks { chiedi, leggi, passo, ferma };
+pub const HOOKS: Hooks = Hooks { chiedi, leggi, ascolta, passo, ferma };
 
 fn avvia() -> Result<Servizio, &'static str> {
     let elf = haiku_sistema::grande!("../../../apps/bin/ia-x86_64.elf");
     let p = Processo::carica(2, elf, (0, 0), &[], &[]).ok_or("il motore non si carica")?;
-    let mut s = Servizio { p, memoria: Pagine::default(), modello: None, occhi: None, tabelle: Vec::new() };
+    let mut s = Servizio { p, memoria: Pagine::default(), modello: None, occhi: None, orecchie: None, extra: Pagine::default(), tabelle: Vec::new() };
     s.memoria.mappa(abi::MEMORIA, MEMORIA / PAGE, true, &mut s.tabelle)?;
     Ok(s)
 }
@@ -133,30 +143,26 @@ fn apri_modello(s: &mut Servizio) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Legge le reti dell'OCR (31 MB, in un colpo) e prepara il posto dell'immagine.
-fn apri_occhi(s: &mut Servizio) -> Result<(), &'static str> {
-    if s.occhi.is_some() {
-        return Ok(());
-    }
-    let manca = "mancano i modelli dell'OCR";
-    let [a, b, c] = OCR.map(grandi::apri);
+/// Legge i tre file `nomi` (in un colpo) a `va`, con dopo `posto` byte per l'immagine o il suono.
+fn apri_reti(nomi: [&str; 3], va: u64, posto: usize, tabelle: &mut Vec<Box<paging::Table>>) -> Result<Reti, &'static str> {
+    let manca = "mancano i modelli dell'IA";
+    let [a, b, c] = nomi.map(grandi::apri);
     let parti = [a.ok_or(manca)?, b.ok_or(manca)?, c.ok_or(manca)?];
     let lunghi = [0, 1, 2].map(|i| parti[i].len() as usize);
-    let immagine: usize = lunghi.iter().map(|n| n.next_multiple_of(PAGE)).sum();
+    let dati: usize = lunghi.iter().map(|n| n.next_multiple_of(PAGE)).sum();
     let mut pagine = Pagine::default();
-    pagine.mappa(abi::OCR_DATI, (immagine + IMMAGINE) / PAGE, false, &mut s.tabelle)?;
+    pagine.mappa(va, (dati + posto) / PAGE, false, tabelle)?;
     // Un pezzo per volta: l'heap del kernel è piccolo.
     let mut buf = alloc::vec![0; PEZZO];
     let mut at = 0;
     for (f, lungo) in parti.iter().zip(lunghi) {
         for n in 0..f.pezzi() {
-            let letti = f.leggi(n, &mut buf).ok_or("i modelli dell'OCR non si leggono")?;
+            let letti = f.leggi(n, &mut buf).ok_or("i modelli dell'IA non si leggono")?;
             pagine.scrivi(at + n * PEZZO, &buf[..letti]);
         }
         at += lungo.next_multiple_of(PAGE);
     }
-    s.occhi = Some(Occhi { lunghi: lunghi.map(|n| n as u64), immagine, larga: 0, alta: 0, pagine });
-    Ok(())
+    Ok(Reti { lunghi: lunghi.map(|n| n as u64), dati, larga: 0, alta: 0, pagine })
 }
 
 /// Millisecondi per chiamata: l'OCR su un processore emulato è lento; il tetto ferma solo un servizio impazzito.
@@ -188,9 +194,11 @@ fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
         unsafe {
             (*r).op = op;
             (*r).modello = s.modello.as_ref().map_or(0, |m| m.byte as u64);
-            (*r).ocr = s.occhi.as_ref().map_or([0; 3], |o| o.lunghi);
-            (*r).larga = s.occhi.as_ref().map_or(0, |o| o.larga as u64);
-            (*r).alta = s.occhi.as_ref().map_or(0, |o| o.alta as u64);
+            let reti = if matches!(op, abi::ASCOLTA | abi::ASCOLTA_PASSO) { &s.orecchie } else { &s.occhi };
+            (*r).parti = reti.as_ref().map_or([0; 3], |o| o.lunghi);
+            (*r).larga = reti.as_ref().map_or(0, |o| o.larga as u64);
+            (*r).alta = reti.as_ref().map_or(0, |o| o.alta as u64);
+            (*r).extra = MEMORIA_ASCOLTO as u64;
             (*r).memoria = MEMORIA as u64;
             (*r).len = n as u64;
             (*r).giro = giro;
@@ -201,7 +209,7 @@ fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
     };
     // Solo i passi fanno conti lunghi.
     let mut mask = 0;
-    if matches!(op, abi::PASSO | abi::OCR | abi::OCR_RIGA) && (1..=abi::AIUTANTI as u64).all(|k| scrivi(at - k * abi::PILA, abi::AIUTA, 0).is_some()) {
+    if matches!(op, abi::PASSO | abi::OCR | abi::OCR_RIGA | abi::ASCOLTA_PASSO) && (1..=abi::AIUTANTI as u64).all(|k| scrivi(at - k * abi::PILA, abi::AIUTA, 0).is_some()) {
         // SAFETY: nessun aiutante è in giro.
         unsafe { *addr_of_mut!(AIUTO) = (s.p.cr3, s.p.entry, at) };
         mask = smp::avvia(abi::AIUTANTI, aiutante);
@@ -210,7 +218,7 @@ fn chiama(s: &Servizio, op: u64, testo: &str, out: &mut String) -> u64 {
     let esito = user::run_driver(s.p.cr3, s.p.entry, at - 8, at, TETTO);
     smp::attendi(mask);
     let Some(esito) = esito else { return abi::ROTTO };
-    if matches!(op, abi::PASSO | abi::OCR_RIGA) {
+    if matches!(op, abi::PASSO | abi::OCR_RIGA | abi::ASCOLTA_PASSO) {
         // SAFETY: come sopra, il processo è di nuovo fermo.
         let (testo, len) = unsafe { (&(*r).testo, (*r).len as usize) };
         out.push_str(&String::from_utf8_lossy(&testo[..len.min(abi::TESTO)]));
@@ -250,17 +258,39 @@ fn leggi(px: &[u32], larga: usize) -> Result<(), &'static str> {
     if alta == 0 || px.len() != larga * alta || px.len() > IMMAGINE / 4 {
         return Err("immagine troppo grande");
     }
+    // SAFETY: gli stessi punti, visti come byte.
+    let byte = unsafe { core::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 4) };
     let copia = |s: &mut Servizio| {
-        apri_occhi(s)?;
+        if s.occhi.is_none() {
+            s.occhi = Some(apri_reti(OCR, abi::OCR_DATI, IMMAGINE, &mut s.tabelle)?);
+        }
         if let Some(o) = &mut s.occhi {
-            // SAFETY: gli stessi punti, visti come byte.
-            let byte = unsafe { core::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 4) };
-            o.pagine.scrivi(o.immagine, byte);
+            o.pagine.scrivi(o.dati, byte);
             (o.larga, o.alta) = (larga, alta);
         }
         Ok(())
     };
     comincia(copia, Lavoro::Immagine)
+}
+
+fn ascolta(campioni: &[i16], hz: u32) -> Result<(), &'static str> {
+    if campioni.len() > SUONO / 2 {
+        return Err("registrazione troppo lunga");
+    }
+    // SAFETY: gli stessi campioni, visti come byte.
+    let byte = unsafe { core::slice::from_raw_parts(campioni.as_ptr().cast::<u8>(), campioni.len() * 2) };
+    let copia = |s: &mut Servizio| {
+        if s.orecchie.is_none() {
+            s.extra.mappa(abi::ASCOLTO_MEMORIA, MEMORIA_ASCOLTO / PAGE, true, &mut s.tabelle)?;
+            s.orecchie = Some(apri_reti(ORECCHIE, abi::ASCOLTO_DATI, SUONO, &mut s.tabelle)?);
+        }
+        if let Some(o) = &mut s.orecchie {
+            o.pagine.scrivi(o.dati, byte);
+            (o.larga, o.alta) = (campioni.len(), hz as usize);
+        }
+        Ok(())
+    };
+    comincia(copia, Lavoro::Suono)
 }
 
 fn ferma() {
@@ -302,6 +332,8 @@ fn passo(out: &mut String) -> Passo {
         Lavoro::Risposta => (abi::PASSO, "", Lavoro::Risposta),
         Lavoro::Immagine => (abi::OCR, "", Lavoro::Righe),
         Lavoro::Righe => (abi::OCR_RIGA, "", Lavoro::Righe),
+        Lavoro::Suono => (abi::ASCOLTA, "", Lavoro::Parole),
+        Lavoro::Parole => (abi::ASCOLTA_PASSO, "", Lavoro::Parole),
     };
     match chiama(s, op, testo, out) {
         abi::ALTRO => {

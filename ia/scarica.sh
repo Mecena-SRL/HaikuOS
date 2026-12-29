@@ -24,3 +24,8 @@ v6=https://huggingface.co/PaddlePaddle/PP-OCRv6_small
 prendi ocr-trova-v6.onnx ${v6}_det_onnx/resolve/main/inference.onnx d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e
 prendi ocr-leggi-v6.onnx ${v6}_rec_onnx/resolve/main/inference.onnx 5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634
 prendi ocr-caratteri-v6.yml ${v6}_rec_onnx/resolve/main/inference.yml ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1
+# Ascolto: Whisper base (MIT, OpenAI) a 8 bit.
+wh=https://huggingface.co/onnx-community/whisper-base/resolve/main
+prendi ascolto-codifica-base.onnx $wh/onnx/encoder_model_int8.onnx ca6177401f86a2c6b4dc5f7fc02fbca680678906bd0c22f6d89f0b80f124253f
+prendi ascolto-scrivi-base.onnx $wh/onnx/decoder_model_int8.onnx c859636f4463dd5a9ea752546c6c7badeb48ab3e22b340cafef08a15552fcb2e
+prendi ascolto-vocabolario-base.json $wh/vocab.json 50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a
