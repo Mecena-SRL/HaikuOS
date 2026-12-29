@@ -153,7 +153,10 @@ efi="build/haikuos.iso@@$(( $(xorriso -indev build/haikuos.iso -report_el_torito
 printf '%s\n' 'set check_signatures=no' "search --no-floppy --file --set=root $segno" 'set check_signatures=enforce' \
     'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/sb/iso.cfg
 for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
-    case "${f,,}" in *ia32*) piattaforma=i386-efi ;; *) piattaforma=x86_64-efi ;; esac
+    # Si guarda il file, non il nome: con grub-efi-ia32-bin anche `boot.efi`, quello dei Mac, è a 32 bit.
+    mcopy -n -o -i "$efi" "$f" build/sb/boot.efi
+    pe=$(od -An -tu4 -j60 -N4 build/sb/boot.efi)
+    case $(od -An -tx2 -j$((pe + 4)) -N2 build/sb/boot.efi) in *014c) piattaforma=i386-efi ;; *) piattaforma=x86_64-efi ;; esac
     grub-mkimage -O $piattaforma -c build/sb/iso.cfg -k build/boot.pub --disable-shim-lock -p /boot/grub -o build/sb/boot.efi \
         part_msdos part_gpt part_apple iso9660 fat normal configfile search test loadenv regexp echo multiboot2 all_video \
         gfxterm gfxmenu png font chain smbios reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
