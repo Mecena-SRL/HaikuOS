@@ -43,7 +43,7 @@ struct Sheet {
 type Call = unsafe extern "system" fn(Hwnd, u32, usize) -> u32;
 
 unsafe fn sheet<'a>(h: Hwnd) -> &'a mut Sheet {
-    match GetWindowLongPtrW(h, 16) { 0 => ExitProcess(3), p => &mut *(p as *mut Sheet) }
+    match GetWindowLongPtrW(h, dlg::USER) { 0 => ExitProcess(3), p => &mut *(p as *mut Sheet) }
 }
 pub unsafe fn at<T: Copy>(p: usize, o: usize) -> T {
     ((p + o) as *const T).read_unaligned()
@@ -56,21 +56,23 @@ unsafe fn words(inst: usize, p: usize, wide: bool) -> Vec<u16> {
     let n = res::LoadStringW(inst, p as u32, b.as_mut_ptr(), 256);
     b[..n.max(0) as usize].to_vec()
 }
+/// `PROPSHEETPAGE`: due numeri e dodici puntatori.
+const PAGE: usize = 8 + 12 * P;
 /// `CreatePropertySheetPage`: la pagina si copia, perché il programma può buttare la sua.
 unsafe fn keep(p: usize) -> usize {
     let n = at::<u32>(p, 0) as usize;
-    let mut v = alloc::vec![0usize; n.max(104).div_ceil(8)];
+    let mut v = alloc::vec![0usize; n.max(PAGE).div_ceil(P)];
     core::ptr::copy_nonoverlapping(p as *const u8, v.as_mut_ptr() as *mut u8, n);
     alloc::boxed::Box::leak(v.into_boxed_slice()).as_ptr() as usize
 }
 unsafe fn free(p: usize) {
-    if at::<u32>(p, 4) & 0x80 != 0 { core::mem::transmute::<usize, Call>(at(p, 56))(0, 1, p); }
-    let n = (at::<u32>(p, 0) as usize).max(104).div_ceil(8);
+    if at::<u32>(p, 4) & 0x80 != 0 { core::mem::transmute::<usize, Call>(at(p, 8 + 6 * P))(0, 1, p); }
+    let n = (at::<u32>(p, 0) as usize).max(PAGE).div_ceil(P);
     drop(alloc::boxed::Box::from_raw(core::ptr::slice_from_raw_parts_mut(p as *mut usize, n)));
 }
 unsafe fn template(p: usize) -> *const u8 {
-    if at::<u32>(p, 4) & 1 != 0 { at(p, 16) } else {
-        let (n, name) = (at::<usize>(p, 16), if sheet_wide(p) { Vec::new() } else { wide_ptr(at(p, 16)) });
+    if at::<u32>(p, 4) & 1 != 0 { at(p, 8 + P) } else {
+        let (n, name) = (at::<usize>(p, 8 + P), if sheet_wide(p) { Vec::new() } else { wide_ptr(at(p, 8 + P)) });
         res::find(at(p, 8), if is_num(n) || name.is_empty() { n } else { name.as_ptr() as usize }, 5).map_or(core::ptr::null(), |t| t.as_ptr())
     }
 }
@@ -104,7 +106,7 @@ unsafe fn steer(h: Hwnd, f: usize) {
     send(h, 0x401, if last { FINISH } else { NEXT }, 0);
 }
 /// Il numero di una pagina nel programma: quello del suo modello.
-unsafe fn numbered(h: Hwnd, id: usize) -> Option<usize> { sheet(h).v.iter().position(|p| at::<u32>(p.p, 4) & 1 == 0 && at::<usize>(p.p, 16) == id) }
+unsafe fn numbered(h: Hwnd, id: usize) -> Option<usize> { sheet(h).v.iter().position(|p| at::<u32>(p.p, 4) & 1 == 0 && at::<usize>(p.p, 8 + P) == id) }
 /// Avanti (`NEXT`) o Indietro: la pagina può restare (-1) o dire lei quale viene; quella nuova può farsi saltare.
 unsafe fn step(h: Hwnd, way: usize) {
     let r = tell(h, sheet(h).cur, if way == NEXT { -207 } else { -206 }, 0);
@@ -122,7 +124,7 @@ unsafe fn lay(h: Hwnd) {
     if wizard(h) {
         GetClientRect(h, &mut r);
         let p = s.v[s.cur].p;
-        let head = [headed(p, 0x1000, 72), headed(p, 0x2000, 80)];
+        let head = [headed(p, 0x1000, 8 + 8 * P), headed(p, 0x2000, 8 + 9 * P)];
         let up = if head[0].is_empty() { 0 } else { HEAD_TALL };
         for (i, mut t) in head.into_iter().enumerate() {
             t.push(0);
@@ -144,8 +146,8 @@ unsafe fn turn(h: Hwnd, i: usize) -> isize {
     let Some(p) = sheet(h).v.get(i).map(|p| p.p) else { return 0 };
     if sheet(h).v[i].h == 0 {
         let wide = sheet_wide(p);
-        if at::<u32>(p, 4) & 0x80 != 0 { core::mem::transmute::<usize, Call>(at(p, 56))(0, 2, p); }
-        let new = dlg::make(at(p, 8), template(p), h, at(p, 40), p as isize, wide, As::Page);
+        if at::<u32>(p, 4) & 0x80 != 0 { core::mem::transmute::<usize, Call>(at(p, 8 + 6 * P))(0, 2, p); }
+        let new = dlg::make(at(p, 8), template(p), h, at(p, 8 + 4 * P), p as isize, wide, As::Page);
         sheet(h).v[i].h = new;
     }
     let new = sheet(h).v[i].h;
@@ -174,14 +176,14 @@ unsafe fn save(h: Hwnd, close: bool) -> bool {
 }
 unsafe fn insert(h: Hwnd, p: usize) {
     let s = sheet(h);
-    let title = if at::<u32>(p, 4) & 8 != 0 { words(at(p, 8), at(p, 32), sheet_wide(p)) } else { Vec::new() };
+    let title = if at::<u32>(p, 4) & 8 != 0 { words(at(p, 8), at(p, 8 + 3 * P), sheet_wide(p)) } else { Vec::new() };
     let t = template(p);
     let title = if title.is_empty() && !t.is_null() { dlg::about(t).0 } else { title };
     let mut z = title.clone();
     z.push(0);
     s.v.push(Page { p, h: 0 });
     let (tabs, n) = (s.tabs, s.v.len() - 1);
-    if tabs != 0 { send(tabs, 0x133E, n, [1usize, 0, z.as_ptr() as usize, 0, 0].as_ptr() as isize); }
+    if tabs != 0 { send(tabs, 0x133E, n, pack(&[D(1), D(0), D(0), Q(z.as_ptr() as usize), Q(0), Q(0)]).as_ptr() as isize); }
 }
 
 unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
@@ -189,7 +191,7 @@ unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     let reply = |r: isize| { SetWindowLongPtrW(h, 0, r); 1 };
     match m {
         0x110 => {
-            SetWindowLongPtrW(h, 16, l);
+            SetWindowLongPtrW(h, dlg::USER, l);
             let pages = core::mem::take(&mut sheet(h).v);
             let guided = wizard(h);
             if !guided { sheet(h).tabs = add(h, "SysTabControl32", "", 0x1_0000 | 0x400_0000, Rect::size(100, 100).at(EDGE, EDGE), TABS); }
@@ -234,9 +236,9 @@ unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             if sheet(h).flags & 0x100 != 0 { core::mem::transmute::<usize, Call>(sheet(h).call)(h, 1, 0); }
             1
         }
-        0x82 => { let s = alloc::boxed::Box::from_raw(sheet(h)); SetWindowLongPtrW(h, 16, 0); s.v.iter().for_each(|p| free(p.p)); 0 }
-        _ if GetWindowLongPtrW(h, 16) == 0 => 0,
-        0x4E => match *(l as *const i32).add(4) {
+        0x82 => { let s = alloc::boxed::Box::from_raw(sheet(h)); SetWindowLongPtrW(h, dlg::USER, 0); s.v.iter().for_each(|p| free(p.p)); 0 }
+        _ if GetWindowLongPtrW(h, dlg::USER) == 0 => 0,
+        0x4E => match *((l as usize + 2 * P) as *const i32) {
             // `TCN_SELCHANGING` e `TCN_SELCHANGE`
             -552 => reply(!may_leave(h) as isize),
             -551 => { let i = send(sheet(h).tabs, 0x130B, 0, 0) as usize; turn(h, i); 1 }
@@ -288,17 +290,17 @@ unsafe fn end(h: Hwnd) {
 }
 
 unsafe fn open(p: usize, wide: bool) -> isize {
-    let (flags, inst, n) = (at::<u32>(p, 4), at::<usize>(p, 16), at::<u32>(p, 40) as usize);
+    let (flags, inst, n) = (at::<u32>(p, 4), at::<usize>(p, 8 + P), at::<u32>(p, 8 + 4 * P) as usize);
     if n == 0 || n > 100 { return -1; }
-    let mut from = at::<usize>(p, 56);
+    let mut from = at::<usize>(p, 8 + 6 * P);
     let v: Vec<Page> = (0..n).map(|i| {
-        let q = if flags & 8 != 0 { let q = copied(from, wide); from += at::<u32>(from, 0) as usize; q } else { at(from, 8 * i) };
+        let q = if flags & 8 != 0 { let q = copied(from, wide); from += at::<u32>(from, 0) as usize; q } else { at(from, P * i) };
         Page { p: q, h: 0 }
     }).collect();
-    let title = words(inst, at(p, 32), wide);
+    let title = words(inst, at(p, 8 + 3 * P), wide);
     let title = if flags & 1 != 0 { let (a, b): (&[u8], &[u8]) = if dlg::italian() { (b"Propriet\xC3\xA0 - ", b"") } else { (b"", b" Properties") }; [&units(crate::wide(a).as_ptr())[..], &title, units(crate::wide(b).as_ptr())].concat() } else { title };
-    let start = if flags & 0x40 != 0 { 0 } else { at::<u32>(p, 48) as usize }.min(n - 1);
-    let s = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Sheet { v, cur: start, tabs: 0, flags, call: at(p, 64), saved: false })) as isize;
+    let start = if flags & 0x40 != 0 { 0 } else { at::<u32>(p, 8 + 5 * P) as usize }.min(n - 1);
+    let s = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Sheet { v, cur: start, tabs: 0, flags, call: at(p, 8 + 7 * P), saved: false })) as isize;
     let (t, owner) = (dlg::empty(&title), at::<usize>(p, 8));
     let f = proc as *const () as usize;
     if flags & 0x400 == 0 { return dlg::run(inst, t.as_ptr() as _, owner, f, s, wide); }

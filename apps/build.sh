@@ -28,6 +28,9 @@ cp ciao/target/i686-unknown-linux-gnu/release/ciao bin/ciao-i686.elf
 # App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
 (cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
+# Monitor attività: solo x86-64, dove il kernel misura.
+(cd monitor && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp monitor/target/x86_64-unknown-none/release/monitor bin/monitor-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
@@ -78,10 +81,13 @@ as linux/vdso.s -o linux/p.o
 ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
 objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
 rm linux/p.o
-# La libreria C dei programmi Windows e quella delle finestre (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+# La libreria C dei programmi Windows e quella delle finestre, a 64 e a 32 bit (`rustup target add x86_64-pc-windows-gnu
+# i686-pc-windows-gnu`, pacchetto `gcc-mingw-w64`).
 for l in hcrt huser; do
     (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
     cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
+    (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no -C link-args=-Wl,--kill-at,--enable-stdcall-fixup" cargo build -q --release --target i686-pc-windows-gnu)
+    cp $l/target/i686-pc-windows-gnu/release/$l.dll bin/$l-i686.dll
 done
 # Caricatore e libreria di sistema dei programmi del Mac: un programma Linux nostro senza libc.
 (cd hmac && RUSTFLAGS="-C relocation-model=pie -C target-feature=+crt-static -C link-args=-nostartfiles -C link-args=-nostdlib -C link-args=-static-pie" cargo build -q --release --target x86_64-unknown-linux-gnu)

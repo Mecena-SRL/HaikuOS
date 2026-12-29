@@ -43,6 +43,7 @@ pub struct Messages {
     buf: Vec<u8>,
     d: iso::Decl,
     /// Il microfono mentre si registra un vocale, e ciò che è entrato (stereo).
+    book: (usize, usize),
     mic: Option<(Box<dyn Voce>, Vec<i32>)>,
     /// Il vocale che si sta ascoltando: chiave, file, nastro e millisecondo.
     ascolto: Option<(u32, Stream<Vec<u8>>, Nastro, u32)>,
@@ -73,7 +74,7 @@ impl Messages {
     }
 
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default(), mic: None, ascolto: None };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default(), mic: None, book: (0, 0), ascolto: None };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -177,6 +178,34 @@ impl Messages {
 }
 
 impl Messages {
+    /// La copia di sicurezza in Documenti: `HMC1` | sale 16 | XChaCha20-Poly1305, chiave da
+    /// Argon2id sulla frase (le stesse funzioni di accessi e Password).
+    pub fn backup(&mut self, fs: &mut Fs, store: Option<crate::app::OfficeStore>, restore: bool, pass: &str, now_s: u64) -> Result<&'static str, &'static str> {
+        use haiku_setup::password::{Hash, COST};
+        let key = |salt: &[u8; 16]| Hash::new(pass.as_bytes(), salt, COST).digest;
+        if restore {
+            let file = fs.lookup(fs.docs, COPY_FILE).and_then(|id| match &fs.node(id).kind {
+                crate::fs::Kind::Office(b) => Some(b.clone()),
+                _ => None,
+            });
+            let file = file.ok_or("In Documenti non c'è Messaggi.copia")?;
+            let (salt, sealed) = file.strip_prefix(COPY_MAGIC).and_then(|f| f.split_first_chunk::<16>()).ok_or("Non è una copia di Messaggi")?;
+            let text = haiku_password::vault::open_bytes(&key(salt), COPY_MAGIC, sealed).map_err(|_| "Frase sbagliata o copia rovinata")?;
+            self.c.restore(core::str::from_utf8(&text).map_err(|_| "Copia rovinata")?, now_s);
+            self.load_thumbs(&self.c.save());
+            return Ok("Copia rimessa");
+        }
+        let text = self.c.copy_text();
+        let v = self.c.vault.as_mut().ok_or("Trama non è accesa")?;
+        let salt: [u8; 16] = v.fresh_key()[..16].try_into().unwrap_or_default();
+        let mut random = |out: &mut [u8]| out.chunks_mut(32).for_each(|c| c.copy_from_slice(&v.fresh_key()[..c.len()]));
+        let mut file = [COPY_MAGIC.as_slice(), &salt].concat();
+        file.extend(haiku_password::vault::seal_bytes(&key(&salt), COPY_MAGIC, text.as_bytes(), &mut random));
+        let kept = store.is_some_and(|s| s(COPY_FILE, &file, true));
+        fs.documento(COPY_FILE.into(), file);
+        Ok(if kept { "Copia in Documenti: Messaggi.copia. Senza la frase non si apre" } else { "Copia fatta, ma resta solo fino al riavvio" })
+    }
+
     /// Tunnel diretti: alla finestra comune si apre il tunnel e partono le buste in attesa; i
     /// datagrammi arrivati si aprono. Se la finestra non viene, le buste vanno al relay.
     /// Buste in attesa della finestra (per le prove).
@@ -316,6 +345,33 @@ impl App for Messages {
             utc => utc,
         };
         let mut changed = self.c.tick(now);
+        if let Some((restore, pass)) = self.c.backup.take() {
+            self.c.note = match self.backup(cx.fs, cx.office_store, restore, &pass, now_s) {
+                Ok(n) => n,
+                Err(e) => e,
+            }
+            .into();
+            changed = true;
+        }
+        // «admin» è il nome di fabbrica, non dice chi sono.
+        if self.c.account.is_empty() && cx.user.0 != "admin" {
+            self.c.account = cx.user.0.into();
+        }
+        // I nomi della rubrica di sistema, quando cambia (o arrivano conversazioni nuove).
+        let seen = (crate::rubrica_dati::file().len(), self.c.chats.len());
+        if seen != self.book {
+            self.book = seen;
+            let mut book = haiku_phonecore::contacts::Book::new();
+            book.read_vcard(&crate::rubrica_dati::file());
+            let digits = |s: &str| {
+                let d: alloc::string::String = s.chars().filter(char::is_ascii_digit).collect();
+                d[d.len().saturating_sub(9)..].into()
+            };
+            changed |= self.c.from_book(|n| {
+                let want: alloc::string::String = digits(n);
+                book.all().iter().find(|c| !want.is_empty() && c.phones.iter().any(|p| digits(p) == want)).map(|c| c.name.clone())
+            });
+        }
         crate::messaggi_dati::publish_sync(self.c.sync_min);
         if crate::messaggi_dati::take_ghost_req() {
             self.c.ghost = !self.c.ghost;
@@ -573,6 +629,8 @@ impl Messages {
     }
 }
 
+const COPY_FILE: &str = "Messaggi.copia";
+const COPY_MAGIC: &[u8; 4] = b"HMC1";
 const VOICE_HZ: u32 = 8000;
 /// Un minuto sta nei 512 KB di un allegato.
 const VOICE_MAX: u32 = 60;

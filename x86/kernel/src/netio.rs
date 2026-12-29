@@ -179,6 +179,7 @@ fn names() -> &'static mut Names<KSys> {
 
 /// Un giro, dal ciclo principale dopo `nic::poll_all`: chi cerca un nome va avanti anche se nessuno lo guarda.
 pub fn poll() {
+    let _t = crate::misure::qui(crate::misure::RETE);
     names().poll();
 }
 

@@ -12,8 +12,12 @@ Riferimento: KMail; guardati anche Mail del Mac e Thunderbird. App isolata (`app
 ## C'è
 Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · SMTP cifrato o STARTTLS · cartelle del server · 200 messaggi per cartella e «Carica altri» · testi dei 40 più recenti in anticipo (il primo MB) · allegati salvabili fino a circa 12 MB · al massimo 2000 messaggi scaricati per cartella, gli altri con la ricerca · letto, importante, sposta, cestino, Annulla · invio con Cc e Ccn e copia in Inviata · firma (nel modulo dell'account) · più account (uno per volta a vista, scelta nella barra laterale; la posta nuova si avvisa solo per quello a vista) · nomi degli allegati · discussioni, cerca (Invio cerca anche sul server, nella cartella aperta), bozze copiate anche sul server (quelle scritte altrove non si vedono) · salva gli allegati in Download · allega file (Ctrl+M: menu dei 12 più recenti in Documenti, Download e Immagini; al massimo 8 MB) · avviso di posta nuova ad app aperta.
 
+La posta nuova arriva subito in Arrivo (IMAP IDLE); il controllo ogni minuto resta per i server che non lo hanno.
+
+Un file qualsiasi si allega anche con «Apri con → Posta»; il menu «Allega» propone i 12 più recenti.
+
 ## Manca
-Scegliere un allegato fuori dai 12 recenti · controllare che gli allegati salvati restino dopo il riavvio · IDLE (ora si guarda ogni minuto) · avvisi ad app chiusa · rete su ARM64.
+avvisi ad app chiusa · rete su ARM64.
 
 ## Scelto di non fare
 HTML impaginato e immagini remote · POP3 · IMAP senza cifratura.

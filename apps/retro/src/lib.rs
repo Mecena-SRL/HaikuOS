@@ -3,7 +3,9 @@
 #![no_std]
 extern crate alloc;
 
+pub mod gb;
 pub mod gba;
+pub mod nes;
 pub mod psg;
 
 use alloc::boxed::Box;
@@ -39,15 +41,17 @@ pub trait Console: Send {
     fn restore(&mut self, data: &[u8]);
 }
 
-/// Il nome del file dice una console che conosciamo?
-pub fn known(name: &str) -> bool {
-    let e = name.rsplit_once('.').map_or("", |(_, e)| e);
-    e.eq_ignore_ascii_case("gba") || e.eq_ignore_ascii_case("agb")
-}
+/// Le estensioni delle cartucce che conosciamo.
+pub const ESTENSIONI: [&str; 5] = ["gba", "agb", "gb", "gbc", "nes"];
 
 /// La console giusta per la cartuccia.
 pub fn open(name: &str, rom: Vec<u8>) -> Result<Box<dyn Console>, &'static str> {
-    if !known(name) { return Err("Questa console non c'è ancora."); }
-    if rom.len() < 0xc0 || rom.len() > 32 << 20 { return Err("Non è una cartuccia Game Boy Advance."); }
-    Ok(Box::new(gba::Gba::new(rom)))
+    let e = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    match e.as_str() {
+        "gba" | "agb" if (0xc0..=32 << 20).contains(&rom.len()) => Ok(Box::new(gba::Gba::new(rom))),
+        "gb" | "gbc" if (0x8000..=8 << 20).contains(&rom.len()) => Ok(Box::new(gb::Gb::new(rom))),
+        "nes" if rom.len() <= 4 << 20 => Ok(Box::new(nes::Nes::new(rom)?)),
+        _ if ESTENSIONI.contains(&e.as_str()) => Err("Il file non è una cartuccia intera."),
+        _ => Err("Questa console non c'è ancora."),
+    }
 }

@@ -107,6 +107,7 @@ mod kpti;
 mod spectre;
 mod linux;
 mod linuxnet;
+mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -254,6 +255,7 @@ pub extern "C" fn kmain() -> ! {
     }
     snd::init();
     let cores = smp::start();
+    misure::parti();
     microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);

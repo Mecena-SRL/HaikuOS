@@ -18,6 +18,7 @@ panic = "abort"
 haiku-memcore = { path = "../../memcore" }
 haiku-mk = { path = "../../mk" }
 haiku-blk = { path = "../../blk" }
+haiku-profile = { path = "../../profile" }
 haiku-accounts = { path = "../../accounts" }
 blake2 = { version = "0.10", default-features = false }
 kintsugi = { path = "../../kintsugi" }

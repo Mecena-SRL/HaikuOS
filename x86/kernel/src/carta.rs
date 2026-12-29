@@ -16,7 +16,7 @@ pub fn name_ok(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".mp3", ".zip", ".ics", ".vcf"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".mp3", ".zip", ".ics", ".vcf", ".copia"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }
 
 pub fn write(p: &mut Pool, fs: DsId, root: &str, name: &str, data: &[u8], replace: bool) -> bool {

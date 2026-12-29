@@ -12,6 +12,9 @@ pub use fpu::Fpu;
 pub trait Bus {
     fn read(&mut self, a: u32) -> u8;
     fn write(&mut self, a: u32, v: u8);
+    /// `size` byte in fila (1, 2 o 4), per chi sa prenderli in un colpo solo.
+    fn load(&mut self, a: u32, size: u32) -> u32 { (0..size).fold(0, |v, i| v | (self.read(a.wrapping_add(i)) as u32) << (8 * i)) }
+    fn store(&mut self, a: u32, size: u32, v: u32) { for i in 0..size { self.write(a.wrapping_add(i), (v >> (8 * i)) as u8); } }
     fn input(&mut self, _port: u16, _size: u32) -> u32 { u32::MAX }
     fn output(&mut self, _port: u16, _size: u32, _v: u32) {}
 }
@@ -113,12 +116,10 @@ impl Cpu {
         self.seg[CS] = Seg { sel: cs, base: (cs as u32) << 4, big: false };
     }
 
-    pub fn read<B: Bus>(&self, b: &mut B, a: u32, size: u32) -> u32 {
-        (0..size).fold(0, |v, i| v | (b.read(a.wrapping_add(i)) as u32) << (8 * i))
-    }
-    pub fn write<B: Bus>(&self, b: &mut B, a: u32, size: u32, v: u32) {
-        for i in 0..size { b.write(a.wrapping_add(i), (v >> (8 * i)) as u8); }
-    }
+    #[inline]
+    pub fn read<B: Bus>(&self, b: &mut B, a: u32, size: u32) -> u32 { b.load(a, size) }
+    #[inline]
+    pub fn write<B: Bus>(&self, b: &mut B, a: u32, size: u32, v: u32) { b.store(a, size, v) }
     pub fn push<B: Bus>(&mut self, b: &mut B, size: u32, v: u32) {
         let m = if self.seg[SS].big { u32::MAX } else { 0xffff };
         let sp = self.r[SP].wrapping_sub(size) & m;

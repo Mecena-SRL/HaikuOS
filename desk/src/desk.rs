@@ -10,6 +10,7 @@ use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods, Tono};
+use crate::misure::luogo;
 use crate::player::{self, Tasto};
 use crate::paint::{Bitmap, Mano, Painter};
 use crate::raster::Seg;
@@ -31,6 +32,7 @@ mod blocco;
 mod giorno;
 mod indice;
 mod mac;
+mod misura;
 pub(crate) use indice::quando;
 mod isole;
 mod lavori;
@@ -59,6 +61,8 @@ struct WinAnim {
 pub struct Win {
     pub id: u32,
     pub app: Box<dyn App>,
+    /// Il suo conto del tempo (`misure`).
+    posto: crate::misure::Posto,
     pub frame: Rect,
     pub space: usize,
     pub min: bool,
@@ -1380,6 +1384,8 @@ impl Desk {
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
             AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
+            AppKind::Monitor if apps::iso::ready() && crate::misure::ganci().is_some() => Box::new(apps::iso::Iso::new(apps::iso::MONITOR)),
+            AppKind::Monitor => Box::new(apps::monitor::Monitor::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
@@ -1523,7 +1529,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, posto: crate::misure::Posto::nuovo(), frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch != Launch::Dot && !self.running_before(k, id) {
@@ -3173,6 +3179,9 @@ impl Desk {
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
+                Req::Finestra(id, 0) => self.close(id),
+                Req::Finestra(id, 1) => self.terminate(id),
+                Req::Finestra(id, _) => self.focus_id(id),
                 Req::Luce(a, s) => {
                     self.luci.retain(|l| l.0 != a);
                     self.luci.extend(s.map(|s| (a, s)));
@@ -3210,11 +3219,16 @@ impl Desk {
     pub fn avanza(&mut self, ns: u64) -> bool {
         let n = self.wins.len();
         self.giro = self.giro.wrapping_add(1);
-        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+        (0..n).any(|i| {
+            let w = &mut self.wins[(self.giro + i) % n];
+            let _t = w.conto();
+            w.app.avanza(&mut self.fs, ns)
+        })
     }
 
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
     pub fn tick(&mut self, now_ms: u32) -> bool {
+        let _t = crate::misure::conto(0, luogo::SCRIVANIA);
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
         self.segui_app();
@@ -3369,6 +3383,7 @@ impl Desk {
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
+                let _t = w.conto();
                 w.app.background(w.min);
                 any |= w.app.tick(&mut cx);
                 if let Some(d) = &mut w.divisa {
@@ -3433,8 +3448,14 @@ impl Desk {
             self.ql_pdf(p);
             busy = true;
         }
-        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
-        self.suono.passo(&self.fs, m, dt, self.cfg.volume_pari);
+        let ql = self.overlay == Overlay::QuickLook && self.ql_media().track.is_some();
+        let chi = if ql { 0 } else { self.suona_per() };
+        let m = if ql { self.ql.suona() } else { &mut self.media };
+        {
+            let _t = crate::misure::conto(chi, luogo::SUONO);
+            self.suono.passo(&self.fs, m, dt, self.cfg.volume_pari);
+        }
+        crate::misure::passo(now as u64, |g, o| self.conti(g, o));
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
         any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());
         any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
@@ -3813,6 +3834,8 @@ impl Desk {
     }
 
     pub fn event(&mut self, ev: Event) {
+        let di = if let Event::Key(..) = ev { self.top_index() } else { self.win_at(self.mx, self.my) };
+        let _t = di.map_or_else(|| crate::misure::conto(0, luogo::SCRIVANIA), |i| self.wins[i].conto());
         self.toccato = self.now;
         // Un tasto o un clic zittisce la sveglia (non nel primo secondo: si può star scrivendo).
         if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.as_ref().is_some_and(|s| s.zittibile(self.now)) {
@@ -7986,6 +8009,7 @@ impl Desk {
 
     /// Il foglio `i`, col puntatore solo se gli sta sopra: i controlli del sistema si accendono da soli.
     fn paint_window(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let _t = crate::misure::conto(self.wins[i].posto.0, luogo::GRAFICA);
         let (x, y) = (self.mx, self.my);
         let mano = (self.overlay == Overlay::None && self.win_at(x, y) == Some(i)).then(|| {
             let (_, gx, gy, _) = self.last_click;
@@ -9490,6 +9514,7 @@ impl Desk {
     /// schermo (pixel del dispositivo). `out` è RAM che non si vede mentre si dipinge, ed è quella dell'altra volta, o nuova (a
     /// zero): per un'altra ancora, prima `invalidate`.
     pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Vec<Rect> {
+        let _t = crate::misure::conto(0, luogo::SCRIVANIA);
         // Ogni pixel dipinto è opaco.
         if out[0] >> 24 == 0 {
             self.invalidate();
@@ -9611,6 +9636,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
         AppKind::Assistente => "L'IA del computer",
+        AppKind::Monitor => "Chi lavora, quanto pesa e com'è fatto il sistema",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",
@@ -10187,7 +10213,7 @@ impl Desk {
         let n = rec.frames.len() as u32;
         let (w, h) = (rec.frames[0].w, rec.frames[0].h);
         self.fs.captures.extend(rec.frames);
-        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let name = format!("Registrazione schermo {}.avi", self.stamp());
         let name = self.fs.free_name(self.fs.desktop, &name);
         let desk = self.fs.desktop;
         let now = self.now_min();

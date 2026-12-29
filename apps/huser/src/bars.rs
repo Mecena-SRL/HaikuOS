@@ -94,7 +94,7 @@ pub unsafe extern "system" fn status(h: Hwnd, m: u32, w: usize, l: isize) -> isi
         0x202 | 0x203 | 0x205 => {
             let (c, p) = (area(h), point(l));
             let i = with(h, |_, s: &mut Status| if s.simple.is_some() { 255 } else { (0..s.parts.len()).find(|&i| s.place(i, c).has(p.0, p.1)).unwrap_or(0) }).unwrap_or(0);
-            return notify(h, match m { 0x202 => CLICK, 0x203 => CLICK - 1, _ => CLICK - 3 }, &[i, 0, (p.0 as u32 as usize) | (p.1 as u32 as usize) << 32, 0]);
+            return notify(h, match m { 0x202 => CLICK, 0x203 => CLICK - 1, _ => CLICK - 3 }, &pack(&[Q(i), Q(0), D(p.0 as u32), D(p.1 as u32), Q(0)]));
         }
         0xF | 0x318 => painting(h, w, |d, c| {
             flat(d, c, FACE);
@@ -186,12 +186,11 @@ unsafe fn step(h: Hwnd, up: bool, by: i32) {
     let wrap = style(h) & 1 != 0;
     read(h);
     let Some((pos, d)) = with(h, |_, u: &mut Updown| (u.pos, if up == (u.max >= u.min) { by } else { -by })) else { return };
-    let more = [pos as u32 as usize | (d as u32 as usize) << 32];
-    let mut b = common::packet(h, -722, &more);
+    let mut b = common::packet(h, -722, &pack(&[D(pos as u32), D(d as u32)]));
     if send(GetParent(h), 0x4E, b[1], b.as_mut_ptr() as isize) != 0 {
         return;
     }
-    let d = (b[3] >> 32) as i32;
+    let d = *(b.as_ptr().add(3) as *const i32).add(1);
     let to = with(h, |_, u: &mut Updown| {
         let (lo, hi) = (u.min.min(u.max), u.min.max(u.max));
         let to = pos.saturating_add(d);

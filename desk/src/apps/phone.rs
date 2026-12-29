@@ -1,7 +1,6 @@
 //! Telefono (docs/telefono.md §7): lo stesso cuore dell'app isolata (`haiku_telefono`,
 //! `apps/telefonocore`), che disegna a comandi coi segni del telefono (`iso::paint_icons`) e dichiara
-//! ☰, verbi, promemoria e riga in fondo (`iso::decl`). Qui il modem è quello finto e la cronologia
-//! parte da quella delle tavole; nel kernel la tiene l'app isolata. Sul telefono a tasti, in chiamata
+//! ☰, verbi, promemoria e riga in fondo (`iso::decl`). Senza una linea le chiamate non partono; nel kernel la tiene l'app isolata. Sul telefono a tasti, in chiamata
 //! il tasto rosso è Termina (`rosso`).
 use super::iso;
 use crate::app::*;
@@ -23,6 +22,8 @@ pub struct PhoneApp {
     /// Promemoria già dati al sistema (`Req::Alarms`).
     told: Option<Vec<(u32, String)>>,
     pub pronto: bool,
+    /// Minuto dell'ultima lettura della rubrica.
+    letta: u32,
 }
 
 impl Default for PhoneApp {
@@ -33,7 +34,8 @@ impl Default for PhoneApp {
 
 impl PhoneApp {
     pub fn new() -> PhoneApp {
-        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
+        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false, letta: u32::MAX };
+        a.t.ph.modem.online = false;
         a.sync();
         a
     }
@@ -85,13 +87,17 @@ impl App for PhoneApp {
         let now = minuti(t.year as i32, t.month, t.day, t.hour, t.min);
         if !self.pronto {
             (self.pronto, self.t.now) = (true, now);
-            self.t.esempio();
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             self.t.m.w = if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) };
             self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.sync();
         }
-        let r = self.t.tick(now * 60 + t.sec, now);
+        let mut r = self.t.tick(now * 60 + t.sec, now);
+        // La rubrica di sistema, riletta al più una volta al minuto.
+        if self.letta != now {
+            self.letta = now;
+            r |= self.t.contatti(core::str::from_utf8(&crate::rubrica_dati::read(0, usize::MAX >> 1)).unwrap_or(""));
+        }
         if r {
             self.sync();
         }

@@ -33,6 +33,7 @@ use haiku_testo::{canc, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
+mod profilo;
 const GTAG: char = '\u{2}';
 /// Separatore dei campi di un pezzo di allegato (`fid␃indice␃totale␃nome␃byte in esadecimale`).
 const ATAG: char = '\u{3}';
@@ -230,6 +231,14 @@ pub struct Messaggi {
     pub vault: Option<cifra::Cassaforte>,
     /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
     pub requests: Vec<(String, String)>,
+    /// Il nome dell'utente del sistema, e quello scelto con `/profilo`.
+    pub account: String,
+    pub profile: Option<String>,
+    /// Chiesto dall'utente: (ripristina?, frase).
+    pub backup: Option<(bool, String)>,
+    /// Nomi che gli altri dicono di sé (indirizzo, nome); e a chi ho già detto il mio.
+    names: Vec<(String, String)>,
+    told: Vec<String>,
     /// Allegati arrivati interi (nome, byte): li prende chi ospita il cuore (la scrivania li mette in Foto).
     pub inbox: Vec<(String, Vec<u8>)>,
     /// Vocale in registrazione: i secondi passati. Il microfono è di chi ospita il cuore, che poi chiama `attach`.
@@ -335,6 +344,11 @@ impl Messaggi {
             foto: false,
             picking: None,
             receipts: true,
+            account: String::new(),
+            profile: None,
+            backup: None,
+            names: Vec::new(),
+            told: Vec::new(),
             picked: None,
             replying: None,
             editing: None,
@@ -468,6 +482,22 @@ impl Messaggi {
             self.compose.clear();
             return;
         }
+        let typed = self.compose.trim();
+        if let Some((restore, p)) = typed.strip_prefix("/copia ").map(|p| (false, p)).or_else(|| typed.strip_prefix("/ripristina ").map(|p| (true, p))) {
+            if p.trim().chars().count() < 8 {
+                self.note = "La frase della copia: almeno 8 caratteri".into();
+            } else {
+                self.backup = Some((restore, p.trim().into()));
+                self.compose.clear();
+            }
+            return;
+        }
+        if let Some(n) = self.compose.trim().strip_prefix("/profilo ") {
+            let n = n.trim().to_string_();
+            self.set_profile(&n);
+            self.compose.clear();
+            return;
+        }
         let (text, now) = (card_from_command(self.compose.trim()), self.now);
         let Some(id) = self.sel else { return };
         if text.is_empty() {
@@ -529,6 +559,11 @@ impl Messaggi {
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: true, text, t: now, id: mid, reply, wait, next: now + 1, ..Msg::default() });
         }
+        let told: Vec<String> = wires.iter().map(|w| w.0.clone()).filter(|_| chan == Chan::Trama).collect();
+        // Il nome parte prima del messaggio.
+        for to in told {
+            self.tell_name(&to);
+        }
         for (to, w) in wires {
             self.out.push((chan, to, w));
         }
@@ -566,6 +601,10 @@ impl Messaggi {
         if self.blocked(&addr) {
             return true;
         }
+        if let Some(n) = text.strip_prefix(profilo::NTAG) {
+            self.learn_name(&addr, n);
+            return true;
+        }
         if let Some(rest) = text.strip_prefix(ATAG) {
             // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
             let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()).or_else(|| self.fellow(&addr));
@@ -600,7 +639,7 @@ impl Messaggi {
 
     /// Il nome di chi sta con me in un gruppo anche se non ci scriviamo a tu per tu.
     fn fellow(&self, addr: &str) -> Option<String> {
-        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| format!("Trama {}", &addr[..8.min(addr.len())]))
+        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| self.name_of(addr))
     }
 
     /// Spedisce un file nella conversazione aperta (solo Trama, da persona a persona): parte a pezzi,
@@ -806,7 +845,7 @@ impl Messaggi {
             return;
         }
         let (addr, text) = self.requests.remove(0);
-        let name = alloc::format!("Trama {}", &addr[..8.min(addr.len())]);
+        let name = self.name_of(&addr);
         if let Some(rest) = text.strip_prefix(GTAG) {
             self.add(Chan::Trama, &name, &addr);
             self.receive_group(&addr, &name, rest);
@@ -817,6 +856,7 @@ impl Messaggi {
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
             self.open(id);
+            self.tell_name(&addr);
         }
         self.req_open = !self.requests.is_empty();
     }
@@ -1236,6 +1276,11 @@ impl Messaggi {
                 self.compose = "/nome ".into();
                 (self.finding, self.punto) = (false, usize::MAX);
             }
+            18 | 19 if self.sel.is_some() => {
+                self.compose = if id == 18 { "/copia " } else { "/ripristina " }.into();
+                (self.finding, self.punto) = (false, usize::MAX);
+                self.note = "Scrivi una frase di almeno 8 caratteri e invia".into();
+            }
             13 => (self.picking, self.page, self.folder) = (Some(Vec::new()), false, 0),
             14 => self.leave(),
             15 => self.receipts ^= true,
@@ -1296,6 +1341,12 @@ impl Messaggi {
             let chains: Vec<String> = b.chains.iter().map(|c| format!("{}:{}:{}", c.0, cifra::hex(&c.1), cifra::hex(&c.2))).collect();
             o += &format!("B\t{}\t{}\t{}\t{}\t{}\n", b.id, cifra::hex(&b.secret), b.since, b.mine.map_or("-".into(), |m| cifra::hex(&m)), chains.join(","));
         }
+        if let Some(p) = &self.profile {
+            o += &format!("P\t{}\n", esc(p));
+        }
+        for (a, n) in &self.names {
+            o += &format!("N\t{a}\t{}\n", esc(n));
+        }
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -1346,6 +1397,8 @@ impl Messaggi {
             Some(Style { kind: KINDS.get(n(0)? as usize)?.0, radius: n(1)?.min(24), tail: n(2)? != 0, time: [TimePos::Inside, TimePos::Below, TimePos::Never][n(3)?.min(2) as usize] })
         };
         (self.chats.clear(), self.folders.clear(), self.requests.clear());
+        self.names.clear();
+        self.profile = None;
         (self.devices.clear(), self.alts.clear(), self.main.clear(), self.cert.clear());
         self.big.clear();
         for l in s.lines() {
@@ -1359,6 +1412,8 @@ impl Messaggi {
                     self.receipts = f.get(9) != Some(&"0");
                 }
                 ["F", n] => self.folders.push(unesc(n)),
+                ["P", n] => self.profile = Some(unesc(n)),
+                ["N", a, n] => self.names.push(((*a).into(), unesc(n))),
                 ["D", d] => self.devices.push(d.into()),
                 ["R", m, c] => (self.main, self.cert) = (m.into(), c.into()),
                 ["A", p, a] => self.alts.push((p.into(), a.into())),

@@ -128,9 +128,10 @@ impl Messaggi {
         if self.req_open && !self.requests.is_empty() {
             let (lh, sm) = (self.m.lh, self.small());
             let (addr, _) = &self.requests[0];
-            avatar(o, x + w / 2, y + lh * 3, lh * 3 / 2 + 4, addr);
+            let name = self.name_of(addr);
+            avatar(o, x + w / 2, y + lh * 3, lh * 3 / 2 + 4, &name);
             label(o, x + 12, y + lh * 5 + 4, w - 24, self.m.fs as u8, TEXT, 1 | 4, "Vuole scriverti con Trama");
-            fit(o, x + 12, y + lh * 6 + 8, w - 24, sm, TEXT2, false, &format!("Indirizzo {}…", cut(addr, 12)));
+            fit(o, x + 12, y + lh * 6 + 8, w - 24, sm, TEXT2, false, &format!("{name} · indirizzo {}…", cut(addr, 12)));
             label(o, x + 12, y + lh * 7 + 12, w - 24, sm, TEXT3, 4 | 8, "Il messaggio si legge dopo «Accetta». Se rifiuti, resta tutto com'è.");
             let (bw, by) = ((w - 36) / 2, y + lh * 9 + 8);
             let (ba, br) = ([x + 12, by, bw, lh + 12], [x + 24 + bw, by, bw, lh + 12]);
@@ -453,6 +454,8 @@ impl Messaggi {
         item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
         item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
         item(o, 12, none, "", "Rinomina");
+        item(o, 18, none, "", "Copia di sicurezza");
+        item(o, 19, none, "", "Ripristina la copia");
         item(o, 14, !group as u8, "", "Esci dal gruppo");
         item(o, 15, 0, "", if self.receipts { "Conferme di lettura: spegni" } else { "Conferme di lettura: accendi" });
         let quiet = self.cur().map_or(0, |c| c.quiet);
