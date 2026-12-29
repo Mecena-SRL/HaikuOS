@@ -63,6 +63,8 @@ pub(crate) enum Hit {
     Back,
     /// Il nome sopra la nota: si cambia.
     Rename,
+    /// La riga di «Trova»: il clic non va alla nota sotto.
+    Find,
     /// Voce del menu `/` (indice in `SLASH`).
     /// Carta della lavagna (nota): si apre, o si trascina in un'altra colonna.
     Card(usize),
@@ -197,6 +199,12 @@ pub struct Appunti {
     /// Per la scrivania: il file della nota segue il suo nome nuovo; la nota va nel Cestino.
     pub want_move: Vec<usize>,
     pub want_trash: Option<usize>,
+    /// Data di modifica di ogni nota (la dà la scrivania); chi non l'ha ancora è appena nata.
+    pub when: Vec<u32>,
+    /// Elenco per nome; di norma le più recenti stanno in cima.
+    pub by_name: bool,
+    /// «Trova» nella nota aperta: quel che si cerca.
+    pub find: Option<String>,
 }
 
 /// Modelli pronti: nome, nota nuova (`{{data}}` = oggi, `{{titolo}}` = nome). Quelli dell'utente stanno in `Modelli/`.
@@ -272,6 +280,9 @@ impl Appunti {
             ren_err: false,
             want_move: Vec::new(),
             want_trash: None,
+            when: Vec::new(),
+            by_name: false,
+            find: None,
             scelta: None,
             colora: None,
         };
@@ -338,9 +349,17 @@ impl Appunti {
             Filter::Folder(f) => (0..v.len()).filter(|&i| v[i].path.rsplit_once('/').is_some_and(|p| p.0 == f)).collect(),
             Filter::Tag(t) => (0..v.len()).filter(|&i| v[i].tags.iter().any(|x| x == t || x.starts_with(&format!("{t}/")))).collect(),
         };
+        // Prima le fissate; poi le più recenti, o per nome (col Diario davanti).
+        let name = |i: usize| v[i].name().to_lowercase();
         l.sort_by(|&a, &b| {
-            let d = |i: usize| v[i].name().starts_with("Diario ");
-            d(b).cmp(&d(a)).then_with(|| if d(a) && d(b) { v[b].path.cmp(&v[a].path) } else { v[a].name().to_lowercase().cmp(&v[b].name().to_lowercase()) })
+            self.pinned(b).cmp(&self.pinned(a)).then_with(|| {
+                if !self.by_name {
+                    let t = |i: usize| self.when.get(i).copied().unwrap_or(u32::MAX);
+                    return t(b).cmp(&t(a)).then_with(|| name(a).cmp(&name(b)));
+                }
+                let d = |i: usize| v[i].name().starts_with("Diario ");
+                d(b).cmp(&d(a)).then_with(|| if d(a) && d(b) { v[b].path.cmp(&v[a].path) } else { name(a).cmp(&name(b)) })
+            })
         });
         l
     }
@@ -368,7 +387,7 @@ impl Appunti {
         if self.cur.is_some_and(|c| c != i) {
             self.autoname();
         }
-        self.ren = None;
+        (self.ren, self.find) = (None, None);
         self.cur = Some(i);
         self.show_graph = false;
         let m = self.t.m;
@@ -677,7 +696,7 @@ impl Appunti {
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video.
     pub fn accanto(&self) -> Option<[i32; 4]> {
-        self.scelta.filter(|_| self.slash.is_none() && self.pick.is_none() && self.pw.is_none())
+        self.scelta.filter(|_| self.find.is_none() && self.slash.is_none() && self.pick.is_none() && self.pw.is_none())
     }
 
     /// Le righe scelte: riga, da, a.
@@ -785,6 +804,29 @@ impl Appunti {
         let (ctrl, alt) = (k & K_CTRL != 0, k & K_ALT != 0);
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
         let ch = char::from_u32(b).unwrap_or('\0').to_ascii_lowercase();
+        let in_note = self.cur.is_some() && !self.is_board() && self.pw.is_none() && !(self.narrow() && !self.page_note);
+        if ctrl && ch == 'f' && in_note {
+            self.ask_find();
+            return true;
+        }
+        if let Some(q) = &mut self.find {
+            match b {
+                27 => self.find = None,
+                13 => self.seek(if k & K_SHIFT != 0 { -1 } else { 1 }),
+                8 | K_PAROLA | K_TUTTO => {
+                    canc(q, b);
+                    self.seek(0);
+                }
+                _ => match char::from_u32(b).filter(|c| !c.is_control() && !ctrl) {
+                    Some(c) => {
+                        q.push(c);
+                        self.seek(0);
+                    }
+                    None => return false,
+                },
+            }
+            return true;
+        }
         if ctrl && ch == 'k' || ctrl && ch == 'f' {
             self.searching = true;
             self.filter = Filter::Search(String::new());
@@ -936,6 +978,9 @@ impl Appunti {
             8 => self.new_board(),
             13 => self.ask_name(),
             14 => self.want_trash = self.cur,
+            15 => self.pin(),
+            16 => self.ask_find(),
+            17 => self.by_name = !self.by_name,
             28 => {
                 self.pick = Some(self.model_names());
                 self.models = true;
@@ -1048,6 +1093,10 @@ impl Appunti {
             return true;
         }
         self.slash = None;
+        if h == Hit::Find {
+            return true;
+        }
+        self.find = None;
         if h != Hit::Rename {
             self.ren = None;
         }

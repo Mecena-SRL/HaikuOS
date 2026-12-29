@@ -73,7 +73,7 @@ fn la_tastiera_risponde_e_interrompe() {
 #[test]
 fn il_mouse_risponde_e_si_muove() {
     let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
-    let mut leggi = |m: &mut Macchina, f: &mut Finta| (io(m, f, 0x64, true, 0) & 0x21, io(m, f, 0x60, true, 0));
+    let leggi = |m: &mut Macchina, f: &mut Finta| (io(m, f, 0x64, true, 0) & 0x21, io(m, f, 0x60, true, 0));
     // Non abilitato: fermo. Abilitato: «ricevuto», poi pacchetti di tre byte dalla porta ausiliaria.
     m.d.topo(1, 5, 5);
     assert_eq!(leggi(&mut m, &mut f).0, 0);
@@ -167,4 +167,85 @@ fn il_disco_serve_una_lettura() {
     b.porta_scrivi(virtio::BASE + 8, 1, &mut ram, &mut d);
     assert_eq!(b.porta_scrivi(virtio::BASE + 16, 0, &mut ram, &mut d), Some(11));
     assert_eq!((ram[0x8800], &ram[0x9000..0x9200]), (0, &img[1024..1536]));
+}
+
+/// Un sito finto: risponde «ciao» a ciò che riceve e chiude.
+#[derive(Default)]
+struct Sito {
+    ricevuto: Vec<u8>,
+    dato: bool,
+    chiuse: u32,
+}
+
+impl crate::rete::Fuori for Sito {
+    fn apri(&mut self, ip: [u8; 4], porta: u16) -> Option<u32> {
+        assert_eq!((ip, porta), ([93, 184, 0, 1], 80));
+        Some(7)
+    }
+    fn stato(&mut self, _: u32) -> u64 {
+        4 | u64::from(!self.ricevuto.is_empty())
+    }
+    fn leggi(&mut self, _: u32, b: &mut [u8]) -> Option<usize> {
+        if core::mem::replace(&mut self.dato, true) {
+            return Some(0);
+        }
+        b[..4].copy_from_slice(b"ciao");
+        Some(4)
+    }
+    fn scrivi(&mut self, _: u32, d: &[u8]) -> usize {
+        self.ricevuto.extend_from_slice(d);
+        d.len()
+    }
+    fn fine(&mut self, _: u32) {}
+    fn chiudi(&mut self, _: u32) {
+        self.chiuse += 1;
+    }
+    fn risolvi(&mut self, _: &str) -> Option<[u8; 4]> {
+        None
+    }
+}
+
+#[test]
+fn l_ospite_parla_con_un_sito_attraverso_il_router() {
+    use smoltcp::iface::{Config, Interface, SocketSet};
+    use smoltcp::phy::{Loopback, Medium};
+    use smoltcp::socket::tcp;
+    use smoltcp::time::Instant;
+    use smoltcp::wire::{EthernetAddress, IpCidr, Ipv4Address};
+    // L'ospite è un'altra pila smoltcp; la sua «scheda» è una coda che svuotiamo a mano.
+    let mut filo = Loopback::new(Medium::Ethernet);
+    let mut iface = Interface::new(Config::new(EthernetAddress(crate::virtio::MAC).into()), &mut filo, Instant::ZERO);
+    iface.update_ip_addrs(|a| _ = a.push(IpCidr::new(Ipv4Address::new(10, 0, 3, 15).into(), 24)));
+    iface.routes_mut().add_default_ipv4_route(Ipv4Address::from(crate::rete::ROUTER)).unwrap();
+    let mut s = SocketSet::new(Vec::new());
+    let coda = || tcp::SocketBuffer::new(vec![0; 4096]);
+    let h = s.add(tcp::Socket::new(coda(), coda()));
+    s.get_mut::<tcp::Socket>(h).connect(iface.context(), (Ipv4Address::new(93, 184, 0, 1), 80), 40000).unwrap();
+    let (mut r, mut sito, mut letto) = (crate::rete::Uscita::new(0), Sito::default(), Vec::new());
+    for ms in 0..2000 {
+        use smoltcp::phy::{Device, RxToken, TxToken};
+        // Cio che l'ospite manda va al router; ciò che il router manda torna nella coda dell'ospite.
+        iface.poll_egress(Instant::from_millis(ms), &mut filo, &mut s);
+        let mut mandati = Vec::new();
+        while let Some((rx, _)) = filo.receive(Instant::from_millis(ms)) {
+            rx.consume(|p| mandati.push(p.to_vec()));
+        }
+        mandati.iter().for_each(|p| r.dal_ospite(p, ms as u64, &mut sito));
+        r.giro(ms as u64, &mut sito);
+        while let Some(p) = r.per_ospite() {
+            let (n, p) = (p.len(), p.to_vec());
+            filo.transmit(Instant::from_millis(ms)).unwrap().consume(n, |b| b.copy_from_slice(&p));
+            r.preso();
+            iface.poll_ingress_single(Instant::from_millis(ms), &mut filo, &mut s);
+        }
+        let t = s.get_mut::<tcp::Socket>(h);
+        if t.may_send() && t.send_queue() == 0 && sito.ricevuto.is_empty() {
+            t.send_slice(b"GET /").unwrap();
+        }
+        let _ = t.recv(|b| (letto.extend_from_slice(b), (b.len(), ())).1);
+        if t.state() == tcp::State::CloseWait {
+            t.close();
+        }
+    }
+    assert_eq!((sito.ricevuto.as_slice(), letto.as_slice(), sito.chiuse), (&b"GET /"[..], &b"ciao"[..], 1));
 }

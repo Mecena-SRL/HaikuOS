@@ -3,6 +3,16 @@
 use super::*;
 use haiku_md::canvas::{Canvas, NodeKind};
 
+/// La testata senza `fissata` (e senza testata, se c'era solo quella).
+fn unpin(src: &str) -> String {
+    let ls: Vec<&str> = src.split_inclusive('\n').collect();
+    let fence = |l: &&str| l.trim_end() == "---";
+    let Some(end) = ls.iter().skip(1).position(fence).filter(|_| ls.first().is_some_and(fence)).map(|e| e + 1) else { return src.into() };
+    let head: String = ls[1..end].iter().filter(|l| !l.starts_with("fissata:")).copied().collect();
+    let tail: String = ls[end + 1..].concat();
+    if head.is_empty() { tail } else { format!("{}{head}{}{tail}", ls[0], ls[end]) }
+}
+
 /// Riscrive il bersaglio dei `[[…]]` per cui `f` risponde; il codice recintato resta com'è.
 fn relink(src: &str, f: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
@@ -30,6 +40,75 @@ fn relink(src: &str, f: impl Fn(&str) -> Option<String>) -> String {
 }
 
 impl Appunti {
+    /// Date dei file (stesso ordine delle note): si riparte dalla prima dell'elenco.
+    pub fn dated(&mut self, when: Vec<u32>) {
+        self.when = when;
+        if let Some(&i) = self.list().first() {
+            self.cur = None;
+            self.open(i);
+        }
+        self.page_note = false;
+    }
+
+    /// Ha `fissata: true` nella testata.
+    pub fn pinned(&self, i: usize) -> bool {
+        self.vault.notes.get(i).is_some_and(|e| e.note.get("fissata") == Some(&haiku_md::Val::Bool(true)))
+    }
+
+    /// Si può fissare: una nota di testo, non cifrata (la testata cifrata la riscrive il sistema).
+    pub(crate) fn can_pin(&self) -> bool {
+        self.cur.is_some_and(|i| !locked(&self.notes[i].1) && !self.unlocked.contains(&i)) && !self.is_board()
+    }
+
+    /// Fissa la nota in cima all'elenco, o la toglie lasciando il file com'era.
+    pub fn pin(&mut self) {
+        let Some(i) = self.cur.filter(|_| self.can_pin()) else { return };
+        let src = self.t.text();
+        let new = if self.pinned(i) { unpin(&src) } else { haiku_md::props::set(&src, "fissata", "true") };
+        let c = self.t.cur;
+        let row = (c.row + new.matches('\n').count()).saturating_sub(src.matches('\n').count());
+        self.t.replace_range(at(0, 0), self.t_end(), &new);
+        self.t.go(at(row, c.col), false);
+        self.sync();
+    }
+
+    pub(crate) fn ask_find(&mut self) {
+        if self.cur.is_some() && !self.is_board() && self.pw.is_none() {
+            (self.find, self.page_note, self.show_graph, self.slash) = (Some(String::new()), true, false, None);
+        }
+    }
+
+    /// Dove sta quel che si cerca (riga, colonna), senza badare alle maiuscole.
+    pub(crate) fn found(&self) -> Vec<(usize, usize)> {
+        let low = |s: &str| s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<Vec<_>>();
+        let q = low(self.find.as_deref().unwrap_or(""));
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.t.lines.iter().enumerate();
+        rows.flat_map(|(r, l)| low(l).windows(q.len()).enumerate().filter(|w| w.1 == q).map(|w| (r, w.0)).collect::<Vec<_>>()).collect()
+    }
+
+    /// Inizio della scelta (o cursore).
+    pub(crate) fn here(&self) -> (usize, usize) {
+        let p = self.t.sel().map_or(self.t.cur, |s| s.0);
+        (p.row, p.col)
+    }
+
+    /// Sceglie un risultato: il successivo (1), il precedente (-1) o il primo da qui (0), girando in tondo.
+    pub(crate) fn seek(&mut self, d: i32) {
+        let v = self.found();
+        let p = self.here();
+        let hit = match d {
+            -1 => v.iter().rev().find(|&&m| m < p).or_else(|| v.last()),
+            _ => v.iter().find(|&&m| m > p || d == 0 && m == p).or_else(|| v.first()),
+        };
+        let Some(&(r, c)) = hit else { return };
+        let n = self.find.as_ref().map_or(0, |q| q.chars().count());
+        self.t.go(at(r, c), false);
+        self.t.go(at(r, c + n), true);
+    }
+
     /// Apre il campo col nome della nota.
     pub(crate) fn ask_name(&mut self) {
         self.ren = self.cur.map(|i| String::from(self.notes[i].0.trim_end_matches(".canvas")));

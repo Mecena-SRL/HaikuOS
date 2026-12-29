@@ -330,6 +330,8 @@ pub struct Iso {
     riapri: usize,
     /// Archivi: i pezzi di un file che sta scrivendo (op 26).
     pezzi: alloc::vec::Vec<u8>,
+    /// Anteprima: il testo che l'OCR sta leggendo, e se poi va negli appunti.
+    ocr: (String, bool),
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
     /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
@@ -383,7 +385,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), dati: None, doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), ocr: Default::default(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -742,6 +744,53 @@ impl Iso {
         Some(alloc::vec::Vec::new())
     }
 
+    /// Testo dalle immagini per Anteprima (`ia::leggi`, docs/ia-locale.md). Parte con op 29 `off` 0 (l'immagine
+    /// `h`, poi negli appunti) o op 26 (i punti di una pagina: larghezza u16 nel nome, `off` 1 = negli appunti);
+    /// op 29 `off` 1 fa un passo, `off` 2 e seguenti danno il testo a pezzi. Risposta: stato (0 legge, 1 fatto,
+    /// 2 errore) e testo.
+    fn ocr(&mut self, cx: &mut Ctx, op: u8, h: u16, off: u32, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        let stato = |s: u8, t: &[u8]| {
+            let mut v = alloc::vec![s];
+            v.extend_from_slice(t);
+            v
+        };
+        let inizio = if op == 26 {
+            let larga = u16::from_le_bytes([*d.get(1)?, *d.get(2)?]) as usize;
+            let px: alloc::vec::Vec<u32> = d.get(3..)?.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            Some((crate::ia::leggi(&px, larga), off != 0))
+        } else if off == 0 {
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let (b, _) = crate::ritocca::piena(cx.fs, f)?;
+            let b = crate::importa::entro(b, 2048);
+            Some((crate::ia::leggi(&b.px, b.w as usize), true))
+        } else {
+            None
+        };
+        if let Some((esito, copia)) = inizio {
+            self.ocr = (String::new(), copia);
+            return Some(match esito {
+                Ok(()) => stato(0, b""),
+                Err(e) => stato(2, e.as_bytes()),
+            });
+        }
+        if off >= 2 {
+            let t = self.ocr.0.as_bytes();
+            let at = (off as usize - 2).saturating_mul(4000).min(t.len());
+            return Some(stato(1, &t[at..t.len().min(at + 4000)]));
+        }
+        Some(match crate::ia::passo(&mut self.ocr.0) {
+            crate::ia::Passo::Finito => {
+                if self.ocr.1 && !self.ocr.0.trim().is_empty() {
+                    cx.clip.clear();
+                    cx.clip.push_str(self.ocr.0.trim_end());
+                }
+                stato(1, &[self.ocr.0.trim().is_empty() as u8])
+            }
+            crate::ia::Passo::Errore(e) => stato(2, e.as_bytes()),
+            _ => stato(0, b""),
+        })
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -805,6 +854,9 @@ impl Iso {
             }
             cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
             return Some(alloc::vec::Vec::new());
+        }
+        if (op == 29 && matches!(self.prog, 12 | PAGINE)) || (op == 26 && self.prog == PAGINE) {
+            return self.ocr(cx, op, h, off, &d);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
