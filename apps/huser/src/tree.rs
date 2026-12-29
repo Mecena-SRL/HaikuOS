@@ -63,7 +63,7 @@ struct Tree {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Item { mask: u32, h: usize, state: u32, which: u32, text: usize, cap: i32, image: i32, chosen: i32, inside: i32, param: isize }
-const WORDS: usize = core::mem::size_of::<Item>() / 8;
+const WORDS: usize = size_of::<Item>() / P;
 
 impl Tree {
     fn get(&self, i: usize) -> Option<&Node> {
@@ -109,10 +109,10 @@ impl Tree {
 /// `NMTREEVIEW`: la voce di prima e quella di adesso.
 unsafe fn event(h: Hwnd, codes: (i32, i32), action: u32, old: usize, new: usize, p: (i32, i32)) -> isize {
     let Some((a, b)) = with(h, |_, x: &mut Tree| (x.pack(old), x.pack(new))) else { return 0 };
-    let mut m = packet(h, if thin(h) { codes.0 } else { codes.1 }, &[0; 2 + 2 * WORDS]);
+    let mut m = packet(h, if thin(h) { codes.0 } else { codes.1 }, &[0; 3 + 2 * WORDS]);
     m[3] = action as usize;
     (m.as_mut_ptr().add(4) as *mut [Item; 2]).write([a, b]);
-    m[4 + 2 * WORDS] = p.0 as u32 as usize | (p.1 as u32 as usize) << 32;
+    (m.as_mut_ptr().add(4 + 2 * WORDS) as *mut [i32; 2]).write([p.0, p.1]);
     send(GetParent(h), 0x4E, m[1], m.as_mut_ptr() as isize)
 }
 /// `NMTVDISPINFO`: il testo va e viene.
@@ -493,7 +493,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         // `TVINSERTSTRUCT`: dentro a chi, dopo di chi, la voce.
         0x1100 => {
             let (up, after) = *(l as *const (usize, usize));
-            let p = &*((l + 16) as *const Item);
+            let p = &*((l + 2 * P as isize) as *const Item);
             let up = of(up);
             let t = if after as i32 == -0xFFFD { Some(lower(&given(p.text, big).unwrap_or_default())) } else { None };
             // In ordine: davanti alla prima che viene dopo.

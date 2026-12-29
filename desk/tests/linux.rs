@@ -664,8 +664,12 @@ fn comandi(prog: &[u8]) {
 /// Con `FOTO=cartella` salva quello che si vede.
 #[test]
 fn finestre() {
+    finestre_di(include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
+    finestre_di(include_bytes!("../../apps/bin/win-finestra-i686.exe"));
+}
+fn finestre_di(b: &[u8]) {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
+    let (mut t, id) = apri(b);
     // Il punto (x, y) della finestra: sopra ha solo l'intestazione.
     let punto = |t: &T, id: u32, h: i32, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - h + y) };
     let vai = |t: &mut T, (x, y): (i32, i32)| t.0.pointer(x, y);
@@ -721,9 +725,13 @@ fn finestre() {
 /// Un dialogo vero (`apps/win/controlli.c`): menu a tendina, appunti, un avviso che ferma la finestra sotto.
 #[test]
 fn dialogo_windows() {
+    dialogo_windows_di(include_bytes!("../../apps/bin/win-controlli-x86_64.exe"));
+    dialogo_windows_di(include_bytes!("../../apps/bin/win-controlli-i686.exe"));
+}
+fn dialogo_windows_di(b: &[u8]) {
     const CTRL: Mods = Mods { ctrl: true, ..Mods::NONE };
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-controlli-x86_64.exe"));
+    let (mut t, id) = apri(b);
     schermo(&mut t);
     assert_eq!(titoli(&mut t), ["Controlli"]);
     let punto = |t: &T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - 356 + y) };
