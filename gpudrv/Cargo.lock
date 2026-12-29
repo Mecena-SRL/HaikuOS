@@ -72,6 +72,8 @@ dependencies = [
  "haiku-nvgr",
  "haiku-virtio",
  "haudio",
+ "hdraw",
+ "hvideo",
 ]
 
 [[package]]
@@ -112,6 +114,26 @@ dependencies = [
  "haiku-uac",
  "haiku-usb",
  "haiku-virtio",
+ "prisma",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
+]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
+dependencies = [
+ "hvideo",
 ]
 
 [[package]]

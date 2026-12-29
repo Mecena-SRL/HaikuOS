@@ -20,7 +20,7 @@ impl Unit for u16 {
 impl Unit for u8 {
     fn n(self) -> u32 { self as u32 }
     fn of(c: u8) -> u8 { c }
-    fn read(s: &[u8]) -> String { String::from_utf8_lossy(s).into_owned() }
+    fn read(s: &[u8]) -> String { testo(s) }
     fn put(s: &str) -> Vec<u8> { s.bytes().chain([0]).collect() }
 }
 /// Il testo di `p`, senza lo zero.
@@ -156,7 +156,7 @@ macro_rules! both {
         mod $m {
             use super::*;
             type T = $u;
-            $(#[export_name = concat!("k_", stringify!($n), $s)] pub unsafe extern "C" fn $n($($p: $t),*) $(-> $r)? $b)*
+            $(#[export_name = concat!("k_", stringify!($n), $s)] pub unsafe extern "system" fn $n($($p: $t),*) $(-> $r)? $b)*
         }
     };
 }
@@ -256,14 +256,15 @@ both! {
     StrToIntEx(p: *const T, f: u32, o: *mut i32) -> i32 { let n = number(&T::read(t(p)), f & 1 != 0); *o = n.unwrap_or(0) as i32; n.is_some() as i32 }
     StrToInt64Ex(p: *const T, f: u32, o: *mut i64) -> i32 { let n = number(&T::read(t(p)), f & 1 != 0); *o = n.unwrap_or(0); n.is_some() as i32 }
     StrFormatKBSize(n: i64, o: *mut T, k: u32) -> *mut T { give_in(&format!("{} KB", (n + 1023) / 1024), o, k as usize); o }
-    StrFormatByteSize(n: i64, o: *mut T, k: u32) -> *mut T { give_in(&size(n), o, k as usize); o }
     SHStrDup(p: *const T, o: *mut *mut u16) -> i32 { let v = wide(T::read(t(p)).as_bytes()); *o = shell::hand(&v); if (*o).is_null() { 0x8007_000Eu32 as i32 } else { 0 } }
     // Che programma apre un tipo di file: qui lo decide la persona, fuori dal programma.
     AssocQueryString(_f: u32, _k: u32, _a: *const T, _e: *const T, _o: *mut T, _n: *mut u32) -> i32 { 0x8007_0483u32 as i32 }
 }
 k! {
-    fn StrFormatByteSize64A(n: i64, o: *mut u8, k: u32) -> *mut u8 { a::StrFormatByteSize(n, o, k) }
-    fn StrFormatByteSizeEx(n: u64, _f: u32, o: *mut u16, k: u32) -> i32 { w::StrFormatByteSize(n as i64, o, k); 0 }
+    fn StrFormatByteSizeA(n: u32, o: *mut u8, k: u32) -> *mut u8 { StrFormatByteSize64A(n as i64, o, k) }
+    fn StrFormatByteSize64A(n: i64, o: *mut u8, k: u32) -> *mut u8 { give_in(&size(n), o, k as usize); o }
+    fn StrFormatByteSizeW(n: i64, o: *mut u16, k: u32) -> *mut u16 { give_in(&size(n), o, k as usize); o }
+    fn StrFormatByteSizeEx(n: u64, _f: u32, o: *mut u16, k: u32) -> i32 { StrFormatByteSizeW(n as i64, o, k); 0 }
     fn SHAutoComplete(_h: usize, _f: u32) -> i32 { 0 }
     fn IsOS(_k: u32) -> i32 { 0 }
 }

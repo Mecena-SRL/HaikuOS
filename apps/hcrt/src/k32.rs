@@ -57,32 +57,53 @@ extern "system" {
     fn HaikuMessage(id: u32, o: *mut u16, n: u32) -> u32;
 }
 
-/// Chi aspetta al posto del programma: la cosa attesa e «basta», «ho finito», chi chiamare.
-pub struct Attesa { v: [Handle; 2], fine: Handle, to: usize, arg: usize, ms: u32, how: u32 }
+/// Chi aspetta al posto del programma: «basta» e la cosa attesa, «ho finito», chi chiamare. `refs`: il thread e chi l'ha chiesto; l'ultimo
+/// chiude tutto e avvisa `done`.
+pub struct Attesa { v: [Handle; 2], fine: Handle, to: usize, arg: usize, ms: u32, how: u32, orologio: bool, tid: u32, done: Handle, refs: AtomicU32 }
+unsafe fn aspetta(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32, orologio: bool) -> i32 {
+    let cosa = if orologio { CreateEventW(0, 0, 0, null()) } else { h };
+    *o = Box::into_raw(Box::new(Attesa { v: [CreateEventW(0, 1, 0, null()), cosa], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how, orologio, tid: 0, done: 0, refs: AtomicU32::new(2) }));
+    CloseHandle(CreateThread(0, 1 << 16, if orologio { batti } else { attendi } as *const () as usize, *o as usize, 0, null_mut()))
+}
+unsafe fn lascia(a: *mut Attesa) {
+    if (*a).refs.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let a = Box::from_raw(a);
+        CloseHandle(a.v[0]);
+        CloseHandle(a.fine);
+        if a.orologio { CloseHandle(a.v[1]); }
+        if a.done != 0 { SetEvent(a.done); }
+    }
+}
+/// Le sue chiamate sono finite? Chi lo chiede da una di quelle non aspetta sé stesso.
+unsafe fn finita(a: *mut Attesa) { if (*a).tid != GetCurrentThreadId() { WaitForSingleObject((*a).fine, u32::MAX); } }
 unsafe extern "system" fn attendi(a: *mut Attesa) -> u32 {
+    (*a).tid = GetCurrentThreadId();
     let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
     loop {
         let r = WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, (*a).ms);
-        if r != 0 && r != 258 { break; }
+        if r != 1 && r != 258 { break; }
         to((*a).arg, (r == 258) as u8);
         if (*a).how & 8 != 0 { break; }
     }
     SetEvent((*a).fine);
+    lascia(a);
     0
 }
 
-/// Un orologio: `v[0]` dice che i tempi sono cambiati, `ms` è la prossima volta, `how` ogni quanto.
+/// Un orologio: `v[1]` dice che i tempi sono cambiati, `ms` è la prossima volta, `how` ogni quanto.
 unsafe extern "system" fn batti(a: *mut Attesa) -> u32 {
+    (*a).tid = GetCurrentThreadId();
     let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
     let mut ms = (*a).ms;
     loop {
         match WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, ms) {
-            0 => ms = (*a).ms,
+            1 => ms = (*a).ms,
             258 => { to((*a).arg, 1); ms = if (*a).how == 0 { u32::MAX } else { (*a).how }; }
             _ => break,
         }
     }
     SetEvent((*a).fine);
+    lascia(a);
     0
 }
 /// Chiamate che un altro thread ha messo in coda a questo, dopo un'attesa che le lascia passare.
@@ -109,7 +130,7 @@ pub unsafe fn err(e: u32) -> u32 {
     0
 }
 /// Mette `s` in `o` con lo zero: dà quanto è lungo, o quanto posto serve se non ci sta.
-unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
+pub unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
     if s.len() as u32 >= n || o.is_null() {
         err(122);
         return s.len() as u32 + 1;
@@ -119,7 +140,7 @@ unsafe fn put<T: Copy + Default>(s: &[T], o: *mut T, n: u32) -> u32 {
     s.len() as u32
 }
 /// Una funzione che scrive testo largo in `(posto, misura)`, con la risposta stretta.
-unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
+pub unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
     let mut b = vec![0; 1024];
     let mut k = f(b.as_mut_ptr(), 1024);
     if k > 1024 {
@@ -129,7 +150,7 @@ unsafe fn via(o: *mut u8, n: u32, f: impl Fn(*mut u16, u32) -> u32) -> u32 {
     if k == 0 { 0 } else { put(&narrow(&b[..k as usize]), o, n) }
 }
 /// Copia in un posto di `n`, tagliando se serve; sempre con lo zero.
-unsafe fn cut<T: Copy + Default>(s: &[T], o: *mut T, n: usize) -> u32 {
+pub unsafe fn cut<T: Copy + Default>(s: &[T], o: *mut T, n: usize) -> u32 {
     if n == 0 || o.is_null() {
         return 0;
     }
@@ -162,7 +183,7 @@ k! {
     }
     fn CompareStringEx(_l: usize, f: u32, a: *const u16, n: i32, b: *const u16, m: i32, _v: usize, _r: usize, _p: usize) -> i32 { CompareStringW(0x400, f, a, n, b, m) }
     fn LCMapStringA(l: u32, f: u32, a: *const u8, n: i32, o: *mut u8, m: i32) -> i32 {
-        let s = String::from_utf8_lossy(given(a, n, string::strlen(a))).encode_utf16().collect::<Vec<u16>>();
+        let s = testo(given(a, n, string::strlen(a))).encode_utf16().collect::<Vec<u16>>();
         let mut b = vec![0; s.len() * 3 + 8];
         let k = LCMapStringW(l, f, s.as_ptr(), s.len() as i32, b.as_mut_ptr(), b.len() as i32);
         let r = narrow(&b[..k.max(0) as usize]);
@@ -178,7 +199,7 @@ k! {
     }
     fn FormatMessageA(f: u32, src: *const u8, id: u32, lang: u32, o: *mut u8, n: u32, args: *const usize) -> u32 {
         // I valori `%1` sono testo stretto.
-        let s = if f & 0x400 != 0 { compose(&String::from_utf8_lossy(bytes(src)), args, f, |p| String::from_utf8_lossy(bytes(p as *const u8)).into_owned()) } else { match system(id) { Some(s) => s, None => return err(317) } };
+        let s = if f & 0x400 != 0 { compose(&testo(bytes(src)), args, f, |p| String::from_utf8_lossy(bytes(p as *const u8)).into_owned()) } else { match system(id) { Some(s) => s, None => return err(317) } };
         let _ = lang;
         if f & 0x100 != 0 {
             let p = GlobalAlloc(0x40, (s.len() + 1).max(n as usize)) as *mut u8;
@@ -222,12 +243,13 @@ unsafe fn compose(s: &str, args: *const usize, f: u32, text: impl Fn(usize) -> S
                 let mut how = String::new();
                 if it.peek() == Some(&'!') { it.next(); how = it.by_ref().take_while(|c| *c != '!').collect(); }
                 let v = *args.add(n - 1);
+                let long = (args.add(n - 1) as *const u64).read_unaligned();
                 o.push_str(&match how.chars().last() {
                     None | Some('s' | 'S') => text(v),
-                    Some('d' | 'i') => if how.contains("64") { format!("{}", v as i64) } else { format!("{}", v as i32) },
-                    Some('u') => if how.contains("64") { format!("{v}") } else { format!("{}", v as u32) },
+                    Some('d' | 'i') => if how.contains("64") { format!("{}", long as i64) } else { format!("{}", v as i32) },
+                    Some('u') => if how.contains("64") { format!("{long}") } else { format!("{}", v as u32) },
                     Some('c' | 'C') => char::from_u32(v as u32).unwrap_or('?').into(),
-                    _ => if how.contains("64") || how.ends_with('p') { format!("{v:x}") } else if how.contains("08") { format!("{:08x}", v as u32) } else { format!("{:x}", v as u32) },
+                    _ => if how.contains("64") { format!("{long:x}") } else if how.ends_with('p') { format!("{v:x}") } else if how.contains("08") { format!("{:08x}", v as u32) } else { format!("{:x}", v as u32) },
                 });
             }
             Some(c) => o.push(c),
@@ -263,7 +285,12 @@ k! {
     fn GetTempPathA(n: u32, o: *mut u8) -> u32 { via(o, n, |b, n| GetTempPathW(n, b)) }
     fn GetWindowsDirectoryA(o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetWindowsDirectoryW(b, n)) }
     fn GetSystemWindowsDirectoryW(o: *mut u16, n: u32) -> u32 { GetWindowsDirectoryW(o, n) }
-    fn GetSystemWow64DirectoryW(_o: *mut u16, _n: u32) -> u32 { err(120) }
+    fn GetSystemWow64DirectoryW(o: *mut u16, n: u32) -> u32 { let v = wide(b"C:\\Windows\\SysWOW64"); if n < 20 { return 20; } copy(v.as_ptr(), o, 20); 19 }
+    fn GetSystemWow64DirectoryA(o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetSystemWow64DirectoryW(b, n)) }
+    // Un programma a 32 bit vede già il vero `System32`: non c'è niente da spegnere.
+    fn Wow64DisableWow64FsRedirection(o: *mut usize) -> i32 { *o = 0; 1 }
+    fn Wow64RevertWow64FsRedirection(_o: usize) -> i32 { 1 }
+    fn Wow64EnableWow64FsRedirection(_on: u8) -> u8 { 1 }
     fn GetModuleFileNameA(m: usize, o: *mut u8, n: u32) -> u32 { via(o, n, |b, n| GetModuleFileNameW(m, b, n)) }
     fn GetFullPathNameA(p: *const u8, n: u32, o: *mut u8, name: *mut *mut u8) -> u32 {
         let p = w(p);
@@ -413,7 +440,13 @@ k! {
     fn HeapUnlock(_h: usize) -> i32 { 1 }
     fn HeapSetInformation(_h: usize, _c: i32, _p: usize, _n: usize) -> i32 { 1 }
     fn HeapQueryInformation(_h: usize, _c: i32, p: *mut u32, _n: usize, k: *mut usize) -> i32 { if !p.is_null() { *p = 2; } if !k.is_null() { *k = 4; } 1 }
-    fn GlobalMemoryStatus(o: *mut usize) { let mut b = [64u64, 0, 0, 0, 0, 0, 0, 0]; GlobalMemoryStatusEx(b.as_mut_ptr() as *mut u8); *o = (b[0] >> 32 << 32) as usize | 56; for i in 1..7 { *o.add(i) = b[i] as usize; } }
+    /// Chi è a 32 bit non si aspetta di sentire più di 2 GB.
+    fn GlobalMemoryStatus(o: *mut u32) {
+        let mut b = [64u64, 0, 0, 0, 0, 0, 0, 0];
+        GlobalMemoryStatusEx(b.as_mut_ptr() as *mut u8);
+        (*o, *o.add(1)) = (8 + 6 * P as u32, (b[0] >> 32) as u32);
+        for i in 0..6 { *(o.add(2) as *mut usize).add(i) = b[i + 1].min(isize::MAX as u64) as usize; }
+    }
     /// In KB, tutta quella che c'è.
     fn GetPhysicallyInstalledSystemMemory(o: *mut u64) -> i32 { let mut b = [64u64, 0, 0, 0, 0, 0, 0, 0]; GlobalMemoryStatusEx(b.as_mut_ptr() as *mut u8); *o = b[1] >> 10; 1 }
     /// Come `GetCPInfo`, più il carattere di ripiego, il numero (sempre UTF-8) e il nome.
@@ -452,7 +485,7 @@ unsafe fn name(p: *const u16) -> Name {
 unsafe fn root(m: usize) -> Option<(usize, usize)> {
     let m = if m == 0 { GetModuleHandleW(null()) } else { m & !3 };
     let opt = m + *((m + 60) as *const u32) as usize + 24;
-    let rva = *((opt + 128) as *const u32) as usize;
+    let rva = *((opt + if *(opt as *const u16) == 0x10B { 112 } else { 128 }) as *const u32) as usize;
     (rva != 0).then_some((m, m + rva))
 }
 unsafe fn dir(top: usize, at: usize) -> Vec<(Name, usize, bool)> {
@@ -564,11 +597,11 @@ k! {
     fn GetTimeFormatEx(_l: usize, f: u32, s: *const St, p: *const u16, o: *mut u16, n: i32) -> i32 { GetTimeFormatW(0x400, f, s, p, o, n) }
 }
 /// Risposta di chi conta anche lo zero; con `n` 0 dice solo quanto posto serve.
-unsafe fn give_to(s: String, o: *mut u16, n: i32) -> i32 {
+pub unsafe fn give_to(s: String, o: *mut u16, n: i32) -> i32 {
     let s: Vec<u16> = s.encode_utf16().collect();
     if n == 0 { s.len() as i32 + 1 } else if s.len() as i32 >= n { err(122) as i32 } else { put(&s, o, n as u32) as i32 + 1 }
 }
-unsafe fn give_to_a(s: String, o: *mut u8, n: i32) -> i32 {
+pub unsafe fn give_to_a(s: String, o: *mut u8, n: i32) -> i32 {
     if n == 0 { s.len() as i32 + 1 } else if s.len() as i32 >= n { err(122) as i32 } else { put(s.as_bytes(), o, n as u32) as i32 + 1 }
 }
 /// Una data o un'ora scritta secondo `p` («dd/MM/yyyy»), o come vuole la lingua.
@@ -682,8 +715,8 @@ k! {
     fn LCIDToLocaleName(l: u32, o: *mut u16, n: i32, _f: u32) -> i32 { give_to(info(italian(l), 0x5C), o, n) }
     fn GetUserDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
     fn GetSystemDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
-    fn EnumSystemLocalesW(f: unsafe extern "C" fn(*const u16) -> i32, _k: u32) -> i32 { for l in [&b"00000410"[..], b"00000409"] { if f(wide(l).as_ptr()) == 0 { break; } } 1 }
-    fn EnumSystemLocalesA(f: unsafe extern "C" fn(*const u8) -> i32, _k: u32) -> i32 { for l in [c"00000410", c"00000409"] { if f(l.as_ptr().cast()) == 0 { break; } } 1 }
+    fn EnumSystemLocalesW(f: unsafe extern "system" fn(*const u16) -> i32, _k: u32) -> i32 { for l in [&b"00000410"[..], b"00000409"] { if f(wide(l).as_ptr()) == 0 { break; } } 1 }
+    fn EnumSystemLocalesA(f: unsafe extern "system" fn(*const u8) -> i32, _k: u32) -> i32 { for l in [c"00000410", c"00000409"] { if f(l.as_ptr().cast()) == 0 { break; } } 1 }
     /// Con i punti delle migliaia; quante cifre dopo la virgola lo dice il programma, o due.
     fn GetCurrencyFormatW(l: u32, f: u32, v: *const u16, _fmt: usize, o: *mut u16, n: i32) -> i32 {
         let k = GetNumberFormatW(l, f, v, null(), core::ptr::null_mut(), 0) + 2;
@@ -761,7 +794,26 @@ unsafe extern "system" fn work(w: *mut Work) -> u32 {
 
 type Tocca = unsafe extern "system" fn(*mut Ora, usize, *mut Ora, u32);
 /// Chi si chiama quando scatta un orologio o finisce un'attesa.
-pub struct Ora { f: Tocca, x: usize, a: *mut Attesa }
+/// `prima`: l'attesa che c'era prima di questa, se qualcuno volesse sapere che ha finito.
+pub struct Ora { f: Tocca, x: usize, a: *mut Attesa, prima: *mut Attesa }
+unsafe fn basta(o: *mut Ora) {
+    let a = core::mem::replace(&mut (*o).a, null_mut());
+    if a.is_null() { return; }
+    SetEvent((*a).v[0]);
+    let p = core::mem::replace(&mut (*o).prima, a);
+    if !p.is_null() { lascia(p); }
+}
+/// Le pagine da un byte per carattere: Windows occidentale, Latin-1, ASCII.
+fn latina(cp: u32) -> bool { matches!(cp, 1252 | 28591 | 20127) }
+unsafe fn chiudi(o: *mut Ora) {
+    basta(o);
+    let p = core::mem::replace(&mut (*o).prima, null_mut());
+    if !p.is_null() { lascia(p); }
+}
+unsafe fn aspetta_tutte(o: *mut Ora, via: i32) {
+    if via != 0 { basta(o); }
+    if !(*o).prima.is_null() { finita((*o).prima); }
+}
 unsafe extern "system" fn tocca(o: *mut Ora, late: u8) { ((*o).f)(o, (*o).x, o, if late != 0 { 258 } else { 0 }) }
 /// Fra quanti millisecondi: un'ora (positiva), o un tempo da adesso (negativo), in decimi di milionesimo di secondo. Nullo: mai.
 unsafe fn fra(when: *const i64) -> u32 {
@@ -773,7 +825,45 @@ unsafe fn fra(when: *const i64) -> u32 {
 
 // ---- Il sistema e il programma ----
 k! {
-    fn GetStartupInfoA(o: *mut u8) { core::ptr::write_bytes(o, 0, 104); *o = 104; }
+    // Le pagine di codici: quella del sistema è UTF-8 (`testo`), più la 1252 dei programmi vecchi. Un byte che non va diventa `U+FFFD`, o con `f & 8` fa dire di no a chi ha chiesto proprio UTF-8.
+    fn MultiByteToWideChar(cp: u32, f: u32, p: *const u8, n: i32, o: *mut u16, room: i32) -> i32 {
+        if p.is_null() || n == 0 { return err(87) as i32; }
+        let (room, mut k) = (room.max(0) as usize, 0);
+        let mut put = |c: u16| { if k < room { *o.add(k) = c; } k += 1; };
+        let b = core::slice::from_raw_parts(p, if n < 0 { string::strlen(p) + 1 } else { n as usize });
+        if latina(cp) {
+            b.iter().for_each(|&c| put(latin(c) as u16));
+        } else if cp < 4 && core::str::from_utf8(b).is_err() {
+            testo(b).encode_utf16().for_each(&mut put);
+        } else {
+            for c in b.utf8_chunks() {
+                c.valid().encode_utf16().for_each(&mut put);
+                if !c.invalid().is_empty() {
+                    if f & 8 != 0 && cp == 65001 { return err(1113) as i32; }
+                    put(0xFFFD);
+                }
+            }
+        }
+        if room != 0 && k > room { return err(122) as i32; }
+        k as i32
+    }
+    fn WideCharToMultiByte(cp: u32, _f: u32, p: *const u16, n: i32, o: *mut u8, room: i32, other: *const u8, manca: *mut i32) -> i32 {
+        if p.is_null() || n == 0 { return err(87) as i32; }
+        let (room, mut k, mut b, mut lost) = (room.max(0) as usize, 0, [0; 4], false);
+        let mut put = |x: u8| { if k < room { *o.add(k) = x; } k += 1; };
+        for c in char::decode_utf16(core::slice::from_raw_parts(p, if n < 0 { string::wcslen(p) + 1 } else { n as usize }).iter().copied()) {
+            let c = c.unwrap_or('\u{FFFD}');
+            if latina(cp) {
+                put((0..=255).find(|&x| latin(x) == c).unwrap_or_else(|| { lost = true; if other.is_null() { b'?' } else { *other } }));
+            } else {
+                c.encode_utf8(&mut b).bytes().for_each(&mut put);
+            }
+        }
+        if !manca.is_null() { *manca = lost as i32; }
+        if room != 0 && k > room { return err(122) as i32; }
+        k as i32
+    }
+    fn GetStartupInfoA(o: *mut u8) { core::ptr::write_bytes(o, 0, spawn::INFO); *o = spawn::INFO as u8; }
     fn GetEnvironmentVariableA(k: *const u8, o: *mut u8, n: u32) -> u32 { let k = w(k); via(o, n, |b, n| GetEnvironmentVariableW(k.p(), b, n)) }
     fn SetEnvironmentVariableA(k: *const u8, v: *const u8) -> i32 { SetEnvironmentVariableW(w(k).p(), w(v).p()) }
     fn ExpandEnvironmentStringsW(p: *const u16, o: *mut u16, n: u32) -> u32 { let r = expand(units(p)); if r.len() as u32 + 1 <= n { put(&r, o, n); } r.len() as u32 + 1 }
@@ -781,36 +871,49 @@ k! {
     // Privilegi, utenti e permessi sui file di Windows: nella sandbox non ce ne sono, e i programmi ne fanno a meno.
     fn OpenThreadToken(_t: Handle, _a: u32, _s: i32, o: *mut usize) -> i32 { *o = 0; err(1008) as i32 }
     // Nessun certificato: di chi fidarsi lo sa il sistema.
-    fn CertOpenStore() -> usize { err(2) as usize }
-    fn CertOpenSystemStoreW() -> usize { err(2) as usize }
-    fn CertCloseStore() -> i32 { 1 }
-    fn CertEnumCertificatesInStore() -> usize { 0 }
-    fn CertFindCertificateInStore() -> usize { 0 }
-    fn CertCreateCertificateContext() -> usize { err(2) as usize }
+    fn CertOpenStore(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> usize { err(2) as usize }
+    fn CertOpenSystemStoreW(_a: usize, _b: usize) -> usize { err(2) as usize }
+    fn CertCloseStore(_a: usize, _b: usize) -> i32 { 1 }
+    fn CertEnumCertificatesInStore(_a: usize, _b: usize) -> usize { 0 }
+    fn CertFindCertificateInStore(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize) -> usize { 0 }
+    fn CertCreateCertificateContext(_a: usize, _b: usize, _c: usize) -> usize { err(2) as usize }
     fn CertDuplicateCertificateContext(c: usize) -> usize { c }
-    fn CertFreeCertificateContext() -> i32 { 1 }
-    fn CertFreeCertificateChain() {}
-    fn CertGetCertificateChain() -> i32 { 0 }
-    fn CertGetCertificateContextProperty() -> i32 { 0 }
-    fn CertAddCertificateContextToStore() -> i32 { 0 }
-    fn NetShareEnum() -> u32 { 50 }
-    fn NetApiBufferFree(_p: usize) -> u32 { 0 }
-    /// Un thread aspetta e poi chiama (`how & 8`: una volta sola).
-    fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 {
-        *o = Box::into_raw(Box::new(Attesa { v: [h, CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how }));
-        CloseHandle(CreateThread(0, 1 << 16, attendi as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
+    fn CertFreeCertificateContext(_a: usize) -> i32 { 1 }
+    fn CertFreeCertificateChain(_a: usize) {}
+    fn CertGetCertificateChain(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> i32 { 0 }
+    fn CertGetCertificateContextProperty(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { 0 }
+    fn CertAddCertificateContextToStore(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { 0 }
+    fn NetShareEnum(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize) -> u32 { 50 }
+    fn NetApiBufferFree(p: usize) -> u32 { stdlib::free(p as *mut u8); 0 }
+    /// `WKSTA_INFO_100` e `_101`: che Windows è, e come si chiama il computer.
+    fn NetWkstaGetInfo(_s: usize, k: u32, o: *mut *mut usize) -> u32 {
+        if !matches!(k, 100 | 101) { return 124; }
+        let p = stdlib::calloc(1, 6 * P + 64) as *mut usize;
+        let name = wide(b"HAIKU").into_iter().chain(wide(b"WORKGROUP")).chain([0]).collect::<Vec<_>>();
+        let t = p.add(6) as *mut u16;
+        copy(name.as_ptr(), t, name.len());
+        *(p as *mut u32) = 500;
+        (*p.add(1), *p.add(2)) = (t as usize, t.add(6) as usize);
+        *(p.add(3) as *mut [u32; 2]) = [10, 0];
+        *p.add(if P == 8 { 4 } else { 5 }) = t.add(16) as usize;
+        *o = p;
+        0
     }
+    /// Del calendario gregoriano si chiedono l'era e da che anno conta.
+    fn EnumCalendarInfoW(f: unsafe extern "system" fn(*const u16) -> i32, _l: u32, _c: u32, k: u32) -> i32 { match k { 3 => _ = f(wide(b"0").as_ptr()), 4 => _ = f(wide(b"d.C.").as_ptr()), _ => {} } 1 }
+    fn EnumCalendarInfoA(f: unsafe extern "system" fn(*const u8) -> i32, _l: u32, _c: u32, k: u32) -> i32 { match k { 3 => _ = f(c"0".as_ptr().cast()), 4 => _ = f(c"d.C.".as_ptr().cast()), _ => {} } 1 }
+    /// Un thread aspetta e poi chiama (`how & 8`: una volta sola).
+    fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 { aspetta(o, h, to, arg, ms, how, false) }
     fn UnregisterWaitEx(a: *mut Attesa, done: Handle) -> i32 {
-        SetEvent((*a).v[1]);
-        if done == usize::MAX { WaitForSingleObject((*a).fine, u32::MAX); } else if done != 0 { SetEvent(done); }
+        if done != usize::MAX { (*a).done = done; }
+        SetEvent((*a).v[0]);
+        if done == usize::MAX { finita(a); }
+        lascia(a);
         1
     }
-    fn UnregisterWait(a: *mut Attesa) -> i32 { SetEvent((*a).v[1]) }
-    fn CreateTimerQueueTimer(o: *mut *mut Attesa, _q: Handle, to: usize, arg: usize, ms: u32, each: u32, _how: u32) -> i32 {
-        *o = Box::into_raw(Box::new(Attesa { v: [CreateEventW(0, 0, 0, null()), CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how: each }));
-        CloseHandle(CreateThread(0, 1 << 16, batti as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
-    }
-    fn ChangeTimerQueueTimer(_q: Handle, a: *mut Attesa, ms: u32, each: u32) -> i32 { ((*a).ms, (*a).how) = (ms, each); SetEvent((*a).v[0]) }
+    fn UnregisterWait(a: *mut Attesa) -> i32 { UnregisterWaitEx(a, 0) }
+    fn CreateTimerQueueTimer(o: *mut *mut Attesa, _q: Handle, to: usize, arg: usize, ms: u32, each: u32, _how: u32) -> i32 { aspetta(o, 0, to, arg, ms, each, true) }
+    fn ChangeTimerQueueTimer(_q: Handle, a: *mut Attesa, ms: u32, each: u32) -> i32 { ((*a).ms, (*a).how) = (ms, each); SetEvent((*a).v[1]) }
     fn DeleteTimerQueueTimer(_q: Handle, a: *mut Attesa, done: Handle) -> i32 { UnregisterWaitEx(a, done) }
     fn SleepEx(ms: u32, alert: i32) -> u32 { in_coda(HaikuSleep(ms, alert)) }
     fn WaitForSingleObjectEx(h: Handle, ms: u32, alert: i32) -> u32 { in_coda(HaikuWaitOne(h, ms, alert)) }
@@ -834,12 +937,12 @@ k! {
     fn VirtualUnlock(_p: usize, _n: usize) -> i32 { 1 }
     fn CheckRemoteDebuggerPresent(_p: usize, o: *mut i32) -> i32 { *o = 0; 1 }
     fn WTSGetActiveConsoleSessionId() -> u32 { 1 }
-    fn WTSQuerySessionInformationW() -> i32 { 0 }
+    fn WTSQuerySessionInformationW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> i32 { 0 }
     fn WTSFreeMemory(_p: usize) {}
-    fn GetVolumePathNamesForVolumeNameW() -> i32 { err(2) as i32 }
+    fn GetVolumePathNamesForVolumeNameW(_a: usize, _b: usize, _c: usize, _d: usize) -> i32 { err(2) as i32 }
     fn RegisterEventSourceW(_s: usize, _n: usize) -> usize { 1 }
     fn DeregisterEventSource(_h: usize) -> i32 { 1 }
-    fn ReportEventW() -> i32 { 1 }
+    fn ReportEventW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize, _i: usize) -> i32 { 1 }
     fn AdjustTokenPrivileges(_t: usize, _off: i32, _n: usize, _k: u32, _p: usize, _r: usize) -> i32 { err(6) as i32 }
     fn LookupPrivilegeValueW(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
     fn LookupPrivilegeValueA(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
@@ -885,8 +988,8 @@ k! {
         1
     }
     fn VerifyVersionInfoA(v: *const u32, t: u32, m: u64) -> i32 { VerifyVersionInfoW(v, t, m) }
-    fn IsWow64Process(_h: Handle, o: *mut i32) -> i32 { *o = 0; 1 }
-    fn IsWow64Process2(_h: Handle, a: *mut u16, b: *mut u16) -> i32 { *a = 0; if !b.is_null() { *b = 0x8664; } 1 }
+    fn IsWow64Process(_h: Handle, o: *mut i32) -> i32 { *o = SMALL as i32; 1 }
+    fn IsWow64Process2(_h: Handle, a: *mut u16, b: *mut u16) -> i32 { *a = if SMALL { 0x14C } else { 0 }; if !b.is_null() { *b = 0x8664; } 1 }
     fn GetProductInfo(_a: u32, _b: u32, _c: u32, _d: u32, o: *mut u32) -> i32 { *o = 0x30; 1 }
     fn GetComputerNameW(o: *mut u16, n: *mut u32) -> i32 { GetComputerNameExW(0, o, n) }
     fn GetComputerNameA(o: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 256], 256); GetComputerNameExW(0, b.as_mut_ptr(), &mut k); let r = narrow(&b[..k as usize]); let ok = (r.len() as u32) < *n; *n = if ok { put(&r, o, *n) } else { r.len() as u32 + 1 }; ok as i32 }
@@ -901,17 +1004,17 @@ k! {
     fn CryptGenRandom(_h: usize, n: u32, o: *mut u8) -> i32 { SystemFunction036(o, n) as i32 }
     fn CryptReleaseContext(_h: usize, _f: u32) -> i32 { 1 }
     // Entrare in rete con l'utente di un dominio (SSPI): qui un dominio non c'è, e i programmi provano in un altro modo.
-    fn AcquireCredentialsHandleW() -> u32 { 0x8009_030E }
-    fn AcquireCredentialsHandleA() -> u32 { 0x8009_030E }
-    fn InitializeSecurityContextW() -> u32 { 0x8009_0302 }
-    fn InitializeSecurityContextA() -> u32 { 0x8009_0302 }
-    fn QueryContextAttributesW() -> u32 { 0x8009_0301 }
-    fn QueryContextAttributesA() -> u32 { 0x8009_0301 }
-    fn MakeSignature() -> u32 { 0x8009_0301 }
-    fn VerifySignature() -> u32 { 0x8009_0301 }
-    fn DeleteSecurityContext() -> u32 { 0 }
-    fn FreeCredentialsHandle() -> u32 { 0 }
-    fn FreeContextBuffer() -> u32 { 0 }
+    fn AcquireCredentialsHandleW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize, _i: usize) -> u32 { 0x8009_030E }
+    fn AcquireCredentialsHandleA(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize, _i: usize) -> u32 { 0x8009_030E }
+    fn InitializeSecurityContextW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize, _i: usize, _j: usize, _k: usize, _l: usize) -> u32 { 0x8009_0302 }
+    fn InitializeSecurityContextA(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize, _i: usize, _j: usize, _k: usize, _l: usize) -> u32 { 0x8009_0302 }
+    fn QueryContextAttributesW(_a: usize, _b: usize, _c: usize) -> u32 { 0x8009_0301 }
+    fn QueryContextAttributesA(_a: usize, _b: usize, _c: usize) -> u32 { 0x8009_0301 }
+    fn MakeSignature(_a: usize, _b: usize, _c: usize, _d: usize) -> u32 { 0x8009_0301 }
+    fn VerifySignature(_a: usize, _b: usize, _c: usize, _d: usize) -> u32 { 0x8009_0301 }
+    fn DeleteSecurityContext(_a: usize) -> u32 { 0 }
+    fn FreeCredentialsHandle(_a: usize) -> u32 { 0 }
+    fn FreeContextBuffer(_a: usize) -> u32 { 0 }
     fn GetSystemPowerStatus(o: *mut u8) -> i32 { copy([1, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255].as_ptr(), o, 12); 1 }
     fn GetPriorityClass(_h: Handle) -> u32 { 0x20 }
     fn SetPriorityClass(_h: Handle, _c: u32) -> i32 { 1 }
@@ -1001,20 +1104,20 @@ k! {
     fn TrySubmitThreadpoolCallback(f: unsafe extern "system" fn(*mut Work, usize, *mut Work), x: usize, env: usize) -> i32 { let w = CreateThreadpoolWork(f, x, env); SubmitThreadpoolWork(w); CloseThreadpoolWork(w); 1 }
     // `TP_TIMER` e `TP_WAIT`: gli stessi orologi e le stesse attese di sopra, che chiamano a modo loro.
     fn CreateThreadpoolTimer(f: Tocca, x: usize, _env: usize) -> *mut Ora {
-        let o = Box::into_raw(Box::new(Ora { f, x, a: null_mut() }));
+        let o = Box::into_raw(Box::new(Ora { f, x, a: null_mut(), prima: null_mut() }));
         CreateTimerQueueTimer(&mut (*o).a, 0, tocca as *const () as usize, o as usize, !0, 0, 0);
         o
     }
     fn SetThreadpoolTimer(o: *mut Ora, when: *const i64, each: u32, _w: u32) { ChangeTimerQueueTimer(0, (*o).a, fra(when), each); }
-    fn CloseThreadpoolTimer(o: *mut Ora) { UnregisterWaitEx((*o).a, 0); }
+    fn CloseThreadpoolTimer(o: *mut Ora) { chiudi(o); }
     fn WaitForThreadpoolTimerCallbacks(_o: *mut Ora, _drop: i32) {}
-    fn CreateThreadpoolWait(f: Tocca, x: usize, _env: usize) -> *mut Ora { Box::into_raw(Box::new(Ora { f, x, a: null_mut() })) }
+    fn CreateThreadpoolWait(f: Tocca, x: usize, _env: usize) -> *mut Ora { Box::into_raw(Box::new(Ora { f, x, a: null_mut(), prima: null_mut() })) }
     fn SetThreadpoolWait(o: *mut Ora, h: Handle, when: *const i64) {
-        CloseThreadpoolWait(o);
+        basta(o);
         if h != 0 { RegisterWaitForSingleObject(&mut (*o).a, h, tocca as *const () as usize, o as usize, fra(when), 8); }
     }
-    fn CloseThreadpoolWait(o: *mut Ora) { let a = core::mem::replace(&mut (*o).a, null_mut()); if !a.is_null() { UnregisterWaitEx(a, 0); } }
-    fn WaitForThreadpoolWaitCallbacks(_o: *mut Ora, _drop: i32) {}
+    fn CloseThreadpoolWait(o: *mut Ora) { chiudi(o); }
+    fn WaitForThreadpoolWaitCallbacks(o: *mut Ora, via: i32) { aspetta_tutte(o, via); }
     fn QueueUserWorkItem(f: usize, x: usize, _fl: u32) -> i32 { let h = CreateThread(0, 0, f, x, 0, null_mut()); (h != 0 && CloseHandle(h) != 0) as i32 }
     // Liste legate dei thread: la testa è un puntatore e un contatore, sotto una serratura sola.
     fn InterlockedPushEntrySList(h: *mut [usize; 2], e: *mut usize) -> usize { LISTS.take(); let old = (*h)[0]; *e = old; *h = [e as usize, (*h)[1] + 1]; LISTS.leave(); old }
@@ -1082,7 +1185,7 @@ unsafe fn ini(p: *const u16) -> (Vec<u16>, String) {
     let (mut b, mut d, mut k) = (Vec::new(), [0; 4096], 0);
     while h != BAD && ReadFile(h, d.as_mut_ptr(), 4096, &mut k, 0) != 0 && k > 0 { b.extend_from_slice(&d[..k as usize]); }
     if h != BAD { CloseHandle(h); }
-    let t = if b.starts_with(&[0xFF, 0xFE]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).into() };
+    let t = if b.starts_with(&[0xFF, 0xFE]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { testo(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)) };
     (path, t)
 }
 /// Il nome fra parentesi quadre, se la riga apre una parte.
@@ -1099,7 +1202,7 @@ fn eq(a: &str, b: &str) -> bool {
 fn lines<'a>(t: &'a str, s: &'a str) -> impl Iterator<Item = &'a str> {
     t.lines().skip_while(move |l| !part(l).is_some_and(|p| eq(p, s))).skip(1).take_while(|l| part(l).is_none())
 }
-unsafe fn opt(p: *const u16) -> Option<String> {
+pub unsafe fn opt(p: *const u16) -> Option<String> {
     (!p.is_null()).then(|| String::from_utf16_lossy(units(p)))
 }
 /// Quello che chiede `GetPrivateProfileString`: il valore, o i nomi divisi da zeri (vero).

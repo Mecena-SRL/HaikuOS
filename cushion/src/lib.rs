@@ -9,11 +9,13 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod android;
 pub mod files;
 pub mod finto;
 pub mod mem;
 pub mod net;
 pub mod screen;
+mod binder;
 mod compat;
 mod dbus;
 mod ipc;
@@ -42,7 +44,7 @@ use tty::Term;
 use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
 
 macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
-errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
+errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19
 ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40 EIDRM 43
 ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
 
@@ -63,6 +65,8 @@ pub const RIP: usize = 15;
 pub const CS: usize = 16;
 pub const CODE32: u64 = 0x23;
 pub const RFLAGS: usize = 17;
+/// In `RFLAGS`: un'istruzione sola, poi `Trap::Signal(5)`.
+const TF: u64 = 0x100;
 pub const RSP: usize = 18;
 const R11: usize = 4;
 
@@ -222,6 +226,8 @@ pub(crate) enum Obj {
     Null,
     Zero,
     Random,
+    /// `/dev/dsp`, o senza niente `/dev/mixer`.
+    Dsp(Option<Rc<RefCell<pulse::Dsp>>>),
     /// File finto col testo già pronto (`/proc/...`).
     Text(Rc<Vec<u8>>),
     /// Da dove legge e dove scrive: una pipe ha un capo solo, una `socketpair` tutti e due.
@@ -245,6 +251,12 @@ pub(crate) enum Obj {
     Sock(net::SockRef),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
+    /// Il centralino di Android (`binder.rs`).
+    Binder(Rc<u32>),
+    /// `logd`: dove Android scrive i suoi messaggi. Restano quelli da avviso in su.
+    Log,
+    /// Il servizio delle proprietà di Android: il messaggio che sta arrivando, e se c'è la risposta da leggere.
+    Props(Rc<RefCell<Vec<u8>>>, Rc<Cell<bool>>),
 }
 
 /// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
@@ -319,6 +331,13 @@ pub(crate) struct Proc {
     root: bool,
 }
 
+impl Proc {
+    /// È un programma Windows? Durante una sua chiamata `win` è fuori posto (`win_call`), le sue zone di memoria no.
+    fn windows(&self) -> bool {
+        self.mem.grain > PAGE
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Task {
     tid: i32,
@@ -336,11 +355,15 @@ pub(crate) struct Task {
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
+    /// Sta facendo da un'altra parte un passo solo (`Session::aside`): l'istruzione vera e la sua copia.
+    step: Option<(u64, u64)>,
     /// L'elenco dei lucchetti che il thread tiene (`set_robust_list`): se muore, chi li aspetta lo viene a sapere.
     robust: u64,
     /// L'ultima chiamata, col numero che ha a 64 bit.
     nr: u64,
     pending: u64,
+    /// Quali di questi ha mandato qualcuno proprio a lui (`tkill`), e chi per ultimo.
+    sent: (u64, i32),
     /// Segnali bloccati; `held` è la maschera da rimettere dopo un'attesa che la cambia.
     mask: u64,
     held: Option<u64>,
@@ -352,7 +375,7 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, nr: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, step: None, robust: 0, nr: 0, pending: 0, sent: (0, 0), mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
     }
 
     /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.
@@ -444,6 +467,7 @@ pub struct Session {
     bus: dbus::Bus,
     ipc: ipc::Ipc,
     pulse: pulse::Pulse,
+    binder: binder::Binder,
     xwm: xwm::Wm,
     /// L'ambiente del primo programma, per i servizi che partono dopo.
     env: Vec<Vec<u8>>,
@@ -464,7 +488,7 @@ impl Session {
         // Ogni avvio ha numeri suoi: chi lascia scritto il suo nella casa (Steam, Firefox) e viene spento di colpo, la volta
         // dopo non deve ritrovarsi lì e credersi già aperto.
         let root = 300 + ((w.random)() % 29_700) as i32;
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), binder: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -519,6 +543,7 @@ impl Session {
         self.hang_up(w);
         self.clock(m, w);
         self.wayland_turn(w);
+        self.moves += self.binder.sweep() as u64;
         self.moves += 1;
         let mut now = (w.mono)();
         while self.code.is_none() && idle < self.tasks.len() {
@@ -589,6 +614,11 @@ impl Session {
         self.orphans = v;
     }
 
+    /// L'app è l'amministratore del suo mondo, e così i suoi figli: Android lo pretende. Fuori non cambia niente.
+    pub fn admin(&mut self) {
+        self.procs.values_mut().for_each(|p| p.root = true);
+    }
+
     /// Pagine vere al massimo: tutti insieme, e ognuno.
     pub fn limit(&mut self, pages: usize) {
         self.max_pages = pages;
@@ -598,6 +628,11 @@ impl Session {
     /// Pagine di tutti; quelle in comune fra più processi contano per ognuno (`over`).
     fn pages(&self) -> usize {
         self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
+    }
+
+    /// Pagine di memoria e fili di tutti i suoi processi.
+    pub fn peso(&self) -> (usize, usize) {
+        (self.pages().saturating_sub(self.twice), self.tasks.len())
     }
 
     /// Ha passato il limite. Il conto preciso, con le pagine in comune una volta sola, si fa solo quando quello svelto lo passa.
@@ -653,6 +688,9 @@ impl Session {
                     return true;
                 }
                 let trap = self.drive(m, w, t);
+                if self.tasks[t].cpu.regs[CS] == CODE32 && self.aside(t, trap) {
+                    continue;
+                }
                 let Some(p) = self.procs.get_mut(&pid) else { return true };
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
@@ -677,6 +715,10 @@ impl Session {
                     }
                 };
                 if sig != 0 {
+                    let x = &mut self.tasks[t];
+                    if let Some((real, _)) = x.step.take() {
+                        (x.cpu.regs[RIP], x.cpu.regs[RFLAGS]) = (real, x.cpu.regs[RFLAGS] & !TF);
+                    }
                     if self.win_fault(t, sig, at, need).unwrap_or_else(|| self.fault(t, sig, at)) {
                         return true;
                     }
@@ -767,6 +809,29 @@ impl Session {
             p.mem.dirty = d;
         }
         ok
+    }
+
+    /// A 32 bit, chi si scioglie il codice da sé (i programmi compressi) scrive anche nella pagina in cui sta girando, e una pagina o si
+    /// scrive o si esegue. Quell'istruzione si copia in una pagina nostra e lì se ne fa una sola (`TF`). Vero se non resta altro da fare.
+    fn aside(&mut self, t: usize, trap: Trap) -> bool {
+        let x = &mut self.tasks[t];
+        let r = &mut x.cpu.regs;
+        match (x.step, trap) {
+            (None, Trap::Page(a, W)) if a / PAGE == r[RIP] / PAGE && r[RFLAGS] & TF == 0 => {
+                let Some(copy) = self.procs.get_mut(&x.pid).and_then(|p| p.mem.aside(r[RIP], x.tid as u64)) else { return false };
+                x.step = Some((r[RIP], copy));
+                (r[RIP], r[RFLAGS]) = (copy, r[RFLAGS] | TF);
+            }
+            // `rep` fa un giro alla volta, e resta lì.
+            (Some((_, copy)), Trap::Signal(5)) if r[RIP] == copy => {}
+            (Some((real, copy)), Trap::Signal(5)) => {
+                x.step = None;
+                let next = r[RIP].wrapping_sub(copy);
+                (r[RIP], r[RFLAGS]) = (if next < 16 { real + next } else { r[RIP] }, r[RFLAGS] & !TF);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Fa girare il thread `t` finché si ferma. Se è uno che calcola, sugli altri core girano insieme a lui quelli come lui: chi
@@ -1196,8 +1261,11 @@ impl Session {
         let plat = push(&mut mem, if small { b"i686" } else { b"x86_64" })?;
         let rnd = [(w.random)().to_le_bytes(), (w.random)().to_le_bytes()].concat();
         let rnd = push(&mut mem, &rnd)?;
-        let envs = env.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
-        let argv = args.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        // Come Linux, di seguito e in salita da `argv[0]`: c'è chi ci riscrive sopra il suo nome (zygote) contando su questo.
+        let mut envs = env.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        let mut argv = args.iter().rev().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        envs.reverse();
+        argv.reverse();
         let mut v = alloc::vec![argv.len() as u64];
         v.extend(argv);
         v.push(0);

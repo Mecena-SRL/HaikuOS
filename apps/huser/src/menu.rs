@@ -262,7 +262,7 @@ unsafe fn fill(x: &mut Item, i: &Info, wide: bool) {
     if has(0x20) { x.data = i.data; }
     if has(0x110) { x.kind = i.kind; }
     if has(0x10) && i.kind & 4 != 0 { x.bmp = i.text; } else if has(0x50) && i.kind & (SEPARATOR | OWNER_DRAW) * has(0x10) as u32 == 0 { x.text = text(i.text, wide); }
-    if has(0x80) && i.size >= 80 { x.bmp = i.bmp; }
+    if has(0x80) && i.size as usize >= size_of::<Info>() { x.bmp = i.bmp; }
 }
 unsafe fn info(m: usize, i: u32, by: i32, o: *mut Info, wide: bool) -> i32 {
     let (Some(x), o) = (item(m, i, if by != 0 { BY_POSITION } else { 0 }), &mut *o) else { return 0 };
@@ -281,7 +281,7 @@ unsafe fn info(m: usize, i: u32, by: i32, o: *mut Info, wide: bool) -> i32 {
             (t, false) => copy(&narrow(&x.text), t as *mut u8, o.n as usize),
         } as u32;
     }
-    if has(0x80) && o.size >= 80 { o.bmp = x.bmp; }
+    if has(0x80) && o.size as usize >= size_of::<Info>() { o.bmp = x.bmp; }
     1
 }
 

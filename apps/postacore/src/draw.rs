@@ -70,6 +70,14 @@ impl Posta {
             let row = l.voce(o, (s, 0), self.nome_cartella(k), &u, (k == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k)));
         }
+        let qui = self.conto.as_ref().map_or("", |c| c.indirizzo.as_str());
+        if self.conti.iter().any(|c| c.indirizzo != qui) {
+            l.occhiello("Altri account");
+            for (k, c) in self.conti.iter().enumerate().filter(|c| c.1.indirizzo != qui) {
+                let row = l.voce(o, (S_VASSOIO, 0), &c.indirizzo, "", 0);
+                self.hits.push((row, Hit::Account(k)));
+            }
+        }
         self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
@@ -177,11 +185,19 @@ impl Posta {
         let (fs, fh) = (self.m.fs, self.m.lh + 8);
         let (x, w) = (r[0] + 16, (r[2] - 32).min(fs * 40));
         let mut y = r[1] + 14;
+        if let Some(a) = &self.accesso {
+            fit(o, [x, y, w], 1, TEXT, true, "Accesso Microsoft");
+            let sito = if a.codice.is_empty() { String::from("Chiedo il codice a Microsoft…") } else { format!("Su un telefono o un computer apri {} e scrivi questo codice:", a.sito) };
+            para(o, [x, y + fs * 3, w, fs * 5], TEXT2, &sito);
+            fit(o, [x, y + fs * 8, w], 1, TEXT, true, &a.codice);
+            para(o, [x, y + fs * 11, w, fs * 5], TEXT2, "La posta si apre da sola appena hai confermato. Esc annulla.");
+            return;
+        }
         fit(o, [x, y, w], 1, TEXT, true, "Account di posta");
         y += fs * 3;
         let (pi, ps) = Conto::consigliati(f[0].trim());
         let punti = "•".repeat(f[1].chars().count().min(64));
-        for (k, (nome, testo, aiuto)) in [("Indirizzo", f[0].as_str(), "nome@esempio.it"), ("Password", punti.as_str(), "o password per le app"), ("Server IMAP", f[2].as_str(), pi.as_str()), ("Server SMTP", f[3].as_str(), ps.as_str())].into_iter().enumerate() {
+        for (k, (nome, testo, aiuto)) in [("Indirizzo", f[0].as_str(), "nome@esempio.it"), ("Password", punti.as_str(), "o password per le app"), ("Server IMAP", f[2].as_str(), pi.as_str()), ("Server SMTP", f[3].as_str(), ps.as_str()), ("Firma", f[4].as_str(), "facoltativa")].into_iter().enumerate() {
             label(o, x, y, 0, self.small(), TEXT2, 0, nome);
             y += fs * 3 / 2;
             let fr = [x, y, w, fh];
@@ -192,6 +208,14 @@ impl Posta {
         let br = [x, y + 4, fs * 10, fh];
         button(o, br, true, "Accedi");
         self.hits.push((br, Hit::Accedi));
+        y += fh + 12;
+        if !self.client.is_empty() {
+            let mr = [x, y, fs * 16, fh];
+            button(o, mr, false, "Accedi con Microsoft");
+            self.hits.push((mr, Hit::Microsoft));
+        } else if pi.starts_with("outlook.") {
+            para(o, [x, y, w, fs * 5], TEXT2, "Outlook chiede l'accesso di Microsoft, che HaikuOS non ha ancora: per ora non si può entrare.");
+        }
     }
 
     fn composer(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
@@ -200,19 +224,29 @@ impl Posta {
         let (x, w, lw) = (r[0] + 16, r[2] - 32, fs * 5);
         let f = c.f.clone();
         let at = c.at;
-        for (k, n) in ["A:", "Oggetto:"].into_iter().enumerate() {
-            let y = r[1] + 12 + k as i32 * (fh + 8);
+        let copie = c.copie;
+        let righe: &[(usize, &str)] = if copie { &[(0, "A:"), (3, "Cc:"), (4, "Ccn:"), (1, "Oggetto:")] } else { &[(0, "A:"), (1, "Oggetto:")] };
+        for (riga, &(k, n)) in righe.iter().enumerate() {
+            let y = r[1] + 12 + riga as i32 * (fh + 8);
             label(o, x, self.ty(y, fh), 0, 0, TEXT2, 0, n);
-            let fr = [x + lw, y, w - lw, fh];
-            if k == 0 {
-                campo_con(o, fr, (at == 0) as u8 | T_PERSONE, &f[0], "nome@esempio.it");
-                self.campo_a = [fr[0], fr[1], fr[2].min(fs * 30), fh];
+            // Finché non servono, Cc e Ccn stanno dietro un pulsante in fondo ad «A».
+            let fr = [x + lw, y, w - lw - if k == 0 && !copie { fs * 5 } else { 0 }, fh];
+            if k != 1 {
+                campo_con(o, fr, (at == k) as u8 | T_PERSONE, &f[k], "nome@esempio.it");
+                if at == k {
+                    self.campo_a = [fr[0], fr[1], fr[2].min(fs * 30), fh];
+                }
             } else {
                 self.field(o, fr, &f[k], "", at == k);
             }
             self.hits.push((fr, Hit::Field(k)));
+            if k == 0 && !copie {
+                let cr = [x + w - fs * 4, y, fs * 4, fh];
+                button(o, cr, false, "Cc");
+                self.hits.push((cr, Hit::Copie));
+            }
         }
-        let y = r[1] + 12 + 2 * (fh + 8);
+        let y = r[1] + 12 + righe.len() as i32 * (fh + 8);
         let n_att = self.compose.as_ref().map_or(0, |c| c.att.len()) as i32;
         let br = [x, y, w, r[1] + r[3] - y - fh - 24 - n_att * (fs * 3 / 2)];
         self.field(o, br, &f[2], "Scrivi il messaggio", at == 2);
@@ -299,6 +333,7 @@ impl Posta {
             item(o, 30, 0, "Ctrl Invio", "Metti in uscita");
             item(o, 31, 0, "Esc", "Tieni nelle Bozze");
             item(o, 32, 0, "Ctrl M", "Allega un file…");
+            item(o, 34, 0, "Ctrl B", "Cc e Ccn");
             if self.narrow() {
                 let how = self.compose.as_ref().map_or(0, |c| c.how as usize);
                 pagina(o, 31, ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);
@@ -334,6 +369,9 @@ impl Posta {
                 item(o, 40 + k as u16, (k == self.folder) as u8 * 2, &tasto, self.nome_cartella(k));
             }
             item(o, 17, 0, "", if self.conto.is_some() { "Account…" } else { "Aggiungi account" });
+            if self.conto.is_some() {
+                item(o, 35, 0, "", "Un altro account…");
+            }
             o.push(3);
             item(o, 20, 0, "Ctrl F", "Cerca nei messaggi");
             item(o, 16, (!self.msgs.iter().any(|m| m.folder == CESTINO)) as u8, "", "Svuota il cestino");

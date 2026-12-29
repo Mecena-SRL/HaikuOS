@@ -1,11 +1,13 @@
-//! Simulatore dell'unità di esecuzione Intel (7ª, 8ª, 9ª, 11ª e 12ª generazione): legge le istruzioni
-//! dai bit e le esegue corsia per corsia. Le regole che la scheda non perdona fermano la prova.
+//! Simulatore dell'unità di esecuzione Intel (7ª, 8ª, 9ª, 11ª e 12ª generazione, e la 12,5, che qui è
+//! la 13): legge le istruzioni dai bit e le esegue corsia per corsia. Le regole che la scheda non
+//! perdona fermano la prova.
 //!
 //! La 7ª azzera i float piccolissimi; qui restano, come nell'interprete, e il programma non deve
 //! provare a tenerli (`CR0`).
 //!
 //! Della 12ª fa il caso peggiore (`Late`): messaggi e conti lenti finiscono solo quando il programma
 //! li aspetta, e un thread appaiato può attraversare a corsie spente i pezzi che altrimenti salterebbe.
+//! Alla 12,5 anche ognuna delle due file, i conti tra float e quelli tra interi, non sa dell'altra.
 #![allow(dead_code)]
 use haiku_gpu::{BinOp, UnOp};
 
@@ -22,13 +24,13 @@ pub enum Ty {
 impl Ty {
     pub fn of(code: u32, ver: u32) -> Ty {
         match (code, ver) {
-            (2, 12) => Ty::Ud,
-            (6, 12) => Ty::D,
-            (1, 12) => Ty::Uw,
-            (5, 12) => Ty::W,
-            (10, 12) => Ty::F,
-            (9, 12) => Ty::Hf,
-            (_, 12) => panic!("tipo {code}"),
+            (2, 12..) => Ty::Ud,
+            (6, 12..) => Ty::D,
+            (1, 12..) => Ty::Uw,
+            (5, 12..) => Ty::W,
+            (10, 12..) => Ty::F,
+            (9, 12..) => Ty::Hf,
+            (_, 12..) => panic!("tipo {code}"),
             (0, _) => Ty::Ud,
             (1, _) => Ty::D,
             (2, _) => Ty::Uw,
@@ -40,6 +42,9 @@ impl Ty {
     }
     pub fn size(self) -> usize {
         if matches!(self, Ty::Uw | Ty::W | Ty::Hf) { 2 } else { 4 }
+    }
+    fn real(self) -> bool {
+        matches!(self, Ty::F | Ty::Hf)
     }
     pub fn name(self) -> &'static str {
         ["ud", "d", "uw", "w", "f", "hf"][self as usize]
@@ -75,8 +80,11 @@ pub struct Ins {
     pub eot: bool,
     pub d: Arg,
     pub s: Vec<Arg>,
+    /// Di un messaggio: che cosa chiede, quanti registri ha il secondo pacco, e la riga della tabella
+    /// (la 12,5).
     pub desc: u32,
     pub more: u32,
+    pub row: u32,
     pub jip: i32,
     pub uip: i32,
     /// Che cosa aspetta, e il suo gettone (la 12ª).
@@ -104,7 +112,7 @@ fn constant(v: u32, ty: Ty) -> u32 {
 }
 
 /// La forma della 12ª.
-fn read12(w: u128) -> Ins {
+fn read12(w: u128, ver: u32) -> Ins {
     let b = |lo: u32, n: u32| (w >> lo) as u32 & ((1u64 << n) - 1) as u32;
     let op = match b(0, 7) {
         1 => SYNC,
@@ -129,32 +137,35 @@ fn read12(w: u128) -> Ins {
         s: vec![],
         desc: 0,
         more: 0,
+        row: 0,
         jip: b(96, 32) as i32 / 16,
         uip: b(64, 32) as i32 / 16,
         wait: b(8, 8),
-        ver: 12,
+        ver,
         ivy: false,
     };
     assert!(b(7, 1) == 0 && b(19, 3) & 5 == 0 && b(22, 2) == 0 && b(24, 4) < 2 && b(29, 2) == 0 && b(32, 1) == 0, "bit che non si usano: {w:032x}");
     match op {
         NOP => assert_eq!(w, 96),
         SYNC => assert!(i.all && i.size == 1 && b(33, 59) == 1 << 15 && b(96, 32) == 0 && [0, 2, 3, 14].contains(&i.cond), "{w:032x}"),
-        34 | 36 | 40 | 41 => assert_eq!((b(33, 31), i.wait), (3 << 13, 0)),
+        34 | 36 | 40 | 41 => assert!(b(33, 31) == 3 << 13 && (i.wait == 0 || ver > 12 && i.pred && (0x11..0x18).contains(&i.wait))),
         37 | 39 => assert_eq!((b(33, 31), b(64, 32), i.wait), (1 << 13, 0, 0)),
         49 => {
             (i.eot, i.acc) = (b(34, 1) == 1, false);
-            i.desc = b(81, 11) | b(113, 9) << 11 | b(51, 5) << 20 | b(67, 5) << 25;
+            i.desc = b(81, 11) | b(113, 9) << 11 | b(51, 5) << 20 | b(67, 5) << 25 | b(122, 1) << 30;
             i.more = b(99, 5);
+            i.row = b(64, 2) | b(96, 2) << 2;
             i.d.at &= !31;
             i.s = [66, 98].map(|lo| Arg { at: place(lo, Ty::Ud).at & !31, ..place(lo, Ty::Ud) }).to_vec();
-            assert_eq!((b(33, 1), b(35, 15), b(64, 2), b(80, 1), b(96, 2), b(112, 1), b(122, 6)), (0, 0, 0, 0, 0, 0, 0));
+            assert_eq!((b(33, 1), b(35, 15), b(80, 1), b(112, 1), b(123, 5)), (0, 0, 0, 0, 0));
+            assert!(ver > 12 || i.row == 0 && b(122, 1) == 0);
             // Il secondo pacco c'è solo se ha registri.
             assert_eq!(i.s[1].file == 1, i.more > 0);
             i.s.truncate(1 + (i.more > 0) as usize);
         }
         18 => {
             // Una forma sola: r1 riscritto com'è.
-            assert_eq!(w & !(0xff << 8), 0x0105_0105_1d05_0105_0104_0d50_8002_0072);
+            assert_eq!((w & !(0xff << 8), ver), (0x0105_0105_1d05_0105_0104_0d50_8002_0072, 12));
             i.d.ty = Ty::W;
             i.s = [66, 98, 114].map(|lo| place(lo, Ty::W)).to_vec();
         }
@@ -198,8 +209,8 @@ fn from7(w: u128) -> u128 {
 }
 
 pub fn read(w: u128, ver: u32, ivy: bool) -> Ins {
-    if ver == 12 {
-        return read12(w);
+    if ver >= 12 {
+        return read12(w, ver);
     }
     let (op, old) = ((w & 0x7f) as u32, ver == 7);
     let jump = matches!(op, 34 | 36 | 37 | 39..=41);
@@ -221,6 +232,7 @@ pub fn read(w: u128, ver: u32, ivy: bool) -> Ins {
         s: vec![],
         desc: 0,
         more: 0,
+        row: 0,
         jip: b(96, 32) as i32 / 16,
         uip: b(64, 32) as i32 / 16,
         wait: 0,
@@ -340,18 +352,20 @@ struct Flight {
     to: Vec<usize>,
     out: Vec<(Arg, usize, V)>,
     fence: Option<usize>,
+    /// Legge la memoria del blocco (la 12,5).
+    local: bool,
 }
 
 /// Ciò che la 12ª lascia guardare al programma.
 struct Late {
     /// In volo, per gettone.
     air: [Flight; 16],
-    /// L'ultima istruzione in fila che ha scritto e letto ogni registro; quante ne sono partite, e
-    /// quante sono finite di sicuro.
-    wrote: [u32; 128],
-    read: [u32; 128],
-    now: u32,
-    past: u32,
+    /// In ogni fila, l'ultima istruzione che ha scritto e letto ogni registro, e i segni (`FLAGS`);
+    /// quante ne sono partite, e quante sono finite di sicuro. La seconda fila l'ha solo la 12,5.
+    wrote: [[u32; 129]; 2],
+    read: [[u32; 129]; 2],
+    now: [u32; 2],
+    past: [u32; 2],
     /// Il caso di un thread appaiato; zero se è da solo.
     pair: u64,
     /// Scritture che forse non tutti vedono ancora: buffer e memoria del blocco.
@@ -360,9 +374,26 @@ struct Late {
     called: bool,
     /// La prossima deve aspettare questa: ha toccato i registri speciali.
     special: bool,
+    /// Core Ultra.
+    ultra: bool,
+    /// L'ultima fine chiesta per i buffer (la 12,5): per il gruppo, o per chi viene dopo il lancio.
+    sent: u32,
 }
 
+const FLAGS: usize = 128;
+
+/// Le due fini dei buffer, sulle Arc e sui Core Ultra: prima di una barriera e in fondo al programma.
+const TEAM: [u32; 2] = [0x0214_161f, 0x0210_241f];
+const LAST: [u32; 2] = [0x0214_021f, 0x0210_641f];
+
 impl Late {
+    /// Sa che nella fila `q` è finita anche l'istruzione `back` indietro.
+    fn know(&mut self, q: usize, back: u32) {
+        if back > 0 {
+            self.past[q] = self.past[q].max((self.now[q] + 1).saturating_sub(back));
+        }
+    }
+
     /// Il messaggio col gettone `t` finisce.
     fn land(&mut self, t: usize) -> Vec<(Arg, usize, V)> {
         let f = std::mem::take(&mut self.air[t]);
@@ -428,8 +459,9 @@ impl Thread {
     }
 
     /// Un thread della 12ª, appaiato a un altro se `pair` non è zero.
-    pub fn late(self, pair: u64) -> Thread {
-        let late = Late { air: Default::default(), wrote: [0; 128], read: [0; 128], now: 0, past: 0, pair, dirty: [false; 2], called: false, special: false };
+    pub fn late(self, pair: u64, ultra: bool) -> Thread {
+        let (wrote, read) = ([[0; 129]; 2], [[0; 129]; 2]);
+        let late = Late { air: Default::default(), wrote, read, now: [0; 2], past: [0; 2], pair, dirty: [false; 2], called: false, special: false, ultra, sent: 0 };
         Thread { late: Some(late), ..self }
     }
 
@@ -442,22 +474,31 @@ impl Thread {
     /// La 12ª, prima di eseguire `i`: aspetta chi il programma dice, poi guarda se bastava. A corsie
     /// spente chi non aspetta abbastanza legge o rovina dati a caso: vero se è successo.
     fn wait(&mut self, i: &Ins, awake: bool) -> bool {
-        let (slow, w) = (i.op == 56 || i.op == 49 && !i.eot, i.wait);
-        // Distanza, gettone, e se lo prende, ne aspetta la fine o la lettura.
-        let (back, token) = match w >> 4 {
-            0 => (w & 7, None),
-            k @ 8..16 => (k - 8, Some((w & 15, if slow { 4 } else { 2 }))),
-            k => (0, Some((w & 15, k))),
+        let (slow, w, new) = (i.op == 56 || i.op == 49 && !i.eot, i.wait, i.ver > 12);
+        // La fila in cui va: alla 12,5 quella di ciò che scrive.
+        let line = (new && !i.d.ty.real()) as usize;
+        // Accanto a un gettone la distanza vale per la fila dei numeri che legge, o per tutte.
+        let near = match new {
+            true if i.op == 49 => 3,
+            true if !i.s.iter().all(|a| a.ty.real()) => 2,
+            _ => 1,
         };
-        assert!(w & 0xf8 != 8 && (w < 0x80 || back > 0) && token.is_some_and(|t| t.1 == 4) == slow, "attesa {w:#x} a {}", self.ip);
+        // In quali file guarda, distanza, gettone, e se lo prende, ne aspetta la fine o la lettura.
+        let (lines, back, token) = match w >> 4 {
+            0 | 1 if new && w > 0 => ([0, 3, 1, 2][w as usize >> 3], w & 7, None),
+            0 => (1, w & 7, None),
+            k @ 8..16 => (near, k - 8, Some((w & 15, if slow { 4 } else { 2 }))),
+            k => (0, 0, Some((w & 15, k))),
+        };
+        assert!((new || w & 0xf8 != 8) && (w == 0 || token.is_some_and(|_| w < 0x80) || back > 0 && lines > 0), "attesa {w:#x} a {}", self.ip);
+        assert_eq!(token.is_some_and(|t| t.1 == 4), slow, "attesa {w:#x} a {}", self.ip);
         let l = self.late.as_mut().unwrap();
         // Chi tocca i registri speciali aspetta tutti, e tutti aspettano lui.
         let special = i.op != 49 && i.d.file == 0 && i.d.at == 0x80 * 32;
-        assert!(!(std::mem::replace(&mut l.special, special) || special) || back == 1);
-        assert!(!i.eot || w == 1);
-        if back > 0 {
-            l.past = l.past.max((l.now + 1).saturating_sub(back));
-        }
+        let all = back == 1 && (!new || lines == 3);
+        assert!(!(std::mem::replace(&mut l.special, special) || special) || all);
+        assert!(!i.eot || all && token.is_none());
+        (0..2).filter(|q| lines >> q & 1 == 1).for_each(|q| l.know(q, back));
         match token {
             Some((t, 2 | 4)) => self.land(t as usize),
             Some((t, _)) => l.air[t as usize].from.clear(),
@@ -488,23 +529,35 @@ impl Thread {
             assert!(ok || !awake, "{what} r{r} a {ip}");
             bad |= !ok;
         };
+        // Chi scrive nella memoria del blocco senza risposta può arrivare prima di chi la leggeva.
+        let own = i.op == 49 && i.cond == 14;
+        assert!(!own || i.desc & 63 != 4 && i.desc & 63 != 31 || l.air.iter().all(|f| !f.local), "scrive ciò che un altro sta leggendo a {ip}");
+        assert!(!l.ultra || i.op != 49 || !from.iter().any(|r| to.contains(r)), "la risposta sopra la domanda a {ip}");
         for &r in &from {
-            check(l.wrote[r] <= l.past && l.air.iter().all(|f| !f.to.contains(&r)), "legge prima che sia pronto", r);
+            check((0..2).all(|q| l.wrote[q][r] <= l.past[q]) && l.air.iter().all(|f| !f.to.contains(&r)), "legge prima che sia pronto", r);
         }
+        // Un'altra fila, che non si sa a che punto è.
+        let other = |q: usize| slow || q != line;
         for &r in &to {
             check(l.air.iter().all(|f| !f.to.contains(&r)), "scrive un registro che un altro scriverà", r);
             check(l.air.iter().all(|f| !f.from.contains(&r)), "scrive un registro che un altro legge", r);
-            check(!slow || l.wrote[r].max(l.read[r]) <= l.past, "scrive troppo presto", r);
+            check((0..2).all(|q| !other(q) || l.wrote[q][r].max(l.read[q][r]) <= l.past[q]), "scrive troppo presto", r);
             for f in l.air.iter_mut().filter(|f| f.from.contains(&r)) {
                 f.out.iter_mut().for_each(|o| o.2 = V::I(0x0bad_0bad));
             }
         }
+        let (asks, sets) = (i.pred.then_some(&FLAGS), (i.op == 16).then_some(&FLAGS));
+        for q in (0..2).filter(|q| other(*q)) {
+            check(asks.or(sets).is_none() || l.wrote[q][FLAGS] <= l.past[q], "un segno che non c'è ancora", FLAGS);
+            check(sets.is_none() || l.read[q][FLAGS] <= l.past[q], "scrive un segno che un altro legge", FLAGS);
+        }
         if slow {
-            l.air[token.unwrap().0 as usize] = Flight { from, to, ..Flight::default() };
+            let local = own && !matches!(i.desc & 63, 4 | 31);
+            l.air[token.unwrap().0 as usize] = Flight { from, to, local, ..Flight::default() };
         } else {
-            l.now += 1;
-            from.iter().for_each(|r| l.read[*r] = l.now);
-            to.iter().for_each(|r| l.wrote[*r] = l.now);
+            l.now[line] += 1;
+            from.iter().chain(asks).for_each(|r| l.read[line][*r] = l.now[line]);
+            to.iter().chain(sets).for_each(|r| l.wrote[line][*r] = l.now[line]);
         }
         bad
     }
@@ -578,7 +631,12 @@ impl Thread {
             let on: [bool; 16] = core::array::from_fn(|l| self.pc[l] == ip);
             let rel = |j: i32| (ip as i32 + j) as usize;
             let yes: [bool; 16] = core::array::from_fn(|l| !i.pred || self.flag[l] != i.inv);
-            assert!(self.late.is_none() || !matches!(i.op, 34 | 39 | 40) || code[ip - 1].op == 18, "un salto senza la sua istruzione finta");
+            assert!(i.ver != 12 || !matches!(i.op, 34 | 39 | 40) || code[ip - 1].op == 18, "un salto senza la sua istruzione finta");
+            // Alla 12,5 il segno di un salto può venire dall'altra fila.
+            if let (13, 34..=41, Some(l)) = (i.ver, i.op, &mut self.late) {
+                l.know(0, i.wait & 7);
+                assert!(!i.pred || !on.contains(&true) || l.wrote[0][FLAGS] <= l.past[0], "salta prima di avere il segno a {ip}");
+            }
             match i.op {
                 34 => {
                     (0..16).filter(|l| on[*l]).for_each(|l| self.pc[l] = if yes[l] { ip + 1 } else { rel(i.jip) });
@@ -629,7 +687,8 @@ impl Thread {
                         assert!(self.pc.iter().all(|p| *p == ip || *p == usize::MAX), "fine con corsie altrove");
                         assert_eq!(self.said[0], i.ver > 7);
                         if let Some(l) = &self.late {
-                            assert!(l.air.iter().all(|f| f.from.is_empty() && f.to.is_empty()) && l.dirty == [false; 2] && self.acc == [0; 8] && code[ip + 1].op == NOP);
+                            assert!(l.air.iter().all(|f| f.from.is_empty() && f.to.is_empty()) && !l.dirty[0] && code[ip + 1].op == NOP);
+                            assert!(if i.ver > 12 { l.sent == LAST[l.ultra as usize] } else { !l.dirty[1] && self.acc == [0; 8] });
                         }
                         return false;
                     }
@@ -753,9 +812,9 @@ impl Thread {
                 3 => float(UnOp::FExp2.eval(bits(0))),
                 4 => float(UnOp::FSqrt.eval(bits(0))),
                 5 => float(UnOp::FRsq.eval(bits(0))),
-                9 => float(BinOp::FDiv.eval(bits(0), bits(1))),
+                9 if i.ver < 12 => float(BinOp::FDiv.eval(bits(0), bits(1))),
                 // Per zero la scheda fa a modo suo.
-                12 => {
+                12 if i.ver < 13 => {
                     assert!(i.size == 8);
                     I(bits(0).checked_div(bits(1)).unwrap_or(0x1234) as i128)
                 }
@@ -765,28 +824,84 @@ impl Thread {
         }
     }
 
+    /// Un messaggio alle porte della 12,5: il tipo, quale atomica e la riga della tabella, come li
+    /// dicevano le schede di prima. Una richiesta a corsie spente (la fine di ciò che è in volo, o le
+    /// parole uguali per tutti) la fa qui.
+    fn port(&mut self, i: &Ins, m: &mut dyn Ram) -> Option<(u32, u32, u32)> {
+        let (own, back, few) = (i.cond == 14, i.desc >> 20 & 31, i.size == 8);
+        let l = self.late.as_mut().unwrap();
+        if i.desc & 63 == 31 {
+            if own {
+                assert_eq!(i.desc, 0x0210_001f);
+            } else {
+                assert!([TEAM, LAST].iter().any(|d| d[l.ultra as usize] == i.desc));
+                l.sent = i.desc;
+            }
+            assert!(i.all && i.size == 1 && i.s[0].at == 0 && i.row == 0 && i.more == 0);
+            l.air[i.wait as usize & 15].fence = Some(own as usize);
+            return None;
+        }
+        // Parole e indirizzi da 32 bit, e la cache più vicina saltata.
+        assert_eq!(i.desc & !(0x1ff << 20 | 0xf << 12 | 63), if own { 0x500 } else { 0x6004_0500 });
+        if i.desc >> 15 & 1 == 1 {
+            assert!(!own && i.all && i.size == 1 && (i.desc >> 25 & 15, i.more, i.desc & 63) == (1, 0, 0) && i.d.file == 1);
+            assert_eq!(8 << ((i.desc >> 12 & 7) - 4), 8 * back);
+            for n in 0..8 * back {
+                let v = m.word(i.row, self.u32(i.s[0].at) + 4 * n).map_or(0, |w| *w);
+                self.give(i, i.d, n as usize, V::I(v as i128));
+            }
+            return None;
+        }
+        assert_eq!(i.desc >> 12 & 7, 0);
+        let atomic = |k: u32| (2, if few { 0x30 } else { 0x20 } | k);
+        let (kind, how) = match i.desc & 63 {
+            o @ (0 | 4) => (if o == 0 { 1 } else { 9 }, if few { 0x2e } else { 0x1e }),
+            11 => atomic(4),
+            12 => atomic(7),
+            14 => atomic(11),
+            15 => atomic(10),
+            16 => atomic(13),
+            17 => atomic(12),
+            18 => atomic(14),
+            o @ 24..27 => atomic(o - 23),
+            o => panic!("messaggio {o}"),
+        };
+        Some((kind, how, if own { 0xfe } else { i.row }))
+    }
+
     /// Un messaggio; vero se è la fine del thread.
     fn send(&mut self, i: &Ins, live: &dyn Fn(usize) -> bool, m: &mut dyn Ram) -> bool {
-        let (kind, how, table) = (i.desc >> 14 & 0x1f, i.desc >> 8 & 0x3f, i.desc & 0xff);
+        let (kind, how, table) = match i.cond {
+            14 | 15 => match self.port(i, m) {
+                Some(k) => k,
+                None => return false,
+            },
+            _ => (i.desc >> 14 & 0x1f, i.desc >> 8 & 0x3f, i.desc & 0xff),
+        };
         let (send, back) = (i.desc >> 25 & 15, i.desc >> 20 & 0x1f);
         let regs = i.size as u32 / 8;
         // Ivy Bridge riceve i messaggi di memoria all'altra porta, con altri numeri.
         let (unit, kind) = match (i.ivy, i.cond, kind) {
             (true, 10, 5 | 6 | 13) => (12, kind - 4),
             (true, 12, _) => panic!("una porta che non c'è"),
+            (_, 14 | 15, _) => (12, kind),
+            (_, 3, _) if i.eot => (7, kind),
             _ => (i.cond, kind),
         };
         match unit {
             7 => {
+                assert_eq!(i.cond == 3, i.ver > 12);
                 assert!(i.eot && i.all && i.desc == 0x0200_0010 && i.s[0].at >= 112 * 32);
                 assert_eq!(self.r[i.s[0].at..i.s[0].at + 32], self.r[..32]);
                 return true;
             }
             3 => {
-                let id = [0x0f, 0x0f, 0x8f, 0, 0x7f, 0x7f][i.ver as usize - 7] << 24;
-                assert_eq!(self.u32(i.s[0].at + 8), self.u32(8) & id);
+                let id = [0x0f, 0x0f, 0x8f, 0, 0x7f, 0x7f, 0xff][i.ver as usize - 7] << 24;
+                let team = self.u32(8) & id;
+                assert_eq!((self.u32(i.s[0].at + 8), i.desc), (if i.ver > 12 { team | team >> 8 } else { team }, 0x0200_0004));
                 if let Some(l) = &mut self.late {
                     assert!(l.dirty == [false; 2] && !std::mem::replace(&mut l.called, true));
+                    assert!(i.ver < 13 || l.sent == TEAM[l.ultra as usize]);
                 }
             }
             10 => {

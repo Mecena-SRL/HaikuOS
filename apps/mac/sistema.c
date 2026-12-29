@@ -69,8 +69,10 @@ static void signals(void) {
 // Le forme di prima del 10.6, che le app Intel vecchie chiamano ancora: 120 byte invece di 144, voci col numero a 32 bit.
 int fstat_old(int, void *) D("fstat"); struct { unsigned ino; unsigned short len; unsigned char kind, n; char name[256]; } *readdir_old(DIR *) D("readdir");
 static void before(void) {
+#ifndef __aarch64__
     int64_t s[17]; s[15] = s[16] = 77; int n = 0, f = open("/", 0); T(!fstat_old(f, s) && (((unsigned short *)s)[4] & 0170000) == 0040000 && s[15] == 77 && s[16] == 77); close(f);
     DIR *d = opendir("mac-prova"); T(d); for (__typeof__(readdir_old(d)) e; (e = readdir_old(d));) if (!strcmp(e->name, "è.txt")) n = e->n == 6 && e->kind == 8; closedir(d); T(n);
+#endif
 }
 static void files(void) {
     struct stat s; char b[2048], r[1024]; int n = 0, seen = 0, f;

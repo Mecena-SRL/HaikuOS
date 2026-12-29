@@ -5,7 +5,7 @@ use crate::{
     pellicola::{File, Filmato},
     Moviola,
 };
-use alloc::{format, rc::Rc, vec, vec::Vec};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use desk::{
     geom::{mix, rgb, rgba, Rect},
     icons::Sym,
@@ -24,8 +24,10 @@ pub const NOMI_PASSAGGI: [&str; 6] = ["Dissolvenza", "Dal nero", "Dal colore", "
 /// Che cosa si è fatto di un file arrivato.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Arrivo {
-    /// Una ripresa: nuova, o una che lo aspettava.
+    /// Una ripresa nuova, o una che c'era già.
     Ripresa(Id),
+    /// Il file che una ripresa aspettava.
+    Ritrovata(Id),
     /// Il progetto di un altro programma.
     Progetto,
     No,
@@ -35,6 +37,19 @@ fn base(nome: &str) -> &str {
     let n = nome.rsplit(['/', '\\']).next().unwrap_or(nome);
     n.rsplit_once('.').map_or(n, |x| x.0)
 }
+/// Il file `nome` è quello di questa ripresa? Avid ricorda i suoi, e tiene nel nome della clip quello d'origine, a volte coi punti in mezzo.
+fn suo(r: &Ripresa, nome: &str) -> bool {
+    let n = nome.rsplit(['/', '\\']).next().unwrap_or(nome).to_lowercase();
+    [&r.file, &r.nome].into_iter().filter(|x| !x.is_empty()).any(|x| {
+        let x = x.to_lowercase();
+        base(&x) == base(&n) || x == base(&n) || base(&x) == n
+    })
+}
+/// Dal nome, il progetto di un altro programma (o un film dei nostri).
+pub fn e_progetto(nome: &str) -> bool {
+    let est = nome.rsplit('.').next().unwrap_or("").to_lowercase();
+    ["xml", "fcpxml", "otio", "edl", "ale", "aaf", "prproj", "avb", "drp", "drt", "moviola"].contains(&&est[..])
+}
 /// I progetti si leggono interi: se è più grande di così è un filmato.
 const PROGETTO: u64 = 256 << 20;
 
@@ -42,8 +57,7 @@ impl Moviola {
     /// Un file dato da chi usa il programma. Se una ripresa lo aspettava è il suo; se no è una ripresa nuova.
     pub fn arriva_file(&mut self, nome: &str, f: Rc<dyn File>) -> Arrivo {
         self.rifai = TUTTE;
-        let est = nome.rsplit('.').next().unwrap_or("").to_lowercase();
-        if matches!(&est[..], "xml" | "fcpxml" | "otio" | "edl" | "ale" | "aaf" | "prproj" | "avb" | "moviola") && f.lungo() < PROGETTO {
+        if e_progetto(nome) && f.lungo() < PROGETTO {
             return self.apri_progetto(nome, &*f);
         }
         let Ok(x) = Filmato::apri(f).map(Rc::new) else {
@@ -55,28 +69,12 @@ impl Moviola {
             return Arrivo::No;
         }
         let (byte, impronta) = (x.byte(), x.impronta());
-        // Chi lo aspettava: lo stesso file, o uno con quel nome.
-        let aspetta = |r: &&(Id, Ripresa)| r.1.impronta == impronta && r.1.byte == byte || r.1.impronta == 0 && base(if r.1.file.is_empty() { &r.1.nome } else { &r.1.file }) == base(nome);
-        let mie: Vec<(Id, Ripresa)> = self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).map(|(i, r)| (i, r.clone())).collect();
-        if let Some((id, r)) = mie.iter().find(aspetta) {
-            self.sala.apri(*id, x.clone());
-            if r.impronta == 0 {
-                let r = self.film.cambia::<Ripresa>(*id).unwrap();
-                (r.byte, r.impronta) = (byte, impronta);
-                if r.lunga == 0 {
-                    r.lunga = x.lungo;
-                }
-                if let Some(i) = &x.immagini {
-                    (r.larga, r.alta) = (i.larga, i.alta);
-                }
-                if let Some(s) = &x.suono {
-                    (r.canali, r.hz) = (s.canali as u32, s.hz);
-                }
-                self.segna("Ritrova la ripresa");
-            }
-            return Arrivo::Ripresa(*id);
+        if let Some(id) = self.aspettava(nome, &x) {
+            return Arrivo::Ritrovata(id);
         }
-        if let Some((id, _)) = self.film.tutti::<Ripresa>().find(|(_, r)| r.impronta == impronta && r.byte == byte) {
+        let gia = self.film.tutti::<Ripresa>().find(|(_, r)| r.impronta == impronta && r.byte == byte).map(|x| x.0);
+        if let Some(id) = gia {
+            self.fa_vedere(id, x.immagini.is_none());
             return Arrivo::Ripresa(id);
         }
         let (i, s) = (x.immagini.as_ref(), x.suono.as_ref());
@@ -94,13 +92,65 @@ impl Moviola {
             tc: x.tc,
             ..Default::default()
         };
-        self.v.scheda_m = i.is_none() as u8;
         let id = self.film.metti(r);
+        self.fa_vedere(id, i.is_none());
         self.sala.apri(id, x);
-        self.v.ripresa = Some(id);
         self.segna("Aggiungi una ripresa");
         self.dice.clear();
         Arrivo::Ripresa(id)
+    }
+    fn fa_vedere(&mut self, id: Id, suono: bool) {
+        (self.v.ripresa, self.v.scheda_m, self.mostra) = (Some(id), suono as u8, true);
+    }
+    /// Un file tenuto da parte dall'altra volta: torna alla ripresa che lo aspetta, se c'è ancora.
+    pub fn ritrova_file(&mut self, nome: &str, f: Rc<dyn File>) -> bool {
+        self.rifai = TUTTE;
+        Filmato::apri(f).is_ok_and(|x| self.aspettava(nome, &Rc::new(x)).is_some())
+    }
+    fn aspettava(&mut self, nome: &str, x: &Rc<Filmato>) -> Option<Id> {
+        let (byte, impronta) = (x.byte(), x.impronta());
+        // Chi lo aspettava: lo stesso file, o uno con quel nome. Due macchine da presa danno nomi uguali: decidono timecode e durata.
+        let aspetta = |r: &&(Id, Ripresa)| r.1.impronta == impronta && r.1.byte == byte || r.1.impronta == 0 && suo(&r.1, nome);
+        let mie: Vec<(Id, Ripresa)> = self.senza_file().map(|(i, r)| (i, r.clone())).collect();
+        if let Some((id, r)) = mie.iter().filter(aspetta).min_by_key(|(_, r)| (r.impronta == 0, r.tc != x.tc, (r.lunga - x.lungo).abs())) {
+            self.sala.apri(*id, x.clone());
+            self.fatta = None;
+            if r.impronta == 0 {
+                let r = self.film.cambia::<Ripresa>(*id).unwrap();
+                (r.byte, r.impronta) = (byte, impronta);
+                if r.lunga == 0 {
+                    r.lunga = x.lungo;
+                }
+                if let Some(i) = &x.immagini {
+                    (r.larga, r.alta) = (i.larga, i.alta);
+                }
+                if let Some(s) = &x.suono {
+                    (r.canali, r.hz) = (s.canali as u32, s.hz);
+                }
+                self.segna("Ritrova la ripresa");
+            }
+            return Some(*id);
+        }
+        None
+    }
+    /// Quante riprese non hanno il loro file.
+    pub fn mancano(&self) -> usize {
+        self.senza_file().count()
+    }
+    /// Una di loro lo dice con questo nome?
+    pub fn aspetta_file(&self, nome: &str) -> bool {
+        self.senza_file().any(|(_, r)| suo(r, nome))
+    }
+    fn senza_file(&self) -> impl Iterator<Item = (Id, &Ripresa)> {
+        self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none())
+    }
+    /// In fondo si legge quali file servono ancora.
+    pub fn chiede_i_file(&mut self) {
+        self.dice = match self.mancano() {
+            0 => String::new(),
+            1 => "Manca il file di una ripresa: trascinalo qui".into(),
+            n => format!("Mancano i file di {n} riprese: trascinali qui, o la cartella intera. Li riconosco dal nome"),
+        };
     }
     fn apri_progetto(&mut self, nome: &str, f: &dyn File) -> Arrivo {
         let mut b = vec![0; f.lungo() as usize];
@@ -129,7 +179,7 @@ impl Moviola {
         self.film.tutti::<Ripresa>().map(|x| x.0).collect::<Vec<_>>().into_iter().for_each(|i| self.sala.chiudi(i));
         self.film.diventa(film);
         for (i, r) in self.film.tutti::<Ripresa>() {
-            if let Some((_, f)) = aperte.iter().find(|(v, _)| base(&v.file) == base(if r.file.is_empty() { &r.nome } else { &r.file })) {
+            if let Some((_, f)) = aperte.iter().find(|(v, _)| suo(r, &v.file)) {
                 self.sala.apri(i, f.clone());
             }
         }
@@ -138,14 +188,12 @@ impl Moviola {
         self.v.scelti.clear();
         self.v.segni.clear();
         self.tutto_in_vista();
-        let mancano = self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).count();
-        self.dice = match mancano {
-            0 => format!("{nome}: aperto"),
-            1 => format!("{nome}: aperto. Manca il file di una ripresa: trascinalo qui"),
-            n => format!("{nome}: aperto. Mancano i file di {n} riprese: trascinali qui, li riconosco dal nome"),
-        };
+        self.chiede_i_file();
+        if self.dice.is_empty() {
+            self.dice = format!("{nome}: aperto");
+        }
         if let Some(r) = resoconto.filter(|r| !r.voci.is_empty()) {
-            self.resoconto(nome, &r);
+            self.resoconto(&[(nome.into(), r)]);
         }
         Arrivo::Progetto
     }
@@ -163,6 +211,12 @@ impl Moviola {
 
         let corpo = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
         let vecchio = d.p.clip_to(corpo);
+        if core::mem::take(&mut self.mostra) {
+            let k = self.film.tutti::<Ripresa>().filter(|x| (x.1.larga == 0 && x.1.canali > 0) == (su == 1)).position(|x| Some(x.0) == self.v.ripresa).unwrap_or(0) as i32;
+            let (n, _, h) = self.griglia(r.w - 2 * m);
+            let (a, b) = if su == 1 { (32 * k, 32 * k + 42) } else { (24 + k / n * (h + 28), 34 + (k / n + 1) * (h + 28)) };
+            self.v.mat_giu = self.v.mat_giu.min(a).max(b - corpo.h).max(0);
+        }
         let y = corpo.y - self.v.mat_giu;
         let area = Rect::new(r.x + m, y, r.w - 2 * m, 0);
         self.mat_lungo = match su {
@@ -232,7 +286,9 @@ impl Moviola {
                 Some(b) => d.p.image(&b, img, raggio),
                 None if self.sala.filmato(fonte).is_none() => {
                     d.segno(Rect::new(q.x, q.y - 6, q.w, q.h), 18, Sym::Film, SPENTO);
-                    d.centro(Rect::new(q.x, q.cy() + 6, q.w, 16), 11, "manca il file", INK3, false);
+                    if semplice {
+                        d.centro(Rect::new(q.x, q.cy() + 6, q.w, 16), 11, "manca il file", INK3, false);
+                    }
                 }
                 None => {}
             }

@@ -88,9 +88,9 @@ pub fn strings(st_: u32) -> bool {
 unsafe fn ask(h: Hwnd, i: usize, data: usize) -> i32 {
     let (p, kind, id, _) = who(h);
     let line = with(h, |s, _: &mut List| { let f = face(s, h); f.asc + f.desc }).unwrap_or(16);
-    let mut m = [kind, id as u32, i as u32, area(h).w() as u32, line as u32, 0, data as u32, (data >> 32) as u32];
+    let mut m = pack(&[D(kind), D(id as u32), D(i as u32), D(area(h).w() as u32), D(line as u32), Q(data)]);
     send(p, 0x2C, id, m.as_mut_ptr() as isize);
-    (m[4] as i32).clamp(1, 4096)
+    (*(m.as_ptr() as *const i32).add(4)).clamp(1, 4096)
 }
 
 /// Le barre seguono le voci.
@@ -103,7 +103,7 @@ unsafe fn bars(h: Hwnd) {
     if with(h, |_, l: &mut List| l.bar) == Some(true) {
         scroll::set(h, 1, bar(n as i32 - 1, page as i32, top as i32), true);
     }
-    if wide > 0 {
+    if wide > 0 || style(h) & 0x10_0000 != 0 {
         scroll::set(h, 0, bar(wide, c.w(), left), true);
     }
     repaint(h);
@@ -136,7 +136,7 @@ unsafe fn sorted(h: Hwnd, t: &[u16], data: usize) -> usize {
     while a < b {
         let k = (a + b) / 2;
         let d = with(h, |_, l: &mut List| l.items.get(k).map_or(0, |i| i.data)).unwrap_or(0);
-        let c = [kind as usize | id << 32, me, k, d, usize::MAX, data, 0x410];
+        let c = pack(&[D(kind), D(id as u32), Q(me), D(k as u32), Q(d), D(!0), Q(data), D(0x410)]);
         if send(p, 0x39, id, c.as_ptr() as isize) <= 0 { a = k + 1 } else { b = k }
     }
     a
@@ -170,7 +170,7 @@ unsafe fn gone(h: Hwnd, v: Vec<(usize, usize)>) {
     let drawn = !strings(style(h));
     for (i, data) in v {
         if drawn || data != 0 {
-            let d = [kind as usize | id << 32, i, me, data];
+            let d = pack(&[D(kind), D(id as u32), D(i as u32), Q(me), Q(data)]);
             send(p, 0x2D, id, d.as_ptr() as isize);
         }
     }
@@ -414,8 +414,8 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0x19E => { with(h, |_, x: &mut List| x.cur = i); see(h, i); }
         0x19F => return get(&|l| l.cur.max(0)),
         // Testi e dati.
-        0x189 => return if !good(i) { ERR } else if strings(st_) { get(&|x| copy(&x.items[w].t, l as *mut u16, usize::MAX) as isize) } else { *(l as *mut usize) = get(&|x| x.items[w].data as isize) as usize; 8 },
-        0x18A => return if !good(i) { ERR } else if strings(st_) { get(&|x| x.items[w].t.len() as isize) } else { 8 },
+        0x189 => return if !good(i) { ERR } else if strings(st_) { get(&|x| copy(&x.items[w].t, l as *mut u16, usize::MAX) as isize) } else { *(l as *mut usize) = get(&|x| x.items[w].data as isize) as usize; P as isize },
+        0x18A => return if !good(i) { ERR } else if strings(st_) { get(&|x| x.items[w].t.len() as isize) } else { P as isize },
         0x18B => return get(&|l| l.items.len() as isize),
         0x18F => return find(h, i, l, false),
         0x1A2 => return find(h, i, l, true),

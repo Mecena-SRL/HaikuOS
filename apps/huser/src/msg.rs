@@ -493,6 +493,10 @@ fn inside(s: &State, h: Hwnd, mut k: Hwnd) -> bool {
     false
 }
 
+/// Un messaggio al programma: a 32 bit il suo posto finisce prima di `own`.
+unsafe fn give(to: *mut Msg, m: &Msg) {
+    core::ptr::copy_nonoverlapping((m as *const Msg).cast::<u8>(), to.cast(), if P == 4 { 28 } else { 48 });
+}
 pub unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
     loop {
         match next(h, lo, hi, true) {
@@ -500,7 +504,7 @@ pub unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
                 if !hook::taken(&mut m) {
                     continue;
                 }
-                *out = m;
+                give(out, &m);
                 return (m.msg != 0x12) as i32;
             }
             Err(ms) => {
@@ -545,7 +549,7 @@ w! {
     fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 {
         while let Ok(mut x) = next(h, lo, hi, how & 1 != 0) {
             if how & 1 == 0 || hook::taken(&mut x) {
-                *m = x;
+                give(m, &x);
                 return 1;
             }
         }
@@ -765,6 +769,8 @@ w! {
     fn ImmSetCandidateWindow(_c: usize, _f: usize) -> i32 { 0 }
     fn ImmNotifyIME(_c: usize, _a: u32, _i: u32, _v: u32) -> i32 { 0 }
     fn ImmGetOpenStatus(_c: usize) -> i32 { 0 }
+    fn ImmGetConversionStatus(_c: usize, a: *mut u32, b: *mut u32) -> i32 { if !a.is_null() { *a = 0; } if !b.is_null() { *b = 0; } 1 }
+    fn ImmSetConversionStatus(_c: usize, _a: u32, _b: u32) -> i32 { 1 }
     fn ImmSetOpenStatus(_c: usize, _on: i32) -> i32 { 0 }
     fn ImmGetVirtualKey(_h: Hwnd) -> u32 { 0xE5 }
     fn ImmIsIME(_l: usize) -> i32 { 0 }

@@ -24,6 +24,69 @@ fn same(args: &[&str], input: &str) -> Done {
 
 const SH: &str = "/bin/sh";
 
+/// `/dev/binder` con le strutture vere di Linux: qui non c'è un Linux con cui confrontare, il nostro è l'unico.
+#[test]
+fn binder() {
+    let out = std::env::temp_dir().join(format!("binder-{}", std::process::id()));
+    let c = Command::new("gcc").args(["-O1", "-static", "-o"]).arg(&out).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/binder.c")).status();
+    assert!(c.is_ok_and(|c| c.success()));
+    let d = run(&mut Real::new(), "/tmp", &[out.to_str().unwrap()], "", None, |_| {});
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!((d.out.as_str(), d.code), ("codice 42 da figlio: ciao\nrisposta eccomi\ndal descrittore passato\n", 0), "{} {}", d.err, d.missing);
+}
+
+#[test]
+#[ignore = "vuole l'immagine di Android: ANDROID=…/system.img"]
+fn android() {
+    struct Img(std::fs::File);
+    impl haiku_vol::Disk for Img {
+        fn len(&self) -> u64 {
+            self.0.metadata().unwrap().len()
+        }
+        fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), haiku_vol::Error> {
+            std::os::unix::fs::FileExt::read_exact_at(&self.0, buf, off).map_err(|_| haiku_vol::Error::Io)
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> Result<(), haiku_vol::Error> {
+            Err(haiku_vol::Error::Io)
+        }
+        fn flush(&mut self) -> Result<(), haiku_vol::Error> {
+            Ok(())
+        }
+    }
+    let img = std::env::var("ANDROID").expect("ANDROID");
+    let mut tree = haiku_cushion::files::Tree::default();
+    // Anche `vendor.img`, se gli sta accanto.
+    let vendor = std::path::Path::new(&img).with_file_name("vendor.img");
+    let disks = [img.into(), vendor].into_iter().filter(|p: &std::path::PathBuf| p.exists()).map(|p| Img(std::fs::File::open(p).unwrap())).collect();
+    haiku_cushion::android::mount(&mut tree, disks).expect("non è Android");
+    tree.put("/data/ciao.jar", haiku_cushion::files::What::File, include_bytes!("android/ciao.jar").to_vec(), false).unwrap();
+    std::env::set_var("ADMIN", "1");
+    if std::env::var_os("LIMITE").is_none() {
+        std::env::set_var("LIMITE", "20");
+    }
+    let mut sh = |c: &str| {
+        let mut first = true;
+        let d = run_net(&mut tree, "/tmp", &["/system/bin/sh", "-c", c], "", None, None, |s, w| {
+            if core::mem::take(&mut first) {
+                s.listen_at(w, "/dev/socket/zygote", 9).unwrap();
+                s.listen_at(w, "/dev/socket/usap_pool_primary", 8).unwrap();
+            }
+        });
+        println!("{c}\n{}{}", d.out, d.err);
+        d.out
+    };
+    if let Ok(c) = std::env::var("SCRIPT") {
+        let c = format!("{}{}", haiku_cushion::android::ENV, std::fs::read_to_string(c).unwrap());
+        sh(&c);
+        return;
+    }
+    assert_eq!(sh("/system/bin/getprop ro.build.version.sdk"), "33\n");
+    // `servicemanager` non finisce mai: lo chiude il limite di tempo.
+    assert!(sh("/system/bin/servicemanager & /system/bin/sleep 2; /system/bin/service check manager; kill $!").contains("found"));
+    let java = format!("{}/apex/com.android.art/bin/dalvikvm64 -cp /data/ciao.jar Ciao", haiku_cushion::android::ENV);
+    assert_eq!(sh(&java), "Ciao da Java su Android, somma 5050\n");
+}
+
 #[test]
 fn comandi() {
     for c in ["echo ciao", "ls -s sub", "ls -R", "cat a.txt sub/b.txt", "sort a.txt", "sort -u -r a.txt", "uniq -c a.txt", "wc a.txt", "head -2 a.txt", "tail -1 a.txt", "cut -c1-2 a.txt", "grep -n mela a.txt", "grep -r due sub", "find . -name b*", "sed s/mela/kiwi/ a.txt", "awk {print$1,length($1)} a.txt", "od -c a.txt", "md5sum a.txt", "sha256sum a.txt", "stat -c %s,%F,%a a.txt", "seq 1 5", "expr 6 * 7", "date -u -d @0", "uname -s", "id -u", "pwd", "basename /a/b", "ls nonce", "cat nonce", "false", "true", "sleep 0.05", "readlink -f sub/../a.txt", "du -b a.txt", "tr -d e", "tac a.txt", "nl a.txt", "base64 a.txt", "diff a.txt sub/b.txt", "cmp a.txt a.txt", "factor 1234567", "xargs echo", "bc"] {
@@ -455,6 +518,8 @@ fn rete() {
                 p => body.extend(p.as_bytes()),
             }
             let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| r.get_mut().write_all(&body));
+            // Un'altra prova può aver sdoppiato il processo adesso, con questa connessione aperta: chiuderla qui non basta.
+            let _ = r.get_ref().shutdown(std::net::Shutdown::Write);
         });
     });
     let net = Wire::new(port);

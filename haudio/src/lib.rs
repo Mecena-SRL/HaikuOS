@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod ac97;
+pub mod acp;
 pub mod bce;
 pub mod blue;
 pub mod catalog;
@@ -18,15 +19,19 @@ pub mod conform;
 pub mod eld;
 pub mod engine;
 pub mod fmt;
-#[cfg(feature = "gm")]
 pub mod gm;
 pub mod hal;
 pub mod hda;
+mod ipc3;
 pub mod midi;
+pub mod nhlt;
 pub mod pipe;
 pub mod rate;
 pub mod sbc;
+pub mod sdca;
+pub mod sdw;
 pub mod smf;
+pub mod sof;
 #[cfg(target_has_atomic = "64")]
 pub mod soft;
 pub mod speaker;

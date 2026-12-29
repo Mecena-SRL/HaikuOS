@@ -14,7 +14,7 @@ mod kit;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_testo::forma::{leggi, MAX_FILE};
-use haiku_testo::Testo;
+use haiku_testo::{parole, Testo};
 use kit::*;
 
 #[repr(C)]
@@ -27,6 +27,8 @@ struct Out {
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
+/// Il filtro del correttore (1 MB del file del Dizionario), letto a pezzi quando non c'è altro da fare.
+static mut PAROLE: [u8; parole::BYTE] = [0; parole::BYTE];
 
 /// File dato dall'utente (0 = ancora nessuno), modifiche da salvare e ora dell'ultima.
 struct Doc {
@@ -55,6 +57,72 @@ fn ask(out: &mut Out, op: u8, h: u8, off: u32) -> Option<&[u8]> {
     d.req(op, h, b"", off, &[], &mut out.reply);
     let n = d.file_wait(&mut out.reply)?;
     Some(&out.cmds[..n])
+}
+
+/// Un altro pezzo del filtro; `preso` va a `usize::MAX` se non c'è. Vero quando è tutto qui.
+fn parole_avanti(out: &mut Out, posto: &mut u32, preso: &mut usize) -> bool {
+    if *preso >= parole::BYTE {
+        return false;
+    }
+    // La testata dice dove sta (byte 24) e quanto è lungo.
+    let at = if *posto == 0 { 24 } else { *posto + *preso as u32 };
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.req(53, 0, &[], at, &[], &mut out.reply);
+    let Some(n) = d.file_wait(&mut out.reply).filter(|&n| n >= 8) else {
+        *preso = usize::MAX;
+        return false;
+    };
+    if *posto == 0 {
+        let u = |i: usize| u32::from_le_bytes([out.cmds[i], out.cmds[i + 1], out.cmds[i + 2], out.cmds[i + 3]]);
+        *posto = u(0);
+        if u(4) as usize != parole::BYTE {
+            *preso = usize::MAX;
+        }
+        return false;
+    }
+    let n = n.min(parole::BYTE - *preso);
+    // SAFETY: un solo thread; il buffer è consegnato al cuore solo quando è pieno, e non cambia più.
+    unsafe {
+        let f = &mut *core::ptr::addr_of_mut!(PAROLE);
+        f[*preso..*preso + n].copy_from_slice(&out.cmds[..n]);
+        *preso += n;
+        if *preso < parole::BYTE {
+            return false;
+        }
+        parole::usa(&*core::ptr::addr_of!(PAROLE));
+    }
+    true
+}
+
+/// Gli appunti del sistema, se la persona ha appena incollato.
+fn appunti(out: &mut Out) -> Option<String> {
+    let mut v = Vec::new();
+    loop {
+        let b = ask(out, 24, 0, v.len() as u32)?;
+        v.extend_from_slice(b);
+        if b.len() < 4096 || v.len() > MAX_FILE {
+            return Some(String::from_utf8_lossy(&v).into_owned());
+        }
+    }
+}
+
+/// Quel che si è copiato va negli appunti del sistema, a pezzi.
+fn copia(out: &mut Out, mut s: &str) {
+    for i in 0.. {
+        if s.is_empty() {
+            return;
+        }
+        let mut n = s.len().min(4000);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(23, 0, b"", i, s[..n].as_bytes(), &mut out.reply);
+        if d.file_wait(&mut out.reply).is_none() {
+            return;
+        }
+        s = &s[n..];
+    }
 }
 
 /// Legge tutto il file `h` dato dall'utente (non oltre quel che Testo apre).
@@ -108,8 +176,11 @@ extern "C" fn vai() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0, base: None }, Vec::new());
-    (t.suggerisce, t.rivede) = (true, true);
+    (t.suggerisce, t.rivede, t.appunti_fuori) = (true, true, true);
+    // Gli appunti già mandati al sistema.
+    let mut mandati = String::new();
     let mut redraw = true;
+    let (mut posto, mut preso) = (0, 0);
     loop {
         if redraw {
             t.paint(&mut v);
@@ -121,8 +192,10 @@ extern "C" fn vai() -> ! {
             if doc.dirty && now(&mut out.reply).wrapping_sub(doc.at) > 800 {
                 save(out, &mut t, &mut doc);
             }
-            call(&IDLE, &mut out.reply);
-            redraw = false;
+            redraw = parole_avanti(out, &mut posto, &mut preso);
+            if preso >= parole::BYTE && !redraw {
+                call(&IDLE, &mut out.reply);
+            }
             continue;
         };
         let volte = t.esegui;
@@ -154,9 +227,31 @@ extern "C" fn vai() -> ! {
             doc.base = doc.base.map(|_| text.clone());
             t.segna(text);
             (t.suggerisce, t.rivede, t.dorme, t.esegui) = (suggerisce, rivede, dorme, volte);
+            t.appunti_fuori = true;
+            mandati.clear();
             t.resize(m);
-        } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {
-            (doc.dirty, doc.at) = (true, now(&mut out.reply));
+        } else if k & 0xF000_0000 != K_FILE {
+            if k == haiku_testo::K_CTRL | 'v' as u32 || k == haiku_testo::K_MENU | 5 {
+                if let Some(s) = appunti(out) {
+                    t.clip_in(&s);
+                    mandati = s;
+                }
+            }
+            let cambiato = t.key(k) == Some(true);
+            if cambiato {
+                (doc.dirty, doc.at) = (true, now(&mut out.reply));
+            }
+            // Copia e Taglia: dal cuore agli appunti del sistema.
+            if t.clip != mandati {
+                mandati.clone_from(&t.clip);
+                copia(out, &mandati);
+            }
+            if !cambiato && k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
+                if doc.dirty {
+                    save(out, &mut t, &mut doc);
+                }
+                doc.base.get_or_insert_with(|| t.text());
+            }
         } else if k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
             // Si va a scrivere altrove, o si chiude: si salva subito.
             if doc.dirty {

@@ -48,7 +48,12 @@ struct lconv { char *decimal_point; }; struct lconv *localeconv(void); char *set
 double fabs(double), sin(double), pow(double, double), sqrt(double), floor(double), ceil(double), round(double), fmod(double, double), frexp(double, int *), ldexp(double, int), modf(double, double *), hypot(double, double), cbrt(double), log2(double); long lround(double);
 struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; long tm_gmtoff; char *tm_zone; };
 struct tm *gmtime(const time_t *), *localtime(const time_t *); size_t strftime(char *, size_t, const char *, const struct tm *); time_t mktime(struct tm *), time(time_t *); unsigned long clock(void);
-typedef int jmp_buf[37], sigjmp_buf[38]; int setjmp(jmp_buf) __attribute__((returns_twice)), sigsetjmp(sigjmp_buf, int) __attribute__((returns_twice)); void longjmp(jmp_buf, int) __attribute__((noreturn)), siglongjmp(sigjmp_buf, int) __attribute__((noreturn));
+#ifdef __aarch64__
+typedef int jmp_buf[48], sigjmp_buf[49];
+#else
+typedef int jmp_buf[37], sigjmp_buf[38];
+#endif
+ int setjmp(jmp_buf) __attribute__((returns_twice)), sigsetjmp(sigjmp_buf, int) __attribute__((returns_twice)); void longjmp(jmp_buf, int) __attribute__((noreturn)), siglongjmp(sigjmp_buf, int) __attribute__((noreturn));
 void (*signal(int, void (*)(int)))(int); int raise(int), kill(pid_t, int);
 typedef struct { int si_signo, si_errno, si_code; pid_t si_pid; unsigned si_uid; int si_status; void *si_addr; long pad[8]; } siginfo_t;
 struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); unsigned sa_mask; int sa_flags; }; int sigaction(int, const struct sigaction *, struct sigaction *);

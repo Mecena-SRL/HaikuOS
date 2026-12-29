@@ -13,14 +13,14 @@ use alloc::collections::BTreeMap;
 
 use haiku_gpu::host::Host;
 
-use super::aux::{Aux, CLOCK};
+use super::aux_ch::{Aux, CLOCK};
 use super::chip::{Hw, Model, BDW, HSW, IVB};
 use super::{Card, Regs};
 use crate::board::PAGE;
 use crate::sound::Reply;
 
-const DDI: u16 = HSW | BDW;
-const ALL: u16 = IVB | DDI;
+const DDI: u32 = HSW | BDW;
+const ALL: u32 = IVB | DDI;
 const ON: u32 = 1 << 31;
 
 /// L'uscita verso il pannello: forza del segnale (27:22), corsie; su Ivy Bridge anche il disegno che manda
@@ -46,7 +46,7 @@ const IDLE: u32 = 2;
 const PICTURE: u32 = 3;
 
 /// Registri in fila: di quali famiglie, il primo, quanti.
-type Run = (u16, u32, u32);
+type Run = (u32, u32, u32);
 
 /// I primi da rimettere: correzioni della scheda e del PCH, niente testo VGA, zone a piastrelle, pause
 /// della corrente, che cosa vuol dire ogni forza del segnale.

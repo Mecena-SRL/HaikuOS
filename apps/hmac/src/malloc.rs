@@ -75,8 +75,7 @@ c! {
         if h.kind == SKEW { return free(h.n as *mut u8); }
         if h.kind == BIG { raw!(11, h as *mut Head, h.n); return; }
         h.mark = 0;
-        // In ascolto niente si riusa: chi tocca una cosa già buttata si ferma lì, e si vede chi è.
-        #[cfg(feature = "spia")] { core::ptr::write_bytes(p.add(8), 0x5A, size(h.kind as usize & 127) - 8); *p.cast::<usize>() ^= 0x5A << 56; return; }
+        #[cfg(feature = "veleno")] { core::ptr::write_bytes(p.add(8), 0x5A, size(h.kind as usize & 127) - 8); *p.cast::<usize>() ^= 0x5A << 56; return; }
         let g = &mut GROUPS[(h.kind >> 8) as usize & 7];
         g.lock.take();
         let f = &mut g.free[h.kind as usize & 127];
@@ -123,7 +122,7 @@ c! {
         0
     }
     fn aligned_alloc(al: usize, n: usize) -> *mut u8 { let mut p = null_mut(); let e = posix_memalign(&mut p, al.max(8), n); if e != 0 { sys::fail(e); } p }
-    fn valloc(n: usize) -> *mut u8 { aligned_alloc(4096, n) }
+    fn valloc(n: usize) -> *mut u8 { aligned_alloc(mach::page(), n) }
     fn malloc_good_size(n: usize) -> usize { if n > TOP { (n + 16 + 4095 & !4095) - 16 } else { size(class(n)) } }
 
     // Le «zone» del Mac: una sola, la nostra.
@@ -136,7 +135,7 @@ c! {
         }
         z.as_mut_ptr()
     }
-    fn malloc_zone_valloc(_z: usize, n: usize) -> *mut u8 { aligned_alloc(4096, n) }
+    fn malloc_zone_valloc(_z: usize, n: usize) -> *mut u8 { aligned_alloc(mach::page(), n) }
     fn malloc_create_zone(_n: usize, _f: u32) -> *mut usize { malloc_default_zone() }
     fn malloc_destroy_zone(_z: usize) {}
     fn malloc_set_zone_name(_z: usize, _n: *const u8) {}

@@ -1,16 +1,36 @@
 //! La scheda VGA: registri, i quattro piani di memoria e il disegno dell'immagine.
-//! Modi: testo 80×25, 13h a 256 colori (e le sue varianti «mode X»), quelli a 16 colori e a 4 colori.
+//! Modi: testo 80×25, 13h a 256 colori (e le sue varianti «mode X»), quelli a 16 colori e a 4 colori; e i VESA a
+//! 256, 65 mila e 16 milioni di colori, a finestre o con la memoria tutta in fila a `LFB`.
 use alloc::vec::Vec;
 
 static FONT: &[u8; 4096] = include_bytes!("font.bin"); // CP437 8×16, da JetBrains Mono (OFL)
 
 /// I 16 colori di sempre, in sestine di bit (0-63).
-const BASE: [[u8; 3]; 16] = [
+pub(crate) const BASE: [[u8; 3]; 16] = [
     [0, 0, 0], [0, 0, 42], [0, 42, 0], [0, 42, 42], [42, 0, 0], [42, 0, 42], [42, 21, 0], [42, 42, 42],
     [21, 21, 21], [21, 21, 63], [21, 63, 21], [21, 63, 63], [63, 21, 21], [63, 21, 63], [63, 63, 21], [63, 63, 63],
 ];
 
+/// Dove sta la memoria video tutta in fila (indirizzo fisico).
+pub const LFB: u32 = 0xe000_0000;
+/// I modi VESA che ci sono: numero, larghezza, altezza, bit per punto.
+pub const VESA: [(u16, u16, u16, u8); 12] = [(0x100, 640, 400, 8), (0x101, 640, 480, 8), (0x103, 800, 600, 8), (0x114, 800, 600, 16), (0x111, 640, 480, 16), (0x112, 640, 480, 32), (0x12f, 640, 480, 24),
+    (0x115, 800, 600, 32), (0x105, 1024, 768, 8), (0x117, 1024, 768, 16), (0x118, 1024, 768, 32), (0x107, 1280, 1024, 8)];
+
+#[derive(Default)]
+pub struct Svga {
+    /// Il modo VESA acceso, o zero.
+    pub mode: u16,
+    pub mem: Vec<u8>,
+    /// Quale pezzo da 64 KiB si vede in A0000.
+    pub bank: u16,
+    /// Da che byte comincia l'immagine.
+    pub start: usize,
+    pub pitch: usize,
+}
+
 pub struct Vga {
+    pub svga: Svga,
     pub mode: u8,
     /// Piani di 64 KiB uno dopo l'altro.
     mem: Vec<u8>,
@@ -30,13 +50,14 @@ pub struct Vga {
 impl Vga {
     pub fn new() -> Vga {
         Vga {
-            mode: 3, mem: alloc::vec![0; 4 << 16], latch: [0; 4], seq: [0; 8], gc: [0; 16], crtc: [0; 32],
+            svga: Svga::default(), mode: 3, mem: alloc::vec![0; 4 << 16], latch: [0; 4], seq: [0; 8], gc: [0; 16], crtc: [0; 32],
             attr: [0; 32], attr_index: None, dac: [0; 768], seq_i: 0, gc_i: 0, crtc_i: 0, dac_at: 0,
         }
     }
     /// Mette i registri come li lascia il BIOS per il modo chiesto.
     pub(crate) fn set_mode(&mut self, mode: u8, clear: bool) {
         self.mode = mode;
+        self.svga = Svga::default();
         if clear { self.mem.fill(0); }
         self.seq = [3, 1, 0x0f, 0, if mode == 0x13 { 0x0e } else { 6 }, 0, 0, 0];
         self.gc = [0; 16];
@@ -59,9 +80,22 @@ impl Vga {
         for i in 0..16 { self.attr[i] = i as u8; }
         if matches!(mode, 4 | 5) { for (i, c) in [0, 11, 13, 15].into_iter().enumerate() { self.attr[i] = c; } }
     }
+    /// Accende un modo VESA. Falso se non c'è.
+    pub(crate) fn set_vesa(&mut self, mode: u16, clear: bool) -> bool {
+        let Some(&(_, w, h, bpp)) = VESA.iter().find(|m| m.0 == mode) else { return false };
+        self.set_mode(0x13, false);
+        let pitch = w as usize * bpp as usize / 8;
+        let mut mem = core::mem::take(&mut self.svga.mem);
+        // Due pagine per chi le scambia, nei modi a 256 colori.
+        mem.resize(pitch * h as usize * if bpp == 8 { 2 } else { 1 }, 0);
+        if clear { mem.fill(0); }
+        self.svga = Svga { mode, mem, bank: 0, start: 0, pitch };
+        true
+    }
     fn chain4(&self) -> bool { self.seq[4] & 8 != 0 }
 
     pub fn read(&mut self, a: usize) -> u8 {
+        if self.svga.mode != 0 { return self.svga.mem.get(self.svga.bank as usize * 0x10000 + a).copied().unwrap_or(0xff); }
         if self.chain4() { return self.mem[(a & 3) << 16 | (a & 0xfffc)]; }
         for p in 0..4 { self.latch[p] = self.mem[p << 16 | a]; }
         if self.gc[5] & 8 != 0 {
@@ -74,6 +108,10 @@ impl Vga {
         self.latch[(self.gc[4] & 3) as usize]
     }
     pub fn write(&mut self, a: usize, v: u8) {
+        if self.svga.mode != 0 {
+            if let Some(x) = self.svga.mem.get_mut(self.svga.bank as usize * 0x10000 + a) { *x = v }
+            return;
+        }
         if self.chain4() {
             if self.seq[2] >> (a & 3) & 1 != 0 { self.mem[(a & 3) << 16 | (a & 0xfffc)] = v; }
             return;
@@ -139,7 +177,30 @@ impl Vga {
         c(0) << 16 | c(1) << 8 | c(2)
     }
 
+    fn vesa_frame(&self) -> (usize, usize, Vec<u32>) {
+        let s = &self.svga;
+        let &(_, w, h, bpp) = VESA.iter().find(|m| m.0 == s.mode).unwrap_or(&VESA[0]);
+        let (w, h, n) = (w as usize, h as usize, bpp as usize / 8);
+        let mut px = alloc::vec![0u32; w * h];
+        for (y, row) in px.chunks_mut(w).enumerate() {
+            let Some(line) = s.mem.get(s.start + y * s.pitch..).and_then(|l| l.get(..w * n)) else { continue };
+            for (p, b) in row.iter_mut().zip(line.chunks_exact(n)) {
+                *p = match n {
+                    1 => self.rgb(b[0]),
+                    2 => {
+                        let v = u16::from_le_bytes([b[0], b[1]]) as u32;
+                        let (r, g, bl) = (v >> 11, v >> 5 & 63, v & 31);
+                        (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | bl << 3 | bl >> 2
+                    }
+                    _ => u32::from_le_bytes([b[0], b[1], b[2], 0]),
+                };
+            }
+        }
+        (w, h, px)
+    }
+
     pub fn frame(&self, ram: &[u8], time: u64) -> (usize, usize, Vec<u32>) {
+        if self.svga.mode != 0 { return self.vesa_frame(); }
         let start = (self.crtc[0x0c] as usize) << 8 | self.crtc[0x0d] as usize;
         let (w, h) = match self.mode {
             4..=6 | 0x0d | 0x13 => (if self.mode == 6 { 640 } else { 320 }, 200),

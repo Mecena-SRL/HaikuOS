@@ -25,15 +25,15 @@ struct Table([*const (); 14]);
 // SAFETY: solo indirizzi di funzioni, mai cambiati.
 unsafe impl Sync for Table {}
 
-unsafe extern "C" fn s_query(o: This, id: *const u128, out: *mut This) -> i32 {
+unsafe extern "system" fn s_query(o: This, id: *const u128, out: *mut This) -> i32 {
     // `IUnknown`, `ISequentialStream`, `IStream`.
     let ok = matches!(id.read_unaligned(), 0x4600_0000_0000_00C0_0000_0000_0000_0000 | 0x3D77_1C00_AA00_1D1C_11CE_2A1C_0C73_3A30 | 0x4600_0000_0000_00C0_0000_0000_0000_000C);
     *out = if ok { s_more(o); o } else { null() };
     if ok { 0 } else { NO_INTERFACE }
 }
 fn null<T>() -> *mut T { core::ptr::null_mut() }
-unsafe extern "C" fn s_more(o: This) -> u32 { (*o).refs.fetch_add(1, Ordering::Relaxed) + 1 }
-unsafe extern "C" fn s_less(o: This) -> u32 {
+unsafe extern "system" fn s_more(o: This) -> u32 { (*o).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+unsafe extern "system" fn s_less(o: This) -> u32 {
     let n = (*o).refs.fetch_sub(1, Ordering::Relaxed) - 1;
     if n == 0 {
         if (*o).own { GlobalFree((*o).mem as _); }
@@ -41,7 +41,7 @@ unsafe extern "C" fn s_less(o: This) -> u32 {
     }
     n
 }
-unsafe extern "C" fn s_read(o: This, to: *mut u8, n: u32, got: *mut u32) -> i32 {
+unsafe extern "system" fn s_read(o: This, to: *mut u8, n: u32, got: *mut u32) -> i32 {
     let o = &mut *o;
     let k = (n as usize).min(o.len.saturating_sub(o.at));
     copy((o.mem + o.at) as *const u8, to, k);
@@ -49,7 +49,7 @@ unsafe extern "C" fn s_read(o: This, to: *mut u8, n: u32, got: *mut u32) -> i32 
     if !got.is_null() { *got = k as u32; }
     if k < n as usize { 1 } else { 0 }
 }
-unsafe extern "C" fn s_write(o: This, from: *const u8, n: u32, got: *mut u32) -> i32 {
+unsafe extern "system" fn s_write(o: This, from: *const u8, n: u32, got: *mut u32) -> i32 {
     let end = (*o).at + n as usize;
     if end > (*o).len && s_size(o, end as u64) != 0 { return 0x8003_0070u32 as i32; }
     copy(from, ((*o).mem + (*o).at) as *mut u8, n as usize);
@@ -57,7 +57,7 @@ unsafe extern "C" fn s_write(o: This, from: *const u8, n: u32, got: *mut u32) ->
     if !got.is_null() { *got = n; }
     0
 }
-unsafe extern "C" fn s_seek(o: This, d: i64, from: u32, at: *mut u64) -> i32 {
+unsafe extern "system" fn s_seek(o: This, d: i64, from: u32, at: *mut u64) -> i32 {
     let o = &mut *o;
     let base = match from { 0 => 0, 1 => o.at, 2 => o.len, _ => return 0x8003_0001u32 as i32 } as i64;
     let Some(p) = base.checked_add(d).filter(|&p| p >= 0) else { return 0x8003_0019u32 as i32 };
@@ -65,7 +65,7 @@ unsafe extern "C" fn s_seek(o: This, d: i64, from: u32, at: *mut u64) -> i32 {
     if !at.is_null() { *at = p as u64; }
     0
 }
-unsafe extern "C" fn s_size(o: This, n: u64) -> i32 {
+unsafe extern "system" fn s_size(o: This, n: u64) -> i32 {
     let o = &mut *o;
     if n as usize > GlobalSize(o.mem as _) {
         // Un po' di più, per chi scrive a pezzetti.
@@ -76,41 +76,46 @@ unsafe extern "C" fn s_size(o: This, n: u64) -> i32 {
     o.len = n as usize;
     0
 }
-unsafe extern "C" fn s_copy(o: This, to: *mut *const usize, n: u64, read: *mut u64, wrote: *mut u64) -> i32 {
+unsafe extern "system" fn s_copy(o: This, to: *mut *const usize, n: u64, read: *mut u64, wrote: *mut u64) -> i32 {
     let k = (n as usize).min((*o).len.saturating_sub((*o).at));
     let mut done = 0;
-    let write: unsafe extern "C" fn(*mut *const usize, *const u8, u32, *mut u32) -> i32 = core::mem::transmute(*(*to).add(4));
+    let write: unsafe extern "system" fn(*mut *const usize, *const u8, u32, *mut u32) -> i32 = core::mem::transmute(*(*to).add(4));
     let r = write(to, ((*o).mem + (*o).at) as *const u8, k as u32, &mut done);
     (*o).at += k;
     if !read.is_null() { *read = k as u64; }
     if !wrote.is_null() { *wrote = done as u64; }
     r
 }
-unsafe extern "C" fn s_ok(_o: This) -> i32 { 0 }
-unsafe extern "C" fn s_lock(_o: This, _a: u64, _n: u64, _k: u32) -> i32 { 0x8003_0001u32 as i32 }
+unsafe extern "system" fn s_commit(_o: This, _f: u32) -> i32 { 0 }
+unsafe extern "system" fn s_revert(_o: This) -> i32 { 0 }
+unsafe extern "system" fn s_lock(_o: This, _a: u64, _n: u64, _k: u32) -> i32 { 0x8003_0001u32 as i32 }
 /// `STATSTG`: senza nome, un file di tanti byte.
-unsafe extern "C" fn s_stat(o: This, to: *mut [u64; 10], _f: u32) -> i32 { *to = [0; 10]; (*to)[1] = 2; (*to)[2] = (*o).len as u64; 0 }
-unsafe extern "C" fn s_clone(_o: This, out: *mut This) -> i32 { *out = null(); NOT_IMPL }
-static STREAM: Table = Table([s_query as _, s_more as _, s_less as _, s_read as _, s_write as _, s_seek as _, s_size as _, s_copy as _, s_ok as _, s_ok as _, s_lock as _, s_lock as _, s_stat as _, s_clone as _]);
+unsafe extern "system" fn s_stat(o: This, to: *mut usize, _f: u32) -> i32 {
+    to.write_bytes(0, 64 / P + 2);
+    (*to.add(1), *(to.add(2) as *mut u64)) = (2, (*o).len as u64);
+    0
+}
+unsafe extern "system" fn s_clone(_o: This, out: *mut This) -> i32 { *out = null(); NOT_IMPL }
+static STREAM: Table = Table([s_query as _, s_more as _, s_less as _, s_read as _, s_write as _, s_seek as _, s_size as _, s_copy as _, s_commit as _, s_revert as _, s_lock as _, s_lock as _, s_stat as _, s_clone as _]);
 unsafe fn stream(mem: usize, len: usize, own: bool) -> This {
     Box::into_raw(Box::new(Stream { table: &raw const STREAM as _, refs: AtomicU32::new(1), mem, len, at: 0, own }))
 }
 
 /// `IMalloc`: la memoria di `CoTaskMemAlloc` come oggetto. Uno solo per tutti, che non finisce mai.
 static MALLOC: Table = {
-    unsafe extern "C" fn query(o: usize, id: *const u128, out: *mut usize) -> i32 {
+    unsafe extern "system" fn query(o: usize, id: *const u128, out: *mut usize) -> i32 {
         // `IUnknown`, `IMalloc`.
         let ok = matches!(id.read_unaligned(), 0x4600_0000_0000_00C0_0000_0000_0000_0000 | 0x4600_0000_0000_00C0_0000_0000_0000_0002);
         *out = if ok { o } else { 0 };
         if ok { 0 } else { NO_INTERFACE }
     }
-    unsafe extern "C" fn one(_o: usize) -> u32 { 1 }
-    unsafe extern "C" fn alloc(_o: usize, n: usize) -> *mut u8 { CoTaskMemAlloc(n) }
-    unsafe extern "C" fn again(_o: usize, p: *mut u8, n: usize) -> *mut u8 { CoTaskMemRealloc(p, n) }
-    unsafe extern "C" fn free(_o: usize, p: *mut u8) { CoTaskMemFree(p) }
-    unsafe extern "C" fn size(_o: usize, p: *mut u8) -> usize { if p.is_null() { usize::MAX } else { GlobalSize(p) } }
-    unsafe extern "C" fn mine(_o: usize, p: usize) -> i32 { if p == 0 { -1 } else { 1 } }
-    unsafe extern "C" fn tidy(_o: usize) {}
+    unsafe extern "system" fn one(_o: usize) -> u32 { 1 }
+    unsafe extern "system" fn alloc(_o: usize, n: usize) -> *mut u8 { CoTaskMemAlloc(n) }
+    unsafe extern "system" fn again(_o: usize, p: *mut u8, n: usize) -> *mut u8 { CoTaskMemRealloc(p, n) }
+    unsafe extern "system" fn free(_o: usize, p: *mut u8) { CoTaskMemFree(p) }
+    unsafe extern "system" fn size(_o: usize, p: *mut u8) -> usize { if p.is_null() { usize::MAX } else { GlobalSize(p) } }
+    unsafe extern "system" fn mine(_o: usize, p: usize) -> i32 { if p == 0 { -1 } else { 1 } }
+    unsafe extern "system" fn tidy(_o: usize) {}
     Table([query as _, one as _, one as _, alloc as _, again as _, free as _, size as _, mine as _, tidy as _, core::ptr::null(), core::ptr::null(), core::ptr::null(), core::ptr::null(), core::ptr::null()])
 };
 static THE_MALLOC: Table1 = Table1(&raw const MALLOC as _);
@@ -125,7 +130,7 @@ unsafe impl Sync for Table1 {}
 pub struct Array { dims: u16, flags: u16, each: u32, locks: u32, data: *mut u8, b: [(u32, i32); 1] }
 
 fn wide_of(kind: u16) -> usize {
-    match kind { 16 | 17 => 1, 2 | 11 | 18 => 2, 3 | 4 | 10 | 19 | 22 | 23 => 4, 12 => 24, _ => 8 }
+    match kind { 16 | 17 => 1, 2 | 11 | 18 => 2, 3 | 4 | 10 | 19 | 22 | 23 => 4, 8 | 9 | 13 => P, 12 => size_of::<Variant>(), _ => 8 }
 }
 unsafe fn bounds<'a>(a: *mut Array) -> &'a mut [(u32, i32)] {
     core::slice::from_raw_parts_mut((&raw mut (*a).b) as *mut (u32, i32), (*a).dims as usize)
@@ -152,7 +157,7 @@ unsafe fn drop_from(a: *mut Array, from: usize) {
         let p = (*a).data.add(i * (*a).each as usize);
         match k {
             12 => { VariantClear(p as _); }
-            8 | 9 | 13 => { let mut v = [k as u64, *(p as *const u64), 0]; VariantClear(&mut v); *(p as *mut u64) = 0; }
+            8 | 9 | 13 => { let mut v = variant(k, *(p as *const usize) as u64); VariantClear(&mut v); *(p as *mut usize) = 0; }
             _ => {}
         }
     }
@@ -161,15 +166,20 @@ unsafe fn drop_from(a: *mut Array, from: usize) {
 unsafe fn put(k: u16, from: *const u8, to: *mut u8) {
     match k {
         12 => { VariantCopy(to as _, from as _); }
-        8 | 9 | 13 => { let v = [k as u64, *(from as *const u64), 0]; let mut n = [0; 3]; VariantCopy(&mut n, &v); *(to as *mut u64) = n[1]; }
+        8 | 9 | 13 => { let v = variant(k, *(from as *const usize) as u64); let mut n = EMPTY; VariantCopy(&mut n, &v); *(to as *mut usize) = n[1] as usize; }
         _ => copy(from, to, wide_of(k)),
     }
 }
 
 // ---- Valori ----
 
+/// `VARIANT`: il genere, il valore, e a 64 bit un posto in più.
+pub type Variant = [u64; if SMALL { 2 } else { 3 }];
+pub const EMPTY: Variant = [0; _];
+pub fn variant(kind: u16, x: u64) -> Variant { let mut v = EMPTY; (v[0], v[1]) = (kind as u64, x); v }
+
 enum Val { Int(i64), Real(f64), Text(Vec<u16>) }
-unsafe fn value(v: *const [u64; 3]) -> Option<Val> {
+unsafe fn value(v: *const Variant) -> Option<Val> {
     let (k, x) = ((*v)[0] as u16, (*v)[1]);
     Some(match k & 0xFFF {
         0 => Val::Int(0),
@@ -184,17 +194,17 @@ unsafe fn value(v: *const [u64; 3]) -> Option<Val> {
         4 => Val::Real(f32::from_bits(x as u32) as f64),
         5 | 7 => Val::Real(f64::from_bits(x)),
         6 => Val::Real(x as i64 as f64 / 10_000.0),
-        8 => Val::Text(if x == 0 { Vec::new() } else { core::slice::from_raw_parts(x as *const u16, SysStringLen(x as _) as usize).to_vec() }),
+        8 => Val::Text(if x as usize == 0 { Vec::new() } else { core::slice::from_raw_parts(x as *const u16, SysStringLen(x as _) as usize).to_vec() }),
         _ => return None,
     })
 }
 /// Un valore che sta altrove (`VT_BYREF`), portato qui.
-unsafe fn deref(v: *const [u64; 3]) -> [u64; 3] {
+unsafe fn deref(v: *const Variant) -> Variant {
     let (k, p) = ((*v)[0] as u16, (*v)[1] as *const u8);
     if k & 0x4000 == 0 { return *v; }
     let k = k & !0x4000;
-    if k == 12 { return *(p as *const [u64; 3]); }
-    let mut n = [k as u64, 0, 0];
+    if k == 12 { return *(p as *const Variant); }
+    let mut n = variant(k, 0);
     copy(p, &raw mut n[1] as *mut u8, wide_of(k).min(8));
     n
 }
@@ -273,7 +283,7 @@ k! {
     fn SafeArrayPtrOfIndex(a: *mut Array, at: *const i32, o: *mut *mut u8) -> i32 { match cell(a, at) { Some(p) => { *o = p; 0 } None => BAD_INDEX } }
     fn SafeArrayGetElement(a: *mut Array, at: *const i32, o: *mut u8) -> i32 {
         let Some(p) = cell(a, at) else { return BAD_INDEX };
-        if kind(a) == 12 { *(o as *mut [u64; 3]) = [0; 3]; }
+        if kind(a) == 12 { *(o as *mut Variant) = EMPTY; }
         put(kind(a), p, o);
         0
     }
@@ -281,8 +291,8 @@ k! {
     fn SafeArrayPutElement(a: *mut Array, at: *const i32, v: *const u8) -> i32 {
         let Some(p) = cell(a, at) else { return BAD_INDEX };
         let k = kind(a);
-        let own = v as u64;
-        if matches!(k, 8 | 9 | 13) { let mut old = [k as u64, *(p as *const u64), 0]; put(k, &own as *const u64 as _, p); VariantClear(&mut old); } else { put(k, v, p); }
+        let own = v as usize;
+        if matches!(k, 8 | 9 | 13) { let mut old = variant(k, *(p as *const usize) as u64); put(k, &own as *const usize as _, p); VariantClear(&mut old); } else { put(k, v, p); }
         0
     }
     /// Cambia quanti ce ne sono nell'ultima misura.
@@ -310,8 +320,8 @@ k! {
         0
     }
 
-    fn VariantCopyInd(to: *mut [u64; 3], v: *const [u64; 3]) -> i32 { VariantCopy(to, &deref(v)) }
-    fn VariantChangeType(to: *mut [u64; 3], v: *const [u64; 3], _f: u16, k: u16) -> i32 {
+    fn VariantCopyInd(to: *mut Variant, v: *const Variant) -> i32 { VariantCopy(to, &deref(v)) }
+    fn VariantChangeType(to: *mut Variant, v: *const Variant, _f: u16, k: u16) -> i32 {
         if (*v)[0] as u16 == k { return if core::ptr::eq(to, v) { 0 } else { VariantCopy(to, v) }; }
         let Some(x) = value(v) else { return BAD_TYPE };
         let text = |t: &[u16]| String::from_utf16_lossy(t).trim().replace(',', ".");
@@ -322,7 +332,7 @@ k! {
                     (Val::Int(n), 11) => if n != 0 { "True" } else { "False" }.encode_utf16().collect(),
                     (Val::Int(n), 21) => alloc::format!("{}", n as u64).encode_utf16().collect(),
                     (Val::Int(n), _) => alloc::format!("{n}").encode_utf16().collect(),
-                    (Val::Real(d), 7) => { let mut b = null(); VarBstrFromDate(d, 0, 0, &mut b); return { VariantClear(to); *to = [8, b as u64, 0]; 0 } }
+                    (Val::Real(d), 7) => { let mut b = null(); VarBstrFromDate(d, 0, 0, &mut b); return { VariantClear(to); *to = variant(8, b as u64); 0 } }
                     (Val::Real(d), _) => alloc::format!("{d}").encode_utf16().collect(),
                     (Val::Text(t), _) => t,
                 };
@@ -345,10 +355,10 @@ k! {
             _ => return BAD_TYPE,
         };
         VariantClear(to);
-        *to = [k as u64, n, 0];
+        *to = variant(k, n);
         0
     }
-    fn VariantChangeTypeEx(to: *mut [u64; 3], v: *const [u64; 3], _l: u32, f: u16, k: u16) -> i32 { VariantChangeType(to, v, f, k) }
+    fn VariantChangeTypeEx(to: *mut Variant, v: *const Variant, _l: u32, f: u16, k: u16) -> i32 { VariantChangeType(to, v, f, k) }
     fn VariantTimeToSystemTime(d: f64, o: *mut [u16; 8]) -> i32 { let t = ticks(d); FileTimeToSystemTime(&t, o as _) }
     fn SystemTimeToVariantTime(t: *const [u16; 8], o: *mut f64) -> i32 {
         let mut f = 0u64;
@@ -407,8 +417,8 @@ k! {
         p as usize
     }
     /// Come `VariantClear`, coi testi larghi e stretti della memoria di COM.
-    fn PropVariantClear(v: *mut [u64; 3]) -> i32 {
-        if !v.is_null() { if matches!((*v)[0] as u16, 30 | 31 | 72) { CoTaskMemFree((*v)[1] as _); *v = [0; 3]; } else { VariantClear(v); } }
+    fn PropVariantClear(v: *mut Variant) -> i32 {
+        if !v.is_null() { if matches!((*v)[0] as u16, 30 | 31 | 72) { CoTaskMemFree((*v)[1] as _); *v = EMPTY; } else { VariantClear(v); } }
         0
     }
 }

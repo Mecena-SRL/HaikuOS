@@ -2,7 +2,7 @@
 # La libreria Vulkan nostra e quella di Mesa devono rispondere le stesse cose a vkapi.c. Con «valgrind» controlla anche la memoria.
 set -e
 cd "$(dirname "$0")"; D=/tmp/vkapi; mkdir -p $D
-(cd ../icd && python3 vk.py >/dev/null && cargo build --release 2>&1 | grep -E '^error' -A7 || true)
+(cd ../icd && cargo build --release 2>&1 | grep -E '^error' -A7 || true)
 cc -O1 -Wall -o $D/vkapi vkapi.c -lvulkan
 cat >$D/tutto.comp <<'G'
 #version 450

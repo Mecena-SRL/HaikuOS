@@ -3,9 +3,12 @@
 #![no_std]
 extern crate alloc;
 
+pub mod ascolto;
 pub mod chat;
 pub mod gguf;
 pub mod model;
+pub mod ocr;
+pub mod onnx;
 pub mod quant;
 pub mod tok;
 pub mod volti;

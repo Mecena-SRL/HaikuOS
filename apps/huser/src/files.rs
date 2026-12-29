@@ -57,11 +57,11 @@ unsafe fn info(p: Vec<u16>, given: u32, o: *mut u8, f: u32, wide: bool) -> usize
     let l = list(f & 1 == 0);
     if !o.is_null() {
         if f & 0x100 != 0 { *(o as *mut usize) = res::KINDS[i]; }
-        if f & 0x4100 != 0 { *(o.add(8) as *mut u32) = i as u32; }
+        if f & 0x4100 != 0 { *(o.add(P) as *mut u32) = i as u32; }
         // Un disco, una cartella, un file: che cosa se ne può fare.
-        if f & 0x800 != 0 { *(o.add(12) as *mut u32) = 0x4000_0177 | if a & DIR != 0 { 0x2000_0000 } else { 0 }; }
-        if f & 0x200 != 0 { comdlg::put(if last(&p).is_empty() { &p } else { last(&p) }, o as usize + 16, 260, wide); }
-        if f & 0x400 != 0 { comdlg::put(&name.encode_utf16().collect::<Vec<_>>(), o as usize + if wide { 536 } else { 276 }, 80, wide); }
+        if f & 0x800 != 0 { *(o.add(P + 4) as *mut u32) = 0x4000_0177 | if a & DIR != 0 { 0x2000_0000 } else { 0 }; }
+        if f & 0x200 != 0 { comdlg::put(if last(&p).is_empty() { &p } else { last(&p) }, o as usize + P + 8, 260, wide); }
+        if f & 0x400 != 0 { comdlg::put(&name.encode_utf16().collect::<Vec<_>>(), o as usize + P + 8 + if wide { 520 } else { 260 }, 80, wide); }
     }
     if f & 0x4000 != 0 { l } else { 1 }
 }
@@ -94,6 +94,11 @@ unsafe fn duplicate(a: &[u16], b: &[u16], dir: bool) -> u32 {
     if attr(b).is_none() && CreateDirectoryW(z(b).as_ptr(), 0) == 0 { return GetLastError(); }
     expand(&join(a, &[42])).into_iter().map(|(q, d)| duplicate(&q, &join(b, last(&q)), d)).find(|&e| e != 0).unwrap_or(0)
 }
+/// Copia `a` in `b`, o ce lo sposta.
+pub unsafe fn carry(a: &[u16], b: &[u16], dir: bool, copy: bool) -> u32 {
+    if !copy && MoveFileExW(z(a).as_ptr(), z(b).as_ptr(), 3) != 0 { return 0; }
+    match duplicate(a, b, dir) { 0 if !copy => remove(a, dir), e => e }
+}
 /// Un elenco di percorsi, ognuno con lo zero in fondo; dopo l'ultimo un altro zero.
 unsafe fn paths(mut p: usize, wide: bool) -> Vec<Vec<u16>> {
     let mut v = Vec::new();
@@ -105,11 +110,12 @@ unsafe fn paths(mut p: usize, wide: bool) -> Vec<Vec<u16>> {
     }
     v
 }
-/// `SHFILEOPSTRUCT`: chi, che cosa (1 sposta, 2 copia, 3 cancella, 4 cambia nome), da, a, come, e se è stato interrotto.
+/// `SHFILEOPSTRUCT`: chi, che cosa (1 sposta, 2 copia, 3 cancella, 4 cambia nome), da, a, come, e se è stato interrotto. A 32 bit
+/// è tutta stretta.
 unsafe fn operate(p: usize, wide: bool) -> i32 {
-    let (what, how) = (*((p + 8) as *const u32), *((p + 32) as *const u16));
-    let (from, to) = (paths(*((p + 16) as *const usize), wide), paths(*((p + 24) as *const usize), wide));
-    let stop = (p + 36) as *mut i32;
+    let (what, how) = (*((p + P) as *const u32), *((p + 4 * P) as *const u16));
+    let (from, to) = (paths(*((p + 2 * P) as *const usize), wide), paths(*((p + 3 * P) as *const usize), wide));
+    let stop = (p + off(36, 18)) as *mut i32;
     stop.write_unaligned(0);
     let list: Vec<(Vec<u16>, bool, usize)> = from.iter().enumerate().flat_map(|(i, f)| expand(f).into_iter().map(move |(q, d)| (q, d, i))).collect();
     if list.is_empty() { return 2; }
@@ -130,10 +136,7 @@ unsafe fn operate(p: usize, wide: bool) -> i32 {
             let into = how & 1 == 0 && what != 4 && (list.len() > 1 || attr(t).is_some_and(|a| a & DIR != 0));
             if into && attr(t).is_none() { CreateDirectoryW(z(t).as_ptr(), 0); }
             let t = if into { join(t, last(q)) } else { t.clone() };
-            match what {
-                2 => duplicate(q, &t, *dir),
-                _ => match done(MoveFileExW(z(q).as_ptr(), z(&t).as_ptr(), 3)) { 0 => 0, _ => match duplicate(q, &t, *dir) { 0 => remove(q, *dir), e => e } },
-            }
+            carry(q, &t, *dir, what == 2)
         };
         if e != 0 { return e as i32; }
     }

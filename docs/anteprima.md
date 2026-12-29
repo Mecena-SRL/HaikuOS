@@ -43,6 +43,17 @@ incolla nei campi e nella ricerca: la prima riga degli appunti, che il sistema b
 l'altro). Il file si riscrive con dentro solo quel che resta (`pages.rs`): una pagina tolta non si recupera da lì,
 si perdono sommario e segnalibri; Annulla rimette il file di prima. Non si trascinano le miniature.
 
+**Riduci il peso** (menu): le foto JPEG dentro il PDF si ricomprimono (lato lungo al più 1600, qualità 65) e il
+file si riscrive, se viene almeno il 10% più piccolo. Ctrl Z torna a prima finché la finestra è aperta. Le immagini
+di altri formati (scansioni in bianco e nero, PNG) restano come sono.
+
+**Password** (menu «Proteggi con password…»): il file si riscrive cifrato con AES-256 (revisione 6, lo aprono anche
+gli altri lettori). Il numero casuale lo dà il sistema (`File` op 27). Ctrl Z torna a prima finché la finestra è
+aperta. Un PDF protetto non si modifica e la password non si toglie da qui.
+
+**Esporta in Word** (menu): il testo di tutte le pagine diventa «nome.docx» in Documenti (`File` op 28), un
+paragrafo per riga. Impaginazione, caratteri e figure non passano; le scansioni non entrano.
+
 **Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
 Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
@@ -51,11 +62,32 @@ immagini li faccia a strisce (al più 256 righe): si legge solo quella che serve
 **Barra spaziatrice**: la prima pagina dei PDF (la disegna un secondo esemplare del programma isolato, senza
 finestra: `iso::RAPIDA`) e di Carta, Word, ODT e fogli di calcolo (come si stampano). PDF con password: solo l'icona.
 
+**Immagine già dentro il file** (`desk/src/incluse.rs`): molti programmi mettono nei loro file una miniatura, e la barra spaziatrice la
+mostra subito, senza alcun programma. Photoshop (`.psd`), AutoCAD (`.dwg`), Blender fino alla 4 non compressi, FreeCAD, Krita,
+OpenRaster, Sketch, Pixelmator, Pages e Keynote, stampa 3D (`.3mf`), PowerPoint e LibreOffice. Se è più piccola di 512 punti e c'è un
+programma installato che sa fare di meglio, la sua arriva dopo. Provati con file veri: Krita e LibreOffice; gli altri con file costruiti
+da noi secondo le descrizioni pubbliche dei formati.
+
 **Programmi installati**: per i file che il sistema non sa mostrare, la barra spaziatrice chiede a
 `desk/src/fornitori.rs`. Ogni strato (nativo, Linux, Windows, Mac) registra con `fornitori::aggiungi` tre
 funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra, col solo file in lettura;
-`prendi` riporta un PNG o JPEG (al più 4 MB e 2048 punti di lato); `lascia` lo ferma. Aspetta 10 secondi.
-Per Linux la strada naturale sono i file `.thumbnailer` di freedesktop. Nessuno strato lo fa ancora.
+`prendi` riporta un PNG, un JPEG (al più 8 MB e 6 milioni di punti) o un PDF; `lascia` lo ferma. Aspetta 30 secondi.
+Lo strato Windows e quello del Mac non lo fanno ancora.
+
+**App Linux installate**: Installa scrive nel pacchetto (`apps/officina/src/anteprime.rs`) quali file l'app sa mostrare: quelli dei
+suoi `.thumbnailer`, più una tabella corta per i programmi che lo sanno fare e non lo dicono (Calibre, Blender, LibreCAD, VLC,
+Inkscape, LibreOffice). Alla barra spaziatrice `Run::per_anteprima` (`desk/src/linux.rs`) fa girare l'app in un mondo che poi sparisce:
+vede solo quel file, in lettura, senza rete, finestre, suono né i suoi salvataggi; aspetta 30 secondi. Se ne esce un PDF lo disegna
+il programma isolato dei PDF. Le ultime otto pagine restano in memoria. Un'app installata prima del 28/12/2026 va reinstallata.
+Nel sistema acceso in QEMU: provato con LibreCAD, meno di 20 s col processore emulato. Sul banco: Blender, LibreCAD ed Evince (fumetti, PostScript, TIFF) 2 s, Inkscape 3, Calibre e VLC 4,
+LibreOffice 21 (1,3 fuori dal banco). Il doppio clic segue la stessa strada (`opens`): apre l'app installata se il sistema
+non ne ha una apposta; la scelta della persona («Usa sempre») vale e resta.
+
+**Testo da immagini e scansioni**: l'OCR dell'IA locale ([ia-locale.md](ia-locale.md)), tutto sul computer. Nelle
+immagini «Strumenti → Copia il testo» (Ctrl C, `File` op 29); nei PDF, sulle pagine senza lettere, Ctrl C copia la
+pagina e Cerca legge le pagine una alla volta (`File` op 26). La ricerca porta alla pagina, senza evidenziare la
+parola. Mentre l'OCR fa un passo la scrivania aspetta. Provato in QEMU il 29/12/2026 col modello vero: in emulazione
+circa 2 minuti a pagina.
 
 **Immagini** (`apps/anteprima`): menu Strumenti con Ritaglia (Ctrl K) e Disegna (Ctrl D, pennarello rosso),
 Invio o Ctrl S salva; «Salva più piccola» (lato lungo 1600) ed «Esporta come JPEG / PNG». L'originale non si tocca:

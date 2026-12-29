@@ -21,7 +21,9 @@ pub struct Installer {
 
 impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
-        Box::new(Installer { w: Wizard::new(crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
+        let mut wizard = Wizard::new(crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect());
+        wizard.ia = crate::grandi::apri(crate::ia::MEDIO).map(|f| { let c = crate::ia::ci_sta(f.len()); (c, c) });
+        Box::new(Installer { w: wizard, s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
     }
 
     fn act(&mut self, a: Act) {
@@ -52,7 +54,7 @@ impl Installer {
                     let i = self.w.lay.unwrap_or(0);
                     self.act(Act::Layout(if key == Some(Key::Up) { (i + n - 1) % n } else { (i + 1) % n }));
                 }
-                (_, Some(Key::Left | Key::Right)) if self.w.step == Step::Confirm => self.act(Act::Take(if key == Some(Key::Left) { -1 } else { 1 })),
+                (_, Some(Key::Left | Key::Right)) if matches!(self.w.step, Step::Confirm | Step::User) => self.act(Act::Take(if key == Some(Key::Left) { -1 } else { 1 })),
                 _ => {}
             },
             Input::Mouse { dx, dy, left } => {
@@ -86,25 +88,16 @@ impl Installer {
                 self.paint(f);
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
-                let mut files = haiku_disks::install::untar(&tar);
-                // Il pacco dei file non c'è due volte: in coda al kernel torna quello con cui è partita.
-                let mut kernel = alloc::vec::Vec::new();
-                if let Some(f) = files.iter_mut().find(|f| f.0 == "boot/kernel.bin") {
-                    kernel = [f.1, &crate::pacco::coda()].concat();
-                    f.1 = &kernel;
-                }
-                // Firmware e microcodice non ci sono due volte: sono quelli con cui è partita la chiavetta.
-                files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
-                files.extend(mem::ucode_module().map(|m| ("boot/ucode.tar", m)));
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, &files, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::install_live(&dev, &tar, &crate::pacco::coda(), mem::fw_module(), mem::ucode_module(), &seed, mode, &user, take, &mut step);
                 if r.is_ok() {
-                    crate::grandi::copia(&dev);
+                    // Il modello medio solo se scelto.
+                    crate::grandi::copia(&dev, self.w.ia.filter(|i| !i.0).map(|_| crate::ia::MEDIO));
                 }
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
