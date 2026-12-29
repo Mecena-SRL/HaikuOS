@@ -206,6 +206,15 @@ fn ssds_do_not_wear_out_together() {
     let w: Vec<u64> = d.iter().map(|d| d.0.borrow().blocks_written).collect();
     let (most, least) = ([w[0], w[1], w[3]].into_iter().max().unwrap(), [w[0], w[1], w[3]].into_iter().min().unwrap());
     assert!(w[2] * 100 > most * 110 && most * 100 < least * 105, "{w:?}");
+    // A pool quasi vuoto non finisce tutto lì.
+    let e = disks(4, 48);
+    let (mut q, qs) = pool(&e, 1);
+    for i in 0..40 {
+        q.write_file(qs, &format!("/f{i}"), &pat(60_000, i)).unwrap();
+    }
+    q.sync().unwrap();
+    let w: Vec<u64> = e.iter().map(|d| d.0.borrow().blocks_written).collect();
+    assert!(w.iter().max().unwrap() < &(w.iter().min().unwrap() * 2), "{w:?}");
     // Fino in fondo: i quattro dischi si riempiono tutti.
     let mut n = 0;
     while p.write_file(ds, &format!("/g{n}"), &pat(260_000, 90_000 + n)).is_ok() {

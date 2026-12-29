@@ -641,9 +641,13 @@ impl Io {
     pub(crate) fn order(&self, pref: Tier) -> Vec<usize> {
         let mut o: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].usable()).collect();
         let first = self.worn();
-        // Il più consumato riceve di più finché ha posto: a disco quasi pieno la differenza sparisce, quindi lo
-        // spazio utile resta lo stesso.
-        let room = |i: usize| self.devs[i].free + if first == Some(i) { self.devs[i].free / 2 } else { 0 };
+        // Il più consumato sta un quarto più pieno degli altri, quindi riceve un quarto di scritture in più. In
+        // proporzione a ciò che ha già: un pool vuoto scrive su tutti. A disco quasi pieno la differenza
+        // sparisce, quindi lo spazio utile resta lo stesso.
+        let room = |i: usize| {
+            let s = &self.devs[i];
+            s.free + if first == Some(i) { ((s.blocks - s.free) / 5).min(s.free / 2) } else { 0 }
+        };
         o.sort_by_key(|&i| ((self.devs[i].tier != pref) as u8, u64::MAX - room(i)));
         o
     }

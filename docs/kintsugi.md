@@ -206,7 +206,7 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 | Rimozione di un disco a caldo (anche con snapshot) | Fatto | `remove_device_online_with_snapshots` |
 | Rimozione da un RAID largo quanto il pool (stripe ristrette) | Fatto | `remove_device_from_a_raid_as_wide_as_the_pool`, `raid5_on_three_disks_shrinks_to_two` |
 | Riduzione e ingrandimento di un disco a caldo | Fatto | `shrink_and_grow_device_online`, `failed_shrink_then_grow_keeps_data` |
-| Con tre SSD o più uno si consuma prima degli altri, apposta (`Io::worn`); lo spazio utile non cambia | Fatto | `ssds_do_not_wear_out_together` |
+| Con tre SSD o più uno si consuma prima degli altri, apposta: sta un quarto più pieno (`Io::worn`); lo spazio utile non cambia | Fatto | `ssds_do_not_wear_out_together` |
 | Compattazione dello spazio libero a passi, con il pool in uso: le zone da 1 MB che costano meno si vuotano, e i loro blocchi vanno nei buchi più stretti che bastano; snapshot e copie istantanee restano condivisi | Fatto | `kintsugi/tests/compact.rs` |
 | Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
 | Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
