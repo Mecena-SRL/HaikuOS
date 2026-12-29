@@ -33,6 +33,16 @@ fn otto_formati() {
     assert!(!riconosci(ciao));
 }
 
+/// Un programma che si apre da solo, come quello di 7-Zip: l'archivio `.7z` in coda, dopo un testo.
+#[test]
+fn sette_in_coda() {
+    let (ciao, cromo) = (&include_bytes!("../../apps/bin/win-ciao-x86_64.exe")[..], &include_bytes!("prova-cromo.exe")[..]);
+    let i = cromo.windows(6).position(|w| w == b"7z\xBC\xAF\x27\x1C").unwrap();
+    let b = [ciao, b";!@Install@!UTF-8!\r\nRunProgram=\"setup.exe\"\r\n;!@InstallEnd@!", &cromo[i..]].concat();
+    let (a, b) = (apri(cromo, 1 << 20).unwrap(), apri(&b, 1 << 20).unwrap());
+    assert!(a.file == b.file && b.file.len() == 5);
+}
+
 /// Un archivio «solido» fatto da RAR 7.23: ogni file continua il dizionario di quello prima. Uguale con un programma davanti.
 #[test]
 fn rar() {

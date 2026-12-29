@@ -2,6 +2,12 @@
 use crate::*;
 use alloc::format;
 
+/// Il `time_t` delle funzioni senza numero nel nome: quelle di `msvcrt.dll`, a 32 bit per i programmi a 32 bit.
+#[cfg(target_arch = "x86")]
+pub type Time = i32;
+#[cfg(not(target_arch = "x86"))]
+pub type Time = i64;
+
 /// Da Windows (100 ns dal 1601) a secondi dal 1970.
 pub fn unix(t: u64) -> i64 {
     (t / 10_000_000) as i64 - 11_644_473_600
@@ -13,7 +19,7 @@ unsafe fn now() -> u64 {
 }
 
 /// Secondi, minuti, ore, giorno, mese, anno dal 1900, giorno della settimana, giorno dell'anno, ora legale.
-type Tm = [i32; 9];
+pub type Tm = [i32; 9];
 const fn leap(y: i64) -> bool {
     y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
@@ -94,24 +100,30 @@ pub static mut _daylight: i32 = 0;
 
 c! {
     fn _time64(o: *mut i64) -> i64 { let t = unix(now()); if !o.is_null() { *o = t; } t }
-    fn time(o: *mut i64) -> i64 { _time64(o) }
+    fn time(o: *mut Time) -> Time { let t = unix(now()) as Time; if !o.is_null() { *o = t; } t }
     fn _time32(o: *mut i32) -> i32 { let t = unix(now()) as i32; if !o.is_null() { *o = t; } t }
     fn _gmtime64(t: *const i64) -> *mut Tm { thread().tm = split(*t); &mut thread().tm }
     fn _localtime64(t: *const i64) -> *mut Tm { _gmtime64(t) }
-    fn gmtime(t: *const i64) -> *mut Tm { _gmtime64(t) }
-    fn localtime(t: *const i64) -> *mut Tm { _gmtime64(t) }
+    fn gmtime(t: *const Time) -> *mut Tm { _gmtime64(&(*t as i64)) }
+    fn localtime(t: *const Time) -> *mut Tm { gmtime(t) }
     fn _gmtime32(t: *const i32) -> *mut Tm { _gmtime64(&(*t as i64)) }
     fn _localtime32(t: *const i32) -> *mut Tm { _gmtime32(t) }
     fn _gmtime64_s(o: *mut Tm, t: *const i64) -> i32 { *o = split(*t); 0 }
     fn _localtime64_s(o: *mut Tm, t: *const i64) -> i32 { _gmtime64_s(o, t) }
+    fn _gmtime32_s(o: *mut Tm, t: *const i32) -> i32 { *o = split(*t as i64); 0 }
+    fn _localtime32_s(o: *mut Tm, t: *const i32) -> i32 { _gmtime32_s(o, t) }
     fn _mkgmtime64(t: *mut Tm) -> i64 { let v = join(&*t); *t = split(v); v }
     fn _mktime64(t: *mut Tm) -> i64 { _mkgmtime64(t) }
-    fn mktime(t: *mut Tm) -> i64 { _mkgmtime64(t) }
+    fn _mkgmtime32(t: *mut Tm) -> i32 { _mkgmtime64(t) as i32 }
+    fn _mktime32(t: *mut Tm) -> i32 { _mkgmtime64(t) as i32 }
+    fn mktime(t: *mut Tm) -> Time { _mkgmtime64(t) as Time }
     fn _difftime64(a: i64, b: i64) -> f64 { (a - b) as f64 }
-    fn difftime(a: i64, b: i64) -> f64 { (a - b) as f64 }
+    fn _difftime32(a: i32, b: i32) -> f64 { a as f64 - b as f64 }
+    fn difftime(a: Time, b: Time) -> f64 { a as f64 - b as f64 }
     fn asctime(t: *const Tm) -> *const u8 { let mut s = String::new(); show(b"%c\n", &*t, &mut s); put(&s) }
     fn _ctime64(t: *const i64) -> *const u8 { asctime(&split(*t)) }
-    fn ctime(t: *const i64) -> *const u8 { _ctime64(t) }
+    fn _ctime32(t: *const i32) -> *const u8 { asctime(&split(*t as i64)) }
+    fn ctime(t: *const Time) -> *const u8 { asctime(&split(*t as i64)) }
     fn strftime(b: *mut u8, n: usize, f: *const u8, t: *const Tm) -> usize {
         let mut s = String::new();
         show(bytes(f), &*t, &mut s);
@@ -149,6 +161,9 @@ c! {
     fn clock() -> i32 { static mut FROM: u64 = 0; if FROM == 0 { FROM = GetTickCount64().max(1); } (GetTickCount64() - FROM) as i32 }
     fn _ftime64(o: *mut u8) { let t = now(); *(o as *mut i64) = unix(t); *(o.add(8) as *mut [u16; 3]) = [(t / 10_000 % 1000) as u16, 0, 0]; }
     fn _ftime64_s(o: *mut u8) -> i32 { _ftime64(o); 0 }
+    fn _ftime32(o: *mut u8) { let t = now(); *(o as *mut i32) = unix(t) as i32; *(o.add(4) as *mut [u16; 3]) = [(t / 10_000 % 1000) as u16, 0, 0]; }
+    fn _ftime32_s(o: *mut u8) -> i32 { _ftime32(o); 0 }
+    fn _ftime(o: *mut u8) { if SMALL { _ftime32(o) } else { _ftime64(o) } }
     fn _timespec64_get(o: *mut [i64; 2], base: i32) -> i32 { let t = now(); *o = [unix(t), (t % 10_000_000 * 100) as i64]; base }
     fn _tzset() {}
     fn __timezone() -> *mut i32 { &raw mut _timezone }

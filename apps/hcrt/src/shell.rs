@@ -1,5 +1,6 @@
 //! Quello che `shell32`, `ole32` e `oleaut32` fanno senza finestre: cartelle speciali, riga di comando, testi e memoria di
 //! COM. Il resto (scegliere un file o una cartella) è in `apps/huser/src/shell.rs`.
+use crate::ole::{Variant, EMPTY};
 use crate::*;
 use alloc::format;
 use core::ptr::{copy_nonoverlapping as copy, null_mut};
@@ -11,12 +12,11 @@ extern "system" {
 
 /// Il posto che il `TEB` tiene per COM: di ogni filo com'è entrato (`[5]`, lo leggono anche i programmi da soli) e quante
 /// volte (`[8]`).
-const OLE: usize = 0x1758;
 unsafe fn com(how: u32) -> i32 {
     if teb(OLE) == 0 {
         let p = HeapAlloc(GetProcessHeap(), 8, 64);
         if p.is_null() { return 0x8007_000Eu32 as i32; }
-        core::arch::asm!("mov gs:[{}], {}", in(reg) OLE, in(reg) p, options(nostack));
+        set_teb(OLE, p as usize);
     }
     let c = &mut *(teb(OLE) as *mut [u32; 16]);
     let want = if how & 2 != 0 { 0x80 } else { 0x140 };
@@ -190,13 +190,13 @@ k! {
     fn SetSecurityDescriptorOwner(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[1] = s; 1 }
     fn SetSecurityDescriptorGroup(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[2] = s; 1 }
     /// `TRUSTEE_W`: uno indicato col suo SID.
-    fn BuildTrusteeWithSidW(t: *mut [usize; 4], sid: usize) { *t = [0, 0, 0, sid]; }
+    fn BuildTrusteeWithSidW(t: *mut [usize; if SMALL { 5 } else { 4 }], sid: usize) { *t = [0; _]; *(t as *mut usize).add((*t).len() - 1) = sid; }
     // Di chi è un file e chi può usarlo lo sa solo il sistema.
-    fn GetNamedSecurityInfoW() -> u32 { 50 }
-    fn GetSecurityInfo() -> u32 { 50 }
-    fn GetEffectiveRightsFromAclW() -> u32 { 50 }
+    fn GetNamedSecurityInfoW(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> u32 { 50 }
+    fn GetSecurityInfo(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> u32 { 50 }
+    fn GetEffectiveRightsFromAclW(_a: usize, _b: usize, _c: usize) -> u32 { 50 }
     fn DuplicateToken(_t: usize, _l: i32, _o: usize) -> i32 { 0 }
-    fn AccessCheck() -> i32 { 0 }
+    fn AccessCheck(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize, _f: usize, _g: usize, _h: usize) -> i32 { 0 }
     fn MapGenericMask(m: *mut u32, g: *const [u32; 4]) { let g = *g; for i in 0..4 { if *m & 1 << (31 - i) != 0 { *m = *m & !(1 << (31 - i)) | g[i as usize]; } } }
     fn SetSecurityDescriptorDacl(d: *mut [usize; 5], on: i32, acl: usize, _def: i32) -> i32 { (*d)[0] |= if on != 0 { 4 << 16 } else { 0 }; (*d)[4] = acl; 1 }
 
@@ -261,13 +261,13 @@ k! {
     fn SysFreeString(b: *mut u16) { if !b.is_null() { CoTaskMemFree((b as *mut u8).sub(8)); } }
     fn SysStringByteLen(b: *const u16) -> u32 { if b.is_null() { 0 } else { *(b as *const u32).sub(1) } }
     fn SysStringLen(b: *const u16) -> u32 { SysStringByteLen(b) / 2 }
-    fn VariantInit(v: *mut [u64; 3]) { *v = [0; 3]; }
+    fn VariantInit(v: *mut Variant) { *v = EMPTY; }
     /// Un testo si copia, un oggetto ha uno in più che lo tiene.
-    fn VariantCopy(to: *mut [u64; 3], v: *const [u64; 3]) -> i32 {
+    fn VariantCopy(to: *mut Variant, v: *const Variant) -> i32 {
         let (mut n, p) = (*v, (*v)[1] as usize);
         match n[0] as u16 {
             8 if p != 0 => n[1] = SysAllocStringByteLen(p as _, SysStringByteLen(p as _)) as u64,
-            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "C" fn(usize) -> u32>(*(*(p as *const *const usize)).add(1))(p); }
+            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(p as *const *const usize)).add(1))(p); }
             _ => {}
         }
         VariantClear(to);
@@ -275,14 +275,14 @@ k! {
         0
     }
     /// Testi e oggetti si lasciano, il resto è solo un numero.
-    fn VariantClear(v: *mut [u64; 3]) -> i32 {
+    fn VariantClear(v: *mut Variant) -> i32 {
         let p = (*v)[1] as usize;
         match (*v)[0] as u16 {
             8 => SysFreeString(p as _),
-            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "C" fn(usize) -> u32>(*(*(p as *const *const usize)).add(2))(p); }
+            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(p as *const *const usize)).add(2))(p); }
             _ => {}
         }
-        *v = [0; 3];
+        *v = EMPTY;
         0
     }
 }

@@ -6,7 +6,14 @@ use alloc::format;
 use core::fmt::Write;
 
 /// Argomenti in fila, 8 byte l'uno.
-type Va = *const u64;
+type Va = *const usize;
+/// Quanto è lungo un puntatore, e il prossimo argomento: a 32 bit quelli da 8 byte prendono due posti.
+const P: usize = size_of::<usize>();
+unsafe fn pull(va: &mut Va, size: usize) -> u64 {
+    let v = if size > P { va.cast::<u64>().read_unaligned() } else { **va as u64 };
+    *va = va.add(size.div_ceil(P));
+    v
+}
 
 /// Un numero con la virgola come lo vuole `%e %f %g %a`, senza segno.
 fn real(v: f64, kind: u8, prec: Option<usize>, alt: bool) -> String {
@@ -50,7 +57,7 @@ fn real(v: f64, kind: u8, prec: Option<usize>, alt: bool) -> String {
 
 /// Scrive in `out` il testo di `f` con gli argomenti `va`. `large`: la funzione è una di quelle larghe.
 pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
-    let mut next = || { va = va.add(1); *va.sub(1) };
+    let mut next = |size| pull(&mut va, size);
     let (mut i, at) = (0, |i: usize| f.get(i).copied().unwrap_or(0));
     while i < f.len() {
         if f[i] != b'%' {
@@ -65,7 +72,7 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
             i += 1;
         }
         let mut number = |i: &mut usize| {
-            if at(*i) == b'*' { *i += 1; return next() as i32; }
+            if at(*i) == b'*' { *i += 1; return next(4) as i32; }
             let mut n = 0i32;
             while at(*i).is_ascii_digit() { n = n.saturating_mul(10).saturating_add((at(*i) - b'0') as i32); *i += 1; }
             n
@@ -81,11 +88,12 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
                 b'h' => (size, w) = (if size == 2 { 1 } else { 2 }, Some(false)),
                 b'l' => (size, w) = (if w == Some(true) { 8 } else { 4 }, Some(true)),
                 b'w' => w = Some(true),
-                b'j' | b'z' | b't' | b'q' => size = 8,
+                b'j' | b'q' => size = 8,
+                b'z' | b't' => size = P,
                 b'L' => {}
                 b'I' if f[i..].starts_with(b"I64") => { size = 8; i += 2; }
                 b'I' if f[i..].starts_with(b"I32") => { size = 4; i += 2; }
-                b'I' => size = 8,
+                b'I' => size = P,
                 _ => break,
             }
             i += 1;
@@ -96,11 +104,11 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
         let signed = |neg: bool| if neg { "-" } else if plus { "+" } else if space { " " } else { "" };
         let body: Vec<u8> = match kind {
             b'd' | b'i' | b'u' | b'x' | b'X' | b'o' | b'p' => {
-                let raw = next();
+                let raw = next(if kind == b'p' { P } else { size });
                 let bits = 64 - 8 * size as u32;
                 let v = match kind {
                     b'd' | b'i' => { let v = ((raw << bits) as i64) >> bits; sign = signed(v < 0); v.unsigned_abs() }
-                    b'p' => { prec = Some(16); raw }
+                    b'p' => { prec = Some(2 * P); raw }
                     _ => raw << bits >> bits,
                 };
                 if alt && v != 0 { pre = match kind { b'x' => "0x", b'X' => "0X", _ => "" }; }
@@ -114,7 +122,7 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
                 s.into()
             }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => {
-                let v = f64::from_bits(next());
+                let v = f64::from_bits(next(8));
                 sign = signed(v.is_sign_negative());
                 zero &= v.is_finite();
                 let mut s = real(v.abs(), kind | 32, prec, alt);
@@ -124,11 +132,11 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
                 s.into()
             }
             b'c' | b'C' => {
-                let v = next();
+                let v = next(4);
                 if w.unwrap_or(large != (kind == b'C')) { narrow(&[v as u16]) } else { [v as u8].into() }
             }
             b's' | b'S' => {
-                let (p, max) = (next() as usize, prec.unwrap_or(usize::MAX));
+                let (p, max) = (next(P) as usize, prec.unwrap_or(usize::MAX));
                 if p == 0 {
                     b"(null)"[..max.min(6)].into()
                 } else if w.unwrap_or(large != (kind == b'S')) {
@@ -139,11 +147,11 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], mut va: Va, large: bool) {
                     core::slice::from_raw_parts(p, string::strnlen(p, max)).into()
                 }
             }
-            b'n' => { next(); continue }
+            b'n' => { next(P); continue }
             0 => break,
             c => { out.push(c); continue }
         };
-        let len = if large { String::from_utf8_lossy(&body).encode_utf16().count() } else { body.len() };
+        let len = if large { testo(&body).encode_utf16().count() } else { body.len() };
         let pad = (width as usize).saturating_sub(len + sign.len() + pre.len());
         if !left && !zero { out.extend(core::iter::repeat_n(b' ', pad)); }
         out.extend_from_slice(sign.as_bytes());
@@ -183,7 +191,7 @@ unsafe fn emit(f: *mut File, t: &[u8]) -> i32 {
     if fwrite(t.as_ptr(), 1, t.len(), f) == t.len() { t.len() as i32 } else { -1 }
 }
 fn utf16(t: &[u8]) -> Vec<u16> {
-    String::from_utf8_lossy(t).encode_utf16().collect()
+    testo(t).encode_utf16().collect()
 }
 
 c! {
@@ -217,7 +225,10 @@ c! {
         put(0, b, n, &v[..k]);
         if k < v.len() { -1 } else { k as i32 }
     }
-    fn vswprintf(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { put(0, b, n, &utf16(&text_w(t, va))) }
+    fn vswprintf_s(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { put(0, b, n, &utf16(&text_w(t, va))) }
+    // Quelle vecchie non dicono quanto posto c'è; dal 2005 sì: se il secondo argomento non può essere un testo è la misura.
+    fn vswprintf(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { if n < 0x1_0000 { vswprintf_s(b, n, t, va) } else { put(2, b, usize::MAX, &utf16(&text_w(n as _, t.cast()))) } }
+    fn printed(b: *mut u16, t: *const u16, va: Va) -> i32 { if (t as usize) < 0x1_0000 { vswprintf_s(b, t as usize, *va as _, va.add(1)) } else { vswprintf(b, t as usize, va.cast(), va) } }
     fn vsprintf_s(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(0, b, n, &text(t, va)) }
     fn _vscprintf(t: *const u8, va: Va) -> i32 { text(t, va).len() as i32 }
     fn _vscwprintf(t: *const u16, va: Va) -> i32 { utf16(&text_w(t, va)).len() as i32 }
@@ -234,8 +245,13 @@ variadic! {
     _snwprintf 3 _vsnwprintf;
     _snwprintf_s 4 _vsnwprintf_s;
     _snprintf_s 4 _vsnprintf_s;
-    swprintf 3 vswprintf;
-    swprintf_s 3 vswprintf;
+    swprintf 2 printed;
+    _swprintf 2 printed;
+    swprintf_s 3 vswprintf_s;
+    fprintf_s 2 vfprintf;
+    fwprintf_s 2 vfwprintf;
+    printf_s 1 vprintf;
+    wprintf_s 1 vwprintf;
     sprintf_s 3 vsprintf_s;
     scanf 1 vscanf;
     sscanf 2 vsscanf;
@@ -300,7 +316,8 @@ unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool, safe: bool) -> i32 
             match at(i) {
                 b'h' => (size, w) = (if size == 2 { 1 } else { 2 }, Some(false)),
                 b'l' | b'L' => (size, w) = (if w == Some(true) { 8 } else { 4 }, Some(true)),
-                b'j' | b'z' | b't' => size = 8,
+                b'j' => size = 8,
+                b'z' | b't' => size = P,
                 b'I' if f[i..].starts_with(b"I64") => { size = 8; i += 2; }
                 b'I' if f[i..].starts_with(b"I32") => i += 2,
                 _ => break,
@@ -311,7 +328,7 @@ unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool, safe: bool) -> i32 
         i += 1;
         if !matches!(kind, b'c' | b'[' | b'n') { read += s.take(usize::MAX, blank).len(); }
         if kind != b'n' && s.peek() < 0 { return if done == 0 { -1 } else { done }; }
-        let mut to = || { va = va.add(1); *va.sub(1) as *mut u8 };
+        let mut to = || pull(&mut va, P) as usize as *mut u8;
         let lim = if max == 0 { usize::MAX } else { max };
         let got = match kind {
             b'n' => { if !quiet { *(to() as *mut i32) = read as i32; } continue }
@@ -325,7 +342,7 @@ unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool, safe: bool) -> i32 
                 });
                 let (v, n) = int(&t, base, false);
                 if n == 0 { break; }
-                if !quiet { core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), to(), if kind == b'p' { 8 } else { size }); }
+                if !quiet { core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), to(), if kind == b'p' { P } else { size }); }
                 t
             }
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => {

@@ -27,6 +27,7 @@ Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni E
 - **Segno ricordato.** Un confronto usato subito da `if`, `break` o `sel` non si rifà.
 - **La 7ª** ha le istruzioni in altre caselle, non conosce il mezzo float e azzera sempre i numeri piccolissimi (sotto 10⁻³⁸): lì, e solo lì, il risultato può non essere quello dell'interprete. Ivy Bridge fa in due volte, 8 fili e 8, ciò che Haswell fa in una (confronti, `mad`), parla con la memoria da un'altra porta e non ha registri uguali per tutti i thread.
 - **La 12ª non aspetta da sola.** Le istruzioni sono le stesse in altre caselle, ma la scheda non controlla più se un registro è pronto: ogni istruzione dice chi deve aspettare, e lo calcola il traduttore (`W::put`). Non sa più dividere: la divisione è fatta di un reciproco e due correzioni. Le sue unità lavorano a coppie; un programma con barriere dentro un `if` o un ciclo le vuole separate (`Kernel::alone`).
+- **La 12,5** (schede Arc A, Core Ultra) fa i conti tra float e quelli tra interi in due file che non si aspettano: il traduttore dice a ognuna quando aspettare l'altra. Non sa dividere nemmeno gli interi: un reciproco in float e una correzione, col risultato sempre esatto. Alla memoria parla con messaggi nuovi. Per ora c'è solo il traduttore: **il driver viene dopo**.
 
 Come si lancia un programma lo dice la testa del file (`Kernel`, `HEAD`).
 
@@ -34,9 +35,11 @@ Come si lancia un programma lo dice la testa del file (`Kernel`, `HEAD`).
 
 Nessuna scheda vera, per ora. Tre controlli indipendenti:
 
-1. **Simulatore nostro** della scheda, istruzione per istruzione: programmi a caso (400 di norma, `SEMI=3000` per di più) su sette schede, e i programmi del sistema. I risultati devono essere bit per bit quelli dell'interprete. Divisione, radice, logaritmo ed esponente però il simulatore li calcola come l'interprete: la loro precisione la dirà la scheda. Alla 12ª i risultati lenti arrivano solo quando qualcuno li aspetta, e un thread può trascinarsi dietro il compagno a corsie spente: chi dimentica un'attesa legge roba vecchia.
-2. **`iga64`, lo strumento ufficiale di Intel**, rilegge ciò che scriviamo: deve vederci le stesse istruzioni. 365 mila istruzioni di cinque generazioni, zero differenze; Ivy Bridge, che lo strumento non conosce, è confrontata con le istruzioni di prova di Mesa. Prova a parte: `SEMI=1500 cargo test --release --test eu -- --ignored`.
+1. **Simulatore nostro** della scheda, istruzione per istruzione: programmi a caso (400 di norma, `SEMI=3000` per di più) su nove schede, e i programmi del sistema. I risultati devono essere bit per bit quelli dell'interprete. Divisione, radice, logaritmo ed esponente però il simulatore li calcola come l'interprete: la loro precisione la dirà la scheda. Dalla 12ª i risultati lenti arrivano solo quando qualcuno li aspetta, e un thread può trascinarsi dietro il compagno a corsie spente: chi dimentica un'attesa legge roba vecchia.
+2. **`iga64`, lo strumento ufficiale di Intel**, rilegge ciò che scriviamo: deve vederci le stesse istruzioni. 463 mila istruzioni di sei generazioni, zero differenze; Ivy Bridge, che lo strumento non conosce, è confrontata con le istruzioni di prova di Mesa. Prova a parte: `SEMI=1500 cargo test --release --test eu -- --ignored`.
 3. **Bit che non usiamo** sempre a zero.
+
+Nel traduttore della 12,5 sono stati messi apposta 110 errori, uno per volta: le prove hanno trovato tutti quelli che cambiano qualcosa. I cinque rimasti fanno solo aspettare di più, o tolgono un'attesa ripetuta.
 
 Un errore che nessuna delle tre vedeva, corretto il 27/12/2026 confrontandoci con `iga64` usato da assemblatore: una costante a 16 bit va scritta uguale nelle due metà della parola (lo chiede il manuale della Skylake), noi riempivamo solo quella bassa. Ora il simulatore si ferma se le due metà sono diverse.
 

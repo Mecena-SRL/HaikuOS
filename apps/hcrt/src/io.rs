@@ -11,10 +11,11 @@ pub struct File {
     flag: i32,
     fd: i32,
     _char: i32,
+    #[cfg(target_arch = "x86_64")]
     _size: i32,
     lock: Lock,
 }
-const _: () = assert!(core::mem::size_of::<File>() == 48);
+const _: () = assert!(core::mem::size_of::<File>() == if size_of::<usize>() == 8 { 48 } else { 32 });
 
 const READ: i32 = 1;
 const WRITE: i32 = 2;
@@ -30,7 +31,7 @@ const BUF: usize = 8192;
 const BACK: usize = 8;
 
 const fn std_file(fd: i32, flag: i32) -> File {
-    File { ptr: core::ptr::null_mut(), cnt: 0, base: core::ptr::null_mut(), flag, fd, _char: 0, _size: 0, lock: Lock::new() }
+    File { ptr: core::ptr::null_mut(), cnt: 0, base: core::ptr::null_mut(), flag, fd, _char: 0, #[cfg(target_arch = "x86_64")] _size: 0, lock: Lock::new() }
 }
 #[no_mangle]
 pub static mut _iob: [File; 3] = [std_file(0, READ | TEXT), std_file(1, WRITE), std_file(2, WRITE | NOW)];
@@ -337,7 +338,7 @@ c! {
     fn _unlock_file(f: *mut File) { (*f).lock.leave(); }
     fn perror(s: *const u8) {
         let e = bytes(string::strerror(thread().errno));
-        fmt::complain(format_args!("{}{}{}\n", if s.is_null() { "".into() } else { String::from_utf8_lossy(bytes(s)) }, if s.is_null() { "" } else { ": " }, String::from_utf8_lossy(e)));
+        fmt::complain(format_args!("{}{}{}\n", if s.is_null() { "".into() } else { testo(bytes(s)) }, if s.is_null() { "" } else { ": " }, String::from_utf8_lossy(e)));
     }
     fn tmpnam(b: *mut u8) -> *mut u8 {
         static mut NAME: [u8; 32] = [0; 32];
