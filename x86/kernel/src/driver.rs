@@ -9,6 +9,8 @@ use crate::{console, paging, pci, timer, user};
 pub mod abi;
 use abi::{Concessione, Zona};
 
+/// Numero del processo (`paging::big_space`).
+pub const QUALE: usize = 1;
 /// Memoria DMA di un driver.
 const DMA: usize = 4 << 20;
 /// Spazio in `abi::ALTO` per il codice di un driver chiuso (codice, costanti, dati).
@@ -77,7 +79,7 @@ pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>, rischio: bool) ->
         copia = Zona { va: paging::USER_BASE + (FINESTRA + DATI) as u64, pa: c as u64, len: x.len() as u64 };
         alto = Zona { va: abi::ALTO, pa: a as u64, len: ALTO as u64 };
     }
-    let p = Processo::carica(1, elf, (dma as u64, DMA), &[(FINESTRA + DATI, copia.pa, (copia.len as usize).next_multiple_of(2 << 20), false)], &reg[..n])?;
+    let p = Processo::carica(QUALE, elf, (dma as u64, DMA), &[(FINESTRA + DATI, copia.pa, (copia.len as usize).next_multiple_of(2 << 20), false)], &reg[..n])?;
     if alto.len != 0 && !paging::big_high(1, alto.pa, ALTO) {
         return None;
     }
@@ -134,7 +136,7 @@ pub fn chiama(op: u64, arg: u64) -> Option<u64> {
     let dst = dr.p.bytes(at, size)?.as_ptr() as *mut u8;
     // SAFETY: memoria del processo, fermo.
     unsafe { core::ptr::copy_nonoverlapping((&dr.info as *const Concessione).cast::<u8>(), dst, size as usize) };
-    let esito = user::run_driver(dr.p.cr3, dr.p.entry, at - 8, at, 1000);
+    let esito = user::run_driver(&dr.p, at - 8, at, 1000);
     if esito.is_none() {
         let d = dr.d;
         pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) & !4);
