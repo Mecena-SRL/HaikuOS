@@ -83,11 +83,32 @@ fn run(name: &str, elf: &[u8], want: &str) -> bool {
     ok
 }
 
+/// Un blocco della finestra del traduttore diventa eseguibile, o torna scrivibile.
+fn exec(block: usize, on: bool) {
+    // SAFETY: il kernel cambia solo i permessi della finestra.
+    unsafe { asm!("svc #0", in("x8") 101u64, inlateout("x0") block => _, in("x1") on as u64) }
+}
+
+/// La finestra si scrive, si sigilla e si esegue; poi si riscrive: `mov x0, #n; ret`.
+fn window(at: *mut u32) -> bool {
+    (41..43).all(|n: u32| {
+        exec(0, false);
+        // SAFETY: la finestra è scrivibile e solo nostra; dopo il sigillo contiene due istruzioni valide.
+        unsafe {
+            at.write_volatile(0xD280_0000 | n << 5);
+            at.add(1).write_volatile(0xD65F_03C0);
+            exec(0, true);
+            core::mem::transmute::<*mut u32, extern "C" fn() -> u32>(at)() == n
+        }
+    })
+}
+
 #[no_mangle]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start(jit: *mut u32) -> ! {
     // SAFETY: prima di ogni allocazione, una volta sola.
     unsafe { (*core::ptr::addr_of_mut!(ARENA)).init(core::ptr::addr_of_mut!(MEM) as usize, HEAP) }
-    let mut bad = 0;
+    let mut bad = !window(jit) as u64;
+    print(if bad == 0 { b"[x86] ok finestra del traduttore\n" } else { b"[x86] ERRORE finestra del traduttore\n" });
     for (name, elf, want) in PROVE {
         let ok = run(name, elf, want);
         print(if ok { b"[x86] ok " } else { b"[x86] ERRORE " });

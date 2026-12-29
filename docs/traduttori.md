@@ -90,6 +90,9 @@ Sul kernel ARM64 la usa `apps/x86arm`: un'app isolata (EL0) con dentro cuscinett
 blocchi da 2 MB (`arm64/src/x86.rs`, feature `x86`). In QEMU girano quattro programmi Linux x86-64 senza libc, con `fork`,
 thread e segnali (`arm64/scripts/test-x86.sh`). È una prova d'avvio: niente disco, finestra o rete, e l'uscita va sul seriale.
 
+Per il traduttore il kernel lascia all'app una finestra di 4 MB: un blocco alla volta passa da scrivibile a eseguibile e
+ritorno (`svc` 101), mai insieme; il resto dell'app non cambia permessi.
+
 Mancano: aprire un programma dalla scrivania su ARM, il traduttore veloce, SSE per i programmi a 32 bit.
 
 ## Kernel a 32 bit (`x86/kernel32`, a parte)

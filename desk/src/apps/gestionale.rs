@@ -91,8 +91,11 @@ impl Gestionale {
         }
         if let Some(k) = self.c.export.take() {
             let sheet = self.c.sheet();
-            let data = if k == 0 { pdf(&self.c.base.tables[self.c.t].name, &sheet) } else { Some(csv(&sheet).into_bytes()) };
-            let ext = ["pdf", "csv"][k.min(1) as usize];
+            let (data, ext) = match k {
+                0 => (pdf(&self.c.base.tables[self.c.t].name, &sheet), "pdf"),
+                1 => (Some(csv(&sheet).into_bytes()), "csv"),
+                _ => (xlsx(&sheet), "xlsx"),
+            };
             match data.and_then(|d| super::office_files::save_copy(cx, AppKind::Base, self.file, d, ext)) {
                 Some(f) => {
                     let body = alloc::format!("Esportata nei Documenti: {}", cx.fs.node(f).name);
@@ -156,6 +159,19 @@ fn table_rows(name: &str, data: &[u8]) -> Option<Vec<Vec<String>>> {
     let w = rows.iter().map(|r| r.iter().rposition(|c| !c.trim().is_empty()).map_or(0, |i| i + 1)).max()?;
     rows.iter_mut().for_each(|r| r.truncate(w));
     (rows.len() > 1).then_some(rows)
+}
+
+/// Excel della vista: numeri e date restano tali.
+fn xlsx(sheet: &[Vec<String>]) -> Option<Vec<u8>> {
+    let mut b = haiku_griglia::Book::new();
+    for (r, row) in sheet.iter().enumerate() {
+        for (c, v) in row.iter().enumerate().filter(|x| !x.1.is_empty()) {
+            // Un testo che comincia con «=» resta testo, non diventa una formula.
+            let v = if v.starts_with('=') { alloc::format!("'{v}") } else { v.clone() };
+            b.enter(0, r as u32, c as u16, &v, true);
+        }
+    }
+    haiku_griglia::file::write(&b, "vista.xlsx").ok()
 }
 
 /// CSV della vista (virgolette dove servono).
@@ -296,5 +312,7 @@ mod tests {
         let sheet = alloc::vec![alloc::vec!["Voce".into(), "Nota".into()], alloc::vec!["Affitto".into(), "a, b".into()]];
         assert_eq!(csv(&sheet), "Voce,Nota\nAffitto,\"a, b\"\n");
         assert!(pdf("Spese", &sheet).unwrap().starts_with(b"%PDF"));
+        let back = table_rows("Spese.xlsx", &xlsx(&sheet).unwrap()).unwrap();
+        assert_eq!(back[1], ["Affitto", "a, b"]);
     }
 }
