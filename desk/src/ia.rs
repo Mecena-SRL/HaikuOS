@@ -1,5 +1,5 @@
 //! L'IA locale vista dalla scrivania: il motore gira in un processo suo (`x86/kernel/src/ia.rs`, `apps/ia`);
-//! qui solo la domanda e la risposta un pezzo alla volta (docs/ia-locale.md).
+//! qui solo la domanda (o l'immagine da leggere) e la risposta un pezzo alla volta (docs/ia-locale.md).
 use alloc::string::String;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -15,6 +15,8 @@ pub enum Passo {
 
 pub struct Hooks {
     pub chiedi: fn(&str) -> Result<(), &'static str>,
+    /// Il testo di un'immagine (0xAARRGGBB, larghezza): le righe arrivano coi passi, come una risposta.
+    pub leggi: fn(&[u32], usize) -> Result<(), &'static str>,
     /// Un passo breve; aggiunge a `out` il pezzo di risposta.
     pub passo: fn(&mut String) -> Passo,
     pub ferma: fn(),
@@ -33,6 +35,10 @@ fn hooks() -> Option<&'static Hooks> {
 
 pub fn chiedi(domanda: &str) -> Result<(), &'static str> {
     hooks().map_or(Err("qui l'IA non c'è"), |h| (h.chiedi)(domanda))
+}
+
+pub fn leggi(px: &[u32], larga: usize) -> Result<(), &'static str> {
+    hooks().map_or(Err("qui l'IA non c'è"), |h| (h.leggi)(px, larga))
 }
 
 pub fn passo(out: &mut String) -> Passo {

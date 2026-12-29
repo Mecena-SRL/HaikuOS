@@ -2,15 +2,23 @@
 use crate::*;
 
 /// Il mouse come lo racconta il driver `INT 33h`.
-pub(crate) struct Mouse { x: i32, y: i32, max: (i32, i32), moved: (i32, i32), buttons: u8, pressed: [u16; 2] }
+pub(crate) struct Mouse { x: i32, y: i32, max: (i32, i32), moved: (i32, i32), buttons: u8, pressed: [u16; 2],
+    /// La funzione del programma (maschera, segmento, offset), gli eventi da dirle e lo stato di chi si è interrotto.
+    handler: (u16, u16, u16), events: u16, saved: Option<([Seg; 6], u32, [u32; 8], u32)> }
 impl Default for Mouse {
-    fn default() -> Self { Mouse { x: 320, y: 100, max: (639, 199), moved: (0, 0), buttons: 0, pressed: [0; 2] } }
+    fn default() -> Self { Mouse { x: 320, y: 100, max: (639, 199), moved: (0, 0), buttons: 0, pressed: [0; 2], handler: (0, 0, 0), events: 0, saved: None } }
 }
 impl Mouse {
     pub(crate) fn moved(&mut self, dx: i32, dy: i32, buttons: u8) {
         self.x = (self.x + dx).clamp(0, self.max.0);
         self.y = (self.y + dy).clamp(0, self.max.1);
         self.moved = (self.moved.0 + dx, self.moved.1 + dy);
+        // Eventi: 1 mosso, poi premuto e lasciato per il sinistro (2, 4) e il destro (8, 16).
+        if (dx, dy) != (0, 0) { self.events |= 1; }
+        for b in 0..2 {
+            let (now, was) = (buttons >> b & 1, self.buttons >> b & 1);
+            if now != was { self.events |= (if now != 0 { 2 } else { 4 }) << (2 * b); }
+        }
         for b in 0..2 {
             if buttons & !self.buttons & 1 << b != 0 { self.pressed[b] += 1; }
         }
@@ -19,6 +27,44 @@ impl Mouse {
 }
 
 impl Pc {
+    /// Il puntatore dell'app su uno schermo di 640×480: lo si riporta nel campo che il programma ha chiesto.
+    pub(crate) fn dos_pointer(&mut self, x: i32, y: i32, down: bool) {
+        let (mx, my) = self.mouse.max;
+        let (x, y) = (x.clamp(0, 639) * (mx + 1) / 640, y.clamp(0, 479) * (my + 1) / 480);
+        self.mouse.moved(x - self.mouse.x, y - self.mouse.y, down as u8);
+    }
+
+    /// Chiama la funzione del mouse del programma, se ne ha una che aspetta questi eventi.
+    pub(crate) fn mouse_call(&mut self) {
+        let (mask, seg, off) = self.mouse.handler;
+        if self.mouse.events & mask == 0 || self.mouse.saved.is_some() || self.cpu.flags & IF == 0 || self.hw.isr != 0 { return; }
+        let callback = seg == ROM && off == dpmi::CALLBACK;
+        // Una funzione in modo protetto aspetta che il programma ci torni, e viceversa.
+        if callback != self.cpu.protected { return; }
+        let ev = core::mem::take(&mut self.mouse.events) & mask;
+        let (mx, my) = core::mem::take(&mut self.mouse.moved);
+        let m = &self.mouse;
+        let regs = [my as u16 as u32, mx as u16 as u32, 0, 0, m.buttons as u32, m.y as u32, m.x as u32, ev as u32];
+        self.mouse.saved = Some((self.cpu.seg, self.cpu.ip, self.cpu.r, self.cpu.flags));
+        if callback {
+            self.callback(regs);
+        } else {
+            for (r, v) in [DI, SI, BP, SP, BX, DX, CX, AX].into_iter().zip(regs) {
+                if r != SP && r != BP { self.set(r, v as u16); }
+            }
+            for v in [ROM, dpmi::CALLED] { self.cpu.push(&mut self.hw, 2, v as u32); }
+            self.cpu.load(&mut self.hw, CS, seg).ok();
+            self.cpu.ip = off as u32;
+        }
+    }
+
+    /// La funzione del mouse è tornata: tutto come prima.
+    pub(crate) fn mouse_return(&mut self) {
+        let Some((seg, ip, r, flags)) = self.mouse.saved.take() else { return };
+        (self.cpu.seg, self.cpu.ip, self.cpu.r, self.cpu.flags) = (seg, ip, r, flags);
+        if self.cpu.protected { self.reload(); }
+    }
+
     pub(crate) fn al(&self) -> u8 { self.cpu.r[AX] as u8 }
     pub(crate) fn ah(&self) -> u8 { (self.cpu.r[AX] >> 8) as u8 }
     pub(crate) fn lo(&self, r: usize) -> u16 { self.cpu.r[r] as u16 }
@@ -198,6 +244,11 @@ impl Pc {
                     self.set(DI, dpmi::ENTER);
                     for (r, v) in [(AX, 0), (BX, 1), (CX, 3), (DX, 0x005a), (SI, 0)] { self.set(r, v); }
                 }
+                // MSCDEX: un lettore, la lettera D:.
+                0x1500 if self.cd => { self.set(BX, 1); self.set(CX, 3); }
+                0x150b if self.cd => { let d = self.lo(CX) == 3; self.set(BX, 0xadad); self.set(AX, d as u16); }
+                0x150c if self.cd => self.set(BX, 0x0217),
+                0x150d if self.cd => { let a = self.at(ES, self.lo(BX)); self.poke(a, 1, 3); }
                 _ => {}
             },
             0x33 => self.int33(),
@@ -386,6 +437,7 @@ impl Pc {
             }
             7 => self.mouse.max.0 = self.lo(DX) as i32,
             8 => self.mouse.max.1 = self.lo(DX) as i32,
+            0x0c | 0x14 => self.mouse.handler = (self.lo(CX), self.cpu.seg[ES].sel, self.lo(DX)),
             0x0b => {
                 let (x, y) = core::mem::take(&mut self.mouse.moved);
                 self.set(CX, x as u16);

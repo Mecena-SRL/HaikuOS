@@ -7,7 +7,7 @@
 use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine};
 use super::motion::{Ease, Mix, Turn};
 use super::style::*;
-use super::syntax::{Cv, Declaration, Tok};
+use super::syntax::{parse_value, Cv, Declaration, Tok};
 use super::values::{keyword, parse_color, parse_lp, parse_num, single, split_commas, Color, Lp, UnitCtx};
 use crate::font::Tag;
 use crate::math::{cos, sin};
@@ -240,6 +240,7 @@ props! {
     Filter "filter" false {filter, filter_url}
     BoxShadow "box-shadow" false {shadows}
     ObjectFit "object-fit" false {object_fit}
+    ImageRendering "image-rendering" true {rendering}
     ObjectPosition "object-position" false {object_pos}
     AnimationName "animation-name" false {anim.names}
     AnimationDuration "animation-duration" false {anim.dur}
@@ -398,6 +399,27 @@ pub fn compile(decls: Vec<Declaration>, old: bool) -> Vec<Decl> {
     out
 }
 
+/// Lo stile di un carattere scritto come in `font`, con `size` per le misure relative; `None` se non va.
+pub fn font(v: Vec<Cv>, size: f32) -> Option<ComputedStyle> {
+    let all = compile(alloc::vec![Declaration { name: "font".into(), value: v, important: false }], false);
+    let init = ComputedStyle { font_size: size, ..ComputedStyle::initial() };
+    let (mut s, mut ctx) = (init.clone(), PROBE);
+    (ctx.font_size, ctx.root_font_size) = (size, 16.0);
+    for d in &all {
+        if d.var || global(&d.value) {
+            return None;
+        }
+        apply(&mut s, &init, d.id, &d.value, &ctx)?;
+    }
+    (!all.is_empty()).then_some(s)
+}
+/// Cambia una proprietà sola con quello che c'è scritto in `text`; falso se non va.
+pub fn say(s: &mut ComputedStyle, id: P, text: &str) -> bool {
+    let (v, p, mut ctx) = (parse_value(text).unwrap_or_default(), s.clone(), PROBE);
+    ctx.font_size = s.font_size;
+    !v.is_empty() && !has_var(&v) && !global(&v) && apply(s, &p, id, &v, &ctx).is_some()
+}
+
 fn has_var(v: &[Cv]) -> bool {
     v.iter().any(|c| match c {
         Cv::Func(f, a) => matches!(f.as_str(), "var" | "env") || has_var(a),
@@ -419,7 +441,7 @@ pub fn known(name: &str) -> Option<P> {
 pub fn exists(name: &str) -> bool {
     const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize",
         "quotes", "orphans", "widows", "page-break-after", "page-break-before", "page-break-inside", "break-after", "break-before", "break-inside", "font-smoothing", "text-size-adjust", "color-scheme", "perspective",
-        "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "zoom", "border-image", "outline-offset", "caption-side",
+        "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "zoom", "border-image", "outline-offset", "caption-side",
         "direction", "unicode-bidi", "writing-mode", "text-decoration-style", "text-decoration-thickness", "text-underline-offset"];
     known(name).is_some() || !longhands(name).is_empty() || MORE.contains(&name.strip_prefix("-webkit-").unwrap_or(name))
 }
@@ -673,7 +695,7 @@ pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
                 return expand(name, &super::syntax::parse_values("13.333px sans-serif"));
             }
             let mut t = alloc::vec![id("normal"); ids.len()];
-            let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Percentage(_)) | Cv::Func(..)) || is_word(core::slice::from_ref(c), &sizes);
+            let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Percentage(_)) | Cv::Func(..)) || matches!(c, Cv::Tok(Tok::Dimension(_, u)) if !["deg", "rad", "grad", "turn"].contains(&&*u.to_ascii_lowercase())) || is_word(core::slice::from_ref(c), &sizes);
             let at = v.iter().position(is_size)?;
             for p in words(&v[..at]) {
                 if is_word(p, &["italic", "oblique"]) {
@@ -684,6 +706,9 @@ pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
                     t[6] = p.to_vec();
                 } else if single(p).and_then(crate::font::stretch).is_some() {
                     t[5] = p.to_vec();
+                } else if !is_word(p, &["normal"]) && !matches!(p, [Cv::Tok(Tok::Dimension(..))]) {
+                    // resta solo l'angolo di `oblique`
+                    return None;
                 }
             }
             // `12px/1.5`, `12px / 1.5`.
@@ -1040,6 +1065,8 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 let mut name = String::new();
                 for c in f {
                     match c {
+                        // un nome fra virgolette sta da solo
+                        Cv::Tok(Tok::Str(_)) if f.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).count() > 1 => return None,
                         Cv::Tok(Tok::Ident(i) | Tok::Str(i)) => {
                             if !name.is_empty() {
                                 name.push(' ');
@@ -1579,6 +1606,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             s.filter = (k != "none").then_some(f);
         }
         BoxShadow => s.shadows = if k == "none" { Vec::new() } else { parse_shadows(v, ctx, s.color)? },
+        ImageRendering => s.rendering = ["auto", "-webkit-optimize-contrast", "crisp-edges", "pixelated"].iter().position(|w| *w == k)? as u8,
         ObjectFit => s.object_fit = match k { "fill" => 0, "contain" => 1, "cover" => 2, "none" => 3, "scale-down" => 4, _ => return None },
         AnimationName | TransitionProperty => {
             let l = layers(v, |l| match single(l)? {

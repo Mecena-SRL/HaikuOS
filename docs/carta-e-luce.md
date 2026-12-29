@@ -92,6 +92,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
 | Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
+| Ctrl+Maiusc+Esc | Monitor attività |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
 Inoltre:

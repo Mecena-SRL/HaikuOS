@@ -86,6 +86,8 @@ pub struct Corrente {
     pub aspetta: bool,
     pub toni: String,
     pub ivr: Vec<(char, String)>,
+    /// Chiamata cifrata fra HaikuOS (la porta chi ospita il cuore, non la linea telefonica).
+    pub cifrata: bool,
 }
 
 impl Corrente {
@@ -442,6 +444,10 @@ impl Telefono {
 
     /// Nome da mostrare: dalla rubrica, «Sospetto spam», o il numero da leggere.
     pub fn nome(&self, num: &str) -> String {
+        // Un nome al posto del numero (chiamate cifrate): è già quello da mostrare.
+        if cifre(num).is_empty() {
+            return num.into();
+        }
         match (self.chi(num), self.spam_di(num)) {
             (Some(c), _) => c.name.clone(),
             (None, Some(_)) => "Sospetto spam".into(),
@@ -590,6 +596,18 @@ impl Telefono {
                 self.note = if matches!(e, PhoneError::Modem(_)) { SENZA_LINEA } else { "Numero non valido" }.into();
             }
         }
+    }
+
+    /// Chiamata cifrata a `nome` (`esce`) o da `nome`: la segue chi ospita il cuore, con `ph.modem`.
+    /// Falso se c'è già una chiamata.
+    pub fn cifrata(&mut self, nome: &str, esce: bool) -> bool {
+        if self.cur.is_some() || self.ph.call != CallState::Idle {
+            return false;
+        }
+        self.ph.call = if esce { CallState::Dialing(nome.into()) } else { CallState::Ringing(nome.into()) };
+        self.cur = Some(Corrente { num: nome.into(), esce, t0: self.sec, cifrata: true, ..Default::default() });
+        self.pagina = Pagina::Chiamate;
+        true
     }
 
     /// Arriva una chiamata: i numeri bloccati e lo spam oltre 50 segnalazioni non squillano; agli

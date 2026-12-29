@@ -135,7 +135,7 @@ vanno meno d'accordo: 24.04, 18.04, poi anche Ubuntu 5.10 del 2005 (GTK 1.2, lib
 `EPOCA` e i pacchetti controllati con l'MD5 scritto lì. Quale pacchetto porta una libreria, oggi e allora, lo dicono il nome o
 `src/librerie.txt` (4.000 righe fatte da `apps/officina/librerie.py` con gli elenchi dei file di Ubuntu): vale anche per i programmi a 64 bit.
 Il suono di prima di ALSA è `/dev/dsp` (scrittura e `mmap`, come i giochi di id Software) e `/dev/mixer`, sullo stesso motore di PulseAudio.
-Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1, Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
+Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1 (fino alla licenza: nessun PDF aperto), Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
 libc5 fatto con lui. **Non vale la pena:** a.out (servono librerie che non si trovano più), libc5 con le finestre (idem, e Installa lo dice).
 
 La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:
@@ -279,9 +279,14 @@ lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup 
 `site` ([package-format.md](package-format.md) §3): parte da solo su quel sito, senza indirizzi né schede, con la sua casa e i suoi permessi. Chi ha
 già Edge non occupa il posto due volte: i pezzi uguali Kintsugi li tiene una volta sola.
 
+**Foto, film e file grandi.** Quello che non è in memoria il programma lo legge dal disco a tratti (`View::dal_disco`), con la sua misura vera; per
+cambiarlo entra in memoria, quindi solo fino a 32 MB. Una foto di cui restano solo i pixel torna prima un file (`importa::rifai`); una foto che il
+programma riscrive torna una foto quando ha smesso di scriverla, coi byte che ha scritto lui (`importa::torna_foto`).
+
 **File scaricati e allegati.** «Scegli file» Edge lo chiede da un altro suo processo, senza finestre: la domanda compare su quella che si vede e la
-risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge e WhatsApp finiscono di scaricare va in Download della persona (`Run::scarica`), con un
-nome libero; oltre 32 MB resta fra i file del programma. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
+risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge, WhatsApp e le app Linux e Mac finiscono di scaricare va in Download della persona
+(`Run::scarica`), con un nome libero; finché è a metà (`.part`, `.crdownload`, `.download`…) resta fra i file del programma. Oltre 32 MB passa dal disco
+un MB per giro (`Tree::give`, `Fs::consegna`), anche se il programma intanto si chiude, e se non ci sta il programma lo viene a sapere. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
 app, dopo un sì, e solo se è della persona (`Run::vero`). La rete ha solo TCP e i nomi: HTTP/3 e le chiamate (UDP) no, e chi li prova passa ad altro.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.

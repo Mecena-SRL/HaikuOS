@@ -4,6 +4,26 @@
 #![no_std]
 #![no_main]
 
+#[macro_use]
+mod console {
+    macro_rules! kprintln {
+        ($s:expr) => {{
+            $crate::console::puts($s);
+            $crate::console::puts("\n");
+        }};
+    }
+    pub fn puts(s: &str) {
+        for part in s.split_inclusive('\n') {
+            crate::serial(part.strip_suffix('\n').unwrap_or(part));
+            if part.ends_with('\n') {
+                crate::serial("\r\n");
+            }
+        }
+    }
+    pub fn put_dec(n: u32) {
+        crate::serial(crate::dec(n, &mut [0; 10]));
+    }
+}
 mod idt;
 mod mem;
 mod paging;
@@ -25,18 +45,71 @@ mod ahci;
 #[allow(dead_code)]
 mod pci;
 mod blkdev;
-mod console {
-    pub fn puts(s: &str) {
-        for part in s.split_inclusive('\n') {
-            crate::serial(part.strip_suffix('\n').unwrap_or(part));
-            if part.ends_with('\n') {
-                crate::serial("\r\n");
-            }
+mod nic;
+#[path = "../../kernel/src/snd.rs"]
+#[allow(dead_code)]
+mod snd;
+#[path = "../../kernel/src/sndpci.rs"]
+mod sndpci;
+mod sndhw;
+#[path = "../../kernel/src/synth.rs"]
+#[allow(dead_code)]
+mod synth;
+// Il suono chiede i core in più: a 32 bit ce n'è uno, e il lavoro lo fa chi chiama.
+mod smp {
+    pub struct Pool;
+    pub static POOL: Pool = Pool;
+    impl Pool {
+        pub fn submit(&self, _: usize, _: fn(usize) -> usize, _: usize) -> bool {
+            false
+        }
+        pub fn take(&self, _: usize) -> Option<usize> {
+            None
+        }
+        pub fn busy(&self, _: usize) -> bool {
+            false
         }
     }
-    pub fn put_dec(n: u32) {
-        crate::serial(crate::dec(n, &mut [0; 10]));
+    pub fn online(_: usize) -> bool {
+        false
     }
+    pub fn wake_one(_: u32) {}
+    pub fn slice_timer(_: u32) {}
+}
+mod cpumk {
+    pub fn lend(_: usize, _: bool) {}
+}
+mod libc;
+#[path = "../../kernel/src/e1000.rs"]
+#[allow(dead_code)]
+mod e1000;
+#[path = "../../kernel/src/nicpci.rs"]
+#[allow(dead_code)]
+mod nicpci;
+#[path = "../../kernel/src/netio.rs"]
+#[allow(dead_code)]
+mod netio;
+#[path = "../../kernel/src/tlsio.rs"]
+mod tlsio;
+// Ciò che `netio` chiede e a 32 bit non c'è ancora: Wi-Fi, VPN, misure.
+mod ar9271 {
+    pub fn settle(_: usize) {}
+}
+mod vpn {
+    use haiku_router::fuse::Prefer;
+    pub fn dns() -> Option<usize> {
+        None
+    }
+    pub fn porta(_: [u8; 4]) -> bool {
+        false
+    }
+    pub fn via(_: Prefer, _: [u8; 4]) -> Option<usize> {
+        None
+    }
+}
+mod misure {
+    pub const RETE: usize = 0;
+    pub fn qui(_: usize) {}
 }
 #[path = "../../kernel/src/rng.rs"]
 mod rng;
@@ -50,6 +123,9 @@ mod timer {
     /// Microsecondi dall'avvio, a passi di 10 ms: basta per le scadenze dei dischi.
     pub fn now_us() -> u64 {
         crate::idt::ticks() as u64 * 10_000
+    }
+    pub fn now_ns() -> u64 {
+        now_us() * 1000
     }
 }
 #[path = "../../kernel/src/io.rs"]

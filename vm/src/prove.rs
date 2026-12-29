@@ -56,6 +56,21 @@ fn orologio_e_seriale_interrompono() {
 }
 
 #[test]
+fn la_tastiera_risponde_e_interrompe() {
+    let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
+    for (p, v) in [(0x20, 0x11), (0x21, 0x30), (0x21, 4), (0x21, 1), (0x21, 0), (0x64, 0x60), (0x60, 0x47)] {
+        io(&mut m, &mut f, p, false, v);
+    }
+    io(&mut m, &mut f, 0x64, false, 0xAA);
+    assert_eq!((io(&mut m, &mut f, 0x64, true, 0) & 1, io(&mut m, &mut f, 0x60, true, 0)), (1, 0x55));
+    io(&mut m, &mut f, 0x20, false, 0x20);
+    m.d.tasto(0x1E);
+    let mut s = Stato { accetta: 1, ..Stato::default() };
+    m.prepara(&mut s, &mut f);
+    assert_eq!((s.inietta, io(&mut m, &mut f, 0x60, true, 0)), (1 << 31 | 0x31, 0x1E));
+}
+
+#[test]
 fn niente_virtualizzazione_nell_ospite() {
     let (mut m, mut f) = (Macchina::new(), Finta { ora: 0, uscita: Vec::new() });
     let mut s = Stato { uscita: U_CPUID, lunga: 2, ..Stato::default() };

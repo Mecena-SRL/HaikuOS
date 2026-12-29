@@ -178,6 +178,44 @@ impl Messages {
 }
 
 impl Messages {
+    /// Il ponte col Telefono (`voce_dati`): ordini del cuore e sue risposte.
+    fn calls(&mut self, cx: &mut Ctx, now_s: u64) -> bool {
+        use crate::voce_dati::{self as tel, Stato};
+        use haiku_messaggi::chiamata::Voce;
+        if self.c.call.is_some() {
+            match tel::stato() {
+                Stato::Pronto(ip, port) => self.c.call_ready((ip, port), now_s),
+                Stato::Chiusa => self.c.call_closed(),
+                Stato::Niente => {}
+            }
+        }
+        self.c.call_tick(now_s);
+        let orders = core::mem::take(&mut self.c.voce);
+        let changed = !orders.is_empty();
+        for o in orders {
+            match o {
+                Voce::Prepara(n) => tel::prepara(&n),
+                Voce::Squilla(n) => tel::squilla(&n),
+                Voce::Avvia(k, r) => {
+                    tel::avvia(k, r);
+                    continue;
+                }
+                Voce::Chiudi => {
+                    tel::chiudi();
+                    continue;
+                }
+            }
+            cx.reqs.push(Req::Launch(AppKind::Phone));
+        }
+        // Invito e risposta vanno subito al relay: aspettare la finestra vorrebbe dire perdere la chiamata.
+        for (to, hex) in core::mem::take(&mut self.c.ring) {
+            if let (Some(mb), Some(blob)) = (crate::messaggi_dati::mailbox_of(&to), haiku_messaggi::cifra::unhex(&hex)) {
+                crate::messaggi_dati::send(mb, blob);
+            }
+        }
+        changed
+    }
+
     /// La copia di sicurezza in Documenti: `HMC1` | sale 16 | XChaCha20-Poly1305, chiave da
     /// Argon2id sulla frase (le stesse funzioni di accessi e Password).
     pub fn backup(&mut self, fs: &mut Fs, store: Option<crate::app::OfficeStore>, restore: bool, pass: &str, now_s: u64) -> Result<&'static str, &'static str> {
@@ -223,7 +261,7 @@ impl Messages {
                     self.to_relay((rip, rport), d);
                 }
             }
-            if let Some(g) = self.c.vault.as_ref().and_then(|v| self.relay.poll(v, now_s, 30)) {
+            if let Some(g) = self.c.vault.as_ref().and_then(|v| self.relay.poll(v, now_s, if self.c.call.is_some() { 3 } else { 10 })) {
                 self.to_relay((rip, rport), g);
             }
             // Gruppi grandi: una busta per la cassetta di gruppo, e si leggono tutte (senza svuotarle).
@@ -345,6 +383,8 @@ impl App for Messages {
             utc => utc,
         };
         let mut changed = self.c.tick(now);
+        self.c.now_s = now_s;
+        changed |= self.calls(cx, now_s);
         if let Some((restore, pass)) = self.c.backup.take() {
             self.c.note = match self.backup(cx.fs, cx.office_store, restore, &pass, now_s) {
                 Ok(n) => n,

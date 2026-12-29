@@ -118,6 +118,22 @@ pub fn ms() -> u32 {
     u32_at(&r, 1)
 }
 
+/// I byte `[at, at + cap)` del file `h` dritti in `va` (op 22 di Archivi); con `cap` 0 risponde la misura. Torna i primi
+/// otto byte della risposta. Si chiama quando la pagina dei comandi è libera.
+#[allow(dead_code)]
+pub fn intervallo(h: u8, va: u64, cap: u32, at: u64) -> Option<[u8; 8]> {
+    let mut p = [0; 20];
+    p[..8].copy_from_slice(&va.to_le_bytes());
+    p[8..12].copy_from_slice(&cap.to_le_bytes());
+    p[12..].copy_from_slice(&at.to_le_bytes());
+    // SAFETY: un solo thread; le richieste partono dall'inizio della pagina dati, che qui nessuno sta usando.
+    let m = unsafe { &mut *core::ptr::addr_of_mut!(MAIL) };
+    let mut d = Cmds { b: &mut m.cmds, n: 0 };
+    d.req(22, h, b"", 0, &p, &mut m.reply);
+    d.file_wait(&mut m.reply)?;
+    m.cmds[..8].try_into().ok()
+}
+
 pub fn gira(g: &mut dyn Gioco) -> ! {
     // SAFETY: un solo thread; `MAIL` e `SURF` li usa solo questo giro.
     let m = unsafe { &mut *addr_of_mut!(MAIL) };

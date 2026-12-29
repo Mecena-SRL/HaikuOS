@@ -317,6 +317,8 @@ const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 /// 45 è già «Versioni…» (`fogli::VERSIONI`).
 pub const SOSPENDI: u16 = 937;
+/// 940-947 sono le voci del vassoio.
+pub const MONITOR: u16 = 916;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
@@ -432,7 +434,7 @@ pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages | AppKind::Monitor)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -1356,6 +1358,7 @@ impl Desk {
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
             AppKind::Dos => Box::new(apps::iso::Iso::with_file(apps::iso::DOS, file)),
             AppKind::Console => Box::new(apps::iso::Iso::with_file(apps::iso::CONSOLE, file)),
+            AppKind::Macchina => Box::new(apps::macchina::Macchina::new(file)),
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
@@ -1420,7 +1423,7 @@ impl Desk {
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
         let file = match file {
-            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi | AppKind::Proiettore) => match self.locale(f) {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi | AppKind::Proiettore) && !self.da_dove_sta(k, f) => match self.locale(f) {
                 None => return 0,
                 c => c,
             },
@@ -1567,6 +1570,15 @@ impl Desk {
         }
     }
 
+    /// Un programma installato legge dal disco a pezzi: `f` non deve prima entrare in memoria, né essere copiato in Download
+    /// (da una chiavetta solo se è grande: quello piccolo si copia, così lo si può cambiare).
+    fn da_dove_sta(&mut self, k: AppKind, f: Id) -> bool {
+        if !matches!(k, AppKind::Pkg(_)) || !self.fs.exists(f) || self.fs.arriva(f).is_err() {
+            return false;
+        }
+        self.fs.a_tratti(f) && (!self.fs.read_only(f) || self.fs.node(f).size > crate::linux::FILE_MAX as u64)
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
         // Un archivio su un volume si sfoglia dov'è, senza copiarlo.
@@ -1577,6 +1589,11 @@ impl Desk {
         // Un film si guarda da dov'è: lo si legge a pezzi.
         if self.fs.a_tratti(f) && self.app_per(f) == AppKind::Proiettore {
             self.open(AppKind::Proiettore, Some(f));
+            return;
+        }
+        let k = self.app_per(f);
+        if self.da_dove_sta(k, f) {
+            self.open(k, Some(f));
             return;
         }
         let Some(f) = self.locale(f) else { return };
@@ -1613,22 +1630,11 @@ impl Desk {
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
     /// estensione (se la sa aprire), se no quella del sistema.
     pub fn apps_per(&self, f: Id) -> Vec<AppKind> {
-        if let Some(n) = crate::pacchetti::di(&self.fs, f) {
-            return vec![AppKind::Pkg(n)];
-        }
-        let n = self.fs.node(f);
-        let mut v = apps_for_file(&n.kind, &n.name);
-        let e = estensione(&n.name);
-        if let Some(i) = self.predefinite.iter().find(|p| p.0 == e).and_then(|p| v.iter().position(|&a| a == p.1)) {
-            let a = v.remove(i);
-            v.insert(0, a);
-        }
-        v
+        apps_di(&self.fs, f, &self.predefinite)
     }
 
     pub fn app_per(&self, f: Id) -> AppKind {
-        let n = self.fs.node(f);
-        crate::pacchetti::di(&self.fs, f).map_or_else(|| app_predefinita(&n.kind, &n.name, &self.predefinite), AppKind::Pkg)
+        self.apps_per(f)[0]
     }
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
@@ -2029,7 +2035,7 @@ impl Desk {
     /// Ctrl+Alt+Canc: schermata del sistema, che nessuna app riceve o imita (blocca, cambia
     /// persona, termina un foglio, spegni).
     pub fn system_screen(&mut self) {
-        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::sep()];
+        let mut v = vec![MenuItem::new("Sistema", "Ctrl Alt Canc", 0).enabled(false), MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock), MenuItem::new("Cambia persona", "", 6).sym(Sym::User), MenuItem::new("Monitor attività", "Ctrl Maiusc Esc", MONITOR).sym(Sym::Cruscotto), MenuItem::sep()];
         for (k, w) in self.wins.iter().enumerate().take(10) {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
@@ -2320,7 +2326,10 @@ impl Desk {
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
-        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(match a {
+            AppKind::Pkg(n) => format!("apri {e} {}\n", crate::pacchetti::chiave(*n)),
+            a => format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?),
+        })).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.ricerche.iter().filter_map(|(a, t)| Some(format!("ricerca {} {t}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
@@ -2395,8 +2404,9 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("sfondo ") {
                 self.sfondo = self.fs.resolve(crate::fs::ROOT, r);
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
-                if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
-                    self.predefinita(e.into(), Some(a));
+                let a = k.parse::<usize>().map_or_else(|_| crate::pacchetti::con_chiave(&self.fs, k).map(AppKind::Pkg), |k| ALL_APPS.get(k).copied());
+                if a.is_some() {
+                    self.predefinita(e.into(), a);
                 }
             } else if let Some((a, v)) = l.strip_prefix("posti ").and_then(|r| r.split_once(' ')) {
                 let mut v = v.split(' ').map(|n| n.parse().unwrap_or(0));
@@ -3218,7 +3228,7 @@ impl Desk {
     pub fn avanza(&mut self, ns: u64) -> bool {
         let n = self.wins.len();
         self.giro = self.giro.wrapping_add(1);
-        (0..n).any(|i| {
+        self.ql_avanza(ns) || (0..n).any(|i| {
             let w = &mut self.wins[(self.giro + i) % n];
             let _t = w.conto();
             w.app.avanza(&mut self.fs, ns)
@@ -5595,6 +5605,10 @@ impl Desk {
         if k == Key::Delete && m.ctrl && m.alt {
             return self.system_screen();
         }
+        // Ctrl+Maiusc+Esc: chi lavora e quanto pesa, anche quando l'app davanti non risponde.
+        if k == Key::Esc && m.ctrl && m.shift && !m.alt {
+            return self.menu_action(MONITOR);
+        }
         // Alt+F4 chiude il foglio davanti, come ovunque (prima dell'app: F4 in File è il terminale).
         if k == Key::F(4) && m.alt && !m.ctrl && !m.sup && self.overlay == Overlay::None {
             return self.menu_action(950);
@@ -6654,6 +6668,9 @@ impl Desk {
             }
             3 | 6 => self.lock(),
             SOSPENDI => self.ask_sleep(),
+            MONITOR => {
+                self.open(AppKind::Monitor, None);
+            }
             4 | 5 => {
                 self.save_all();
                 self.custodisci();
@@ -9600,6 +9617,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Files => "Gestore di file",
         AppKind::Dos => "Programmi e giochi del DOS",
         AppKind::Console => "I giochi delle console d'epoca",
+        AppKind::Macchina => "Avviare un altro sistema",
         AppKind::Photos => "Galleria fotografica",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",

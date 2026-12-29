@@ -34,6 +34,8 @@ fn tasto(k: u32) -> u16 {
             Some('c') => retro::SELECT,
             Some('a') => retro::L,
             Some('s') => retro::R,
+            Some('d') => retro::Y,
+            Some('f') => retro::X,
             _ => 0,
         },
     }
@@ -204,7 +206,7 @@ impl gioco::Gioco for Finestra {
             d.item(2, 0, b"", b"Ricomincia");
         }
         d.menu(b"Tasti");
-        for riga in [&b"Croce: frecce"[..], b"A: X  -  B: Z", b"Start: V  -  Select: C", b"L: A  -  R: S"] {
+        for riga in [&b"Croce: frecce"[..], b"A: X  -  B: Z", b"Start: V  -  Select: C", b"L: A  -  R: S", b"SNES X: F  -  Y: D"] {
             d.item(3, 0, b"", riga);
         }
     }

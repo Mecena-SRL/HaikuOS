@@ -12,6 +12,8 @@ for app in ciao punto calc orologio dizionario calendario contatti posta telefon
         # Archivi: AES senza istruzioni vettoriali (le app isolate sono senza virgola mobile), e solo x86-64:
         # ARM64 tiene le app in pagine troppo piccole per lui.
         if [ "$app" = archivi ]; then [ "$t" = aarch64 ] && continue; f="$f --cfg aes_force_soft"; fi
+        # Telefono: la voce cifrata, stessa ragione.
+        if [ "$app" = telefono ]; then f="$f --cfg poly1305_force_soft --cfg chacha20_force_soft"; fi
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
         std=""
         if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
@@ -37,6 +39,9 @@ cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 # App di prova per i thread chiesti dall'app (`thread.rs`): solo x86-64.
 (cd fili && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp fili/target/x86_64-unknown-none/release/fili bin/fili-x86_64.elf
+# Il gestore della macchina virtuale: solo x86-64, processo grande del kernel.
+(cd vm && RUSTC_BOOTSTRAP=1 cargo build -q --release)
+cp vm/target/x86_64-scrivania/release/vm bin/vm-x86_64.elf
 # App di prova per il suono (`kit.rs`): solo x86-64.
 (cd suono && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp suono/target/x86_64-unknown-none/release/suono bin/suono-x86_64.elf

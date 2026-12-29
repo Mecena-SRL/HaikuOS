@@ -5,6 +5,7 @@
 //! `officina [--chiedi] nome|file.deb|file.rpm|file.sh|file.exe|https://github.com/chi/cosa|https://…exe`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
 //! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥compilato in⇥descrizione`
 //! cosa installerebbe, `|riga` quello che dice chi compila, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
+mod anteprime;
 mod app;
 mod appimage;
 mod cantiere;

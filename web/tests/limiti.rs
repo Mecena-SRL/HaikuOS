@@ -74,6 +74,9 @@ fn si_fermano_da_soli() {
     std::thread::Builder::new().stack_size(PILA).spawn(tutte).unwrap().join().unwrap();
 }
 
+/// Un foglio da disegno, e `n`: il valore di una funzione o il nome del suo errore.
+const FOGLIO: &str = "<canvas id=c></canvas><script>const x = c.getContext('2d'), n = f => { try { return f() } catch (e) { return e.name } }</script>";
+
 fn tutte() {
     let programmi = [
         ("JSON.parse('['.repeat(1e6))", "SyntaxError"),
@@ -122,6 +125,14 @@ fn tutte() {
         ("<p>".into(), "for (let i = 0; i < 100; i++) console.log('x'.repeat(1e6)); 1", "1"),
         // riempita la memoria di nodi, nessuno può farne l'elenco
         ("<p id=p><script>for (;;) p.append('')</script>".into(), "p.childNodes.length", "Error: memoria esaurita"),
+        // trentacinque milioni di trattini
+        (FOGLIO.into(), "x.setLineDash([.2, .2]); for (let i = 0; i < 1000; i++) { x.moveTo(0, i); x.lineTo(7000, i); } x.stroke(); x.isPointInStroke(.1, 1)", "true"),
+        // fuori dal foglio, e fogli che non ci stanno
+        (FOGLIO.into(), "const d = x.getImageData(500, 500, 3, 3); x.putImageData(d, 1e4, -1e4); x.clearRect(400, 0, 9, 9); x.fillRect(-1e30, -1e30, 2e30, 2e30); [d.data.length, x.getImageData(-1e9, 0, 1, 1).data.join(''), n(() => x.getImageData(0, 0, 1e6, 1e6)), n(() => new ImageData(1e5, 1e5)), x.getImageData(9, 9, 1, 1).data[3], (c.width = 1e9, x.fillRect(0, 0, 9, 9), c.toDataURL())].join()", "36,0000,RangeError,RangeError,255,data:,"),
+        // sfocature e scritte enormi
+        (FOGLIO.into(), "x.shadowColor = 'red'; x.shadowBlur = 1e9; x.fillRect(0, 0, 9, 9); x.font = '1e9px serif'; x.fillText('a'.repeat(1e5), 0, 9); x.lineWidth = 1e30; x.arc(0, 0, 1e30, 0, 1e30); x.stroke(); x.fill(); 1", "1"),
+        // un foglio nuovo dopo l'altro
+        (FOGLIO.into(), "for (let i = 0; i < 200; i++) { const k = document.createElement('canvas'); k.width = k.height = 1000; k.getContext('2d').fillRect(0, 0, 1, 1); x.drawImage(k, 0, 0); } x.getImageData(0, 0, 1, 1).data[3]", "255"),
     ];
     for (html, e, esito) in &pagine {
         eprintln!("{}… {e}", &html[..html.len().min(100)]);

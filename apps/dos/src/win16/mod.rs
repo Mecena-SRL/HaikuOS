@@ -3,6 +3,8 @@
 //! un tappo `HLT` in F000 a cui si risponde in Rust. Le finestre si tengono ognuna il suo disegno e si compongono su
 //! uno schermo 640×480 a 256 colori (RGB 3-3-2, così AND e OR dei bit fanno quello che i programmi si aspettano).
 //! Alla prima funzione che manca il programma si ferma e la dice.
+mod dde;
+mod files;
 mod gdi;
 mod kernel;
 mod load;
@@ -13,6 +15,7 @@ mod user;
 use crate::*;
 use alloc::collections::VecDeque;
 use alloc::string::String;
+pub use dde::Shortcut;
 pub(crate) use gdi::{Dc, Obj, Surf};
 pub(crate) use user::{Class, Window};
 
@@ -23,7 +26,8 @@ const KERNEL: u8 = 0;
 const USER: u8 = 1;
 const GDI: u8 = 2;
 /// Dal quarto in poi i moduli ci sono solo di nome: rispondono zero.
-const MODULES: [&str; 6] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG"];
+const MODULES: [&str; 13] = ["KERNEL", "USER", "GDI", "KEYBOARD", "SOUND", "COMMDLG", "DDEML", "SHELL", "MMSYSTEM", "VER",
+    "LZEXPAND", "TOOLHELP", "WIN87EM"];
 
 /// Un passo in coda da fare nel programma prima di tornare a chi ha chiamato.
 pub(crate) enum Step {
@@ -32,6 +36,10 @@ pub(crate) enum Step {
     Call((u16, u16), Vec<u16>),
     /// La finestra se ne va davvero (dopo il suo `WM_DESTROY`).
     Free(u16),
+    /// Avvia una libreria: ingresso, maniglia, dati e mucchio.
+    Init((u16, u16), u16, u16, u16),
+    /// Rimette DS, ES, SI, DI, CX com'erano.
+    Regs([u16; 2], [u32; 3]),
 }
 
 struct Cont {
@@ -50,11 +58,15 @@ pub(crate) struct Win {
     stubs: u16,
     data: u16,
     psp: u16,
-    path: String,
+    /// Il programma è il primo, poi le librerie.
+    modules: Vec<load::Module>,
+    /// Librerie da avviare: ingresso, maniglia, dati, mucchio.
+    inits: Vec<((u16, u16), u16, u16, u16)>,
     res: Vec<res::Res>,
-    /// Mucchio locale nel segmento dei dati: dove sta e i pezzi presi (inizio, lunghezza).
-    heap: (u16, u16),
-    locals: Vec<(u16, u16)>,
+    /// Di quale modulo si stanno cercando le risorse.
+    inst: u16,
+    /// Pezzi presi nei mucchi locali: (segmento, inizio, lunghezza).
+    locals: Vec<(u16, u16, u16)>,
     /// Blocchi globali: selettore, inizio, byte.
     globals: Vec<(u16, u32, u32)>,
     classes: Vec<Class>,
@@ -62,6 +74,10 @@ pub(crate) struct Win {
     /// Le finestre di primo livello, dalla più sotto alla più sopra.
     order: Vec<u16>,
     queue: VecDeque<[u32; 4]>,
+    /// DDE: atomi, dati preparati e gruppo del Program Manager in uso.
+    atoms: Vec<String>,
+    dde_data: Vec<Vec<u8>>,
+    group: String,
     timers: Vec<(u16, u16, u64, u64, u32)>,
     cont: Vec<Cont>,
     objs: Vec<Option<Obj>>,
@@ -81,23 +97,26 @@ pub(crate) struct Win {
 }
 
 impl Win {
-    pub(crate) fn path_empty(&self) -> bool { self.path.is_empty() }
+    pub(crate) fn path_empty(&self) -> bool { self.modules.is_empty() }
 }
 
 /// Gli argomenti di ogni funzione nell'ordine in cui si scrivono: `w` una parola, `l` due (anche un puntatore).
 fn signature(module: u8, n: u16) -> Option<&'static str> {
     let table: &[(u16, &str)] = match module {
         KERNEL => &[(3, ""), (5, "ww"), (7, "w"), (15, "wl"), (16, "wlw"), (17, "w"), (18, "w"), (19, "w"), (20, "w"),
-            (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (49, "wlw"), (51, "lw"), (52, "l"), (91, ""),
-            (102, ""), (131, ""), (132, ""), (207, "w")],
+            (21, "w"), (23, "w"), (24, "w"), (30, "w"), (47, "l"), (48, "w"), (49, "wlw"), (50, "wl"), (95, "l"), (96, "w"), (51, "lw"), (52, "l"), (91, ""),
+            (57, "llw"), (58, "llllw"), (59, "lll"), (74, "llw"), (81, "w"), (82, "wlw"), (83, "lw"), (84, "wlw"), (85, "lw"),
+            (86, "wlw"), (88, "ll"), (89, "ll"), (90, "l"), (97, "wlwl"), (102, ""), (107, "w"), (127, "llwl"), (128, "llllwl"),
+            (129, "llll"), (131, ""), (132, ""), (134, "lw"), (135, "lw"), (136, "w"), (166, "lw"), (207, "w"), (349, "wll"),
+            (350, "wll")],
         USER => &[(1, "wllw"), (5, "w"), (6, "w"), (10, "wwwl"), (12, "ww"), (13, ""), (18, "w"), (19, ""), (22, "w"),
             (33, "wl"), (34, "ww"), (37, "wl"), (39, "wl"), (40, "wl"), (41, "lllwwwwwwwl"), (42, "ww"), (53, "w"),
             (57, "l"), (62, "wwww"), (64, "wwwww"), (65, "wwll"), (66, "w"), (68, "ww"), (76, "ll"), (79, "lll"),
             (81, "wlw"), (82, "wl"), (84, "wwww"), (85, "wlwlw"), (87, "wlwl"), (88, "ww"), (89, "wlwl"), (90, "wl"),
             (91, "ww"), (92, "wwl"), (94, "wwww"), (95, "wwlw"), (96, "wwww"), (97, "www"), (107, "wwwl"),
-            (108, "lwww"), (109, "lwwww"), (111, "wwwl"), (113, "l"), (114, "l"), (124, "w"), (125, "wlw"),
+            (108, "lwww"), (109, "lwwww"), (110, "wwwl"), (111, "wwwl"), (113, "l"), (114, "l"), (124, "w"), (125, "wlw"),
             (133, "ww"), (135, "ww"), (136, "wwl"), (151, ""), (154, "www"), (155, "www"), (157, "w"), (173, "wl"),
-            (174, "wl"), (175, "wl"), (179, "w"), (239, "wlwll"), (262, "ww"), (282, "www"), (283, "w"),
+            (174, "wl"), (175, "wl"), (179, "w"), (239, "wlwll"), (262, "ww"), (268, "l"), (269, "w"), (270, "l"), (271, "wlw"), (282, "www"), (283, "w"),
             (411, "wwwl"), (414, "wwwwl"), (420, "")],
         GDI => &[(1, "wl"), (2, "ww"), (3, "ww"), (4, "ww"), (9, "wl"), (19, "www"), (20, "www"), (27, "wwwww"), (48, "wwwwl"),
             (29, "wwwwwl"), (33, "wwwlw"), (34, "wwwwwwwwl"), (35, "wwwwwwwwwwl"), (45, "ww"), (49, "l"),
@@ -107,6 +126,8 @@ fn signature(module: u8, n: u16) -> Option<&'static str> {
         // Suono dell'altoparlantino, tastiera e finestre comuni: per ora non fanno niente.
         4 => &[(1, ""), (2, ""), (3, "ww"), (4, "wwww"), (5, "wwwww"), (8, "ww"), (9, ""), (10, "")],
         3 => &[(132, "")],
+        6 => &[(2, "llll"), (3, "l"), (7, "llll"), (8, "l"), (11, "llllwwll"), (14, "lllllww"), (19, "l"), (20, "l"),
+            (21, "llw"), (22, "ll"), (27, "llww")],
         _ => &[(1, "l"), (2, "l")],
     };
     table.iter().find(|e| e.0 == n).map(|e| e.1)
@@ -160,6 +181,9 @@ impl Pc {
         for (i, &v) in words.iter().enumerate() { self.poke(at + 2 * i as u32, 2, v as u32); }
     }
 
+    pub(crate) fn save_regs(&self) -> Step {
+        Step::Regs([self.cpu.seg[DS].sel, self.cpu.seg[ES].sel], [self.cpu.r[SI], self.cpu.r[DI], self.cpu.r[CX]])
+    }
     fn jump(&mut self, (cs, ip): (u16, u16)) {
         let _ = self.cpu.load(&mut self.hw, CS, cs);
         self.cpu.ip = ip as u32;
@@ -179,6 +203,23 @@ impl Pc {
             match step {
                 Step::Call(proc, words) => return self.call(proc, &words),
                 Step::Free(hwnd) => self.free_window(hwnd),
+                Step::Init(entry, handle, data, heap) => {
+                    let back = self.save_regs();
+                    if let Some(c) = self.win.cont.last_mut() { c.todo.push_front(back); }
+                    self.cpu.r[DI] = handle as u32;
+                    self.cpu.r[CX] = heap as u32;
+                    self.cpu.r[SI] = 0;
+                    let _ = self.cpu.load(&mut self.hw, ES, 0);
+                    let _ = self.cpu.load(&mut self.hw, DS, data);
+                    for v in [self.win.stubs, NEXT] { self.cpu.push(&mut self.hw, 2, v as u32); }
+                    self.set(AX, data);
+                    return self.jump(entry);
+                }
+                Step::Regs([ds, es], [si, di, cx]) => {
+                    (self.cpu.r[SI], self.cpu.r[DI], self.cpu.r[CX]) = (si, di, cx);
+                    let _ = self.cpu.load(&mut self.hw, DS, ds);
+                    let _ = self.cpu.load(&mut self.hw, ES, es);
+                }
                 Step::Msg(m) => if let Some(last) = self.deliver(m) {
                     if let Some(c) = self.win.cont.last_mut() { c.last = last; }
                 } else { return },
@@ -225,6 +266,7 @@ impl Pc {
             GDI => self.gdi(n, &a),
             // GetKBCodePage.
             3 => Out::Ret(437),
+            6 => Out::Ret(self.ddeml(n, &a)),
             _ => Out::Ret(0),
         };
         match out {

@@ -11,6 +11,7 @@ extern crate std;
 pub mod adblock;
 pub mod brotli;
 pub mod browser;
+pub mod canvas;
 pub mod charset;
 pub mod client;
 pub mod common;

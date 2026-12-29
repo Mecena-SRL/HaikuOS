@@ -55,15 +55,31 @@ fn android() {
     }
     let img = std::env::var("ANDROID").expect("ANDROID");
     let mut tree = haiku_cushion::files::Tree::default();
-    haiku_cushion::android::mount(&mut tree, Img(std::fs::File::open(img).unwrap())).expect("non è Android");
+    // Anche `vendor.img`, se gli sta accanto.
+    let vendor = std::path::Path::new(&img).with_file_name("vendor.img");
+    let disks = [img.into(), vendor].into_iter().filter(|p: &std::path::PathBuf| p.exists()).map(|p| Img(std::fs::File::open(p).unwrap())).collect();
+    haiku_cushion::android::mount(&mut tree, disks).expect("non è Android");
     tree.put("/data/ciao.jar", haiku_cushion::files::What::File, include_bytes!("android/ciao.jar").to_vec(), false).unwrap();
     std::env::set_var("ADMIN", "1");
-    std::env::set_var("LIMITE", "20");
+    if std::env::var_os("LIMITE").is_none() {
+        std::env::set_var("LIMITE", "20");
+    }
     let mut sh = |c: &str| {
-        let d = run(&mut tree, "/tmp", &["/system/bin/sh", "-c", c], "", None, |_| {});
+        let mut first = true;
+        let d = run_net(&mut tree, "/tmp", &["/system/bin/sh", "-c", c], "", None, None, |s, w| {
+            if core::mem::take(&mut first) {
+                s.listen_at(w, "/dev/socket/zygote", 9).unwrap();
+                s.listen_at(w, "/dev/socket/usap_pool_primary", 8).unwrap();
+            }
+        });
         println!("{c}\n{}{}", d.out, d.err);
         d.out
     };
+    if let Ok(c) = std::env::var("SCRIPT") {
+        let c = format!("{}{}", haiku_cushion::android::ENV, std::fs::read_to_string(c).unwrap());
+        sh(&c);
+        return;
+    }
     assert_eq!(sh("/system/bin/getprop ro.build.version.sdk"), "33\n");
     // `servicemanager` non finisce mai: lo chiude il limite di tempo.
     assert!(sh("/system/bin/servicemanager & /system/bin/sleep 2; /system/bin/service check manager; kill $!").contains("found"));
@@ -502,6 +518,8 @@ fn rete() {
                 p => body.extend(p.as_bytes()),
             }
             let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| r.get_mut().write_all(&body));
+            // Un'altra prova può aver sdoppiato il processo adesso, con questa connessione aperta: chiuderla qui non basta.
+            let _ = r.get_ref().shutdown(std::net::Shutdown::Write);
         });
     });
     let net = Wire::new(port);
