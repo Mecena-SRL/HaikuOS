@@ -172,13 +172,14 @@ pub fn link(t: &str) -> bool {
 
 /// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
 fn windows(nome: &str) -> bool {
-    matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
+    let e = estensione(nome.split(['?', '#']).next().unwrap_or(""));
+    matches!(&*e, "exe" | "msi" | "zip" | "dmg" | "pkg" | "appinstaller") || haiku_scarta::MSIX.contains(&&*e)
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub, un programma
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub o a un'app di Windows (`.appinstaller`), un programma
 /// Java, uno script.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "run" | "jar" | "appimage" | "flatpakref" | "lua" | "php") || script(nome)
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "run" | "jar" | "appimage" | "flatpakref" | "appinstaller" | "lua" | "php") || script(nome)
 }
 
 /// Un testo che è un programma: con un doppio clic parte, con «Apri con» si legge. Gli altri linguaggi (Lua, PHP) di solito sono pezzi
