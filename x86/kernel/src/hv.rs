@@ -7,6 +7,7 @@ use core::arch::asm;
 use core::net::{IpAddr, Ipv4Addr};
 
 use haiku_cushion::net::Net;
+use haiku_desk::apps::macchina::{Immagine, Tratti};
 use haiku_cushion::Fpu;
 
 use crate::processo::Processo;
@@ -57,6 +58,23 @@ enum Cpu {
 }
 
 /// Una macchina virtuale col suo gestore.
+/// Da dove si legge l'immagine.
+enum Disco {
+    /// Copiata nelle prime pagine della macchina (un file che stava già in memoria): quanti byte.
+    Memoria(u64),
+    /// Resta dov'è (disco di casa o chiavetta) e si legge quando l'ospite la chiede.
+    Tratti(Tratti),
+}
+
+impl Disco {
+    fn lungo(&self) -> u64 {
+        match self {
+            Disco::Memoria(n) => *n,
+            Disco::Tratti(t) => t.len,
+        }
+    }
+}
+
 struct Vm {
     p: Processo,
     cpu: Cpu,
@@ -64,6 +82,7 @@ struct Vm {
     info: Concessione,
     /// Le connessioni dell'ospite, coi permessi di rete di «Macchina virtuale».
     rete: Box<dyn Net>,
+    disco: Disco,
     /// Memoria dell'ospite e file, pagine sparse, e tabelle: vivono con la macchina.
     _pagine: Vec<Box<Pagina>>,
     _tabelle: Vec<Box<paging::Table>>,
@@ -124,7 +143,7 @@ fn prendi(n: usize, pagine: &mut Vec<Box<Pagina>>) -> Option<Vec<u64>> {
 }
 
 /// Prepara una macchina con `mb` di memoria che parte dall'immagine `iso`.
-pub fn avvia(iso: &[u8], mb: usize) -> Result<(), &'static str> {
+pub fn avvia(iso: Immagine, mb: usize) -> Result<(), &'static str> {
     const POCA: &str = "memoria insufficiente";
     let amd = svm::c_e();
     if !amd && !vmx::c_e() {
@@ -136,25 +155,32 @@ pub fn avvia(iso: &[u8], mb: usize) -> Result<(), &'static str> {
     // SAFETY: stato di partenza valido per `xrstor`.
     let fpu = Box::new(unsafe { core::mem::transmute::<[u8; 832], Fpu>(clean()) });
     let rete = linuxnet::new("Macchina virtuale");
-    let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), rete, _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
+    let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), rete, disco: Disco::Memoria(0), _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
+    let byte: &[u8] = match iso {
+        Immagine::Byte(b) => b,
+        Immagine::Tratti(_) => &[],
+    };
     // 16 MB restano agli altri.
-    let quante = iso.len().div_ceil(4096);
+    let quante = byte.len().div_ceil(4096);
     if crate::mem::frames_free() < quante + (mb << 8) + 4096 {
         return Err(POCA);
     }
-    let copie = prendi(quante, &mut v._pagine).ok_or(POCA)?;
-    for (k, pezzo) in iso.chunks(4096).enumerate() {
+    prendi(quante, &mut v._pagine).ok_or(POCA)?;
+    for (k, pezzo) in byte.chunks(4096).enumerate() {
         let dst = v._pagine[k].0.as_mut_ptr().cast::<u8>();
         // SAFETY: pagina intera, `pezzo` non la supera.
         unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
     }
+    v.disco = match iso {
+        Immagine::Byte(b) => Disco::Memoria(b.len() as u64),
+        Immagine::Tratti(t) => Disco::Tratti(t),
+    };
     let ram = prendi(mb << 8, &mut v._pagine).ok_or(POCA)?;
-    let (su_ram, su_file) = (paging::USER_BASE + (1 << 30), paging::USER_BASE + (2 << 30));
+    let su_ram = paging::USER_BASE + (1 << 30);
     v._tabelle = paging::big_lent(QUALE, 1, &ram, true).ok_or(POCA)?;
-    v._tabelle.extend(paging::big_lent(QUALE, 2, &copie, false).ok_or(POCA)?);
     let (radice, annidate) = annida(&ram, if amd { svm::FOGLIA } else { vmx::FOGLIA });
     v._annidate = annidate;
-    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), disco: (su_file, iso.len() as u64) };
+    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), disco: v.disco.lungo() };
 
     v.cpu = if amd { Cpu::Amd(svm::Cpu::new(radice)) } else { Cpu::Intel(vmx::Cpu::new(radice).ok_or("VT-x non si accende")?) };
     // SAFETY: nessuna macchina in corso.
@@ -215,9 +241,13 @@ pub fn schermo(dst: &mut [u32]) -> bool {
 }
 
 /// La scrivania apre un'immagine: tutta la memoria che si può, fino a 512 MB.
-fn apri(iso: &[u8]) -> Result<(), &'static str> {
+fn apri(iso: Immagine) -> Result<(), &'static str> {
     spegni();
-    let libere = crate::mem::frames_free().saturating_sub(iso.len() / 4096 + 8192) >> 8;
+    let copia = match iso {
+        Immagine::Byte(b) => b.len() / 4096,
+        Immagine::Tratti(_) => 0,
+    };
+    let libere = crate::mem::frames_free().saturating_sub(copia + 8192) >> 8;
     avvia(iso, libere.clamp(96, 512))
 }
 
@@ -237,6 +267,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             }
             0
         }
+        DISCO_LEGGI => disco_leggi(v, a & ((1 << 40) - 1), (a >> 40) as usize, b).into(),
         RETE_APRI => v.rete.connect((Ipv4Addr::from(a as u32), (a >> 32) as u16).into()).map_or(NIENTE, u64::from),
         RETE_STATO => v.rete.ready(a as u32),
         RETE_LEGGI => {
@@ -257,6 +288,35 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             ip.and_then(|v| v.into_iter().find_map(|ip| match ip { IpAddr::V4(a) => Some(u32::from(a).into()), _ => None })).unwrap_or(NIENTE)
         }
         _ => u64::MAX,
+    }
+}
+
+/// `n` byte dell'immagine dal byte `da`, nel buffer `va` del gestore.
+fn disco_leggi(v: &mut Vm, da: u64, n: usize, va: u64) -> bool {
+    if n > TRATTO || da + n as u64 > v.disco.lungo() {
+        return false;
+    }
+    // Il buffer sta nei dati del gestore o (kernel e initrd) nella memoria dell'ospite, che vede lì.
+    let (ram, lunga) = v.info.ram;
+    let nell_ospite = va.checked_sub(ram).is_some_and(|da| da + n as u64 <= lunga);
+    let dst = if nell_ospite { Some(va as *mut u8) } else { v.p.scrivibile(va, n as u64) };
+    let Some(dst) = dst else { return false };
+    // SAFETY: dentro i dati del gestore o la sua concessione, mappati nel processo fermo nella trappola.
+    let dst = unsafe { core::slice::from_raw_parts_mut(dst, n) };
+    match &v.disco {
+        Disco::Tratti(t) => (t.leggi)(t.h, da, dst).is_ok(),
+        Disco::Memoria(_) => {
+            let mut fatti = 0;
+            while fatti < n {
+                let at = da as usize + fatti;
+                let k = (4096 - at % 4096).min(n - fatti);
+                // SAFETY: una pagina intera, letta a byte; `k` non ne esce.
+                let p = unsafe { core::slice::from_raw_parts(v._pagine[at / 4096].0.as_ptr().cast::<u8>().add(at % 4096), k) };
+                dst[fatti..fatti + k].copy_from_slice(p);
+                fatti += k;
+            }
+            true
+        }
     }
 }
 
@@ -305,6 +365,9 @@ fn dal_disco() -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[cfg(feature = "vm-prova")]
+static mut ISO_PROVA: Vec<u8> = Vec::new();
+
 /// Prova (`scripts/test-vm.sh`): immagine ISO e comando arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
 /// ha la shell le si scrive un comando.
 #[cfg(feature = "vm-prova")]
@@ -312,13 +375,22 @@ pub fn prova() {
     let mut disco = dal_disco();
     let mut file = |i: usize, n| crate::fwcfg::file(n).into_iter().next().map(|f| f.1).or_else(|| disco.get_mut(i).map(core::mem::take).filter(|f| !f.is_empty()));
     let Some(iso) = file(0, "vm-iso") else { return };
-    if let Err(e) = avvia(&iso, 256) {
+    // Si legge a tratti, come un file sul disco.
+    let n = iso.len() as u64;
+    // SAFETY: prima di `avvia`, un filo solo; poi solo letta.
+    unsafe { *core::ptr::addr_of_mut!(ISO_PROVA) = iso };
+    let leggi = |_, at: u64, o: &mut [u8]| {
+        // SAFETY: nessuno la scrive più.
+        let iso = unsafe { &*core::ptr::addr_of!(ISO_PROVA) };
+        o.copy_from_slice(&iso[at as usize..][..o.len()]);
+        Ok(())
+    };
+    if let Err(e) = avvia(Immagine::Tratti(Tratti { h: 0, len: n, leggi }), 256) {
         console::puts("[vm] non parte: ");
         console::puts(e);
         console::puts("\n[vm] prova finita\n");
         return;
     }
-    drop(iso);
     let comando = file(1, "vm-comando").unwrap_or_default();
     let (mut scritti, inizio) = (0, timer::now_us());
     let mut dopo = 0;

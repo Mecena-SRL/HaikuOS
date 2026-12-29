@@ -11,7 +11,7 @@ topo=${3:+$(realpath "$3")}
 cd "$(dirname "$0")/.."
 (cd ../apps/vm && RUSTC_BOOTSTRAP=1 cargo build -q --release) || exit 1
 cp ../apps/vm/target/x86_64-scrivania/release/vm ../apps/bin/vm-x86_64.elf
-KERNEL_FEATURES=vm-prova scripts/build.sh >/dev/null 2>&1 || exit 1
+KERNEL_FEATURES=vm-prova scripts/build.sh >build/vm-build.log 2>&1 || { grep -A12 "^error" build/vm-build.log; exit 1; }
 r=build/vm-initrd; rm -rf $r; mkdir -p $r/bin $r/proc $r/dev
 cp "$busybox" $r/bin/busybox
 printf '#!/bin/busybox sh\nb=/bin/busybox\n$b mount -t proc p /proc\n$b mount -t devtmpfs d /dev\necho "ospite pronto: $($b uname -sr)"\nexec $b sh </dev/ttyS0 >/dev/ttyS0 2>&1\n' > $r/init

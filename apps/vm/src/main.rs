@@ -79,6 +79,21 @@ impl Fuori for Ponte {
     }
 }
 
+/// L'immagine, letta a tratti dal kernel: che stia in memoria o sul disco non importa.
+struct Immagine(u64);
+
+impl haiku_vm::Disco for Immagine {
+    fn leggi(&mut self, da: u64, buf: &mut [u8]) -> bool {
+        if da.checked_add(buf.len() as u64).is_none_or(|f| f > self.0) {
+            return false;
+        }
+        buf.chunks_mut(TRATTO).enumerate().all(|(i, b)| call(DISCO_LEGGI, (da + (i * TRATTO) as u64) | (b.len() as u64) << 40, b.as_mut_ptr() as u64) != 0)
+    }
+    fn lungo(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Muove la rete: dati dalle connessioni e pacchetti in attesa all'ospite.
 fn rete(m: &mut Macchina, ram: &mut [u8], ms: u64) {
     // SAFETY: un filo solo.
@@ -156,7 +171,7 @@ fn passo(c: &Concessione) -> u64 {
     // SAFETY: un filo solo; le zone sono della concessione.
     let (m, stato, k) = unsafe { (&mut *addr_of_mut!(MACCHINA), &mut *addr_of_mut!(STATO), &mut *addr_of_mut!(KERNEL)) };
     // SAFETY: come sopra.
-    let (ram, mut disco): (_, &[u8]) = unsafe { (zona(c.ram), &*zona(c.disco)) };
+    let (ram, mut disco) = (unsafe { zona(c.ram) }, Immagine(c.disco));
     if c.op == 0 {
         let avvio = iso::avvio(&mut disco).ok_or("nessun Linux da avviare in questa immagine");
         return match avvio.and_then(|a| carica::linux(ram, &mut disco, &a)) {

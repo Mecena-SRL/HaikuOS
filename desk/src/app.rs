@@ -305,7 +305,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
-    } else if crate::apps::macchina::pronta() && matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("iso") {
+    } else if crate::apps::macchina::pronta() && matches!(k, Kind::Office(_) | Kind::Doc) && ext.eq_ignore_ascii_case("iso") {
         AppKind::Macchina
     } else if crate::apps::iso::ready() && filmato(k, name) {
         AppKind::Proiettore
