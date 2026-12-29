@@ -433,6 +433,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// Il Dizionario, già sulla parola.
+    Dizionario(String),
     /// La finestra di chi chiede prende la forma del video `w`×`h`, al più tre quarti dello schermo.
     Forma(i32, i32),
     /// Archivi, per farne un archivio di questi (della stessa cartella).

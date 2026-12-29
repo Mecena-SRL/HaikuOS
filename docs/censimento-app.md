@@ -20,7 +20,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Contatti (GNOME) | Isolata | Sì | foto, CardDAV; vedi [contatti.md](contatti.md) | F |
 | Posta (KMail) | Isolata | Sì | posta vera in rete da verificare | F |
 | Telefono | Isolata | Sì | modem finto: serve quello vero | F |
-| Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
+| Dizionario (Mac) | Isolata | Sì | [studiato](dizionario.md): manca ascolto e Cerca da Browser e Carta | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
 | Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
 | Musica (GNOME Musica) | Isolata | Sì (comandi) | vedi [musica.md](musica.md) | F |
