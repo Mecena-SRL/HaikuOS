@@ -57,6 +57,8 @@ struct Dialogo {
     /// Ricevuta una risposta provvisoria: ora si può annullare.
     squilla: bool,
     annulla: bool,
+    /// L'abbiamo messa in attesa.
+    ferma: bool,
     /// Entrante: la richiesta a cui si risponde, e la sua voce.
     invito: String,
     media: Option<Media>,
@@ -248,7 +250,9 @@ impl Sip {
 
     fn sdp(&self) -> String {
         let ip = &self.locale.0;
-        format!("v=0\r\no=haiku 1 1 IN IP4 {ip}\r\ns=-\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {} RTP/AVP 8 0 101\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=ptime:20\r\na=sendrecv\r\n", self.porta_voce)
+        // La versione cresce a ogni nuova offerta; in attesa la voce va solo in là.
+        let (versione, verso) = self.dlg.as_ref().map_or((1, "sendrecv"), |d| (d.cseq + 1, if d.ferma { "sendonly" } else { "sendrecv" }));
+        format!("v=0\r\no=haiku 1 {versione} IN IP4 {ip}\r\ns=-\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {} RTP/AVP 8 0 101\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\na=ptime:20\r\na={verso}\r\n", self.porta_voce)
     }
 
     pub fn in_chiamata(&self) -> bool {
@@ -267,6 +271,18 @@ impl Sip {
         self.dlg = Some(d);
         self.manda(m);
         true
+    }
+
+    /// Mette in attesa la chiamata in piedi, o la riprende: si rifà l'offerta, così l'altro (o il centralino) lo sa.
+    pub fn attesa(&mut self, si: bool) {
+        let ramo = self.ramo();
+        let contatto = self.contatto();
+        let Some(d) = self.dlg.as_mut().filter(|d| d.su && d.ferma != si) else { return };
+        (d.ferma, d.cseq, d.ramo) = (si, d.cseq + 1, ramo.clone());
+        let strada: String = d.strada.iter().map(|r| format!("Route: {r}\r\n")).collect();
+        let (meta, da, a, id, c) = (d.meta.clone(), d.da.clone(), d.a.clone(), d.id.clone(), d.cseq);
+        let m = self.richiesta("INVITE", &meta, &da, &a, &id, c, &ramo, &format!("{strada}Contact: {contatto}\r\n"), &self.sdp());
+        self.manda(m);
     }
 
     /// Risposta a una richiesta arrivata.
@@ -465,13 +481,16 @@ impl Sip {
     }
 
     fn risposta_invito(&mut self, r: &str, stato: u16, id: &str, req: Option<String>) {
-        let Some(d) = self.dlg.as_mut().filter(|d| d.id == id && !d.entrante) else { return };
+        let Some(d) = self.dlg.as_mut().filter(|d| d.id == id && (!d.entrante || d.su)) else { return };
         let a: String = testa(r, "To").unwrap_or("").into();
         if stato < 300 {
-            d.a = a;
-            d.meta = testa(r, "Contact").map(uri).map_or_else(|| d.meta.clone(), String::from);
-            d.strada = teste(r, "Record-Route").map(String::from).collect();
-            d.strada.reverse();
+            // Alla prima risposta si impara dove stare; quella a un'attesa non cambia la strada.
+            if !d.su {
+                d.a = a;
+                d.meta = testa(r, "Contact").map(uri).map_or_else(|| d.meta.clone(), String::from);
+                d.strada = teste(r, "Record-Route").map(String::from).collect();
+                d.strada.reverse();
+            }
             let (c, primo, annulla) = (d.cseq, !d.su, d.annulla);
             d.su = true;
             // L'ACK a ogni 200 ricevuto, anche ripetuto.
@@ -494,7 +513,7 @@ impl Sip {
         }
         // Un rifiuto si conferma con lo stesso ramo dell'invito.
         let Some(req) = req else { return };
-        let (meta, da, id, c, ramo, annulla) = (d.meta.clone(), d.da.clone(), d.id.clone(), d.cseq, d.ramo.clone(), d.annulla);
+        let (meta, da, id, c, ramo, annulla, su) = (d.meta.clone(), d.da.clone(), d.id.clone(), d.cseq, d.ramo.clone(), d.annulla, d.su);
         let ack = self.richiesta("ACK", &meta, &da, &a, &id, c, &ramo, "", "");
         self.fuori.push(ack);
         if matches!(stato, 401 | 407) && !annulla && !req.contains("Authorization:") {
@@ -504,6 +523,10 @@ impl Sip {
                 }
                 return self.manda(m);
             }
+        }
+        // Un'attesa rifiutata lascia la chiamata com'era.
+        if su {
+            return;
         }
         self.dlg = None;
         if !annulla {
