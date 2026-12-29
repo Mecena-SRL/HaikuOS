@@ -88,7 +88,7 @@ fn modelli_grafico_ed_esporta() {
     g.paint(&mut o);
     let sh = g.sheet();
     assert_eq!(sh[0][0], "Numero");
-    assert!(sh[1].iter().any(|c| c == "1.220"), "{sh:?}");
+    assert!(sh[1].iter().any(|c| c == "1.220,00 €"), "{sh:?}");
     g.menu(15);
     assert_eq!(g.export, Some(0));
 }
@@ -395,4 +395,40 @@ fn campi_tabelle_ordine_e_calendario() {
     assert_eq!(g.base.tables.len(), 1);
     assert_eq!(g.base.tables[0].rows[0].cells[1], "Rossi");
     assert_eq!(g.base.tables[0].fields[1].kind, Kind::Text);
+}
+
+#[test]
+fn euro_copia_incolla_e_allegati() {
+    let mut g = Gestionale::new(Base::parse("table Spese\nfield Voce\ttext\nfield Prezzo\tmoney\nfield Pezzi\tnum\nfield Totale\tformula Prezzo * Pezzi\nfield Carte\tfile\nrow 1\tAffitto\t1200\t2\t\n"));
+    g.key(K_SYS | 1200 << 12 | 700);
+    assert_eq!(g.text(0, 0, 1), "1.200,00 €");
+    assert_eq!(g.text(0, 0, 3), "2.400,00 €");
+    assert!(!g.base.is_money(0, 2));
+    // Da Griglia: due righe a schede, dalla cella sotto l'ultima riga.
+    g.paste("Voce\tPrezzo\tPezzi\nLuce\t€ 85,50\t1\nAcqua\tboh\t3\n");
+    assert_eq!(g.base.tables[0].rows.len(), 3);
+    assert_eq!(g.base.tables[0].rows[1].cells[1], "85.5");
+    assert!(g.msg.starts_with("1 valori"));
+    g.key(K_CTRL | 'a' as u32);
+    let all = g.copy_text();
+    assert!(all.starts_with("Voce\tPrezzo\tPezzi\tTotale\tCarte\nAffitto\t1.200,00 €\t2"), "{all}");
+    // Due celle con Maiusc e le frecce, poi un valore solo le riempie.
+    (g.sel, g.col, g.anchor) = (Some(0), 2, None);
+    g.key(K_SHIFT | K_DOWN);
+    assert_eq!(g.copy_text(), "2\n1");
+    g.paste("7");
+    assert_eq!((g.base.tables[0].rows[0].cells[2].as_str(), g.base.tables[0].rows[1].cells[2].as_str()), ("7", "7"));
+    // Allegati: scelta dall'elenco, poi si apre e si stacca.
+    (g.sel, g.col, g.anchor) = (Some(0), 4, None);
+    g.files = alloc::vec!["Documents/contratto.pdf".to_string()];
+    g.key(13);
+    assert!(g.want_files);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    g.click_hit(Hit::Toggle("Documents/contratto.pdf".into()));
+    g.key(13);
+    assert_eq!(g.text(0, 0, 4), "contratto.pdf");
+    g.paint(&mut o);
+    g.click_hit(Hit::Detach("Documents/contratto.pdf".into()));
+    assert_eq!(g.base.tables[0].rows[0].cells[4], "");
 }

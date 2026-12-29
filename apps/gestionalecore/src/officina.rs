@@ -641,6 +641,8 @@ fn kind_name(k: &Kind) -> String {
     match k {
         Kind::Text => "testo".into(),
         Kind::Num => "numero".into(),
+        Kind::Money => "importo".into(),
+        Kind::File => "allegato".into(),
         Kind::Date => "data".into(),
         Kind::Bool => "sì/no".into(),
         Kind::Choice(_) => "scelta".into(),

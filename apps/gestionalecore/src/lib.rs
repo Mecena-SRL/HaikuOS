@@ -23,9 +23,9 @@ pub use haiku_testo::{Metrics, Posti, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, S
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
 
 /// Tipi dei campi come si chiamano a schermo, nell'ordine della scelta.
-pub const KINDS: [&str; 10] = ["Testo", "Numero", "Data", "Sì o no", "Scelta", "Collegamento", "Formula", "Testo lungo", "Numero progressivo", "Somma dai collegati"];
+pub const KINDS: [&str; 12] = ["Testo", "Numero", "Data", "Sì o no", "Scelta", "Collegamento", "Formula", "Testo lungo", "Numero progressivo", "Somma dai collegati", "Importo in euro", "Allegato"];
 /// I tipi (indici di `KINDS`) che un campo può diventare rileggendo i suoi valori.
-pub(crate) const RETYPE: [usize; 7] = [0, 1, 2, 3, 4, 7, 8];
+pub(crate) const RETYPE: [usize; 8] = [0, 1, 10, 2, 3, 4, 7, 8];
 pub const MESI: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 
 /// Cosa si sta scrivendo in basso o in mezzo (oltre alle celle).
@@ -44,6 +44,8 @@ pub enum Ask {
     Retype(usize),
     /// Conferma: togliere la tabella aperta.
     DropTable,
+    /// Quali file allegare alla riga e al campo (scrivendo si cerca per nome).
+    Attach(usize, usize),
     ViewName,
     /// Regole della vista `k` (più righe; Ctrl+Invio salva).
     ViewRules(usize),
@@ -88,6 +90,11 @@ pub(crate) enum Hit {
     Month(i32),
     /// Calendario: un giorno (`AAAAMMGG`) del campo data; scelto due volte, riga nuova.
     Date(u32),
+    /// Allegati: scegliere, aprire, staccare, mettere o togliere dall'elenco.
+    AttachFile,
+    OpenFile(String),
+    Detach(String),
+    Toggle(String),
     /// Officina: apre o chiude la mappa del programma.
     Map,
     /// Cruscotto: un gruppo toccato (tabella, campo, valore) filtra tutti i pezzi di quella tabella.
@@ -157,6 +164,20 @@ pub struct Gestionale {
     /// Calendario: mesi avanti o indietro da oggi, e giorno scelto.
     pub month: i32,
     pub day: u32,
+    /// Scheda della riga: di quanto è scorsa, di quale riga, e da che punto a destra sta.
+    pub(crate) card_scroll: i32,
+    pub(crate) card_of: (usize, usize),
+    pub(crate) panel_x: i32,
+    /// Celle scelte oltre a quella corrente: da questa (riga, campo) fino a lei.
+    pub anchor: Option<(usize, usize)>,
+    /// Maiusc tenuto mentre si tocca una cella (lo mette la scrivania).
+    pub extend: bool,
+    /// Copia (0), taglia (1), incolla (2): gli Appunti li ha la scrivania.
+    pub want_clip: Option<u8>,
+    /// Allegati: la scrivania riempie `files` (percorsi nella casa) e apre `want_open`.
+    pub want_files: bool,
+    pub files: Vec<String>,
+    pub want_open: Option<String>,
     /// Pezzi proposti dal Costruttore, in attesa del sì.
     pub plan: Vec<haiku_archivio::piano::Pezzo>,
     pub(crate) scroll: i32,
@@ -187,6 +208,17 @@ pub fn numero(n: f64) -> String {
     o
 }
 
+/// Importo in euro: sempre coi centesimi.
+pub fn euro(n: f64) -> String {
+    let s = numero(n);
+    let cents = match s.split_once(',') {
+        Some((_, d)) if d.len() == 1 => "0",
+        Some(_) => "",
+        None => ",00",
+    };
+    format!("{s}{cents} €")
+}
+
 /// Come si mostra un valore.
 pub fn show(v: &Val) -> String {
     match v {
@@ -204,7 +236,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), order: None, only: None, month: 0, day: 0, plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), order: None, only: None, month: 0, day: 0, card_scroll: 0, card_of: (0, 0), panel_x: i32::MAX, anchor: None, extend: false, want_clip: None, want_files: false, files: Vec::new(), want_open: None, plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -242,7 +274,7 @@ impl Gestionale {
         let (v, mut g) = self.base.view(self.t, &src);
         if let Some((f, want)) = self.only.as_ref().filter(|o| o.0 < tb.fields.len()) {
             for x in &mut g {
-                x.1.retain(|&r| self.base.value(self.t, r, *f).map(|v| show(&v)).unwrap_or_default() == *want);
+                x.1.retain(|&r| self.text(self.t, r, *f) == *want);
             }
         }
         if !self.find.is_empty() {
@@ -290,9 +322,129 @@ impl Gestionale {
         let tb = &self.base.tables[self.t];
         let mut out = alloc::vec![cols.iter().map(|&f| tb.fields[f].name.clone()).collect::<Vec<_>>()];
         for r in self.rows() {
-            out.push(cols.iter().map(|&f| self.base.value(self.t, r, f).map(|v| show(&v)).unwrap_or_default()).collect());
+            out.push(cols.iter().map(|&f| self.text(self.t, r, f)).collect());
         }
         out
+    }
+
+    /// Il valore come si mostra: gli importi con l'euro.
+    pub fn text(&self, t: usize, r: usize, f: usize) -> String {
+        match self.base.value(t, r, f) {
+            Some(Val::Num(n)) if self.base.is_money(t, f) => euro(n),
+            Some(v) => show(&v),
+            None => String::new(),
+        }
+    }
+
+    /// Le colonne e le righe (in vista) del rettangolo scelto.
+    pub(crate) fn chosen(&self) -> (Vec<usize>, Vec<usize>) {
+        let (rows, cols) = (self.rows(), self.cols());
+        let Some(r) = self.sel else { return Default::default() };
+        let (ar, af) = self.anchor.unwrap_or((r, self.col));
+        let span = |v: &[usize], a: usize, b: usize| -> Vec<usize> {
+            match (v.iter().position(|&x| x == a), v.iter().position(|&x| x == b)) {
+                (Some(a), Some(b)) => v[a.min(b)..=a.max(b)].to_vec(),
+                _ => Vec::new(),
+            }
+        };
+        (span(&rows, ar, r), span(&cols, af, self.col))
+    }
+
+    /// Le celle scelte a schede e righe, come le leggono Griglia ed Excel; tutta la tabella, coi nomi dei campi.
+    pub fn copy_text(&self) -> String {
+        let (rows, cols) = self.chosen();
+        let clean = |s: String| s.replace(['\t', '\n'], " ");
+        let mut out: Vec<String> = Vec::new();
+        if rows.len() > 1 && rows.len() == self.rows().len() && cols == self.cols() {
+            out.push(cols.iter().map(|&f| clean(self.base.tables[self.t].fields[f].name.clone())).collect::<Vec<_>>().join("\t"));
+        }
+        for r in rows {
+            out.push(cols.iter().map(|&f| clean(self.text(self.t, r, f))).collect::<Vec<_>>().join("\t"));
+        }
+        out.join("\n")
+    }
+
+    /// Svuota le celle scelte (dopo «taglia»).
+    pub fn clear_chosen(&mut self) {
+        let (rows, cols) = self.chosen();
+        if rows.is_empty() {
+            return;
+        }
+        self.snap();
+        for r in rows {
+            for &f in &cols {
+                let _ = self.base.set(self.t, r, f, "");
+            }
+        }
+    }
+
+    /// Incolla righe e schede (da Griglia, Excel, o di qui) dalla cella scelta in giù; quel che non ci sta fa
+    /// righe nuove. Un valore solo su più celle scelte le riempie tutte.
+    pub fn paste(&mut self, clip: &str) {
+        let mut lines: Vec<Vec<&str>> = clip.trim_end_matches(['\n', '\r']).split('\n').take(10_000).map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
+        if clip.trim().is_empty() {
+            return;
+        }
+        if let Some(s) = &mut self.edit {
+            s.push_str(lines[0][0]);
+            return;
+        }
+        if let Some((_, s)) = &mut self.ask {
+            s.push_str(lines[0][0]);
+            return;
+        }
+        let t = self.t;
+        let cols = self.cols();
+        let (sel_rows, sel_cols) = self.chosen();
+        let rows = self.rows();
+        let at_r = sel_rows.first().and_then(|r| rows.iter().position(|x| x == r)).unwrap_or(rows.len());
+        let at_c = sel_cols.first().and_then(|f| cols.iter().position(|x| x == f)).unwrap_or(0);
+        // La riga dei nomi (copiata con tutta la tabella) non è un dato.
+        let head = lines.len() > 1 && lines[0].iter().enumerate().all(|(k, v)| cols.get(at_c + k).is_some_and(|&f| self.base.tables[t].fields[f].name == *v));
+        if head {
+            lines.remove(0);
+        }
+        let fill = lines.len() == 1 && lines[0].len() == 1 && (sel_rows.len() > 1 || sel_cols.len() > 1);
+        if fill {
+            let v = lines[0][0];
+            lines = alloc::vec![alloc::vec![v; sel_cols.len()]; sel_rows.len()];
+        }
+        self.snap();
+        let mut lost = 0;
+        let mut last = self.sel;
+        for (i, l) in lines.iter().enumerate() {
+            let r = match rows.get(at_r + i) {
+                Some(&r) => r,
+                None => self.base.add_row(t),
+            };
+            for (k, v) in l.iter().enumerate() {
+                let Some(&f) = cols.get(at_c + k) else { break };
+                if !matches!(self.base.tables[t].fields[f].kind, Kind::Formula(_) | Kind::Rollup(_) | Kind::File) {
+                    lost += self.base.set(t, r, f, v).is_err() as usize;
+                }
+            }
+            if i == 0 {
+                self.sel = Some(r);
+                self.col = cols[at_c];
+            }
+            last = Some(r);
+        }
+        let width = lines.iter().map(|l| l.len()).max().unwrap_or(1);
+        self.anchor = self.sel.map(|r| (r, self.col));
+        (self.sel, self.col) = (last, cols[(at_c + width - 1).min(cols.len() - 1)]);
+        self.msg = if lost > 0 { format!("{lost} valori non andavano bene per il loro campo.") } else { String::new() };
+    }
+
+    /// Aggiunge o toglie un file dagli allegati della cella.
+    fn toggle(&mut self, r: usize, f: usize, path: &str) {
+        self.snap();
+        let c = &mut self.base.tables[self.t].rows[r].cells[f];
+        let mut v: Vec<&str> = c.split('|').filter(|x| !x.is_empty()).collect();
+        match v.iter().position(|&x| x == path) {
+            Some(i) => _ = v.remove(i),
+            None => v.push(path),
+        }
+        *c = v.join("|");
     }
 
     pub fn board(&self) -> bool {
@@ -362,7 +514,7 @@ impl Gestionale {
     pub fn edit_text(&self, r: usize, f: usize) -> String {
         let tb = &self.base.tables[self.t];
         match &tb.fields[f].kind {
-            Kind::Num | Kind::Date | Kind::Link(_) => self.base.value(self.t, r, f).map(|v| show(&v)).unwrap_or_default(),
+            Kind::Num | Kind::Money | Kind::Date | Kind::Link(_) => self.base.value(self.t, r, f).map(|v| show(&v)).unwrap_or_default(),
             _ => tb.rows[r].cells[f].clone(),
         }
     }
@@ -370,7 +522,7 @@ impl Gestionale {
     pub fn open_table(&mut self, t: usize) {
         if t < self.base.tables.len() {
             (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page, self.screen) = (t, None, None, 0, None, 0, false, None);
-            (self.month, self.day) = (0, 0);
+            (self.month, self.day, self.anchor) = (0, 0, None);
             self.unfilter();
         }
     }
@@ -431,7 +583,12 @@ impl Gestionale {
 
     fn start_edit(&mut self) {
         let Some(r) = self.sel else { return };
+        self.anchor = None;
         match self.base.tables[self.t].fields[self.col].kind {
+            Kind::File => {
+                self.want_files = true;
+                self.ask = Some((Ask::Attach(r, self.col), String::new()));
+            }
             Kind::Formula(_) | Kind::Rollup(_) => self.msg = "Questo campo si calcola da solo.".into(),
             Kind::Bool => {
                 self.snap();
@@ -467,11 +624,18 @@ impl Gestionale {
     /// Fine di una domanda: fa quel che chiedeva.
     fn answer(&mut self, a: Ask, s: String) {
         let s = String::from(s.trim());
-        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_) | Ask::Confirm | Ask::DropTable) {
+        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_) | Ask::Confirm | Ask::DropTable | Ask::Attach(..)) {
             return;
         }
         let t = self.t;
         match a {
+            // Invio con una parola scritta mette o toglie il primo file trovato; a vuoto chiude.
+            Ask::Attach(r, f) if !s.is_empty() => {
+                if let Some(p) = self.found(&s).first().cloned() {
+                    self.toggle(r, f, &p);
+                }
+                self.ask = Some((Ask::Attach(r, f), String::new()));
+            }
             Ask::NewTable => {
                 self.snap();
                 let t = self.base.add_table(&s);
@@ -482,7 +646,7 @@ impl Gestionale {
                 self.base.rename_table(t, &s);
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
-            Ask::FieldKind(_) | Ask::Model | Ask::Retype(_) => {}
+            Ask::FieldKind(_) | Ask::Model | Ask::Retype(_) | Ask::Attach(..) => {}
             Ask::DropTable => {
                 self.snap();
                 if self.base.remove_table(t, &show) {
@@ -545,6 +709,8 @@ impl Gestionale {
             7 => Kind::Long,
             8 => Kind::Serial,
             9 => return self.ask = Some((Ask::Rollup(n), String::new())),
+            10 => Kind::Money,
+            11 => Kind::File,
             _ => Kind::Text,
         };
         self.ask = None;
@@ -561,6 +727,7 @@ impl Gestionale {
             4 => Kind::Choice(Vec::new()),
             7 => Kind::Long,
             8 => Kind::Serial,
+            10 => Kind::Money,
             _ => {
                 self.msg = "Per questo tipo fai un campo nuovo.".into();
                 return;
@@ -582,7 +749,10 @@ impl Gestionale {
         }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
-                self.scroll = (self.scroll - (k as u8 as i8 as i32) * 40).max(0);
+                let d = (k as u8 as i8 as i32) * 40;
+                let card = (self.narrow() && self.page) || (k >> 12 & 0xFFF) as i32 >= self.panel_x;
+                let s = if card { &mut self.card_scroll } else { &mut self.scroll };
+                *s = (*s - d).max(0);
             } else {
                 self.m.misura(k);
             }
@@ -595,6 +765,7 @@ impl Gestionale {
             return self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
         }
         let ctrl = k & K_CTRL != 0;
+        let shift = k & K_SHIFT != 0;
         let b = k & !(K_CTRL | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| !c.is_control());
         if let Some((a, mut s)) = self.ask.take() {
@@ -634,6 +805,10 @@ impl Gestionale {
             match ch.map(|c| c.to_ascii_lowercase()) {
                 Some('n') => self.new_row(),
                 Some('d') => return self.menu(19),
+                Some('c') => return self.menu(57),
+                Some('x') => return self.menu(58),
+                Some('v') => return self.menu(59),
+                Some('a') => return self.menu(60),
                 Some('z') => return self.menu(10),
                 Some('f') => self.ask = Some((Ask::Find, self.find.clone())),
                 Some('b') => self.ask = Some((Ask::Build, String::new())),
@@ -668,6 +843,9 @@ impl Gestionale {
         if self.officina && self.piece.is_some() && self.piece_key(b) {
             return true;
         }
+        if matches!(b, K_UP | K_DOWN | K_LEFT | K_RIGHT) {
+            self.anchor = if shift { self.anchor.or(self.sel.map(|r| (r, self.col))) } else { None };
+        }
         match b {
             K_UP => self.step(-1, 0),
             K_DOWN => self.step(1, 0),
@@ -677,6 +855,7 @@ impl Gestionale {
             13 => self.step(0, 0),
             27 if self.page => self.page = false,
             27 if !self.find.is_empty() => self.find.clear(),
+            27 if self.anchor.is_some() => self.anchor = None,
             27 => self.sel = None,
             K_DEL | 8 if self.sel.is_some() => {
                 if !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Rollup(_)) {
@@ -775,6 +954,13 @@ impl Gestionale {
                 self.view_line(&format!("Per {name}"), "sort", &format!("{}{name}", if desc { "-" } else { "" }));
             }
             51..=54 => self.show_as(id as usize - 51),
+            57 | 58 if self.sel.is_some() || self.edit.is_some() => self.want_clip = Some(id as u8 - 57),
+            59 => self.want_clip = Some(2),
+            60 => {
+                let (rows, cols) = (self.rows(), self.cols());
+                let (Some(&a), Some(&z), Some(&c0), Some(&c1)) = (rows.first(), rows.last(), cols.first(), cols.last()) else { return false };
+                (self.anchor, self.sel, self.col) = (Some((a, c0)), Some(z), c1);
+            }
             55 => {
                 let name = self.base.tables[t].fields[self.col].name.clone();
                 self.view_line(&format!("Per {name}"), "group", &name);
@@ -861,6 +1047,12 @@ impl Gestionale {
                 self.sort_by(f);
             }
             Hit::Cell(r, f) => {
+                if self.extend && self.sel.is_some() {
+                    self.anchor = self.anchor.or(self.sel.map(|s| (s, self.col)));
+                    (self.sel, self.col) = (Some(r), f);
+                    return true;
+                }
+                self.anchor = None;
                 if self.edit.is_some() && (self.sel, self.col) != (Some(r), f) && !self.commit() {
                     return true;
                 }
@@ -899,6 +1091,18 @@ impl Gestionale {
                 self.open_table(ct);
                 (self.sel, self.col, self.page) = (Some(r), first, self.narrow());
                 self.edit = Some(String::new());
+            }
+            Hit::AttachFile => self.start_edit(),
+            Hit::OpenFile(p) => self.want_open = Some(p),
+            Hit::Detach(p) => {
+                if let Some(r) = self.sel {
+                    self.toggle(r, self.col, &p);
+                }
+            }
+            Hit::Toggle(p) => {
+                if let Some((Ask::Attach(r, f), _)) = self.ask {
+                    self.toggle(r, f, &p);
+                }
             }
             Hit::Go(t, r) => {
                 self.open_table(t);

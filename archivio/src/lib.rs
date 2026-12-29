@@ -42,6 +42,10 @@ pub enum Kind {
     Serial,
     /// Dalle righe di un'altra tabella che indicano questa: `Righe.Importo` (somma) o `Scene.count`.
     Rollup(String),
+    /// Importo in euro: un numero che si mostra come «1.250,00 €».
+    Money,
+    /// File allegati: percorsi nella casa, separati da `|`.
+    File,
 }
 
 impl Kind {
@@ -57,6 +61,8 @@ impl Kind {
             Kind::Long => "long".into(),
             Kind::Serial => "serial".into(),
             Kind::Rollup(x) => format!("rollup {x}"),
+            Kind::Money => "money".into(),
+            Kind::File => "file".into(),
         }
     }
     fn read(s: &str) -> Kind {
@@ -71,6 +77,8 @@ impl Kind {
             "long" => Kind::Long,
             "serial" => Kind::Serial,
             "rollup" => Kind::Rollup(rest.into()),
+            "money" => Kind::Money,
+            "file" => Kind::File,
             _ => Kind::Text,
         }
     }
@@ -159,7 +167,7 @@ fn word(s: &str, old: &str, new: &str) -> String {
 
 /// Numero scritto da una persona: `1.234,5`, `1234,5` o `1234.5`.
 pub fn number(s: &str) -> Option<f64> {
-    let s = s.trim().trim_end_matches('€').trim();
+    let s = s.trim().trim_start_matches('€').trim_end_matches('€').trim();
     // `1.200` all'italiana è mille e duecento (non `0.125`, che ha lo zero davanti).
     let groups: Vec<&str> = s.trim_start_matches('-').split('.').collect();
     let thousands = groups.len() > 1 && groups[0] != "0" && (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3);
@@ -182,9 +190,9 @@ pub fn day(s: &str) -> Option<String> {
 
 /// Modelli pronti: nome a schermo e tabelle nel formato del file.
 pub const MODELLI: [(&str, &str); 3] = [
-    ("Clienti e fatture", "table Clienti\nfield Nome\ttext\nfield Email\ttext\nfield Telefono\ttext\nfield Partita IVA\ttext\ntable Fatture\nfield Numero\ttext\nfield Cliente\tlink Clienti\nfield Data\tdate\nfield Imponibile\tnum\nfield IVA\tformula Imponibile * 0.22\nfield Totale\tformula Imponibile + IVA\nfield Scadenza\tdate\nfield Pagata\tbool\nview Da incassare\twhere: Pagata = false\\nsort: Scadenza\\ncalc: sum(Totale)\nview Per cliente\tgroup: Cliente\\ncalc: sum(Totale)\\nas: chart\n"),
-    ("Progetti e ore", "table Progetti\nfield Nome\ttext\nfield Cliente\ttext\nfield Stato\tchoice Da iniziare|In corso|Finito\nfield Scadenza\tdate\nview Per stato\tgroup: Stato: Da iniziare, In corso, Finito\\nas: board\ntable Ore\nfield Attività\ttext\nfield Progetto\tlink Progetti\nfield Data\tdate\nfield Ore\tnum\nfield Tariffa\tnum\nfield Importo\tformula Ore * Tariffa\nview Ore per progetto\tgroup: Progetto\\ncalc: sum(Ore)\\nas: chart\n"),
-    ("Magazzino", "table Articoli\nfield Nome\ttext\nfield Codice\ttext\nfield Categoria\tchoice\nfield Prezzo\tnum\nfield Scorta\tnum\nfield Minimo\tnum\nfield Mancano\tformula Minimo - Scorta\nfield Valore\tformula Prezzo * Scorta\nview Da riordinare\twhere: Mancano > 0\\nsort: -Mancano\nview Valore per categoria\tgroup: Categoria\\ncalc: sum(Valore)\\nas: chart\ntable Movimenti\nfield Nome\ttext\nfield Articolo\tlink Articoli\nfield Data\tdate\nfield Quantità\tnum\nfield Tipo\tchoice Carico|Scarico\n"),
+    ("Clienti e fatture", "table Clienti\nfield Nome\ttext\nfield Email\ttext\nfield Telefono\ttext\nfield Partita IVA\ttext\ntable Fatture\nfield Numero\ttext\nfield Cliente\tlink Clienti\nfield Data\tdate\nfield Imponibile\tmoney\nfield IVA\tformula Imponibile * 0.22\nfield Totale\tformula Imponibile + IVA\nfield Scadenza\tdate\nfield Pagata\tbool\nview Da incassare\twhere: Pagata = false\\nsort: Scadenza\\ncalc: sum(Totale)\nview Per cliente\tgroup: Cliente\\ncalc: sum(Totale)\\nas: chart\n"),
+    ("Progetti e ore", "table Progetti\nfield Nome\ttext\nfield Cliente\ttext\nfield Stato\tchoice Da iniziare|In corso|Finito\nfield Scadenza\tdate\nview Per stato\tgroup: Stato: Da iniziare, In corso, Finito\\nas: board\ntable Ore\nfield Attività\ttext\nfield Progetto\tlink Progetti\nfield Data\tdate\nfield Ore\tnum\nfield Tariffa\tmoney\nfield Importo\tformula Ore * Tariffa\nview Ore per progetto\tgroup: Progetto\\ncalc: sum(Ore)\\nas: chart\n"),
+    ("Magazzino", "table Articoli\nfield Nome\ttext\nfield Codice\ttext\nfield Categoria\tchoice\nfield Prezzo\tmoney\nfield Scorta\tnum\nfield Minimo\tnum\nfield Mancano\tformula Minimo - Scorta\nfield Valore\tformula Prezzo * Scorta\nview Da riordinare\twhere: Mancano > 0\\nsort: -Mancano\nview Valore per categoria\tgroup: Categoria\\ncalc: sum(Valore)\\nas: chart\ntable Movimenti\nfield Nome\ttext\nfield Articolo\tlink Articoli\nfield Data\tdate\nfield Quantità\tnum\nfield Tipo\tchoice Carico|Scarico\n"),
 ];
 
 /// Tabella da righe di testo (CSV, Excel): la prima riga dà i nomi, il tipo si indovina dai valori.
@@ -195,7 +203,9 @@ pub fn from_rows(name: &str, rows: &[Vec<String>]) -> Table {
     for (c, h) in head.iter().enumerate() {
         let vals: Vec<&str> = body.iter().filter_map(|r| r.get(c)).map(|v| v.trim()).filter(|v| !v.is_empty()).collect();
         let n = if h.trim().is_empty() { format!("Campo {}", c + 1) } else { String::from(h.trim()) };
-        let kind = if c > 0 && !vals.is_empty() && vals.iter().all(|v| number(v).is_some()) {
+        let kind = if c > 0 && !vals.is_empty() && vals.iter().all(|v| v.contains('€') && number(v).is_some()) {
+            Kind::Money
+        } else if c > 0 && !vals.is_empty() && vals.iter().all(|v| number(v).is_some()) {
             Kind::Num
         } else if c > 0 && !vals.is_empty() && vals.iter().all(|v| day(v).is_some()) {
             Kind::Date
@@ -211,7 +221,7 @@ pub fn from_rows(name: &str, rows: &[Vec<String>]) -> Table {
         let cells = (0..t.fields.len()).map(|c| {
             let v = r.get(c).map_or("", |v| v.trim());
             match t.fields[c].kind {
-                Kind::Num => number(v).map(|n| if n == (n as i64) as f64 { format!("{}", n as i64) } else { format!("{n}") }).unwrap_or_default(),
+                Kind::Num | Kind::Money => number(v).map(|n| if n == (n as i64) as f64 { format!("{}", n as i64) } else { format!("{n}") }).unwrap_or_default(),
                 Kind::Date => day(v).unwrap_or_default(),
                 _ => String::from(v),
             }
@@ -517,8 +527,8 @@ impl Base {
         let v = match self.tables[t].fields[f].kind.clone() {
             Kind::Formula(_) | Kind::Rollup(_) => return Err(Bad::Formula),
             _ if text.is_empty() => String::new(),
-            Kind::Text | Kind::Long => text.into(),
-            Kind::Num | Kind::Serial => {
+            Kind::Text | Kind::Long | Kind::File => text.into(),
+            Kind::Num | Kind::Serial | Kind::Money => {
                 let n = number(text).ok_or(Bad::NotNumber)?;
                 if n == (n as i64) as f64 { format!("{}", n as i64) } else { format!("{n}") }
             }
@@ -593,6 +603,23 @@ impl Base {
         v
     }
 
+    /// Il campo è un importo: in euro, o calcolato (formula senza divisioni, somma) da un importo.
+    pub fn is_money(&self, t: usize, f: usize) -> bool {
+        self.money(t, f, 0)
+    }
+
+    fn money(&self, t: usize, f: usize, d: u8) -> bool {
+        match &self.tables[t].fields[f].kind {
+            Kind::Money => true,
+            Kind::Formula(x) if d < 4 && !x.contains('/') => (0..self.tables[t].fields.len()).any(|g| g != f && word(x, &self.tables[t].fields[g].name, "\u{1}") != *x && self.money(t, g, d + 1)),
+            Kind::Rollup(x) if d < 4 => x.split_once('.').and_then(|(tn, fname)| {
+                let o = self.table(tn)?;
+                Some(self.money(o, self.tables[o].field(fname)?, d + 1))
+            }) == Some(true),
+            _ => false,
+        }
+    }
+
     /// Somma (o conta) sulle righe di un'altra tabella che indicano questa: `Righe.Importo`, `Scene.count`.
     pub fn rollup(&self, t: usize, r: usize, src: &str) -> Option<Val> {
         let (tn, fname) = src.split_once('.')?;
@@ -649,7 +676,8 @@ impl Row for Cell<'_> {
             };
         }
         Some(match &tb.fields[f].kind {
-            Kind::Num | Kind::Serial => Val::Num(c.parse().ok()?),
+            Kind::Num | Kind::Serial | Kind::Money => Val::Num(c.parse().ok()?),
+            Kind::File => Val::List(c.split('|').filter(|x| !x.is_empty()).map(|x| String::from(x.rsplit('/').next().unwrap_or(x))).collect()),
             Kind::Date => Val::Date(haiku_md::props::date(c)?),
             Kind::Bool => Val::Bool(true),
             Kind::Link(o) => {
