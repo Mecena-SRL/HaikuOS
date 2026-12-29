@@ -79,7 +79,7 @@ suoi `.thumbnailer`, più una tabella corta per i programmi che lo sanno fare e 
 Inkscape, LibreOffice). Alla barra spaziatrice `Run::per_anteprima` (`desk/src/linux.rs`) fa girare l'app in un mondo che poi sparisce:
 vede solo quel file, in lettura, senza rete, finestre, suono né i suoi salvataggi; aspetta 30 secondi. Se ne esce un PDF lo disegna
 il programma isolato dei PDF. Le ultime otto pagine restano in memoria. Un'app installata prima del 28/12/2026 va reinstallata.
-Sul banco (il sistema vero non è misurato): Blender, LibreCAD ed Evince (fumetti, PostScript, TIFF) 2 s, Inkscape 3, Calibre e VLC 4,
+Nel sistema acceso in QEMU: provato con LibreCAD, meno di 20 s col processore emulato. Sul banco: Blender, LibreCAD ed Evince (fumetti, PostScript, TIFF) 2 s, Inkscape 3, Calibre e VLC 4,
 LibreOffice 21 (1,3 fuori dal banco). Il doppio clic segue la stessa strada (`opens`): apre l'app installata se il sistema
 non ne ha una apposta; la scelta della persona («Usa sempre») vale e resta.
 
