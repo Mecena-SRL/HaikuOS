@@ -66,7 +66,18 @@ fn android() {
     }
     let mut sh = |c: &str| {
         let mut first = true;
+        let (mut last, mut seen) = (std::time::Instant::now(), 0);
         let d = run_net(&mut tree, "/tmp", &["/system/bin/sh", "-c", c], "", None, None, |s, w| {
+            // `FOTO=file.ppm`: ogni 5 secondi l'ultima finestra che ha mostrato qualcosa di nuovo.
+            if let Some(f) = std::env::var_os("FOTO").filter(|_| last.elapsed().as_secs() >= 5) {
+                last = std::time::Instant::now();
+                if let Some(v) = s.screen.windows.iter().rev().find(|v| v.shown != seen) {
+                    seen = v.shown;
+                    println!("finestra {:?} {}x{} ({} volte)", v.title, v.w, v.h, v.shown);
+                    let rgb = v.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+                    std::fs::write(f, format!("P6 {} {} 255\n", v.w, v.h).into_bytes().into_iter().chain(rgb).collect::<Vec<_>>()).unwrap();
+                }
+            }
             if core::mem::take(&mut first) {
                 s.listen_at(w, "/dev/socket/zygote", 9).unwrap();
                 s.listen_at(w, "/dev/socket/usap_pool_primary", 8).unwrap();

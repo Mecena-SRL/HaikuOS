@@ -66,7 +66,9 @@ ro.sf.lcd_density=160
 waydroid.xdg_runtime_dir=/run/user/1000
 waydroid.wayland_display=wayland-0
 waydroid.stub_sensors_hal=1
+waydroid.active_apps=Waydroid
 sys.use_memfd=true
+ro.hw_timeout_multiplier=4
 ";
 
 /// Mette `/system`, `/apex` e `/vendor` delle immagini nell'albero, con le proprietà di sistema e la configurazione del caricatore.

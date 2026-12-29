@@ -20,7 +20,7 @@ come base (GPL-3.0, rifà il framework e fa partire poche app).
 | 2 | Quello che `init` e `logd` danno: proprietà (`cushion/src/android.rs`), messaggi d'errore, `servicemanager` vero sul nostro binder | fatto |
 | 3 | ART da terminale: un programmino Java scrive la sua riga (§7) | fatto, sul banco e nel kernel in QEMU |
 | 4 | zygote, `system_server`: l'avvio arriva in fondo (`cushion/android/avvio.sh`), lento e non sempre | sul banco |
-| 5 | Finestra sul Wayland del cuscinetto, tocco, audio | |
+| 5 | Finestra sul Wayland del cuscinetto, tocco, audio | finestra: sì sul banco (`FOTO=file.ppm` la fotografa); tocco e audio no |
 | 6 | File `.hapk` in Applicazioni, Installa apre gli `.apk`, permessi del sistema, Cestino, icona d'origine | |
 
 ## 3. Binder
