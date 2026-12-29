@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # La scrivania fuori dal kernel: compila il programma e il kernel di prova, avvia in QEMU e fotografa
-# (build/scrivania-0.png all'avvio, -1 col Terminale, -2 con una nota in Appunti salvata sul disco, -3 con il Browser su una pagina presa dalla rete). Lascia il kernel di prova in build/: rifare build.sh.
+# (build/scrivania-0.png all'avvio, -1 col Terminale, -2 con una nota in Appunti salvata sul disco, -3 con il Browser su una pagina presa dalla rete, -4 con la Calcolatrice isolata, -5 le Impostazioni di rete). Lascia il kernel di prova in build/: rifare build.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 (cd ../apps/scrivania && RUSTC_BOOTSTRAP=1 cargo build -q --release) || exit 1
@@ -25,7 +25,9 @@ def cmd(c, a=None):
 def shot(n): cmd("screendump", {"filename": f"build/scrivania-{n}.ppm", "device": "vgpu"})
 cmd("qmp_capabilities"); time.sleep(3); shot(0)
 def key(k): cmd("send-key", {"keys": [{"type": "qcode", "data": k}]}); time.sleep(0.4)
-key("meta_l"); time.sleep(2); [key(c) for c in "terminale"]; key("ret"); time.sleep(4); [key(c) for c in "ls"]; key("ret"); time.sleep(3); shot(1)
+key("meta_l"); time.sleep(2); [key(c) for c in "terminale"]; key("ret"); time.sleep(4); [key(c) for c in "ls"]; key("ret"); time.sleep(3)
+# Un file nuovo in casa: la custodia lo porta sul disco.
+[key(c) for c in "touch"]; key("spc"); [key(c) for c in "nota"]; key("ret"); time.sleep(4); [key(c) for c in "ls"]; key("ret"); time.sleep(3); shot(1)
 key("meta_l"); time.sleep(2); [key(c) for c in "appunti"]; key("ret"); time.sleep(3); [key(c) for c in "ciao"]; time.sleep(6); shot(2)
 key("meta_l"); time.sleep(2); [key(c) for c in "browser"]; key("ret"); time.sleep(4)
 def keys(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k]}); time.sleep(0.4)
@@ -33,8 +35,17 @@ def keys(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k]
 for c in "http://10.0.2.2:8098":
     keys(*{":": ("shift", "dot"), "/": ("shift", "7"), ".": ("dot",)}.get(c, (c,)))
 key("ret"); time.sleep(6); shot(3)
+# La Calcolatrice è un'app isolata: la esegue il kernel.
+key("meta_l"); time.sleep(2); [key(c) for c in "calcolatrice"]; key("ret"); time.sleep(5); [key(c) for c in "12"]; time.sleep(3); shot(4)
+# Impostazioni, Rete: le schede le dice il kernel.
+key("meta_l"); time.sleep(2); [key(c) for c in "impostazioni"]; key("ret"); time.sleep(4); key("esc"); time.sleep(2); [key(c) for c in "rete"]; key("ret"); time.sleep(4); shot(5)
+time.sleep(2)
+# Spegnimento dal menu: prima salva i tavoli.
+key("meta_l"); time.sleep(2); [key(c) for c in "spegni"]; key("ret"); time.sleep(8)
 P
+kill -0 $pid 2>/dev/null && spento=no || spento=si
+echo "spento dal menu: $spento"
 kill $pid $web 2>/dev/null; wait $pid $web 2>/dev/null
-for n in 0 1 2 3; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/scrivania-$n.ppm build/scrivania-$n.png; done
-grep -a -E "scrivania|PANIC|app fermata|ECCEZIONE" build/scrivania.log
-grep -aqF "[scrivania] salvato" build/scrivania.log && ! grep -aqF "non salvato" build/scrivania.log && grep -q "GET / HTTP/1.1. 200" build/scrivania-web.log
+for n in 0 1 2 3 4 5; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/scrivania-$n.ppm build/scrivania-$n.png; done
+grep -a -E "scrivania|\[iso\]|PANIC|app fermata|ECCEZIONE" build/scrivania.log
+grep -aqF "[scrivania] salvato" build/scrivania.log && grep -aqF "[iso] Calcolatrice:" build/scrivania.log && [ $spento = si ] && grep -aqF "[casa] salvato nota" build/scrivania.log && grep -aqF "scrivo casa:/Library/Tables" build/scrivania.log && ! grep -aqF "NON salvato" build/scrivania.log && ! grep -aqF "non salvato" build/scrivania.log && grep -q "GET / HTTP/1.1. 200" build/scrivania-web.log

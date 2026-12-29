@@ -129,11 +129,40 @@ conferme, ne trova 159 su 240. Il file `volti-sface.onnx` è nella ISO (`docs/fo
 che vede solo il modello e la sua memoria; il programma viaggia nel pacco
 (`apps/bin/ia-x86_64.elf`, da ricopiare quando `apps/ia` o `ia/` cambiano); il kernel (`x86/kernel/src/ia.rs`) legge il
 modello, un file grande (`docs/file-di-sistema.md`), alla prima domanda, in pagine prese in prestito dalla memoria unificata, e lo chiama
-un passo (un token) alla volta: tra un passo e l'altro la scrivania risponde. Prova: `x86/scripts/test-ia.sh qwen3.5-0.8b-q4.gguf`
-(in QEMU senza KVM la risposta dello 0.8B arriva dopo circa un quarto d'ora). Limiti di oggi: un core solo, contesto 4096,
-circa 1 GB di RAM preso finché il sistema è acceso. I modelli li scarica `ia/scarica.sh` in `x86/build/grandi` prima di
+un passo (un token) alla volta: tra un passo e l'altro la scrivania risponde. A ogni passo il kernel fa entrare il
+servizio anche sui core liberi (al più 7), che si dividono i conti; un core occupato non si aspetta. Prova: `x86/scripts/test-ia.sh qwen3.5-0.8b-q4.gguf`
+(in QEMU senza KVM la risposta dello 0.8B arriva in circa 5 minuti con 4 core, 14 con uno). Sull'host, su un Xeon:
+4 s con un core, 1,5 s con quattro. Limiti di oggi: contesto 4096,
+circa 1 GB di RAM preso finché il sistema è acceso (2 GB col
+modello medio). Due taglie: `qwen3.5-0.8b` sempre, `qwen3.5-2b` se scelto nell'installer (passo «Tu», consigliato quando
+entra in memoria) e se al momento c'è posto; se no risponde il piccolo. I modelli li scarica `ia/scarica.sh` in `x86/build/grandi` prima di
 `mkiso.sh` (lo fa il rilascio): stanno sulla chiavetta, l'installer li copia sul disco. Chi aggiorna un sistema già
 installato non li riceve ancora, e da CD non si leggono.
+
+**OCR (il testo nelle immagini), `ia/src/ocr.rs` sopra `ia/src/onnx.rs`.** Nel Terminale `ia leggi foto.png`.
+PP-OCRv6 small (rilevatore, lettore, elenco dei caratteri: 31 MB, Apache 2.0, `ia/scarica.sh`) sul nostro esecutore
+ONNX; sull'host una pagina in 2 s con 4 core. Le righe lette con poca sicurezza (icone, fregi) si scartano; i riquadri
+sono diritti (niente testo ruotato) e la foto si riduce a 2048 di lato. I modelli si caricano alla prima richiesta.
+Contratto per le app (Anteprima): `desk::ia::leggi(px, larga)` con i pixel 0x00RRGGBB, poi `ia::passo(&mut testo)` come
+per la chat: il testo arriva una riga per volta. Prova sull'host: `IA_OCR=cartella cargo test --release --test ocr` in `ia/`.
+
+**Ascolto (dalla voce al testo), `ia/src/ascolto.rs`.** Nel Terminale `ia ascolta nota.wav` (WAV a 16 bit).
+Whisper base a 8 bit (codifica, scrittura, vocabolario: 76 MB, MIT, `ia/scarica.sh`) sul nostro esecutore ONNX;
+riconosce da solo la lingua. Finestre di 30 s; il silenzio si salta. Sull'host 7 s di voce in 8 s con 4 core, quasi
+tutto nella codifica (che costa uguale per 30 s). Le reti chiedono 768 MB in più, presi al primo ascolto e tenuti.
+Contratto per le app: `desk::ia::ascolta(campioni, hz)` (un canale), `ia::wav` per leggere un file, poi `ia::passo`.
+**Dettatura:** `ia detta` apre il microfono, smette dopo due secondi di pausa (dieci senza voce, un minuto al
+massimo) e trascrive; per le app è `desk::ia::Dettatura`. `ia ascolta` legge anche i vocali di Messaggi (μ-law).
+Mancano: altri formati audio e il modello grande (Parakeet, 630 MB). Prova sull'host: `IA_VOCE=cartella cargo test --release --test ascolto` in `ia/`.
+
+**I modelli** stanno anche in una release nostra, `modelli-N` (`.github/workflows/modelli.yml`, N in `ia/VERSIONE`):
+`ia/scarica.sh` li prende da lì e solo se manca dalle fonti.
+
+**Versione completa, senza ricomporre niente.** Un modello che non sta nella ISO si scarica dalla release
+`modelli-N` col suo `.SHA` e si copia nella cartella `HaikuOS` di una chiavetta FAT32 o exFAT: il sistema lo legge da
+lì (e l'installer lo copia sul disco). `mkiso.sh` lascia fuori il modello medio se la ISO supererebbe i 2 GB, così la
+pubblicazione non si ferma. Un file oltre i 2 GB (il 4B) non sta ancora né in una release né nel posto di memoria del
+modello.
 
 ## Fonti
 

@@ -127,7 +127,7 @@ class Scheda:
     """Un dispositivo, e ciò che una prova ci fa sopra. `pulisci` butta tutto ciò che è nato dopo l'ultima volta."""
     def __init__(s, fisica, vuole=(), estensioni=(), altre={}):
         import sys; vk = s.vk = sys.modules[__name__]
-        s.fisica, s.nati, s.robusta = fisica, [], 'robustBufferAccess' in vuole
+        s.fisica, s.nati, s.robusta, s.chiesto = fisica, [], 'robustBufferAccess' in vuole, (fisica, vuole, estensioni, altre)
         s.nome = vk.vkGetPhysicalDeviceProperties(fisica).deviceName.decode()
         c = vk.VkPhysicalDeviceFeatures(**{v: 1 for v in vuole}); dopo = {}
         for t, campi in altre.items(): dopo = dict(pNext=getattr(vk, f'VkPhysicalDevice{t}')(**dopo, **{v: 1 for v in campi.split()}))
@@ -136,6 +136,9 @@ class Scheda:
         s.raccolta = vk.vkCreateCommandPool(s.d, vk.VkCommandPoolCreateInfo(flags=vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT))
         s.c = vk.vkAllocateCommandBuffers(s.d, vk.VkCommandBufferAllocateInfo(commandPool=s.raccolta, commandBufferCount=1))
         s.gruppi = vk.vkCreateDescriptorPool(s.d, vk.VkDescriptorPoolCreateInfo(maxSets=16, pPoolSizes=[(t, 64) for t in range(11)]))
+    def rinasce(s):
+        """Un dispositivo nuovo al posto di questo, che non si ricorda di niente."""
+        s.pulisci(); s.vk.vkDestroyDescriptorPool(s.d, s.gruppi, None); s.vk.vkDestroyCommandPool(s.d, s.raccolta, None); s.vk.vkDestroyDevice(s.d, None); s.__init__(*s.chiesto)
     def nato(s, che, *a):
         """Una cosa nuova: `vkCreate…` coi suoi argomenti."""
         h = getattr(s.vk, 'vkCreate' + che)(s.d, *a); s.nati.append((getattr(s.vk, 'vkDestroy' + che), h)); return h

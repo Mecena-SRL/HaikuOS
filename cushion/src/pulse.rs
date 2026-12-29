@@ -3,6 +3,9 @@
 //! scheda audio il tempo passa lo stesso, muto: chi aspetta la fine di un suono non resta fermo.
 use super::*;
 
+mod oss;
+pub(crate) use oss::Dsp;
+
 pub(crate) const PATH: &str = "/run/user/1000/pulse/native";
 /// La versione del protocollo: la prima con i formati scelti a pezzi, che GStreamer vuole.
 const VERSION: u32 = 21;
@@ -32,6 +35,9 @@ pub(crate) struct Pulse {
     clients: Vec<Client>,
     last: u32,
     seen: u64,
+    /// I suoni di `/dev/dsp`, e il volume di `/dev/mixer` se qualcuno l'ha toccato.
+    old: Vec<Rc<RefCell<Dsp>>>,
+    level: Option<u32>,
 }
 
 struct Client {
@@ -573,6 +579,7 @@ impl Pulse {
             }
         }
         if time {
+            any |= self.old_turn(now);
             self.seen = now;
         }
         self.clients.retain(|c| !c.dead);
@@ -587,7 +594,7 @@ mod tests {
 
     /// Quello che è arrivato alla scheda, e i fotogrammi già suonati.
     #[derive(Clone, Default)]
-    struct Tape(Rc<RefCell<Vec<i32>>>, Rc<Cell<u32>>);
+    pub(super) struct Tape(pub Rc<RefCell<Vec<i32>>>, pub Rc<Cell<u32>>);
 
     impl Voice for Tape {
         fn room(&self) -> usize {

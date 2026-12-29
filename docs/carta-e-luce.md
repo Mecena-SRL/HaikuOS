@@ -92,6 +92,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
 | Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
+| Ctrl+Maiusc+Esc | Monitor attività |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
 Inoltre:
@@ -407,7 +408,7 @@ Tastiera: cifre, + − * / : ^ ( ) ! %, virgola o punto, Invio o =, Esc cancella
 
 ### Dizionario come GNOME (Dizionario)
 
-Dizionario (da guardare e consultare) segue GNOME: un pulsante largo in alto con la direzione («Italiano → Inglese») che si preme per invertirla (Tab fa lo stesso), il campo sotto e le voci in grande con la traduzione sotto. Nuovo: **il clic su una voce cerca la sua traduzione** nell'altra direzione (acqua → water → di nuovo acqua), «Scrivi una parola» al posto del testo di aiuto con i tasti, finestra con più respiro. Stessi dati (`desk/src/apps/dict.txt`, 362 voci), ricerca per inizio parola in italiano e per parte in inglese, al massimo 5 voci. Provato nel kernel x86 in QEMU (ricerca, clic su una voce, clic sul pulsante). Non fatto: cronologia, preferiti, pronuncia. Schermata: `design/screens/identity/dizionario-gnome.png`.
+Dizionario segue il Dizionario del Mac: la casella è la Cerca del titolo, a sinistra le parole che cominciano così (italiano e inglese insieme), a destra la voce intera; sinonimi e traduzioni si premono. Dati, confronto e limiti in [dizionario.md](dizionario.md).
 
 ### Informazioni come GNOME Informazioni e KDE Info Center
 

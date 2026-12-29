@@ -36,7 +36,7 @@ Un motore solo sotto, e per ogni sistema la porta che i suoi programmi già cerc
 | Chi | Cerca | Da noi |
 |---|---|---|
 | Linux | Vulkan | **nostro** (`hvk/`): c'è la 1.0, e della 1.1-1.3 ciò che chiede Zink |
-| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan: OpenGL 3.1 gira |
+| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan: OpenGL 3.3 gira, coi primi giochi |
 | | VA-API, Vulkan Video | nostre, sopra `prisma` e i circuiti della scheda |
 | Windows | DirectX 8-11 | DXVK (zlib). La 3.0 (giugno 2026) vuole Vulkan 1.4 e preferisce i descrittori in memoria (`VK_EXT_descriptor_heap`) |
 | | DirectX 12 | vkd3d-proton 3.1 (LGPL: si scarica, non si copia qui); coi raggi, fino a DXR 1.2 |
@@ -44,6 +44,24 @@ Un motore solo sotto, e per ogni sistema la porta che i suoi programmi già cerc
 | Mac | Metal, VideoToolbox | nostre, da scrivere: i programmi arrivano già compilati, in una forma vicina a quella di LLVM |
 | Emulatori | Vulkan, con richieste insolite | §8 |
 | HaikuOS, Haiku Studio | niente di tutto ciò | la lingua coi tipi e `h3d`, senza passare da nessuna porta |
+
+### Ogni epoca
+
+Ordine di Ivan (28/12/2026): programmi e giochi dal DOS a oggi, Mac PowerPC compresi, con «totale compatibilità e ottimizzazione». Il motore resta uno: le
+grafiche vecchie si traducono nella stessa lingua. Le loro funzioni le offrono i thread di ogni sistema; qui c'è che cosa trovano sotto.
+
+| Epoca | Con che cosa disegnano | Da noi |
+|---|---|---|
+| DOS | VGA e VESA: byte scritti nella memoria della scheda, con una tavolozza che cambia anche a metà schermo | La macchina DOS (`apps/dos`) tiene memoria e registri. A Lanterna dà byte, tavolozza e una riga di stato per ogni riga dello schermo; un programma solo ne fa l'immagine, coi pixel non quadrati di allora. *Da fare* |
+| Windows 3.1 e dopo | GDI: penne, pennelli, e 256 modi di combinare i bit | C'è, nel layer Windows (`apps/huser`), con le forme del motore 2D: vale anche per i programmi a 16 bit |
+| Windows 95-XP | DirectDraw: superfici, tavolozze, copie con un colore trasparente | Immagini di Lanterna e le copie di `hvk/icd/src/copie.rs`, con tavolozza e colore trasparente. *Da fare* |
+| | Direct3D 3-7 | D7VK, che da settembre 2026 è finito e sta sopra DXVK 3.1: vuole ciò che vuole DXVK 3, cioè il passo 3 |
+| | Direct3D 8 e 9 | DXVK: passo 3 |
+| 3dfx | Glide | GXVK, nato a ottobre 2026 dallo stesso DXVK: giovane, e niente giochi DOS. Per quelli la macchina DOS passa le chiamate alla stessa porta |
+| Mac classico e PowerPC | QuickDraw: regioni, e modi di combinare i bit | `hdraw`: una regione è un ritaglio a righe. *Da fare* |
+| | OpenGL 1 e 2 | Zink sopra il nostro Vulkan: c'è |
+
+La licenza di D7VK e GXVK va letta prima di prenderli (DXVK è zlib). Per Direct3D 1 e 2 non c'è ancora chi li faccia: pochissimi giochi, si guarda alla fine.
 
 ## 3. Che cosa manca, e chi lo chiede
 
@@ -55,7 +73,7 @@ bordi lisci.
 |---|---|---|
 | Indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
-| Triangoli fatti da altri programmi: geometria, tassellazione, mesh | OpenGL 3.2 e 4, DirectX 10-12, Blender | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |
+| Triangoli fatti da altri programmi: tassellazione, mesh (la geometria c'è) | OpenGL 4, DirectX 11-12 | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |
 | Disegni che la scheda si dà da sola | DirectX 12, Unreal | Un lancio col numero di fili letto da memoria (nuovo `Cmd`, coi driver) |
 | Immagini compresse BC, ETC2, ASTC | giochi, telefoni, emulatori | Si sciolgono leggendo, o tutte insieme al caricamento quando conviene |
 | Gruppi piccoli di fili (subgroup) | emulatori, DirectX 12 | Prima larghi 1, che Vulkan ammette; poi larghi quanto i vettori del processore o della scheda |
@@ -164,6 +182,7 @@ Sulle schede vere ogni passo arriva quando il loro driver è pronto (thread dei 
 
 - Dove vive: [driver di Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/windows-vista-and-later-display-driver-model-architecture), [scheda dei Mac](https://asahilinux.org/docs/hw/soc/agx/), [filmati di Android](https://source.android.com/docs/core/media/framework-hardening).
 - Porte: [DXVK 3](https://phoronix.com/news/DXVK-3.0-Release), [vkd3d-proton 3.1](https://phoronix.com/news/VKD3D-Proton-3.1), [Blender](https://developer.blender.org/docs/features/gpu/vulkan/device_management/), [tappa Vulkan 2026](https://phoronix.com/news/vulkan-roadmap-2026).
+- Ogni epoca: [D7VK](https://www.phoronix.com/news/D7VK-2.3-Released), [GXVK](https://phoronix.com/news/GXVK-3Dfx-Glide-Vulkan).
 - Raggi: [H-PLOC](https://gpuopen.com/download/publications/HPLOC.pdf), [misure degli alberi](https://zeux.io/2025/03/31/measuring-acceleration-structures/), [maschere](https://www.igorslab.de/en/vulkan-1-4-351-opacity-micromaps-ray-tracing/), [Quake II sul processore](https://www.tomshardware.com/video-games/pc-gaming/rtx-can-run-without-a-gpu-if-you-like-slideshows-quake-ii-rtx-demoed-at-1-fps-with-cpu-based-ray-tracing).
 - Fisica: [PhysX aperto](https://www.cgchannel.com/2025/04/nvidia-open-sources-physxs-gpu-simulation-code), [ZLUDA 6](https://phoronix.com/news/ZLUDA-6-Released), [AVBD](https://graphics.cs.utah.edu/research/projects/avbd/).
 - Fotorealismo: [FSR](https://gpuopen.com/manuals/fidelityfx_sdk/), [licenza di NVIDIA](https://developer.download.nvidia.com/gameworks/NVIDIA-RTX-SDKs-License-23Jan2023.pdf), [ReSTIR e brevetti](https://forums.developer.nvidia.com/t/is-the-restir-gi-method-patented/313089); scene enormi: [meshoptimizer](https://zeux.io/2025/09/30/billions-of-triangles-in-minutes/).

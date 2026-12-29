@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac, Intel e Apple Silicon, partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -64,6 +64,15 @@ per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ub
 **Programmi grandi:** un `.deb` che aperto supera 256 MB passa in fila, senza tenerlo (`scorri`); di un AppImage i file sopra 1 MB si
 riprendono quando si scrive l'app (`Disco::file`). In memoria resta il file scaricato: per 0 A.D. (3,5 GB aperto) servono 1,8 GB liberi.
 
+**Programmi Java e script** (28/12, `apps/officina/src/script.rs`): `.jar`, `.py`, `.sh`, `.pl`, `.rb` e `.tcl` partono con un doppio clic, `.lua` e `.php`
+con «Apri con» (di solito sono pezzi di altro). Diventano un'app con dentro il file, chi lo esegue e quello che nomina. **Java:** la versione dei
+tempi in cui è stato scritto (dal numero nelle sue classi: 8, 11, 17, 21 o 25), JavaFX se la usa, i certificati nel formato di Java; un `.jar` senza
+`Main-Class` è una libreria, e lo si dice. **Python:** ogni `import` che non è della lingua diventa il suo pacchetto di Ubuntu (`PACCHETTI` dove il
+nome cambia); da PyPI niente, perché dal nome di un `import` non si sa di chi è il pacchetto. **Shell:** i comandi che chiama, col loro pacchetto. Uno
+script che non scarica e non scrive nelle cartelle di tutti non è un installer: parte e basta. Se l'installer poi non ha installato niente, idem.
+Provati sul banco: PlantUML, il visore di PDFBox, CFR, una finestra JavaFX 11, tkinter con numpy e PIL, GTK 4, pygame, zenity, bash, Perl, Ruby.
+**Mancano:** `.bat` e `.cmd` (vogliono `cmd.exe`), Python 2, i file che uno script cerca accanto a sé.
+
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
 quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
@@ -117,8 +126,17 @@ portata del programma (`Mem::lay`) e poi si ristringono. Girano nel banco shell,
 nel kernel, a ogni avvio, `apps/linux/vecchio.s`. Tutta la memoria sta sotto i 4 GB, con un muro in cima; un programma che non
 dice niente della pila (quelli prima del 2004) può eseguire i dati, come su Linux. **Installa** prende i `.deb` i386 e, dal Terminale,
 `apt install nome:i386`: le librerie a 32 bit sono quelle di Ubuntu 24.04 o, se una non c'è più, tutte quelle di Ubuntu 18.04 (l'ultima
-completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage, `.rpm` e `.sh` a 32 bit, `modify_ldt` (thread delle glibc antiche),
+completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage a 32 bit, `modify_ldt` (thread delle glibc antiche),
 l'orologio senza fermarsi (vDSO), `clone3`.
+
+**Programmi Linux d'epoca** (28/12, `progetto.rs`, `catalogo.rs`, `cushion/src/pulse/oss.rs`). Installa apre anche un archivio `.tar.gz` (tasto destro,
+«Apri con») e un programma sciolto (doppio clic), a 32 o 64 bit. Le librerie si cercano a ritroso, un'epoca intera alla volta perché mescolate
+vanno meno d'accordo: 24.04, 18.04, poi anche Ubuntu 5.10 del 2005 (GTK 1.2, libstdc++ antiche, libc5), coi suoi tre elenchi fissati per SHA-256 in
+`EPOCA` e i pacchetti controllati con l'MD5 scritto lì. Quale pacchetto porta una libreria, oggi e allora, lo dicono il nome o
+`src/librerie.txt` (4.000 righe fatte da `apps/officina/librerie.py` con gli elenchi dei file di Ubuntu): vale anche per i programmi a 64 bit.
+Il suono di prima di ALSA è `/dev/dsp` (scrittura e `mmap`, come i giochi di id Software) e `/dev/mixer`, sullo stesso motore di PulseAudio.
+Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1 (fino alla licenza: nessun PDF aperto), Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
+libc5 fatto con lui. **Non vale la pena:** a.out (servono librerie che non si trovano più), libc5 con le finestre (idem, e Installa lo dice).
 
 La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:
 - `cpu.regs[CS] == CODE32` (0x23) è il modo a 32 bit, ogni altro valore quello a 64. Il programma lo cambia da sé, nello stesso thread, con un salto
@@ -205,7 +223,8 @@ sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostr
 ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
-- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. La memoria piccola (fino a 1 KB, `apps/hcrt/src/heap.rs`)
+  e i cambi di alfabeto li fa `hcrt`: avviandosi WinMerge e WinRAR si fermano da noi un decimo di prima. L'ora viene dal contatore della CPU, coi numeri che
   `Win::tick` lascia nella pagina che Windows mostra a tutti.
 - **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
   com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
@@ -215,37 +234,75 @@ ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
   pacchetto e li vede solo lei, coi loro nomi, grassetti e corsivi; lo stesso per `AddFontResourceEx`. Solo TrueType (`.ttf`). I file si guardano dove sono:
   in memoria va quello che si usa.
 
-**Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
+**Programmi a 32 bit, da Windows XP in poi** (28/12). Girano come gli altri, sulla stessa base di quelli Linux a 32 bit (§0): stesse chiamate, servite
+dallo stesso codice. Di diverso c'è, in `cushion/src/win/x86.rs`, come passano gli argomenti (sullo stack, e li toglie chi è chiamato: ogni funzione
+nostra deve dichiararne il numero giusto), il `TEB` in FS, lo stack e gli errori della CPU. `hcrt` e `huser` sono gli stessi sorgenti compilati due volte;
+quello che cambia sta in `hcrt/src/{x86,seh32,cxx32}.rs` (eccezioni C e C++). Ogni struttura deve avere **la misura esatta** di Windows a 32 bit:
+quattro byte di troppo e la guardia dello stack del programma lo chiude. `hcrt/src/old.rs` ha quello che chiamavano i programmi di allora (`msvcrt.dll`: testi
+`_mbs…`, tabelle, `_ecvt`, `_spawn…`); il testo stretto che non è UTF-8 si legge come pagina 1252. Provati sul banco, dai siti ufficiali: WinRAR 7.01,
+7-Zip 24.09, VLC 3.0 (riproduce un video) e mGBA (35-42 fotogrammi al secondo). Se un pacchetto ha le due versioni si apre quella a 64 bit.
+
+**Non c'è, e il programma lo dice col nome della funzione:** libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-porte seriali, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, .NET, programmi a 16 bit (§0.5). **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
 (gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma con tutta la sua cartella (se è dentro
 `bin`, quella sopra) e la scheda lo dice; se invece sta fra le cose della persona (Download, Documenti, Scrivania…) prende lui e le `.dll` che importa. Nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
 casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Il programma parte dalla sua cartella, e quello che ci scrive (molti tengono lì le impostazioni) sta coi suoi
-file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
-o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
+file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è
+.NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 **Programmi di installazione.** Un `.msi` o un setup fatto con NSIS, Inno Setup o RAR **non si esegue**: `scarta/` lo legge e ne prende i file, il
 nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
-chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
+chiavi del registro, collegamenti) non succede. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
 riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre; quelli fatti come Chrome
-(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe` (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
+(`scarta/src/cromo.rs`), con un `.7z` fra le risorse dell'`.exe`, o in coda come il setup di 7-Zip (`sette.rs`: copie, LZMA, LZMA2, BCJ2): Edge lo chiude altre due volte, in un
 programma che lo tiene aggiornato e in un `.msi`, e si apre lo stesso. Confrontati file per file con `msiextract`,
 7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
 WinRAR 7.23, VLC 3.0.24, LibreOffice 26.8 (376 MB, 13 000 file: si leggono un pezzo per volta), Edge 159 (296 MB, 1 GB aperto: per prepararlo
 servono 2,2 GB di memoria). Delle lingue di un `.msi` si tengono italiano e
-inglese. **Non ancora:** setup chiusi con una password, divisi in più
-file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
+inglese.
+
+**App nuove di Windows** (`scarta/src/msix.rs`): `.msix`, `.appx` e i gruppi `.msixbundle`, `.appxbundle`, dove si prende il pacchetto a 64 bit (o a 32). Sono
+uno ZIP: i file vanno dove il programma crede di averli (`VFS/ProgramFilesX64` è `C:\Program Files`), il registro già pronto (`Registry.dat`, `User.dat`) diventa il
+suo, e i tipi di file del manifesto diventano quelli dell'app (`opens`). Un `.appinstaller` dice solo dove sta l'app: la scarica l'officina. Girano i programmi di sempre messi in
+questa scatola («full trust»); la scheda dice chiaro quando non si può: le app cifrate dallo Store (`.eappx`, `.emsix`), che non si aprono e non si
+aggirano, quelle del modello UWP e quelle fatte con WinUI. Provati: la lettura con i pacchetti veri di Windows App SDK; 7-Zip e WinMerge aperti da un `.msix`
+fatto da noi. **Non ancora:** le librerie che un'app si aspetta dallo Store (`VCLibs`), l'identità del pacchetto, i pacchetti di sola lingua.
+
+**Quelli che non sappiamo leggere girano** (fatti con InstallShield, Wise, o in casa; Inno Setup prima della 5.5; con una password; quelli che scaricano il
+resto). Il doppio clic li apre nella sandbox come programmi qualunque, con un disco `C:` vuoto: si seguono le loro pagine, e quando hanno finito
+quello che hanno lasciato lì (file, chiavi del registro, collegamenti del menu Start) diventa la scheda di Installa, e poi un `.hwin`
+(`Run::lascia` in `desk/src/linux.rs`, `raccolto` in `scarta/src/setup.rs`). Al computer non tocca niente: chi si ferma a metà non lascia tracce. L'app tiene i
+percorsi che il setup ha scritto nel registro. Un'app portatile, che si scompatta accanto al suo `.exe`, vale uguale. Servizi, driver e riavvii
+rispondono come a chi non può o ha già finito. Se si ferma un programma chiamato dal setup, la finestra dice quale funzione mancava.
+Provati facendoli girare apposta: 7-Zip 24.09 a 32 bit, WinRAR 7.01 a 32 bit, mGBA (Inno Setup, scritto in Delphi), VLC
+Portable (NSIS). **Non ancora:** quelli a 16 bit, e un `.msi` chiamato dal setup.
 
 **Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
 l'**officina** (§0), che gira nel layer con la memoria delle app e scrive il pacchetto a pezzi sul disco: stesso lettore (`scarta/`), stesso
 risultato (`scarta/src/app.rs`). È lei anche quando in Installa si incolla l'indirizzo `https` di un `.exe`, di un `.msi` o di uno `.zip`:
 lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup (51 MB) e Chrome (717 MB) ed Edge dai loro link.
+
+**WhatsApp** (`apps/officina/src/sito.rs`). Su Windows è web.whatsapp.com dentro Edge, e qui è uguale: in Installa o con `apt install` si scrive
+`whatsapp`, l'officina chiede al sito nome e icona, prende l'Edge di adesso da Microsoft (impronta controllata) e fa un `.hwin` con la chiave
+`site` ([package-format.md](package-format.md) §3): parte da solo su quel sito, senza indirizzi né schede, con la sua casa e i suoi permessi. Chi ha
+già Edge non occupa il posto due volte: i pezzi uguali Kintsugi li tiene una volta sola.
+
+**Foto, film e file grandi.** Quello che non è in memoria il programma lo legge dal disco a tratti (`View::dal_disco`), con la sua misura vera; per
+cambiarlo entra in memoria, quindi solo fino a 32 MB. Una foto di cui restano solo i pixel torna prima un file (`importa::rifai`); una foto che il
+programma riscrive torna una foto quando ha smesso di scriverla, coi byte che ha scritto lui (`importa::torna_foto`).
+
+**File scaricati e allegati.** «Scegli file» Edge lo chiede da un altro suo processo, senza finestre: la domanda compare su quella che si vede e la
+risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge, WhatsApp e le app Linux e Mac finiscono di scaricare va in Download della persona
+(`Run::scarica`), con un nome libero; finché è a metà (`.part`, `.crdownload`, `.download`…) resta fra i file del programma. Oltre 32 MB passa dal disco
+un MB per giro (`Tree::give`, `Fs::consegna`), anche se il programma intanto si chiude, e se non ci sta il programma lo viene a sapere. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
+app, dopo un sì, e solo se è della persona (`Run::vero`). La rete ha solo TCP e i nomi: HTTP/3 e le chiamate (UDP) no, e chi li prova passa ad altro.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
@@ -296,7 +353,7 @@ alle altre app, e chi vuole sapere quando cambiano (`AddClipboardFormatListener`
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo lo dice rispondendo a `WM_NCHITTEST`: `heads` in `msg.rs` ne misura la riga, `screen::Head`, che sparisce coi suoi tasti; le schede che ha lì le mostra il sistema a destra, `App::schede`, e quello che non è un elenco di schede sale com'è con la barra unica. Regola di Ivan, 22/12/2026: le funzioni restano dove le mette il programma, l'aspetto è il nostro); i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
-`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente DirectX e OpenGL.
 Nel titolo c'è solo quello che scrive il programma: il nome dell'app non si aggiunge (`App::solo_titolo`).
 
 **I giochi.** Il suono (`waveOut*` in `wave.rs`, DirectSound in `dsound.rs`) passa da un mescolatore solo per programma (`mix.rs`), che lo
@@ -347,6 +404,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
 | Microsoft Edge 159 in italiano (quello ufficiale, dal suo `.msi`, 296 MB) | pagina iniziale con immagine, preferiti, schede nella barra nostra, indirizzo scritto a mano, una voce di Wikipedia dalla rete vera. Nel kernel in QEMU, con 8 GB: installato dal link ufficiale con `apt install` in circa 18 minuti, la pagina iniziale e la stessa voce di Wikipedia, aperta con `msedge it.wikipedia.org/wiki/Haiku` (3-4 minuti: l'emulatore è lento, ed Edge ogni tanto avvisa che la pagina non risponde). Non provati: Copilot, accesso a un account, video, suono, file scaricati, le app fatte con WebView2 |
+| WhatsApp (web.whatsapp.com dentro Edge 159) | solo sul banco di prova: installato scrivendo `whatsapp`, dalla rete vera, e aperto fino al codice da inquadrare; nessun telefono collegato, quindi le chat non le abbiamo viste. In una pagina di prova nostra: file scelti, trascinati e scaricati, copia e incolla di testo. Mancano microfono, telecamera e chiamate; le notifiche non sono provate |
 | VLC 3.0.24 (quello ufficiale, dal suo `.msi`) | un video e una canzone, col suono a tempo; schermo intero, menu col tasto destro, scelta dei file, preferenze; in italiano. I video li disegna il processore. Nel kernel in QEMU: installato, aperto, un video scelto con «Apri file» (a scatti: l'emulatore è lento) |
 | WinRAR 7.23 in italiano (quello ufficiale, dal suo setup) | archivio RAR e ZIP creati e riaperti, uno ZIP fatto altrove, «Estrai in» con l'albero delle cartelle, parola chiave (quella sbagliata è rifiutata), vedere un file e cercarci dentro, Assistente, configurazione; dal Terminale anche `Rar.exe`. L'avviso della versione di prova è una pagina web: per ora la sua finestra esce bianca, col solo «Ok». Nel kernel in QEMU: installato, aperto, un archivio creato |
 | LibreOffice 26.8.3 in italiano (quello ufficiale, dal suo `.msi`, 376 MB) | Writer: un documento scritto, salvato in `.odt`, riaperto, copia e incolla, esportato in PDF; Calc: numeri e una somma; Impress: una presentazione nuova. I suoi 127 caratteri per i documenti, il correttore, l'aiuto. La prima volta si riavvia da sé, come su Windows, e chiede la rete per cercare aggiornamenti: si può dire di no. Nel kernel in QEMU, con 6 GB: installato dal link ufficiale con `apt install` in circa 9 minuti, una lettera scritta e salvata. Non provati: Base, Draw, stampa, macro, oggetti di altri programmi in un documento |
@@ -356,8 +414,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede}.c`. **Mancano** la stampa, l'area di notifica
-e aprire file con altre app.
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede,sito}.c`. **Manca** l'area di notifica.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari e le figure di un trascinamento;
 di `RichEdit` i colori e i caratteri diversi nello stesso testo. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
 `finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, `SUONO=file.wav` salva quello che si sente, `RETE=porta` manda le pagine `http` a un server di prova su questo computer), `x86/scripts/test-hpk.sh` nel kernel.
@@ -440,8 +497,8 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 
 ## 0.4 Programmi del Mac (28/12/2026)
 
-`./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 2 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
+`./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, per Intel, per Apple Silicon o per
+tutti e due) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 3 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -489,6 +546,35 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
+### Apple Silicon su un PC Intel
+
+Dal 1/9/2026 le app del Mac App Store che chiedono macOS 13 o dopo possono uscire solo per Apple Silicon ([9to5mac](https://9to5mac.com/2026/09/01/apple-tells-mac-app-store-developers-they-can-now-drop-intel-support/)): per queste il processore lo
+traduciamo noi. È la sola eccezione a «niente emulazione della CPU» (Ivan, 22/12/2026). Un'app per tutti e due usa sempre la metà Intel.
+
+- **Il traduttore** è un crate a parte, `apps/a64`, che non sa niente del Mac (lo può usare chiunque: [traduttori.md](traduttori.md)). `step` esegue
+  un'istruzione alla volta ed è il riferimento; `jit` traduce a pezzi il codice in istruzioni Intel la prima volta che ci passa, e chiama `step`
+  per quelle rare. I registri più usati stanno in quelli veri; `bl` e `ret` sono `call` e `ret` veri, su una pila nostra. I segni passano da
+  una funzione all'altra quando il compilatore ne ha bisogno (le «OUTLINED_FUNCTION»).
+- **Solo il codice dell'app è tradotto:** le librerie di sistema sono le nostre, già Intel. Il passaggio (`apps/hmac/src/arm.rs`) mette gli argomenti
+  al loro posto secondo le regole pubblicate da [Apple](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) e da Arm; i
+  tipi li ricava dalle firme Rust, quindi una funzione nuova vale per i due processori senza scrivere altro.
+- **Codice scritto mentre gira** (Node, LuaJIT, Go): si traduce come il resto, e si ritraduce quando il programma dice di averlo cambiato. Le pagine
+  dell'app non sono mai eseguibili davvero.
+- **Verificato** contro `qemu-aarch64`: 5 milioni di istruzioni a caso per `step`, 7 milioni di sequenze per `jit` contro `step` (`apps/a64/confronto`).
+- **Velocità** (banco, un programma intero): da 1,5 a 5 volte più lento della versione Linux fatta per Intel; Node 24 fa la nostra prova in 1,0 s contro 0,36. I video usano
+  le istruzioni vettoriali, quasi tutte tradotte: 25 s di film a 1080p60 si decodificano in 6,2 s contro i 3,9 della VLC per Intel.
+
+| Programma solo Apple Silicon, o la sua metà | Banco di prova | Nel kernel (QEMU) |
+|---|---|---|
+| ripgrep, jq, yq (Go), LuaJIT, aria2, Node 24.24 | funziona, stessi risultati della versione Linux | non provati |
+| **VLC 3.0.24** (il suo `.dmg` solo per Apple Silicon): si installa, apre un film con la finestra File, lo mostra coi sottotitoli | funziona | funziona, con quattro core: installato, film visto fino in fondo tre volte. Nei primi secondi l'immagine ha dei blocchi sporchi: VLC salta fotogrammi quando non sta al passo (l'emulatore è lento); con un core solo resta quasi ferma |
+| GrandPerspective, XLD, qBittorrent, DB Browser (la metà Apple Silicon) | si aprono | non provati |
+| i nostri programmi di prova (C, C++, Objective-C, Foundation, finestre) | funziona, come per Intel | non provati |
+
+Le app dei Mac più vecchi (Intel a 32 bit, PowerPC, Final Cut): solo studiate, in [mac-vecchi.md](mac-vecchi.md).
+
+### Programmi provati per Intel
+
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
 |---|---|---|
 | ripgrep 16, fd, bat, hexyl (Rust) | funziona | funziona |
@@ -532,7 +618,7 @@ più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale
 **Pacchetti** (`scarta/src/mac/`), letti **senza eseguirli**: gli script di installazione non girano.
 - `.dmg` con tutti i modi di comprimere (zlib, bzip2, LZFSE, LZMA, ADC) e dentro HFS+, APFS o ISO 9660; `.pkg` (xar, `pbzx`, cpio); un `.pkg` dentro un `.dmg`.
 - `app.rs` ne fa un'app: nome, versione e icona da `Info.plist`, il programma, i comandi. Dei programmi per più processori tiene solo la metà
-  Intel; firme, manuali e simboli di prova restano fuori. Un'app solo per Apple Silicon o a 32 bit si riconosce e si dice.
+  Intel, o quella Apple Silicon se il programma principale ha solo quella (mai un misto); firme, manuali e simboli di prova restano fuori. Un'app a 32 bit o PowerPC si riconosce e si dice.
 - Provati su undici immagini vere (GrandPerspective, qBittorrent, DB Browser, LibreCAD, Avidemux…), tutte giuste col CRC-32 che portano
   scritto, tre confrontate file per file con 7-Zip, e sul `.pkg` di AWS (7795 file, 189 MB, 2 secondi). ADC, LZVN e i file compressi di APFS
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
@@ -542,11 +628,10 @@ Apple (IOKit, Metal…), Homebrew. L'ora è quella della scrivania: ai programmi
 in `TZ` con la sua regola (`ambiente` in `desk/src/apps/sh.rs`).
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
-Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
-Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
+Store. **Non ancora realistiche:** le app in Swift e SwiftUI, che vogliono le librerie di Swift, e quelle che disegnano con Metal.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` con `apps/mac/comandi.m`); un comando a
+Prove, ognuna per i due processori: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` e `finestra_mac_arm` con `apps/mac/comandi.m`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max,avx2=off,vaes=off x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 0.5 DOS e i vecchi Windows (28/12/2026)
@@ -562,10 +647,17 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   DOS Defender vuole il joystick; i programmi DJGPP (FancyMines, Bolitaire) vogliono il DPMI.
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
+- **Fatto:** la memoria estesa (XMS e DPMI 0.9, `dpmi.rs`, 16 MB nella finestra), il coprocessore (64 bit) e il video
+  VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
-  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt
-  premuti da soli, mouse, joystick.
-- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
+  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
+  premuti da soli, mouse del DOS, joystick.
+- **Windows 3.1** (`apps/dos/src/win16/`): programmi NE in modo protetto con KERNEL, USER e GDI nostre: memoria globale
+  e locale, risorse, finestre con menu, barre di scorrimento, dialoghi e comandi, immagini, disegno, timer e mouse.
+  Schermo 640×480 a 256 colori, ogni finestra col suo disegno. Provati tre programmi veri (esempi Win16 di Open Watcom:
+  `watzee`, `shootgal`, `life`, fuori dal repo), `watzee` anche in QEMU. Mancano DLL, caratteri veri, suono, stampa, file
+  di Windows e molte funzioni: un programma si ferma alla prima che non c'è e la dice.
+- **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata
 
@@ -580,7 +672,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando, Intel e Apple Silicon; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

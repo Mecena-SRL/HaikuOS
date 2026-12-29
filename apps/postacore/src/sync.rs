@@ -5,7 +5,7 @@ use super::*;
 use crate::imap::{Cartella, Evento, Imap, Lavoro, Testata, Uso};
 use crate::mime::{componi, Nuovo};
 use crate::smtp::{Esito, Smtp};
-use haiku_account::{capo, Conto};
+use haiku_account::{oauth, capo, Conto};
 
 /// Flusso 0 IMAP, 1 SMTP. `false`/`None`: non collegato o caduto.
 pub trait Rete {
@@ -52,9 +52,32 @@ pub struct Linea {
     appeso: Vec<u8>,
     /// La password è stata rifiutata: si aspetta che l'utente la cambi.
     rifiutata: bool,
+    /// Accesso Microsoft: il gettone e fino a quando vale (ms), la risposta HTTP che sta arrivando.
+    gettone: Option<(String, u32)>,
+    http: Option<Vec<u8>>,
     /// Un invio rifiutato: si ritenta solo se l'utente lo rimette in uscita.
     fallito: bool,
     pub stato: String,
+}
+
+/// Un accesso Microsoft in corso: il codice da scrivere e quando richiedere se è fatto.
+#[derive(Clone)]
+pub struct Accesso {
+    conto: Conto,
+    firma: String,
+    /// Il codice da mostrare (vuoto finché Microsoft non lo manda) e dove scriverlo.
+    pub codice: String,
+    pub sito: String,
+    dispositivo: String,
+    ogni: u32,
+    prossimo: u32,
+}
+
+impl Accesso {
+    pub(crate) fn new(indirizzo: String, imap: String, smtp: String, firma: String) -> Accesso {
+        let conto = Conto { indirizzo, segreto: String::new(), imap, smtp };
+        Accesso { conto, firma, codice: String::new(), sito: String::new(), dispositivo: String::new(), ogni: 5000, prossimo: 0 }
+    }
 }
 
 impl Linea {
@@ -240,6 +263,7 @@ impl Posta {
 
     /// Le modifiche fatte qui e non ancora sul server.
     fn allinea(&mut self, imap: &mut Imap, out: &mut Vec<u8>) {
+        self.allinea_bozze(imap, out);
         for (f, uid) in core::mem::take(&mut self.via) {
             if let Some(c) = self.sul_server(f) {
                 imap.chiedi(Lavoro::Elimina { cartella: c.into(), uids: [uid].into() }, out);
@@ -266,6 +290,30 @@ impl Posta {
                 }
             }
         }
+    }
+
+    /// La cartella Bozze del server rispecchia le bozze scritte qui: la copia cambiata si rifà, quella
+    /// di una bozza partita o buttata si toglie. Quelle scritte altrove non si toccano.
+    fn allinea_bozze(&mut self, imap: &mut Imap, out: &mut Vec<u8>) {
+        let Some(c) = self.cartelle_fisse.iter().find(|c| c.uso == Uso::Bozze).map(|c| c.server.clone()) else { return };
+        let ora: Vec<(usize, u32)> = (0..self.msgs.len()).filter(|&i| self.msgs[i].folder == BOZZE && !self.msgs[i].mid.is_empty()).map(|i| (i, impronta(&self.msgs[i]))).collect();
+        let via: Vec<String> = self.bozze_su.iter().filter(|b| !ora.iter().any(|&(i, h)| self.msgs[i].mid == b.0 && h == b.1)).map(|b| b.0.clone()).collect();
+        for mid in &via {
+            imap.chiedi(Lavoro::Scarta { cartella: c.clone(), mid: mid.clone() }, out);
+        }
+        self.bozze_su.retain(|b| !via.contains(&b.0));
+        for (i, h) in ora {
+            let m = &self.msgs[i];
+            if self.bozze_su.iter().any(|b| b.0 == m.mid) {
+                continue;
+            }
+            let att = self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1);
+            let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: &m.cc, subj: &m.subj, body: &m.body, att, quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            imap.chiedi(Lavoro::Aggiungi { cartella: c.clone(), segni: "\\Draft \\Seen", dati }, out);
+            self.bozze_su.push((m.mid.clone(), h));
+            self.dirty = true;
+        }
+        self.dirty |= !via.is_empty();
     }
 
     /// La prossima cosa da chiedere al server, una per volta.
@@ -324,11 +372,21 @@ impl Posta {
     pub fn giro(&mut self, rete: &mut dyn Rete, ora: u32) -> bool {
         if self.chiedi_conto {
             self.chiedi_conto = false;
-            self.conto = rete.conti().split('\x1e').find_map(Conto::leggi);
+            self.conti = rete.conti().split('\x1e').filter_map(Conto::leggi).collect();
+            let primo = self.conti.first().cloned();
+            self.conto = self.conti.iter().find(|c| c.indirizzo == self.attivo).cloned().or(primo);
+            // Quello di cui c'è il file non c'è più nel cassetto: si passa al suo posto, col suo file.
+            if let Some(c) = self.conto.clone().filter(|c| !self.attivo.is_empty() && c.indirizzo != self.attivo) {
+                (self.conto, self.cambio) = (None, Some((c, None)));
+            }
         }
         if core::mem::take(&mut self.salva_conto) {
             if let Some(c) = &self.conto {
                 rete.salva_conto(&c.indirizzo, &c.salva());
+                self.attivo = c.indirizzo.clone();
+                self.conti.retain(|x| x.indirizzo != c.indirizzo);
+                self.conti.push(c.clone());
+                self.conti.sort_by(|a, b| a.indirizzo.cmp(&b.indirizzo));
             }
             (0..2).for_each(|k| rete.chiudi(k));
             self.linea = Linea::nuova();
@@ -338,6 +396,9 @@ impl Posta {
             let fatto = self.allegati.get(n).is_some_and(|a| rete.salva_file(&a.nome, &a.dati));
             self.note = if fatto { "Allegato salvato in Download" } else { "Non è stato possibile salvare l'allegato" };
             self.dirty = true;
+        }
+        if self.accesso.is_some() {
+            return self.entra(rete, ora);
         }
         let Some(conto) = self.conto.clone() else { return false };
         let prima = (self.linea.stato.clone(), self.dirty, self.msgs.len());
@@ -355,13 +416,21 @@ impl Posta {
                 if (ora.wrapping_sub(self.linea.riprova) as i32) < 0 {
                     return;
                 }
+                // Accesso Microsoft: prima serve un gettone valido (sullo stesso canale, ancora libero).
+                let gettone = match conto.segreto.strip_prefix(oauth::SEGNO) {
+                    Some(r) => match self.rinnova(rete, ora, r) {
+                        Some(g) => Some(g),
+                        None => return,
+                    },
+                    None => None,
+                };
                 let (host, porta) = capo(&conto.imap, 993);
                 if !rete.apri(0, host, porta, true) {
                     self.linea.stato = "Senza rete: si legge quel che c'è, il resto parte appena torna".into();
                     self.linea.riprova = ora.wrapping_add(30_000);
                     return;
                 }
-                Imap::new(&conto.indirizzo, &conto.segreto, false, self.tz)
+                Imap::new(&conto.indirizzo, gettone.as_deref().unwrap_or(&conto.segreto), gettone.is_some(), self.tz)
             }
         };
         let (mut b, mut out) = (alloc::vec![0u8; 32 * 1024], core::mem::take(&mut self.linea.appeso));
@@ -380,12 +449,17 @@ impl Posta {
         for e in core::mem::take(&mut imap.eventi) {
             self.evento(e);
         }
+        if core::mem::take(&mut imap.novita) {
+            self.linea.visto = 0;
+        }
         if imap.fermo() {
             self.allinea(&mut imap, &mut out);
         }
         if imap.fermo() {
             if let Some(l) = self.prossimo(ora) {
                 imap.chiedi(l, &mut out);
+            } else if let Some(c) = self.sul_server(ARRIVO) {
+                imap.attendi(c, &mut out);
             }
         }
         if !out.is_empty() {
@@ -397,6 +471,122 @@ impl Posta {
             rete.chiudi(0);
             (self.linea.riprova, self.linea.corpo) = (ora.wrapping_add(10_000), None);
         }
+    }
+
+    /// Manda la richiesta a Microsoft o ne legge la risposta; `Some` quando è arrivato il corpo.
+    fn microsoft(&mut self, rete: &mut dyn Rete, via: &str, campi: &[(&str, &str)]) -> Option<String> {
+        let Some(mut r) = self.linea.http.take() else {
+            if rete.apri(0, oauth::HOST, 443, true) && rete.scrivi(0, oauth::richiesta(via, campi).as_bytes()) {
+                self.linea.http = Some(Vec::new());
+            } else {
+                rete.chiudi(0);
+            }
+            return None;
+        };
+        let mut b = [0; 4096];
+        let chiuso = loop {
+            match rete.leggi(0, &mut b) {
+                Some(0) => break false,
+                Some(n) if r.len() < 64 << 10 => r.extend_from_slice(&b[..n]),
+                _ => break true,
+            }
+        };
+        match oauth::corpo(&r, chiuso) {
+            Some(c) => {
+                rete.chiudi(0);
+                Some(c.into())
+            }
+            None if chiuso => {
+                rete.chiudi(0);
+                None
+            }
+            None => {
+                self.linea.http = Some(r);
+                None
+            }
+        }
+    }
+
+    /// Il gettone per entrare: quello che si ha, finché vale, o uno nuovo dal gettone di rinnovo.
+    fn rinnova(&mut self, rete: &mut dyn Rete, ora: u32, rinnovo: &str) -> Option<String> {
+        if let Some((g, _)) = self.linea.gettone.as_ref().filter(|g| (ora.wrapping_sub(g.1) as i32) < 0) {
+            return Some(g.clone());
+        }
+        if self.linea.http.is_none() && (ora.wrapping_sub(self.linea.riprova) as i32) < 0 {
+            return None;
+        }
+        let client = self.client;
+        let j = self.microsoft(rete, oauth::GETTONE, &[("client_id", client), ("grant_type", "refresh_token"), ("refresh_token", rinnovo), ("scope", oauth::POSTA)]);
+        let Some(j) = j else {
+            if self.linea.http.is_none() {
+                self.linea.riprova = ora.wrapping_add(30_000);
+                self.linea.stato = "Senza rete: si legge quel che c'è, il resto parte appena torna".into();
+            }
+            return None;
+        };
+        let Some(g) = oauth::campo(&j, "access_token") else {
+            self.linea.rifiutata = true;
+            self.linea.stato = "Accesso Microsoft scaduto: rifallo da Account".into();
+            return None;
+        };
+        self.tieni_gettone(ora, &g, &j);
+        // Il rinnovo può cambiare: si tiene il nuovo.
+        if let (Some(r), Some(c)) = (oauth::campo(&j, "refresh_token"), self.conto.as_mut()) {
+            c.segreto = format!("{}{r}", oauth::SEGNO);
+            rete.salva_conto(&c.indirizzo, &c.salva());
+        }
+        Some(g)
+    }
+
+    fn tieni_gettone(&mut self, ora: u32, g: &str, j: &str) {
+        let secondi: u32 = oauth::campo(j, "expires_in").and_then(|s| s.parse().ok()).unwrap_or(3600);
+        // Un minuto di margine.
+        self.linea.gettone = Some((g.into(), ora.wrapping_add(secondi.clamp(120, 86_400) * 1000 - 60_000)));
+    }
+
+    /// L'accesso col codice: lo chiede, lo mostra e aspetta che sia scritto sul sito.
+    fn entra(&mut self, rete: &mut dyn Rete, ora: u32) -> bool {
+        let Some(mut a) = self.accesso.clone() else { return false };
+        // Il canale della posta serve per parlare con Microsoft.
+        if self.linea.imap.take().is_some() {
+            rete.chiudi(0);
+        }
+        if self.linea.http.is_none() && (ora.wrapping_sub(a.prossimo) as i32) < 0 && !a.codice.is_empty() {
+            return false;
+        }
+        let client = self.client;
+        let j = if a.codice.is_empty() {
+            self.microsoft(rete, oauth::CODICE, &[("client_id", client), ("scope", oauth::POSTA)])
+        } else {
+            self.microsoft(rete, oauth::GETTONE, &[("client_id", client), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("device_code", &a.dispositivo)])
+        };
+        let Some(j) = j else { return false };
+        a.prossimo = ora.wrapping_add(a.ogni);
+        if a.codice.is_empty() {
+            let (Some(codice), Some(d), Some(sito)) = (oauth::campo(&j, "user_code"), oauth::campo(&j, "device_code"), oauth::campo(&j, "verification_uri")) else {
+                (self.accesso, self.note) = (None, "Microsoft non ha dato il codice");
+                return true;
+            };
+            a.ogni = oauth::campo(&j, "interval").and_then(|s| s.parse::<u32>().ok()).unwrap_or(5).clamp(1, 60) * 1000;
+            (a.codice, a.dispositivo, a.sito, a.prossimo) = (codice, d, sito, ora.wrapping_add(a.ogni));
+            self.accesso = Some(a);
+            return true;
+        }
+        match (oauth::campo(&j, "access_token"), oauth::campo(&j, "refresh_token"), oauth::campo(&j, "error").as_deref()) {
+            (Some(g), Some(r), _) => {
+                self.accesso = None;
+                let mut c = a.conto;
+                c.segreto = format!("{}{r}", oauth::SEGNO);
+                self.usa_conto(c, a.firma);
+                self.tieni_gettone(ora, &g, &j);
+            }
+            (_, _, Some("authorization_pending" | "slow_down")) => {
+                self.accesso = Some(a);
+                return false;
+            }
+            _ => (self.accesso, self.note) = (None, "Accesso non riuscito: riprova"),
+        }
+        true
     }
 
     /// Il primo messaggio in uscita.
@@ -412,9 +602,10 @@ impl Posta {
             if m.mid.is_empty() {
                 m.mid = format!("<{}.{}.haiku@{}>", m.t, m.body.len() ^ m.subj.len() << 16, conto.indirizzo.rsplit('@').next().unwrap_or("haiku.local"));
             }
-            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: &m.cc, subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            let gettone = conto.segreto.starts_with(oauth::SEGNO).then(|| self.linea.gettone.as_ref().map_or("", |g| &g.0));
             let (host, porta) = capo(&conto.smtp, 465);
-            let s = Smtp::new(&conto.indirizzo, &conto.segreto, false, conto.starttls(), &conto.indirizzo, &[&m.to], msg);
+            let s = Smtp::new(&conto.indirizzo, gettone.unwrap_or(&conto.segreto), gettone.is_some(), conto.starttls(), &conto.indirizzo, &[&m.to, &m.cc, &m.ccn], msg);
             if rete.apri(1, host, porta, !conto.starttls()) {
                 self.linea.smtp = Some((s, i));
                 self.linea.stato = "Invio in corso…".into();
@@ -457,7 +648,7 @@ impl Posta {
     fn inviato(&mut self, conto: &Conto, i: usize) {
         let Some(m) = self.msgs.get_mut(i).filter(|m| m.folder == USCITA) else { return };
         (m.folder, m.srv, m.pronto, self.dirty) = (INVIATA, (INVIATA, READ), true, true);
-        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: &m.cc, subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
         if let (false, Some(c), Some(imap)) = (conto.salva_da_se(), self.sul_server(INVIATA).map(String::from), self.linea.imap.take()) {
             let mut imap = imap;
             let mut out = Vec::new();
@@ -471,4 +662,10 @@ impl Posta {
         self.uscite.retain(|u| u.0 != mid);
         self.uscite_nuove |= prima != self.uscite.len();
     }
+}
+
+/// Cambia se cambia quel che la copia sul server deve avere (FNV-1a).
+fn impronta(m: &Msg) -> u32 {
+    let att = m.att.iter().flat_map(|a| a.0.bytes());
+    [&m.to, &m.cc, &m.subj, &m.body].iter().flat_map(|s| s.bytes().chain([0])).chain(att).fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }

@@ -50,3 +50,11 @@ senza un "root" sempre acceso.
 3. ✅ Casa cifrata per utente legata al login, con chiave di recupero (stessa prova QEMU).
 4. ✅ Conferma amministratore a tempo (stessa prova QEMU).
 5. `uid` sui processi e controllo nel kernel (dopo ring 3).
+
+## La casa resta su disco
+
+Documenti, Immagini, Musica, Scrivania, Download, Filmati, il Cestino, `Condivisa` e ogni cartella creata in casa restano
+dopo il riavvio (`desk/src/custodia.rs`): all'accesso si carica ciò che sta sul disco, poi ogni due secondi, al blocco e
+allo spegnimento si scrive ciò che è cambiato. I file oltre 4 MB si leggono quando si aprono. Etichette, stelle,
+preferiti e note stanno in `Library/Segni` della casa; le registrazioni dello schermo diventano filmati `.avi`. Non
+resta ancora ciò che fa la scrivania fuori dal kernel (in prova).

@@ -121,6 +121,12 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Opti
             traks.push(k);
         }
     }
+    if let (Some((delay, long)), [t], [k]) = (smpb(&moov), &mut tracks[..], &mut traks[..]) {
+        if t.codec == Codec::Aac && t.timescale == t.rate {
+            k.shift = if k.shift == 0 { delay } else { k.shift };
+            t.end = Some(long);
+        }
+    }
     let time = boxes(&moov).filter(|x| &x.0 == b"trak").find_map(|(_, b)| timecode(b, f, read));
     Ok((tracks, meta, time, Cursor { t: traks }))
 }
@@ -237,12 +243,32 @@ fn trak(b: &[u8], movie_ts: u32, free: Free) -> Option<(Track, Trak)> {
             if mt == -1 {
                 empty = empty.wrapping_add(be(e, 0, w) as i64);
             } else {
-                k.shift = mt.wrapping_sub(rescale(empty, movie_ts, t.timescale));
+                let empty = rescale(empty, movie_ts, t.timescale);
+                k.shift = mt.wrapping_sub(empty);
+                let long = be(e, 0, w) as i64;
+                // Contata con un orologio grosso non dice a che campione.
+                if long > 0 && movie_ts >= t.timescale {
+                    t.end = Some(rescale(long, movie_ts, t.timescale).wrapping_add(empty));
+                }
                 break;
             }
         }
     }
+    let all = k.stts.iter().fold(0i64, |n, x| n.saturating_add(x.0 as i64 * x.1 as i64)).wrapping_sub(k.shift);
+    if !t.video && !k.stts.is_empty() {
+        t.end = Some(t.end.map_or(all, |e| e.min(all)));
+    }
     Some((t, k))
+}
+
+/// Quanti campioni aggiunge iTunes davanti al suono, e quanti sono quelli veri (`iTunSMPB`).
+fn smpb(moov: &[u8]) -> Option<(i64, i64)> {
+    let m = path(moov, &[b"udta", b"meta"])?;
+    let il = child(if &tag4(m, 4) == b"hdlr" { m } else { m.get(4..)? }, b"ilst")?;
+    let x = boxes(il).filter(|x| &x.0 == b"----").find(|x| child(x.1, b"name").is_some_and(|n| n.ends_with(b"iTunSMPB")))?.1;
+    let mut n = core::str::from_utf8(child(x, b"data")?.get(8..)?).ok()?.split_ascii_whitespace().map(|h| i64::from_str_radix(h, 16));
+    let (delay, long) = (n.nth(1)?.ok()?, n.nth(1)?.ok()?);
+    (long > 0).then_some((delay, long))
 }
 
 /// Voce di `stsd`: codec e parametri; ritorna i byte per fotogramma se è PCM.
@@ -553,6 +579,11 @@ fn sample_entry(t: &Track, id: u32) -> Result<Vec<u8>> {
             Png => (b"png ", vec![]),
             Raw if t.tag == *b"RGB\x18" => (b"raw ", vec![]),
             Hkv => (b"hkv1", bx(b"hkvC", &[cp])),
+            // come li scrive il codificatore di Avid: gamma ridotta e profilo; e per tutti gli altri, BT.709
+            Dnx if cp.len() == 4 => {
+                let aclr = bx(b"ACLR", &[b"ACLR0001", &u32s(&[1, 0])]);
+                (b"AVdh", [aclr, bx(b"ADHR", &[b"0001", cp, &u32s(&[0, 1, 0, 0])]), bx(b"colr", &[b"nclc", &[0, 1, 0, 1, 0, 1]])].concat())
+            }
             Dnx => (b"AVdh", vec![]),
             _ => return Err(Error::Unsupported),
         };
@@ -579,20 +610,23 @@ fn sample_entry(t: &Track, id: u32) -> Result<Vec<u8>> {
             (b"Opus", bx(b"dOps", &[&d]))
         }
         Flac if cp.starts_with(b"fLaC") => (b"fLaC", full(b"dfLa", 0, 0, &[&cp[4..]])),
+        Pcm if t.bits == 24 => (b"in24", bx(b"wave", &[&bx(b"frma", &[b"in24"]), &bx(b"enda", &[&[0, 1]]), &[0, 0, 0, 8, 0, 0, 0, 0]])),
         Pcm if t.bits > 8 => (b"sowt", vec![]),
         PcmBe => (b"twos", vec![]),
         _ => return Err(Error::Unsupported),
     };
     let bits = if matches!(t.codec, Pcm | PcmBe) { t.bits } else { 16 };
     let rate = if t.codec == Opus { 48000 } else { t.rate };
+    // oltre i 16 bit QuickTime vuole la seconda forma: dice 16, e le misure vere stanno in fondo
+    let piu = if ty == b"in24" { u32s(&[1, 3, 3 * t.channels as u32, 2]) } else { vec![] };
     let mut v = vec![0; 6];
     v.extend([0, 1]);
-    v.extend([0; 8]);
+    v.extend([0, !piu.is_empty() as u8, 0, 0, 0, 0, 0, 0]);
     v.extend(t.channels.to_be_bytes());
-    v.extend(bits.to_be_bytes());
+    v.extend((if piu.is_empty() { bits } else { 16 }).to_be_bytes());
     v.extend([0; 4]);
     v.extend((if rate < 65536 { rate << 16 } else { 0 }).to_be_bytes());
-    Ok(bx(ty, &[&v, &kid]))
+    Ok(bx(ty, &[&v, &piu, &kid]))
 }
 
 /// Valori consecutivi uguali → (ripetizioni, valore).
@@ -619,29 +653,40 @@ pub fn mov(tracks: &[Track], packets: &[Packet], meta: &Meta, time: Option<Timec
 
 /// `co64`: offset a 64 bit anche se non servono (per le prove).
 pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: bool, mov: Option<Option<Timecode>>) -> Result<Vec<u8>> {
+    let order: Vec<&Packet> = interleave(tracks, packets)?.into_iter().map(|i| &packets[i]).collect();
+    let places: Vec<Place> = order.iter().map(|p| Place { track: p.track, pts: p.pts, dts: p.dts, key: p.key, off: 0, len: p.data.len() }).collect();
+    let mut v = head_with(tracks, &places, meta, co64, mov)?;
+    v.reserve_exact(places.iter().map(|p| p.len).sum());
+    order.iter().for_each(|p| v.extend(&p.data));
+    Ok(v)
+}
+
+/// Tutto ciò che sta prima dei pacchetti, che vanno messi dietro nell'ordine di `places` (`off` non conta): chi esporta un
+/// film lungo li scrive man mano, senza tenerli in memoria. `mov` come in [`mov`]; `None` = MP4.
+pub fn head(tracks: &[Track], places: &[Place], meta: &Meta, mov: Option<Option<Timecode>>) -> Result<Vec<u8>> {
+    head_with(tracks, places, meta, false, mov)
+}
+
+fn head_with(tracks: &[Track], places: &[Place], meta: &Meta, co64: bool, mov: Option<Option<Timecode>>) -> Result<Vec<u8>> {
     let time = mov.flatten().filter(|_| tracks.iter().any(|t| t.video));
     const MOVIE: u32 = 1000;
-    let order = interleave(tracks, packets)?;
     let n = tracks.len();
     let pcm: Vec<u32> = tracks.iter().map(|t| if matches!(t.codec, Codec::Pcm | Codec::PcmBe) { t.channels as u32 * t.bits.div_ceil(8) as u32 } else { 0 }).collect();
     // chunk: (offset dentro mdat, campioni) per traccia; un chunk = pacchetti consecutivi
     let mut chunks: Vec<Vec<(u64, u32)>> = vec![vec![]; n];
-    let mut mine: Vec<Vec<&Packet>> = vec![vec![]; n];
-    let (mut pos, mut last) = (0u64, usize::MAX);
-    for &i in &order {
-        let p = &packets[i];
+    let mut mine: Vec<Vec<&Place>> = vec![vec![]; n];
+    // il numero del primo fotogramma sta davanti ai pacchetti, quattro byte
+    let (mut pos, mut last) = (if time.is_some() { 4 } else { 0 }, usize::MAX);
+    for p in places {
         let k = find(tracks, p.track)?;
-        let s = if pcm[k] > 0 { (p.data.len() as u32 / pcm[k].max(1)).max(1) } else { 1 };
+        let s = if pcm[k] > 0 { (p.len as u32 / pcm[k].max(1)).max(1) } else { 1 };
         match chunks[k].last_mut() {
             Some(c) if last == k && pcm[k] == 0 => c.1 += s,
             _ => chunks[k].push((pos, s)),
         }
         mine[k].push(p);
-        (pos, last) = (pos + p.data.len() as u64, k);
+        (pos, last) = (pos + p.len as u64, k);
     }
-    // il numero del primo fotogramma sta in coda ai dati, quattro byte
-    let tail = if time.is_some() { 4 } else { 0 };
-    let pos = pos + tail;
     let big = co64 || pos + 1024 * 1024 > u32::MAX as u64;
     let mdat_head = if pos + 8 > u32::MAX as u64 { 16 } else { 8 };
     // gli id originali se validi (non nulli e distinti), altrimenti 1, 2, ...
@@ -691,7 +736,7 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
                 at += c;
             }
             stbl.extend(full(b"stsc", 0, 0, &[&u32s(&[sc.len() as u32]), &e]));
-            let sizes: Vec<u32> = ps.iter().map(|p| p.data.len() as u32).collect();
+            let sizes: Vec<u32> = ps.iter().map(|p| p.len as u32).collect();
             stbl.extend(if pcm[k] > 0 {
                 full(b"stsz", 0, 0, &[&u32s(&[pcm[k], total as u32])])
             } else if sizes.windows(2).all(|w| w[0] == w[1]) && !sizes.is_empty() {
@@ -745,7 +790,7 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
         let mut next = ids.iter().max().unwrap_or(&0) + 1;
         if let Some(t) = time {
             let dur = durs.iter().copied().max().unwrap_or(0) as u64;
-            traks.extend(timecode_trak(t, next, dur, base + pos - tail, big));
+            traks.extend(timecode_trak(t, next, dur, base, big));
             next += 1;
         }
         let mut mv = vec![0; 16];
@@ -776,8 +821,7 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
     };
     let size = build(0, &mut durs)?.len() as u64;
     let moov = build(ftyp.len() as u64 + size + mdat_head, &mut durs)?;
-    let mut v = Vec::with_capacity(ftyp.len() + moov.len() + mdat_head as usize + pos as usize);
-    v.extend(ftyp);
+    let mut v = ftyp;
     v.extend(moov);
     if mdat_head == 16 {
         v.extend(1u32.to_be_bytes());
@@ -786,9 +830,6 @@ pub(crate) fn mux_with(tracks: &[Track], packets: &[Packet], meta: &Meta, co64: 
     } else {
         v.extend((pos as u32 + 8).to_be_bytes());
         v.extend(b"mdat");
-    }
-    for &i in &order {
-        v.extend(&packets[i].data);
     }
     if let Some(t) = time {
         v.extend(t.frame.to_be_bytes());

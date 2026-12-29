@@ -5,6 +5,7 @@
 //! `officina [--chiedi] nome|file.deb|file.rpm|file.sh|file.exe|https://github.com/chi/cosa|https://…exe`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
 //! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥compilato in⇥descrizione`
 //! cosa installerebbe, `|riga` quello che dice chi compila, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
+mod anteprime;
 mod app;
 mod appimage;
 mod cantiere;
@@ -13,6 +14,8 @@ mod flatpak;
 mod progetto;
 mod rete;
 mod rpm;
+mod script;
+mod sito;
 mod steam;
 mod windows;
 
@@ -48,6 +51,7 @@ fn main() {
         a.remove(0);
     }
     let r = match &a[..] {
+        [cosa] if sito::suo(cosa) => sito::fai(chiedi),
         [cosa] if windows::suo(cosa) => windows::fai(cosa, chiedi),
         [cosa] => app::fai(cosa, chiedi),
         _ => Err("si usa così: officina nome, officina file.deb, oppure officina link".into()),

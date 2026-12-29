@@ -5,8 +5,13 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Dizionario isolato italiano-inglese (dati in desk/src/apps/dict.txt), finestra a comandi.
+# Dizionario isolato (dati nel file di sistema, lettore `haiku-dizionario`), finestra a comandi.
 # Si compila con `apps/build.sh`.
+[dependencies]
+haiku-dizionario = { path = "../../dizionario" }
+haiku-testo = { path = "../testocore" }
+haiku-memcore = { path = "../../memcore" }
+
 [workspace]
 
 [profile.release]

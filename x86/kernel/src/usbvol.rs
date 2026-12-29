@@ -258,11 +258,7 @@ fn minutes(d: Option<Date>) -> u32 {
 /// Contenuto del file numero `h`, quando la scrivania lo apre o lo copia.
 fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
     if h & crate::kfs::DI_CASA != 0 {
-        if h & crate::kfs::DI_FILM != 0 {
-            // Un filmato si guarda a pezzi (`fetch_at`): intero non serve a nessuno e può non starci.
-            return Err("Il filmato è troppo grande per copiarlo");
-        }
-        return if h & crate::kfs::DI_FOTO != 0 { crate::kfs::foto_leggi(h, usize::MAX) } else { crate::kfs::musica_leggi(h) };
+        return crate::kfs::casa_leggi(h);
     }
     let r = load(h);
     if cfg!(feature = "usb-test") {
@@ -361,6 +357,7 @@ pub fn reset(fs: &mut Fs) {
 /// Un passo per giro: una chiavetta staccata o nuova, le sue partizioni, o una cartella. Rende il
 /// testo di un avviso (titolo, corpo) quando c'è qualcosa da dire.
 pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
+    let _t = crate::misure::qui(crate::misure::USB);
     let s = state();
     let here = crate::usbhid::disks();
     let gone = |u: &Usb| here.iter().all(|h| h.0 != u.disk.blocks.id);
@@ -651,6 +648,11 @@ fn place(path: &str) -> Option<(&'static mut Usb, usize, String)> {
 fn entry(v: &mut Box<dyn Vfs>, path: &str) -> Result<haiku_vol::Entry, haiku_vol::Error> {
     let (dir, name) = path.rsplit_once('/').ok_or(haiku_vol::Error::NotFound)?;
     v.list(if dir.is_empty() { "/" } else { dir })?.into_iter().find(|e| e.name == name).ok_or(haiku_vol::Error::NotFound)
+}
+
+/// I nomi dei volumi delle chiavette collegate.
+pub fn volumi() -> Vec<String> {
+    state().usbs.iter().filter(|u| !u.ejected).flat_map(|u| u.names.iter().cloned()).collect()
 }
 
 /// In lettura, in un file nuovo o al posto di uno che c'è. La cartella deve esistere; `modifica`

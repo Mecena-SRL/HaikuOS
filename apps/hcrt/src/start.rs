@@ -1,34 +1,37 @@
 //! Avvio, uscita, argomenti, thread, segnali, salti: quello che la libreria di Microsoft fa prima e dopo `main`.
 use crate::*;
+#[cfg(target_arch = "x86_64")]
 use core::arch::naked_asm;
 use core::ptr::null_mut;
 
 type Call = Option<unsafe extern "C" fn()>;
 
 /// Da qui parte il programma: `peb`, e l'elenco di `load_pe` (ingresso, quante librerie, base e avvio di ognuna).
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn haiku_start(peb: usize, list: *const usize) -> ! {
     naked_asm!("sub rsp, 40", "call {}", "add rsp, 40", "jmp rax", sym begin)
 }
-unsafe extern "C" fn begin(peb: usize, list: *const usize) -> usize {
+pub unsafe extern "C" fn begin(peb: usize, list: *const usize) -> usize {
     SLOT = TlsAlloc();
     low::init();
     stdlib::init();
+    old::init();
     for i in 0..*list.add(1) { seh::module(*list.add(2 + 2 * i)); }
-    seh::module(*((peb + 0x10) as *const usize));
+    seh::module(*((peb + IMAGE) as *const usize));
     HaikuFault(seh::haiku_fault as *const () as usize);
     if attach(list.add(1), 1) != 0 {
         fmt::complain(format_args!("Una libreria del programma non è partita.\n"));
         ExitProcess(1);
     }
-    callbacks(*((peb + 0x10) as *const usize));
+    callbacks(*((peb + IMAGE) as *const usize));
     *list
 }
 /// Avvia le librerie di `list` (quante, poi base e avvio di ognuna). `early`: col programma, non dopo. Dà la base di quella
 /// che non ne vuole sapere, o zero.
 unsafe fn attach(list: *const usize, early: usize) -> usize {
-    type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
+    type Main = unsafe extern "system" fn(usize, u32, usize) -> i32;
     for i in 0..*list {
         let (base, main) = (*list.add(1 + 2 * i), *list.add(2 + 2 * i));
         callbacks(base);
@@ -66,9 +69,10 @@ k! {
 /// Funzioni che un modulo vuole chiamate prima di tutto (cartella TLS).
 unsafe fn callbacks(base: usize) {
     let u = |at: usize| (at as *const u32).read_unaligned() as usize;
-    let dir = u(base + u(base + 0x3C) + 24 + 112 + 72);
+    const N: usize = size_of::<usize>();
+    let dir = u(base + u(base + 0x3C) + 24 + 80 + 4 * N + 72);
     if dir == 0 { return; }
-    let mut at = *((base + dir + 24) as *const *const Option<unsafe extern "C" fn(usize, u32, usize)>);
+    let mut at = *((base + dir + 3 * N) as *const *const Option<unsafe extern "system" fn(usize, u32, usize)>);
     while !at.is_null() {
         let Some(f) = *at else { break };
         f(base, 1, 0);
@@ -76,7 +80,7 @@ unsafe fn callbacks(base: usize) {
     }
 }
 #[no_mangle]
-unsafe extern "C" fn DllMainCRTStartup(_h: usize, _why: u32, _x: usize) -> i32 {
+unsafe extern "system" fn DllMainCRTStartup(_h: usize, _why: u32, _x: usize) -> i32 {
     1
 }
 
@@ -134,6 +138,7 @@ unsafe fn args() {
     let a: Vec<_> = v.iter().map(|a| low::back(null_mut(), 0, narrow(a))).chain([null_mut()]).collect();
     let w: Vec<_> = v.iter().map(|a| give(&[a, &[0][..]].concat())).chain([null_mut()]).collect();
     (__argc, __argv, __wargv) = (v.len() as i32, give(&a), give(&w));
+    (old::_pgmptr, old::_wpgmptr) = (*__argv, *__wargv);
 }
 
 // Uscita.
@@ -188,7 +193,7 @@ c! {
     /// Per chi tiene da sé la sua tabella (`begin`, `end`) e la chiama uscendo.
     fn __dllonexit(f: Call, begin: *mut *mut Call, end: *mut *mut Call) -> Call {
         let n = (*end).offset_from(*begin) as usize;
-        let p = stdlib::realloc(*begin as *mut u8, 8 * (n + 1)) as *mut Call;
+        let p = stdlib::realloc(*begin as *mut u8, size_of::<Call>() * (n + 1)) as *mut Call;
         if p.is_null() { return None; }
         *p.add(n) = f;
         (*begin, *end) = (p, p.add(n + 1));
@@ -264,6 +269,7 @@ unsafe fn tail<T: Copy + Into<u32>>(mut p: *mut T) -> *mut T {
 
 /// `setjmp`: registri da conservare, nella forma di `_JUMP_BUFFER`. `longjmp` li rimette, senza chiudere i blocchi
 /// `__finally` in mezzo.
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn _setjmpex(buf: *mut u8, frame: usize) -> i32 {
@@ -275,6 +281,7 @@ pub unsafe extern "C" fn _setjmpex(buf: *mut u8, frame: usize) -> i32 {
         "movups [rcx+176], xmm11", "movups [rcx+192], xmm12", "movups [rcx+208], xmm13", "movups [rcx+224], xmm14", "movups [rcx+240], xmm15",
         "xor eax, eax", "ret")
 }
+#[cfg(target_arch = "x86_64")]
 #[no_mangle]
 #[unsafe(naked)]
 pub unsafe extern "C" fn longjmp(buf: *mut u8, v: i32) -> ! {
@@ -286,10 +293,15 @@ pub unsafe extern "C" fn longjmp(buf: *mut u8, v: i32) -> ! {
         "movups xmm11, [rcx+176]", "movups xmm12, [rcx+192]", "movups xmm13, [rcx+208]", "movups xmm14, [rcx+224]", "movups xmm15, [rcx+240]",
         "jmp [rcx+80]")
 }
+#[cfg(target_arch = "x86_64")]
 macro_rules! same { ($($n:ident = $t:path;)*) => { $( #[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn $n() { naked_asm!("jmp {}", sym $t) } )* } }
-/// I nomi del C++ che i programmi collegati alla vecchia `msvcrt` cercano.
-#[export_name = "?terminate@@YAXXZ"]
+/// I nomi del C++ che i programmi collegati alla vecchia `msvcrt` cercano. A 32 bit ci vuole `_` davanti, che `pe.rs` conosce: il
+/// collegatore non esporta quelli che cominciano per `?`.
+#[cfg_attr(target_arch = "x86_64", export_name = "?terminate@@YAXXZ")]
+#[cfg_attr(target_arch = "x86", export_name = "_?terminate@@YAXXZ")]
 unsafe extern "C" fn cxx_terminate() -> ! { cxx::terminate() }
-#[export_name = "??1type_info@@UEAA@XZ"]
+#[cfg_attr(target_arch = "x86_64", export_name = "??1type_info@@UEAA@XZ")]
+#[cfg_attr(target_arch = "x86", export_name = "_??1type_info@@UAE@XZ")]
 unsafe extern "C" fn type_info_gone(_t: usize) {}
+#[cfg(target_arch = "x86_64")]
 same! { _setjmp = _setjmpex; setjmp = _setjmpex; __intrinsic_setjmp = _setjmpex; __intrinsic_setjmpex = _setjmpex; }

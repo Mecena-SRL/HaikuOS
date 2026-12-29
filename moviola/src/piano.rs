@@ -25,9 +25,9 @@ pub struct Strato {
     pub tinta: [f32; 4],
 }
 
-/// Un suono che si sente fra due istanti della sequenza.
+/// Un pezzo che si vede o si sente, fra due istanti della sequenza.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Suono {
+pub struct Tratto {
     pub pezzo: Id,
     pub da: Tempo,
     pub a: Tempo,
@@ -124,18 +124,18 @@ impl Film {
         Some(o)
     }
 
-    /// I suoni di una sequenza fra `da` e `a`.
-    pub fn suoni(&self, serie: Id, camera: Id, da: Tempo, a: Tempo) -> Vec<Suono> {
-        let (vive, aperti) = (self.vive(serie, camera, "a"), self.aperti(da, a));
+    /// I pezzi di una sequenza fra `da` e `a`, coi passaggi ai capi: `v` immagini, `a` suoni.
+    pub fn tratti(&self, serie: Id, camera: Id, specie: &str, da: Tempo, a: Tempo) -> Vec<Tratto> {
+        let (vive, aperti) = (self.vive(serie, camera, specie), self.aperti(da, a));
         let mut v = Vec::new();
         for (id, p) in self.tutti::<Pezzo>().filter(|(_, p)| !p.spento && p.alternativa == 0 && vive.contains_key(&p.traccia)) {
             let (mut x, mut y) = (p.a, p.fine());
-            for q in aperti.iter().filter(|q| q.p.esce != 0 && q.p.entra != 0) {
+            for q in &aperti {
                 x = if q.p.entra == id { x.min(q.da) } else { x };
                 y = if q.p.esce == id { y.max(q.a) } else { y };
             }
             if x < a && da < y {
-                v.push(Suono { pezzo: id, da: x.max(da), a: y.min(a) });
+                v.push(Tratto { pezzo: id, da: x.max(da), a: y.min(a) });
             }
         }
         v
@@ -265,14 +265,14 @@ mod tests {
         let a = film.tracce(s)[1].0;
         let uno = film.metti(Pezzo { traccia: a, lungo: f(100), entra: f(10), ..Default::default() });
         let due = film.metti(Pezzo { traccia: a, a: f(100), lungo: f(100), valori: Valori::leggi("vol -20|pan 1").unwrap(), ..Default::default() });
-        assert_eq!(film.suoni(s, 0, f(90), f(110)).len(), 2);
-        assert_eq!(film.suoni(s, 0, f(90), f(100)), [Suono { pezzo: uno, da: f(90), a: f(100) }]);
+        assert_eq!(film.tratti(s, 0, "a", f(90), f(110)).len(), 2);
+        assert_eq!(film.tratti(s, 0, "a", f(90), f(100)), [Tratto { pezzo: uno, da: f(90), a: f(100) }]);
         assert!(vicino(film.forza(uno, f(5))[0], 0.5) && vicino(film.forza(uno, f(50))[0], 1.0));
         assert!(film.forza(due, f(150))[0] == 0.0 && vicino(film.forza(due, f(150))[1], 0.1));
         // Nel passaggio si sentono insieme, e la forza non cala.
         film.cambia::<Pezzo>(due).unwrap().valori = Valori::default();
         film.metti(Passaggio { esce: uno, entra: due, avanti: f(10), dopo: f(10), ..Default::default() });
-        assert_eq!(film.suoni(s, 0, f(90), f(100)).len(), 2);
+        assert_eq!(film.tratti(s, 0, "a", f(90), f(100)).len(), 2);
         for t in [90, 95, 100, 107] {
             let (x, y) = (film.forza(uno, f(t))[0], film.forza(due, f(t))[0]);
             assert!(vicino(x * x + y * y, 1.0), "{t}: {x} {y}");
@@ -280,6 +280,6 @@ mod tests {
         // Una traccia da sola fa tacere le altre.
         let m = film.tracce(s)[2].0;
         film.cambia::<Traccia>(m).unwrap().sola = true;
-        assert!(film.suoni(s, 0, 0, f(200)).is_empty());
+        assert!(film.tratti(s, 0, "a", 0, f(200)).is_empty());
     }
 }

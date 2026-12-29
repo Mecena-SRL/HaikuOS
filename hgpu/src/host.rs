@@ -28,6 +28,13 @@ impl Dma {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Stacca i primi `n` byte, se ci sono: da qui in poi sono di chi li riceve.
+    pub fn cut(&mut self, n: usize) -> Option<Dma> {
+        self.len = self.len.checked_sub(n)?;
+        let head = Dma { at: self.at, len: n, bus: self.bus };
+        (self.at, self.bus) = (self.at + n, self.bus + n as u64);
+        Some(head)
+    }
     pub fn bytes(&mut self) -> &mut [u8] {
         // SAFETY: promesso a `new`.
         unsafe { from_raw_parts_mut(self.at as *mut u8, self.len) }
@@ -52,4 +59,11 @@ pub trait Host {
     fn clean(&self, _at: usize, _len: usize) {}
 
     fn now_us(&self) -> u64;
+
+    /// Per chi si sta lavorando adesso, e quanto ha lavorato la scheda `k` per qualcuno: per chi tiene i conti
+    /// (docs/monitor.md).
+    fn who(&self) -> u8 {
+        0
+    }
+    fn worked(&mut self, _k: usize, _who: u8, _us: u64) {}
 }

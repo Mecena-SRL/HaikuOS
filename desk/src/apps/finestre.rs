@@ -89,6 +89,8 @@ struct Programma {
     cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
+    /// Era un programma di installazione: l'app che ha lasciato, o perché non si può fare.
+    lasciata: Option<Result<Vec<u8>, String>>,
     /// La sua voce nel motore del suono, e quanti fotogrammi le ha dato.
     voce: Option<Box<dyn Voce>>,
     dati_voce: u64,
@@ -101,6 +103,10 @@ struct Programma {
 /// (`--test-type`), disegnato dal processore dentro il processo che ha la finestra; e i suoi processi si aspettano a
 /// vicenda anche su un computer lento.
 const CROMO: &str = "--no-sandbox --test-type --disable-gpu --disable-software-rasterizer --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
+/// Chrome o Edge.
+fn cromo(entry: &str) -> bool {
+    ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e))
+}
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
@@ -139,12 +145,18 @@ impl Programma {
         let via = r.err.len().saturating_sub(2000);
         r.err.drain(..via);
         let Some(c) = r.code() else { return };
-        let e = String::from_utf8_lossy(&r.err).trim().into();
+        let e: String = String::from_utf8_lossy(&r.err).trim().into();
         self.fine = Some(match (c, self.prese.is_empty()) {
-            (0, _) => String::new(),
+            // A chi installa può mancare un pezzo anche se dice che è andata bene: può essersi fermato un programma che ha chiamato.
+            (0, _) if !(r.installa && e.contains("HaikuOS")) => String::new(),
             (_, true) if r.err.is_empty() => format!("{} ({c})", crate::lang::tr("È finito senza aprire finestre")),
             _ => e,
         });
+        if r.installa {
+            self.lasciata = crate::exe::raccolta(r);
+            // Che cosa ne è venuto lo dice la scheda.
+            if self.lasciata.is_some() { self.fine = Some(String::new()); }
+        }
         self.run = None;
     }
 
@@ -179,8 +191,9 @@ impl Programma {
             dati.extend(file);
             args.push(file.map_or(p, nome));
         }
-        if ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e)) {
-            args.splice(1..1, CROMO.split(' ').map(Into::into));
+        if cromo(entry) {
+            let sito = crate::pacchetti::app(self.n).and_then(|a| a.site).map(|s| format!("--app={s}"));
+            args.splice(1..1, CROMO.split(' ').map(Into::into).chain(sito));
         }
         (args, dati)
     }
@@ -207,7 +220,11 @@ impl Programma {
         let qui = if windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
-        Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))
+        let mut r = Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))?;
+        if !windows || cromo(&a.entry) {
+            r.scarica();
+        }
+        Ok(r)
     }
 
     fn tasto(&mut self, id: u32, code: u8, char: u32, down: bool, m: Mods) {
@@ -241,12 +258,12 @@ impl Programma {
     }
 
     /// La persona ha scelto (o no) i file per la finestra `id`: adesso il programma li vede.
-    fn risponde(&mut self, fs: &Fs, id: u32, f: &Filo) {
+    fn risponde(&mut self, fs: &mut Fs, id: u32, f: &Filo) {
         let Some(r) = &mut self.run else { return };
         let v: Vec<String> = match &f.scelto {
-            Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
-                self.cartella = Some(if fs.node(i).is_dir() { i } else { fs.node(i).parent });
-                r.mostra(fs, i)
+            Some(Scelto::File(v)) => v.iter().filter_map(|&i| {
+                self.cartella = Some(if fs.get(i)?.is_dir() { i } else { fs.node(i).parent });
+                Some(r.mostra(fs, i))
             }).collect(),
             Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {
                 self.cartella = Some(*d);
@@ -272,7 +289,7 @@ impl Programma {
         let Some(io) = di(id) else { return Vec::new() };
         // Un sottomenu è del menu che lo apre: si risale fino alla finestra.
         let di_chi = |w: &Window| (0..8).fold(w.owner, |o, _| di(o).filter(|p| p.popup).map_or(o, |p| p.owner));
-        v.iter().filter(|w| w.popup && di_chi(w) == id).map(|w| (w.id, Rect::new(w.x - io.x, w.y - io.y, w.w, w.h))).collect()
+        v.iter().filter(|w| w.popup && w.w > 0 && di_chi(w) == id).map(|w| (w.id, Rect::new(w.x - io.x, w.y - io.y, w.w, w.h))).collect()
     }
 }
 
@@ -324,7 +341,7 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, lasciata: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
@@ -352,8 +369,12 @@ impl Finestra {
     fn titolo(&self) -> (String, bool) {
         let nome = self.kind().name();
         let mut g = self.g.borrow_mut();
+        let n = g.n;
         // Con le sue linguette nella nostra barra, il documento lo dicono loro.
         let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
+        // Un sito che non si è ancora dato un titolo mette il suo indirizzo.
+        let indirizzo = |s: String| s.strip_prefix("https://").is_some_and(|s| t.starts_with(s.trim_end_matches('/')));
+        let t = if t.contains('.') && crate::pacchetti::app(n).and_then(|a| a.site).is_some_and(indirizzo) { "" } else { t };
         // «Programma - [documento]» o «documento - Programma».
         let doc = |t: &str| t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).map(String::from);
         if let Some(t) = t.strip_prefix(nome).and_then(|t| doc(t.strip_prefix(" - ")?)) { return (t, true) }
@@ -492,6 +513,12 @@ impl App for Finestra {
     fn kind(&self) -> AppKind {
         AppKind::Pkg(self.g.borrow().n)
     }
+    fn guscio(&self) -> crate::app::Guscio {
+        crate::app::Guscio::Di(crate::pacchetti::origine_nome(crate::pacchetti::origine(self.g.borrow().n)).unwrap_or("Linux"))
+    }
+    fn peso(&self) -> Option<(u64, u64)> {
+        self.g.borrow().run.as_ref().map(Run::peso)
+    }
     fn title(&self, _fs: &Fs) -> String {
         let t = self.titolo().0;
         if t.is_empty() { self.kind().name().into() } else { t }
@@ -526,19 +553,20 @@ impl App for Finestra {
     }
     /// Vuole la rete per la prima volta, e resta fermo finché la persona non decide; o vuole aprire un indirizzo nel
     /// Browser, che è rete anche quella: si chiede ogni volta.
-    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+    fn fascia(&self, fs: &Fs) -> Option<Fascia> {
         let nome = self.kind().name();
         let mut g = self.g.borrow_mut();
         let r = g.run.as_mut()?;
-        let (testo, verbo, chiudi) = if r.asks_net() {
-            (crate::lang::tr("vuole usare la rete.").into(), ("Consenti", CONSENTI), NEGA)
+        let (sym, testo, verbo, chiudi) = if r.asks_net() {
+            (Sym::Wifi, crate::lang::tr("vuole usare la rete.").into(), ("Consenti", CONSENTI), NEGA)
         } else {
-            let l = r.screen().link.as_ref()?;
-            let sito = l.split('/').nth(2).unwrap_or("");
-            (format!("{} {}.", crate::lang::tr("vuole aprire"), sito.rsplit('@').next().unwrap_or("")), ("Apri", APRI), LASCIA)
+            let l = r.screen().link.clone()?;
+            // Dei file, solo quelli della persona.
+            let cosa = if l.starts_with('/') { &fs.node(r.vero(fs, &l)?).name } else { l.split('/').nth(2).and_then(|s| s.rsplit('@').next()).unwrap_or("") };
+            (if l.starts_with('/') { Sym::Doc } else { Sym::Wifi }, format!("{} {cosa}.", crate::lang::tr("vuole aprire")), ("Apri", APRI), LASCIA)
         };
         Some(Fascia {
-            sym: Sym::Wifi,
+            sym,
             testo: format!("«{nome}» {testo}"),
             avviso: false,
             verbo: Some((verbo.0.into(), verbo.1, crate::ui::Peso::Principale)),
@@ -564,6 +592,9 @@ impl App for Finestra {
         g.turno(cx);
         if let Some((nome, pdf)) = g.run.as_mut().and_then(|r| r.screen().print.take()) {
             stampato(cx, &nome, pdf);
+        }
+        if let Some(b) = g.lasciata.take() {
+            self.chiede.push(Chiede::Apri(Box::new(super::installer::Installer::pronto(cx.fs, b))));
         }
         // Le finestre nuove: la prima in questo foglio, se è vuoto, le altre in fogli loro.
         let nuove: Vec<_> = g.run.as_mut().map_or(Vec::new(), |r| r.screen().windows.iter().filter(|w| !w.popup).map(|w| (w.id, w.w, w.h)).collect());
@@ -649,7 +680,7 @@ impl App for Finestra {
         let mut g = self.g.borrow_mut();
         let Some(r) = &mut g.run else { return };
         // Da adesso il programma vede questi.
-        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        r.screen().dropped = ids.iter().filter_map(|&i| cx.fs.exists(i).then(|| r.mostra(cx.fs, i))).collect();
         g.manda(id, Event::Drop { x, y });
     }
 
@@ -778,8 +809,10 @@ impl App for Finestra {
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if id == APRI || id == LASCIA {
-            let l = self.g.borrow_mut().run.as_mut().and_then(|r| r.screen().link.take());
-            cx.reqs.extend(l.filter(|_| id == APRI).map(|l| Req::To(AppKind::Browser, l)));
+            let mut g = self.g.borrow_mut();
+            let Some(r) = &mut g.run else { return };
+            let l = r.screen().link.take().filter(|_| id == APRI);
+            cx.reqs.extend(l.and_then(|l| if l.starts_with('/') { r.vero(cx.fs, &l).map(Req::Open) } else { Some(Req::To(AppKind::Browser, l)) }));
         } else if id == CONSENTI || id == NEGA {
             self.g.borrow_mut().run.iter_mut().for_each(|r| r.allow_net(id == CONSENTI));
         } else if id >= SUE {

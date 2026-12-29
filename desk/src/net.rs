@@ -170,6 +170,54 @@ pub fn senza_driver() -> Vec<String> {
     f()
 }
 
+/// I tipi di `Via`, nell'ordine in cui passano per indice nel testo qui sotto.
+const TIPI: [&str; 5] = ["cavo", "Wi-Fi", "USB", "cellulare", "tunnel"];
+
+/// Stato di rete e VPN come testo, dal kernel alla scrivania fuori (`da_testo` lo rilegge).
+pub fn in_testo(schede: &[Scheda], vie: &[Via], senza: &[String], vpn: crate::vpn::Stato) -> String {
+    use crate::vpn::Stato as V;
+    let hex = |a: Option<[u8; 4]>| a.map_or_else(|| String::from("-"), |a| alloc::format!("{:x}", u32::from_be_bytes(a)));
+    let (v, rx, tx) = match vpn {
+        V::Manca => (0, 0, 0),
+        V::Spenta => (1, 0, 0),
+        V::SenzaRete => (2, 0, 0),
+        V::SenzaServer => (3, 0, 0),
+        V::Collego => (4, 0, 0),
+        V::Attiva(rx, tx) => (5, rx, tx),
+    };
+    let mut t = alloc::format!("P\t{v}\t{rx}\t{tx}\n");
+    for s in schede {
+        t += &alloc::format!("S\t{}\t{}\t{}\t{}\t{}\n", s.nome, hex(Some(s.ip)), hex(s.router), hex(s.dns), s.mano as u8);
+    }
+    for f in vie {
+        let tipo = TIPI.iter().position(|&x| x == f.tipo).unwrap_or(0);
+        t += &alloc::format!("V\t{}\t{tipo}\t{}\t{}\t{}\t{}\t{}\n", f.nome, f.sana as u8, f.ritardo_ms, f.velocita, f.capacita, f.flussi);
+    }
+    for d in senza {
+        t += &alloc::format!("D\t{d}\n");
+    }
+    t
+}
+
+/// (schede, rete unica, senza driver, VPN); le righe rovinate si saltano.
+pub fn da_testo(t: &str) -> (Vec<Scheda>, Vec<Via>, Vec<String>, crate::vpn::Stato) {
+    use crate::vpn::Stato as V;
+    let (mut schede, mut vie, mut senza, mut vpn) = (Vec::new(), Vec::new(), Vec::new(), V::Manca);
+    let ip = |x: &str| u32::from_str_radix(x, 16).ok().map(u32::to_be_bytes);
+    for r in t.lines() {
+        let c: Vec<&str> = r.split('\t').collect();
+        let n = |i: usize| c.get(i).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        match c[..] {
+            ["P", v, ..] => vpn = [V::Manca, V::Spenta, V::SenzaRete, V::SenzaServer, V::Collego].get(v.parse().unwrap_or(0)).copied().unwrap_or(V::Attiva(n(2), n(3))),
+            ["S", nome, a, router, dns, _] => schede.push(Scheda { nome: nome.into(), ip: ip(a).unwrap_or_default(), router: ip(router), dns: ip(dns), mano: n(5) != 0 }),
+            ["V", nome, ..] => vie.push(Via { nome: nome.into(), tipo: TIPI.get(n(2) as usize).copied().unwrap_or("cavo"), sana: n(3) != 0, ritardo_ms: n(4) as u32, velocita: n(5), capacita: n(6), flussi: n(7) as u32 }),
+            ["D", d] => senza.push(d.into()),
+            _ => {}
+        }
+    }
+    (schede, vie, senza, vpn)
+}
+
 /// Velocità leggibile da byte/s: «12,5 Mbit/s» sotto i 100, poi intera.
 pub fn mbit(bps: u64) -> String {
     let k = bps * 8 / 100_000;

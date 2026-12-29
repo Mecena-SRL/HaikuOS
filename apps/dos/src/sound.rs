@@ -18,6 +18,9 @@ pub(crate) struct Sound {
     pub out: Vec<i16>,
     /// Campioni fatti dall'accensione.
     pub done: u64,
+    /// Il suono di Windows che sta uscendo, e da ripetere finché non lo si ferma.
+    pub wave: VecDeque<i16>,
+    pub repeat: Vec<i16>,
     sine: [f32; 1024],
     /// 10^(-dB/20) a passi di un quarto di dB.
     gain: [f32; 385],
@@ -62,6 +65,32 @@ fn sine(i: usize) -> f32 {
     sign * x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))))
 }
 
+/// I campioni di un `.WAV` PCM, mono a `RATE` al secondo.
+fn wave(w: &[u8]) -> Option<Vec<i16>> {
+    if w.get(..4)? != b"RIFF" || w.get(8..12)? != b"WAVE" { return None; }
+    let (mut at, mut format) = (12, None);
+    loop {
+        let head = w.get(at..at + 8)?;
+        let size = u32::from_le_bytes(head[4..].try_into().ok()?) as usize;
+        let body = &w[at + 8..at.saturating_add(8).saturating_add(size).min(w.len())];
+        let le = |i: usize| body.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        match &head[..4] {
+            b"fmt " => format = Some((le(0), le(2) as usize, le(4) as u32 | (le(6) as u32) << 16, le(14))),
+            b"data" => {
+                let (kind, channels, hz, bits) = format?;
+                if kind != 1 || !(1..=2).contains(&channels) || !(1000..=96_000).contains(&hz) || !matches!(bits, 8 | 16) { return None; }
+                let step = channels * bits as usize / 8;
+                let frames = body.len() / step;
+                // Del secondo canale si fa a meno: basta il primo.
+                let one = |i: usize| if bits == 8 { (body[i * step] as i16 - 128) << 8 } else { i16::from_le_bytes([body[i * step], body[i * step + 1]]) };
+                return Some((0..(frames as u64 * RATE as u64 / hz as u64) as usize).map(|i| one((i as u64 * hz as u64 / RATE as u64) as usize)).collect());
+            }
+            _ => {}
+        }
+        at = at.saturating_add(8 + size + (size & 1));
+    }
+}
+
 impl Sound {
     pub fn new() -> Sound {
         let mut gain = [0.0; 385];
@@ -69,7 +98,7 @@ impl Sound {
         for v in gain.iter_mut() { *v = g; g *= 0.971_627_96; }
         gain[384] = 0.0;
         Sound {
-            out: Vec::new(), done: 0, sine: core::array::from_fn(sine), gain, reg: [0; 256], addr: 0,
+            out: Vec::new(), done: 0, wave: VecDeque::new(), repeat: Vec::new(), sine: core::array::from_fn(sine), gain, reg: [0; 256], addr: 0,
             ops: [Op { phase: 0.0, level: SILENT, stage: 3 }; 18], timer_end: [0; 2], status: 0,
             replies: VecDeque::new(), command: Vec::new(), time_constant: 165, block: 2048, left: 0, auto: false,
             paused: false, ended: false, speaker_on: true, sample: 128, step: 0, in_reset: false, dma_at: [0; 2], dma_count: [0; 2],
@@ -226,6 +255,18 @@ impl Sound {
         mix
     }
 
+    /// Suona un file `.WAV` PCM (8 o 16 bit); quello di prima si ferma.
+    pub fn play(&mut self, wav: &[u8], repeat: bool) -> bool {
+        self.stop();
+        let Some(samples) = wave(wav) else { return false };
+        if repeat { self.repeat = samples; } else { self.wave = samples.into(); }
+        true
+    }
+    pub fn stop(&mut self) {
+        self.wave.clear();
+        self.repeat.clear();
+    }
+
     /// Fa il prossimo campione. Vero: la Sound Blaster ha finito un blocco (IRQ 7).
     pub fn tick(&mut self, ram: &[u8], port61: u8) -> bool {
         let mut irq = false;
@@ -260,6 +301,8 @@ impl Sound {
             self.square = (self.square + 1_193_182 / self.pit2) % RATE;
             s += if self.square < RATE / 2 { 4000.0 } else { -4000.0 };
         }
+        if self.wave.is_empty() { self.wave.extend(&self.repeat); }
+        s += self.wave.pop_front().unwrap_or(0) as f32;
         // Se nessuno lo prende, si tiene al massimo un secondo.
         if self.out.len() < RATE as usize { self.out.push(s.clamp(-32768.0, 32767.0) as i16); }
         self.done += 1;

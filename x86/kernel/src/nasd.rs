@@ -85,11 +85,11 @@ pub fn reload(accounts: &str, server: &str) {
         n.reg = reg;
         return;
     }
-    let Some(id) = tlsio::nas_identity() else {
+    let Some(id) = nas_identity() else {
         puts("[nasd] niente identità TLS (disco non pronto): servizi di rete spenti\n");
         return;
     };
-    let Some(cfg) = tlsio::nas_config(&id) else { return };
+    let Some(cfg) = nas_config(&id) else { return };
     let ssh_seed = match kfs::read("/sistema/ssh-host.seed").and_then(|v| <[u8; 32]>::try_from(v).ok()) {
         Some(s) => s,
         None => {
@@ -165,8 +165,14 @@ fn close_all(n: &mut Nasd) {
     }
 }
 
+/// Uno dei servizi per gli altri computer è acceso.
+pub fn acceso() -> bool {
+    st().is_some_and(|n| [DAV, SFTP, HNET].iter().any(|s| n.reg.is_on(s)))
+}
+
 /// Un giro: da chiamare dopo `nic::poll_all()`.
 pub fn poll() {
+    let _t = crate::misure::qui(crate::misure::NAS);
     let Some(n) = st() else { return };
     crate::hotspot::apply(n.reg.is_on("hotspot"), n.reg.is_on("dhcp"));
     let open: Vec<(u8, u16)> = [(DAV, 6u8), (SFTP, 6), (HNET, 6), ("vpn", 17), ("dhcp", 17)].iter().filter(|(id, _)| n.reg.is_on(id)).map(|&(id, p)| (p, n.reg.port(id))).collect();
@@ -329,4 +335,26 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
         nic::with(idx, |i| i.link.tcp(h).close());
     }
     dead || now - conn.last_ms > IDLE_MS
+}
+
+/// Identità TLS del NAS: il seme resta nel pool (creato al primo uso), il certificato è
+/// autofirmato e vale fino al 2049. I client devono fidarsi dell'impronta, come con SSH.
+pub fn nas_identity() -> Option<haiku_servertls::Identity> {
+    const FILE: &str = "/nas-tls.seed";
+    let seed: [u8; 32] = match crate::kfs::read(FILE).and_then(|v| v.try_into().ok()) {
+        Some(s) => s,
+        None => {
+            let s = crate::rng::bytes32();
+            if !crate::kfs::write(FILE, &s) {
+                return None;
+            }
+            s
+        }
+    };
+    Some(haiku_servertls::Identity::new(seed, "haiku-server.local", 1, "261201000000Z", "491201000000Z"))
+}
+
+/// Configurazione rustls del server con l'ora dell'RTC.
+pub fn nas_config(id: &haiku_servertls::Identity) -> Option<Arc<rustls::ServerConfig>> {
+    id.config(Arc::new(tlsio::RtcTime)).ok()
 }

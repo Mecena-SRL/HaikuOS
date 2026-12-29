@@ -238,6 +238,7 @@ fn rollback() -> bool {
 /// Avvio sano (scrivania in piedi da un minuto): lo slot avviato diventa quello buono.
 /// Se l'ultima prova non è partita, dà la build rimasta indietro (per l'avviso).
 pub fn confirm() -> Option<u32> {
+    let _t = crate::misure::qui(crate::misure::AGGIORNA);
     let d = disk()?;
     match slots::confirm(&d).ok()? {
         slots::Confirm::Promoted => log(&format!("build {} confermata dopo un avvio sano", updates::build())),
@@ -254,6 +255,7 @@ pub fn confirm() -> Option<u32> {
 /// Controllo automatico, che non ferma la scrivania: `start` lo comincia (solo su disco con gli slot), e un giro dopo l'altro si
 /// sa se è uscita una build più nuova.
 pub fn auto(start: Option<bool>) -> Option<u32> {
+    let _t = crate::misure::qui(crate::misure::AGGIORNA);
     static mut C: Option<Client<crate::netio::KConnector>> = None;
     // SAFETY: kernel a thread singolo.
     let c = unsafe { &mut *core::ptr::addr_of_mut!(C) };

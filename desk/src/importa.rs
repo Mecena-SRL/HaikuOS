@@ -51,7 +51,7 @@ fn micro(x: f64) -> i32 {
 }
 
 fn code(e: &str) -> bool {
-    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go")
+    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go" | "pyw" | "pl" | "rb" | "tcl" | "lua" | "php")
 }
 
 /// Il nome dice che è un file di testo, in qualunque codifica.
@@ -138,7 +138,49 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
     let id = fs.add(dir, name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w, h, cap }, data.len() as u64, mtime);
     let m = ex.map(meta_di).unwrap_or_default();
     fs.meta.insert(id, m);
+    // Il file vero va tenuto finché non è sul disco: in memoria c'è la copia ridotta.
+    if fs.disco.is_some() && fs.is_within(id, fs.home) {
+        fs.originali.insert(id, data.into());
+    }
     Ok(id)
+}
+
+/// Dal nome è una foto che il sistema sa mostrare.
+pub(crate) fn di_foto(name: &str) -> bool {
+    ["jpg", "jpeg", "png", "webp", "gif", "bmp"].contains(&crate::app::estensione(name).as_str())
+}
+
+/// Il file `id` l'ha scritto un programma: se è una foto torna a vedersi come una foto, e il file resta il suo.
+pub(crate) fn torna_foto(fs: &mut Fs, id: Id) {
+    if !fs.exists(id) || !matches!(fs.node(id).kind, Kind::Office(_)) {
+        return;
+    }
+    let n = fs.node_mut(id);
+    let Kind::Office(b) = core::mem::replace(&mut n.kind, Kind::Doc) else { return };
+    let (dir, nome, mtime) = (n.parent, n.name.clone(), n.mtime);
+    match import_photo(fs, dir, &nome, &b, mtime) {
+        Ok(tmp) => {
+            fs.prendi(id, tmp);
+            fs.originali.insert(id, b);
+        }
+        Err(_) => fs.node_mut(id).kind = Kind::Office(b),
+    }
+}
+
+/// Una foto di cui restano solo i pixel (un'istantanea appena fatta, un esempio, un sistema senza disco) torna un file: ai
+/// programmi installati serve quello.
+pub(crate) fn rifai(fs: &mut Fs, id: Id) {
+    if fs.get(id).is_some_and(|n| matches!(n.kind, Kind::Image { .. })) && !fs.is_remote(id) && !fs.originali.contains_key(&id) {
+        let f = match crate::app::estensione(&fs.node(id).name).as_str() {
+            "png" => image::Format::Png,
+            "gif" => image::Format::Gif,
+            "bmp" => image::Format::Bmp,
+            _ => image::Format::Jpeg,
+        };
+        if let Some(b) = file_a(fs, id, f, 4096, 92) {
+            fs.originali.insert(id, b);
+        }
+    }
 }
 
 /// La foto `id` come file JPEG da mandare (lato lungo al più 1024 px): nome e byte. Anche le foto generate
@@ -154,19 +196,24 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
 
 /// La foto `id` come file nel formato `f` (lato lungo al più 1024 px): per mandarla e per gli archivi.
 pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>> {
+    file_a(fs, id, f, 1024, 75)
+}
+
+/// Come `file_of`, col lato lungo al più `lato` e la qualità `q`.
+fn file_a(fs: &Fs, id: Id, f: image::Format, lato: i32, q: u8) -> Option<alloc::vec::Vec<u8>> {
     let Kind::Image { scene, seed, w, h, cap } = fs.node(id).kind else { return None };
     let mut b = if cap > 0 {
-        crate::foto_casa::pixel(fs, id, cap, 1024)?.into_owned()
+        crate::foto_casa::pixel(fs, id, cap, lato)?.into_owned()
     } else {
-        let k = 1024.min(w.max(h) as i32).max(16);
+        let k = lato.min(w.max(h) as i32).max(16);
         let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
         crate::art::photo(scene, seed, bw, bh, 0)
     };
-    if b.w.max(b.h) > 1024 {
-        let k = 1024_000 / b.w.max(b.h);
+    if b.w.max(b.h) > lato {
+        let k = lato * 1000 / b.w.max(b.h);
         b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
     }
-    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, 75).ok()
+    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, q).ok()
 }
 
 /// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha
