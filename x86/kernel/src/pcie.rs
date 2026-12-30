@@ -388,8 +388,8 @@ pub fn init() {
         // inserire uno switch con dentro qualcosa.
         let there = s.topo.as_slice().any(|g| g.parent == i);
         // Con lo schermo dietro la porta non si tolgono indirizzi: resta com'è, ma senza DMA.
-        let (out, screen) = s.outside.iter().find(|o| o.0 == f.bdf).map_or((false, false), |o| (true, o.1));
-        let empty = !there || out && !screen || cfg!(feature = "pcie-test");
+        let (out, screen) = s.outside.iter().find(|o| o.0 == f.bdf).map_or((cfg!(feature = "pcie-test"), false), |o| (true, o.1));
+        let empty = !there || out && !screen;
         let mut p = Port { idx: i, at: n, f, x, iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: !empty, inside: s.topo.hotplug_port_of(i).is_some() };
         if empty {
             forget(c, &mut s.topo, &p);

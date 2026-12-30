@@ -74,7 +74,8 @@ common() {
   local L=$1
   grep -E "pcie|PCIe|hotplug|DMA|prova:|misura" "$L"
   check "$L" "configurazione ECAM"
-  check "$L" "eventi MSI-X, ACS attivo, vuota"
+  # Il dock c'è dall'avvio.
+  if [[ "$L" == *dock.log ]]; then check "$L" "occupata all'avvio (trattata come appena inserita)"; else check "$L" "eventi MSI-X, ACS attivo, vuota"; fi
   check "$L" "[pcie-test] fine"
   check "$L" "framebuffer VBE con desktop"
   # Il dock c'è dall'avvio: nessun evento di inserimento.
