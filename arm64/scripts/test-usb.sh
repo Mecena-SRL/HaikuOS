@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# La scrivania ARM64 comandata dall'USB (xHCI sul PCI): tastiera dietro un hub e mouse, poi il mouse si
-# stacca e si attacca un puntatore assoluto. `uefi`: avviata da firmware con solo ACPI, come un server
+# La scrivania ARM64 comandata dall'USB (xHCI sul PCI): tastiera dietro un hub, mouse e due controller
+# di gioco finti (Xbox 360 e uno che si descrive da sé), poi il mouse si stacca e si attacca un puntatore assoluto. `uefi`: avviata da firmware con solo ACPI, come un server
 # (servono le cose di avvio/scripts/test-uefi.sh). PRONTO=1 per non ricompilare. KEEP=prefisso tiene le foto.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -14,13 +14,21 @@ else
   boot="-m 256M -kernel target/aarch64-unknown-none/release/haiku-arm64"
 fi
 D=$(mktemp -d)
+# I controller finti li muove la prova, scrivendo in un tubo.
+for k in x360 hid; do
+  mkfifo "$D/$k"
+  python3 ../x86/scripts/usb-pad-finto.py $k "$D/$k.sock" <>"$D/$k" >/dev/null &
+done
+for _ in $(seq 50); do [ -S "$D/x360.sock" ] && [ -S "$D/hid.sock" ] && break; sleep 0.1; done
 rm -f "$LOG"
 # Un thread solo per tutti i core: con più d'uno `device_add` di QEMU 8.2 può non tornare mai, perché
 # aspetta che i core escano dall'emulazione e i nostri, che girano sempre (`wfe` lì non dorme), non lo fanno.
 # shellcheck disable=SC2086
 timeout -k 5 170 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -accel tcg,thread=single -display none -serial "file:$LOG" $boot -device ramfb \
   -device qemu-xhci,id=x,p2=8,p3=8 -device usb-hub,bus=x.0,port=1,id=hub -device usb-kbd,bus=x.0,port=1.2,id=kbd \
-  -device usb-mouse,bus=x.0,port=2,id=mouse -qmp "unix:$D/q,server=on,wait=off" >/dev/null 2>&1 </dev/null &
+  -device usb-mouse,bus=x.0,port=2,id=mouse \
+  -chardev "socket,id=c1,path=$D/x360.sock" -device usb-redir,chardev=c1,bus=x.0,port=4 \
+  -chardev "socket,id=c2,path=$D/hid.sock" -device usb-redir,chardev=c2,bus=x.0,port=5 -qmp "unix:$D/q,server=on,wait=off" >/dev/null 2>&1 </dev/null &
 pid=$!
 python3 - "$D" "$LOG" <<'PY'
 import json, os, shutil, socket, sys, time
@@ -83,6 +91,14 @@ send(("rel", {"axis": "x", "value": 12}), ("rel", {"axis": "y", "value": -12}))
 click()
 v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"mouse: un clic apre il menu ({v:.0%})")
 key("esc"); becomes(lambda v: v < 0.05)
+for k in "x360", "hid":
+    def pad(what):
+        with open(f"{d}/{k}", "w") as p: p.write(what + "\n")
+        time.sleep(0.3)
+    pad("premi guida"); pad("lascia")
+    v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"{k}: il pulsante centrale apre il menu ({v:.0%})")
+    pad("premi b"); pad("lascia")
+    v = becomes(lambda v: v < 0.05); ok(v < 0.05, f"{k}-b: il menu si chiude ({v:.0%})")
 cmd("device_del", id="mouse")
 ok(wait("[usb] staccato"), "staccato il mouse")
 cmd("device_add", driver="usb-tablet", bus="x.0", port="3", id="tab")
@@ -93,14 +109,15 @@ v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"puntatore: il tocco apre il menu (
 sys.exit(bad)
 PY
 fail=$?
-kill $pid 2>/dev/null
-wait $pid 2>/dev/null
+kill $(jobs -p) 2>/dev/null
+wait 2>/dev/null
 rm -r "$D"
-grep -a "USB\|\[usb\]" "$LOG"
+grep -a "USB\|\[usb\]\|controller di gioco" "$LOG"
 check() { if grep -aqE "$1" "$LOG"; then echo "OK    $1"; else echo "FALLITO $1"; fail=1; fi; }
 check "\[ok\] hub USB alla porta 9: 8 porte"
 check "\[ok\] tastiera USB"
 check "\[ok\] mouse USB"
-check "\[ok\] USB: 1 controller xHCI, 2 dispositivi per la scrivania"
+check "\[ok\] controller di gioco: .*Xbox 360"
+check "\[ok\] USB: 1 controller xHCI, 4 dispositivi per la scrivania"
 if grep -aqE "ERRORE|\[errore\]|PANIC" "$LOG"; then echo "FALLITO errori nel seriale"; fail=1; fi
 exit $fail

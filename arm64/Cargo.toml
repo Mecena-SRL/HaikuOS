@@ -19,12 +19,13 @@ haiku-virtio = { path = "../virtio", optional = true }
 haiku-tbolt = { path = "../tbolt", optional = true }
 haiku-blk = { path = "../blk", optional = true }
 haiku-usb = { path = "../usb", optional = true }
+haiku-gamepad = { path = "../gamepad", optional = true }
 haiku-hid = { path = "../hid", optional = true }
 haiku-touch = { path = "../touch", optional = true }
 
 [features]
 # La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda con mouse e tastiera USB o col tablet.
-desk = ["dep:haiku-desk", "dep:haudio", "dep:haiku-virtio", "dep:haiku-tbolt", "dep:haiku-blk", "dep:haiku-usb", "dep:haiku-hid", "dep:haiku-touch"]
+desk = ["dep:haiku-desk", "dep:haudio", "dep:haiku-virtio", "dep:haiku-tbolt", "dep:haiku-blk", "dep:haiku-usb", "dep:haiku-gamepad", "dep:haiku-hid", "dep:haiku-touch"]
 # Prova in QEMU, con `desk`: ogni porta audio suona e registra all'avvio (scripts/test-audio.sh).
 audio-test = []
 # Prova in QEMU: un programma Linux x86 su ARM (`apps/x86arm`, scripts/test-x86.sh).

@@ -67,6 +67,10 @@ mod xhci;
 #[path = "../../x86/kernel/src/usbtouch.rs"]
 mod usbtouch;
 #[cfg(feature = "desk")]
+#[allow(dead_code)] // qui nessun programma prende i controller per sé
+#[path = "../../x86/kernel/src/usbpad.rs"]
+mod usbpad;
+#[cfg(feature = "desk")]
 mod usbin;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]

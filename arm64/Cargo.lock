@@ -359,6 +359,7 @@ dependencies = [
  "haiku-cpu",
  "haiku-desk",
  "haiku-elfload",
+ "haiku-gamepad",
  "haiku-hid",
  "haiku-memcore",
  "haiku-mk",

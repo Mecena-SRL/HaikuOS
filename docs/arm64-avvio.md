@@ -31,7 +31,7 @@ La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. Quel GB n
 ## Prove
 - `arm64/scripts/test-scheda.sh`: Versal col tocco, `virt` con l'Image e 4 GB, kernel a cavallo di due GB partito da EL2, indirizzo storto, seriale 16550 su Raspberry Pi 3 (senza GIC: si ferma e lo dice).
 - `arm64/avvio/scripts/test-uefi.sh`: firmware EDK2 con solo ACPI, un processore e poi due (thread, NUMA, GICv3, da EL2); firmware col device tree; dischi guasti.
-- `arm64/scripts/test-usb.sh` (`uefi`: da firmware con solo ACPI): la scrivania comandata da tastiera dietro un hub, mouse, e un puntatore assoluto attaccato a macchina accesa.
+- `arm64/scripts/test-usb.sh` (`uefi`: da firmware con solo ACPI): la scrivania comandata da tastiera dietro un hub, mouse, due controller di gioco finti, e un puntatore assoluto attaccato a macchina accesa.
 - `arm64/avvio/scripts/test-uefi-desk.sh`: la scrivania sullo schermo del firmware, col tocco e l'audio dal PCI.
 - I lettori sull'host, anche con blob e tabelle tagliati e guasti: `cargo test -p haiku-mk` e `cargo test --lib` in `arm64/avvio`.
 
@@ -44,5 +44,5 @@ La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. Quel GB n
 - Con ACPI non si leggono le classi di efficienza dei core (grandi e piccoli contano uguale).
 - Secure Boot va spento: il caricatore non è firmato.
 - Interrupt solo dal GIC: niente AIC dei Mac Apple né Raspberry Pi 3. Le Pi con U-Boot e senza PSCI userebbero un core solo; per le Pi c'è `rpi/`.
-- USB: solo controller xHCI sul PCI (non quelli dentro i chip, descritti dal firmware senza PCI). Vanno tastiere, mouse, schermi a tocco, puntatori assoluti, controller di gioco e hub; non ancora chiavette, audio, webcam e rete. Provati solo in QEMU tastiera, mouse, puntatore assoluto e hub.
+- USB: solo controller xHCI sul PCI (non quelli dentro i chip, descritti dal firmware senza PCI). Vanno tastiere, mouse, schermi a tocco, puntatori assoluti, controller di gioco (`usbpad.rs`, gli stessi dell'x86) e hub; non ancora chiavette, audio, webcam e rete. Provati solo in QEMU, e gli schermi a tocco nemmeno lì.
 - L'heap è ancora una zona fissa dentro l'immagine (1 MB, 96 MB con la scrivania), non tutta la RAM.

@@ -1,11 +1,12 @@
 //! Tastiere, mouse, schermi a tocco, puntatori assoluti e controller di gioco USB per la scrivania
 //! ARM64, sulle porte dei controller xHCI (PCI) o dietro hub, anche collegati a macchina accesa. Il driver del controller
-//! (`xhci.rs`) e i report (`usbtouch.rs`) sono quelli del kernel x86-64; il suo `usbhid.rs` tiene anche
+//! (`xhci.rs`), gli schermi a tocco (`usbtouch.rs`) e i controller di gioco (`usbpad.rs`) sono quelli del kernel x86-64; il suo `usbhid.rs` tiene anche
 //! dischi, telefoni e radio, che qui non ci sono ancora. In polling, dal core di avvio.
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
+use haiku_gamepad::nav::Nav;
 use haiku_desk::input::{Dito, Event, Ps2};
 use haiku_usb::desc::{self, Transfer};
 use haiku_usb::hid::{self, KeyEv, Keys};
@@ -15,6 +16,7 @@ use haiku_usb::setup::Setup;
 
 use crate::blkdev::wait_until;
 use crate::timer::now_us;
+use crate::usbpad::{self, Pads};
 use crate::usbtouch::{self, Touch};
 use crate::xhci::{interval, Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_PORT, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
@@ -97,6 +99,7 @@ struct Host {
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
     hubs: Vec<HubDev>,
+    pads: Vec<Pads>,
     /// Posti occupati, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -106,6 +109,8 @@ struct Host {
 /// Ciò che diventa evento: un decodificatore solo per tutte le tastiere.
 struct Out {
     ps2: Ps2,
+    /// Pulsanti del mouse giù, per i controller di gioco.
+    pad: u8,
     /// Tasto tenuto (codice set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
     at: u64,
@@ -168,14 +173,25 @@ impl Out {
         }
     }
 
+    /// Un controller di gioco che fa da tastiera e mouse. Si ripetono solo le frecce.
+    fn nav(&mut self, n: Nav, on: &mut dyn FnMut(Input)) {
+        match n {
+            Nav::Key(code @ (0xC8 | 0xD0 | 0xCB | 0xCD), up) => self.repeat(code, up, on),
+            Nav::Key(code, up) => self.key(code, up, on),
+            Nav::Mouse(r) => {
+                let mut down = self.pad;
+                self.mouse(&mut down, &r, on);
+                self.pad = down;
+            }
+        }
+    }
+
     fn report(&mut self, kind: &mut Kind, r: &[u8], on: &mut dyn FnMut(Input)) {
         match kind {
             Kind::Keys(k) => self.keyboard(k, r, on),
             Kind::Mouse(down) => self.mouse(down, r, on),
             Kind::Touch(t) => {
-                if !t.tasti(r, |code, up| self.repeat(code, up, on)) {
-                    t.report(r, |d| on(Input::Dito(d)));
-                }
+                t.report(r, |d| on(Input::Dito(d)));
             }
             Kind::Media(desc, down) => {
                 let Some(new) = hid::media(desc, r) else { return };
@@ -204,13 +220,32 @@ impl Out {
 enum Found {
     Hid(Dev, Vec<Ep>),
     Hub(HubDev),
+    Pads(Pads),
 }
 
 /// Riconosce e accende il dispositivo; quelli che non servono si spengono.
-fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
+fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
+    let Some(n) = hc.config_desc(&mut d, 0) else {
+        hc.disable(d);
+        return None;
+    };
+    let c = hc.ctrl_buf(n).to_vec();
+    // I controller di gioco conosciuti per primi: qualcuno fa anche tastiera e mouse.
+    let id = match hc.control(&d, 0x80, 6, 0x0100, 0, 18) {
+        Some(18..) => {
+            let b = hc.ctrl_buf(12);
+            (u16::from_le_bytes([b[8], b[9]]), u16::from_le_bytes([b[10], b[11]]))
+        }
+        _ => (0, 0),
+    };
+    let (plain, known): (Vec<_>, Vec<_>) = haiku_gamepad::find(id, &c).into_iter().partition(|p| p.kind.described());
+    if !known.is_empty() {
+        d = match usbpad::open(hc, d, c[5], id, &known, player) {
+            Ok(p) => return Some(Found::Pads(p)),
+            Err(d) => d,
+        };
+    }
     let found = (|| {
-        let n = hc.config_desc(&mut d, 0)?;
-        let c = hc.ctrl_buf(n).to_vec();
         let cfg = desc::parse_config(&c).ok()?;
         let input = |i: &desc::Interface| i.find(Transfer::Interrupt, true);
         if let Some(e) = cfg.primary().find(|i| i.class == 9).and_then(input) {
@@ -274,6 +309,13 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         Some((None, eps)) => Some(Found::Hid(d, eps)),
         Some((Some(hub), mut eps)) => Some(Found::Hub(HubDev { d, hub, ep: eps.pop()?, idle: true, halted: false, own: false })),
         None => {
+            // Quelli che si descrivono da sé per ultimi, mai al posto di uno schermo o di una tastiera.
+            if !plain.is_empty() {
+                d = match usbpad::open(hc, d, c[5], id, &plain, player) {
+                    Ok(p) => return Some(Found::Pads(p)),
+                    Err(d) => d,
+                };
+            }
             hc.disable(d);
             None
         }
@@ -337,6 +379,12 @@ impl Host {
             eps.iter_mut().for_each(|e| out.release(&mut e.kind, on));
             self.hc.disable(d);
         }
+        if let Some(k) = self.pads.iter().position(|c| c.d.port == p) {
+            let mut c = self.pads.remove(k);
+            c.gone(&mut |n| out.nav(n, on));
+            out.held = 0;
+            self.hc.disable(c.d);
+        }
         kprintln!("[usb] staccato un dispositivo");
     }
 
@@ -355,7 +403,9 @@ impl Host {
         self.seen.insert(p);
         // Al primo giro qualche dispositivo non risponde.
         let Some(d) = self.open(p).or_else(|| self.open(p)) else { return };
-        match attach(&mut self.hc, d) {
+        let player = self.pads.iter().map(|p| p.count()).sum::<usize>() as u8;
+        match attach(&mut self.hc, d, player) {
+            Some(Found::Pads(p)) => self.pads.push(p),
             Some(Found::Hid(d, eps)) => self.devs.push((d, eps)),
             Some(Found::Hub(h)) => {
                 // Le sue porte si guardano quando sono accese.
@@ -401,6 +451,10 @@ impl Host {
                 continue;
             }
             let ok = matches!(e.code(), 1 | 13);
+            if let Some(p) = self.pads.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&mut self.hc, &e);
+                continue;
+            }
             // SAFETY: buffer DMA di quell'endpoint, `len` byte; il controller ha finito di scriverlo.
             let data = |ep: &Ep| unsafe { core::slice::from_raw_parts(ep.buf as *const u8, if ok { ep.len.saturating_sub(e.status & 0xFF_FFFF) as usize } else { 0 }) };
             if let Some(h) = self.hubs.iter_mut().find(|h| h.d.slot == e.slot() && h.ep.dci == e.ep()) {
@@ -426,11 +480,11 @@ impl Host {
 impl Usb {
     /// Prende i controller e accende ciò che è già attaccato, anche dietro gli hub.
     pub fn new() -> Usb {
-        let mut u = Usb { hosts: Vec::new(), out: Out { ps2: Ps2::new(), held: 0, at: 0 } };
+        let mut u = Usb { hosts: Vec::new(), out: Out { ps2: Ps2::new(), pad: 0, held: 0, at: 0 } };
         Hc::each(|base| {
             if let Some(hc) = Hc::init(base) {
                 let moved = (1..=hc.ports).collect();
-                u.hosts.push(Host { hc, devs: Vec::new(), hubs: Vec::new(), seen: BTreeSet::new(), moved, at: 0 });
+                u.hosts.push(Host { hc, devs: Vec::new(), hubs: Vec::new(), pads: Vec::new(), seen: BTreeSet::new(), moved, at: 0 });
             }
             false
         });
@@ -449,7 +503,7 @@ impl Usb {
 
     /// Controller, e dispositivi accesi.
     pub fn count(&self) -> (usize, usize) {
-        (self.hosts.len(), self.hosts.iter().map(|h| h.devs.len()).sum())
+        (self.hosts.len(), self.hosts.iter().map(|h| h.devs.len() + h.pads.len()).sum())
     }
 
     /// Gli eventi arrivati, le porte cambiate, la ripetizione dei tasti.
@@ -457,6 +511,9 @@ impl Usb {
         for h in &mut self.hosts {
             h.events(&mut self.out, on);
             h.look(&mut self.out, on);
+            for p in &mut h.pads {
+                p.tick(&mut h.hc, now_us(), &mut |n| self.out.nav(n, on));
+            }
         }
         if self.out.held != 0 && now_us() >= self.out.at {
             self.out.key(self.out.held, false, on);
