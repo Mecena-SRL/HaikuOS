@@ -40,6 +40,7 @@ pub mod send;
 pub mod simd;
 pub mod velo;
 mod cifra;
+pub mod rescue;
 pub mod fold;
 #[cfg(feature = "guasti")]
 pub mod guasti;

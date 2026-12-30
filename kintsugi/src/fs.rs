@@ -1176,6 +1176,180 @@ impl Pool {
         Err(Error::Corrupt)
     }
 
+    /// Per [`crate::rescue`]: monta ciò che resta di un pool. Dei superblocchi di tutte le transazioni vale l'ultimo
+    /// per i dischi; degli altri servono gli alberi, per riempire i buchi. Rende le radici di ogni volume, dalla
+    /// migliore: le transazioni passate, poi gli snapshot. Niente mappe dello spazio: qui non si scrive.
+    pub(crate) fn wreck(mut devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<(Pool, BTreeMap<DsId, Vec<BlockPtr>>), Error> {
+        let mut found: Vec<(usize, crate::io::SuperBlock, usize)> = Vec::new();
+        for (i, d) in devs.iter_mut().enumerate() {
+            if let Some(d) = d {
+                found.extend(Io::scan_sbs(d.as_mut()).into_iter().map(|(sb, me)| (i, sb, me)));
+            }
+        }
+        found.sort_by_key(|f| core::cmp::Reverse(f.1.txg));
+        let size = |i: usize| devs[i].as_ref().map_or(0, |d| d.blocks());
+        found.retain(|f| f.1.devs.get(f.2).is_some_and(|d| d.blocks / 2 <= size(f.0)));
+        let guid = found.first().ok_or(Error::NotFound)?.1.guid;
+        found.retain(|f| f.1.guid == guid);
+        let last = &found[0].1;
+        let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..last.devs.len()).map(|_| None).collect();
+        let mut olds = Vec::new();
+        for (i, d) in devs.iter_mut().enumerate() {
+            let Some((_, sb, me)) = found.iter().find(|f| f.0 == i) else { continue };
+            let Some(sd) = last.devs.get(*me).filter(|d| !d.removed) else { continue };
+            if slots[*me].is_none() && sd.guid == sb.devs[*me].guid {
+                slots[*me] = d.take();
+            } else if sd.rebuilding {
+                olds.extend(d.take().map(|d| (*me, d, sb.devs[*me].guid)));
+            }
+        }
+        let sizes: Vec<(u64, [u8; 16])> = last.devs.iter().map(|d| (d.blocks, d.guid)).collect();
+        let mut io = Io::new(slots, &sizes, guid, last.txg + 1);
+        for (d, sd) in last.devs.iter().enumerate() {
+            io.devs[d].tier = sd.tier;
+            io.devs[d].removed = sd.removed;
+        }
+        for (me, d, g) in olds {
+            io.recall(me, d, g);
+        }
+        let mut metas: Vec<BlockPtr> = Vec::new();
+        for f in &found {
+            if !metas.contains(&f.1.meta) {
+                metas.push(f.1.meta);
+            }
+        }
+        // Le tabelle di rilocazione prima di tutto: dicono dove sono finite le radici.
+        let mut items: Vec<Vec<(Key, Vec<u8>)>> = Vec::new();
+        for m in &metas {
+            let mut v = Vec::new();
+            btree::gather(&mut io, m, None, (Key::MIN, None), &mut v, &mut Vec::new());
+            for (k, v) in &v {
+                match k.kind {
+                    M_RESHAPE => {
+                        if let Ok(p) = dec_raw_ptr(v) {
+                            io.reshape.entry((k.off, k.obj & !REMAP_OBJ)).or_insert(p);
+                        }
+                    }
+                    M_REMAP => {
+                        let mut r = R::new(&v[1..]);
+                        if let (Ok(dev), Ok(addr)) = (r.u8(), r.u64()) {
+                            io.remap.entry((k.off, k.obj & !REMAP_OBJ)).or_insert(Dva { dev, addr });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            items.push(v);
+        }
+        let mut meta = Tree::open(metas[0], Cfg { crypt: None, red: META_RED });
+        meta.mend(&mut io, &metas[1..])?;
+        let mut infos: BTreeMap<DsId, DsInfo> = BTreeMap::new();
+        for (_, v) in meta.range(&mut io, Key::MIN, Key::MAX)?.iter().filter(|(k, _)| k.kind == M_DS) {
+            if let Ok(i) = DsInfo::dec(v) {
+                infos.insert(i.id, i);
+            }
+        }
+        let mut roots: BTreeMap<DsId, Vec<BlockPtr>> = BTreeMap::new();
+        for i in items.iter().flatten().filter(|(k, _)| k.kind == M_DS).filter_map(|(_, v)| DsInfo::dec(v).ok()) {
+            let r = roots.entry(i.id).or_default();
+            if let Some(p) = i.root.filter(|p| !r.contains(p)) {
+                r.push(p);
+            }
+        }
+        // Gli snapshot, dal più recente, e per uno snapshot il volume e gli altri suoi snapshot.
+        let mut snaps: Vec<&DsInfo> = infos.values().filter(|i| i.kind == DsKind::Snapshot).collect();
+        snaps.sort_by_key(|i| core::cmp::Reverse(i.created_txg));
+        for i in infos.values() {
+            let of = if i.kind == DsKind::Snapshot { i.origin } else { i.id };
+            let more: Vec<BlockPtr> = snaps.iter().filter(|s| s.origin == of).chain(infos.get(&of).iter()).filter_map(|s| s.root).collect();
+            let r = roots.entry(i.id).or_default();
+            for p in more {
+                if !r.contains(&p) {
+                    r.push(p);
+                }
+            }
+        }
+        for i in infos.values_mut() {
+            i.sealed = false; // il sigillo di un volume a pezzi non torna: si legge com'è
+            i.root = i.root.or_else(|| roots.get(&i.id).and_then(|r| r.first().copied()));
+        }
+        let next_ds = infos.keys().last().map_or(1, |k| k + 1);
+        let mut seedm = Vec::from(seed);
+        seedm.extend_from_slice(&io.guid);
+        let mounted_txg = last.txg;
+        let p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen: 0, rng: Rng::new(&seedm), now: 0, mounted_txg, exec: Box::new(crate::par::Serial), logging: false, owner: 0, orphans: true, returned: false, mantle: None, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(), damaged: Vec::new(), pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        Ok((p, roots))
+    }
+
+    /// Per [`crate::rescue`]: rimette in piedi il volume `ds` (con la chiave già caricata, se è cifrato) e dà un
+    /// nome a ciò che l'ha perso. Tutto in memoria.
+    pub(crate) fn mend_volume(&mut self, ds: DsId, spare: &[BlockPtr]) -> Result<crate::rescue::Mended, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let mut m = crate::rescue::Mended::default();
+        let (holes, lost) = h.t()?.mend(io, spare)?;
+        (m.holes, m.lost) = (holes, lost.len());
+        h.info.kind = DsKind::Fs;
+        // Ogni oggetto dell'albero, un pezzo alla volta.
+        let (mut kinds, mut named) = (BTreeMap::new(), BTreeSet::new());
+        let mut at = Key::new(ROOT_INO, 0, 0);
+        while let Some(k) = h.t()?.next_key(io, &at)? {
+            let ino = k.obj;
+            at = Key::new(ino + 1, 0, 0);
+            let names = h.t()?.range(io, Key::new(ino, K_DIRENT, 0), Key::new(ino, K_DIRENT + 1, 0))?;
+            named.extend(names.iter().filter_map(|(_, v)| dirents_dec(v).ok()).flatten().map(|d| d.1));
+            let st = h.t()?.get(io, &Key::new(ino, K_INODE, 0))?.and_then(|v| Stat::dec(ino, &v).ok());
+            let ftype = match st {
+                Some(st) => st.ftype,
+                None => {
+                    // L'inode è perso, ma i nomi o i dati no.
+                    let end = h.t()?.range(io, Key::new(ino, K_EXTENT, 0), Key::new(ino, K_EXTENT + 1, 0))?.pop();
+                    let (ftype, size) = match end {
+                        _ if !names.is_empty() || ino == ROOT_INO => (FileType::Dir, 0),
+                        Some((k, v)) => (FileType::File, k.off * REC as u64 + val_ptr(&v).map_or(v.len() as u64 - 1, |p| p.lsize as u64)),
+                        None => continue,
+                    };
+                    Self::plant(io, h, ino, ftype, size)?;
+                    ftype
+                }
+            };
+            kinds.insert(ino, ftype);
+        }
+        if !kinds.contains_key(&ROOT_INO) {
+            Self::plant(io, h, ROOT_INO, FileType::Dir, 0)?;
+            kinds.insert(ROOT_INO, FileType::Dir);
+        }
+        m.gone = named.iter().filter(|i| !kinds.contains_key(i)).count();
+        let loose: Vec<(Ino, FileType)> = kinds.iter().filter(|(i, _)| **i != ROOT_INO && !named.contains(i)).map(|(i, t)| (*i, *t)).collect();
+        m.found = loose.len();
+        if loose.is_empty() {
+            return Ok(m);
+        }
+        let dir = kinds.keys().last().unwrap() + 1;
+        Self::plant(io, h, dir, FileType::Dir, 0)?;
+        let mut name = String::from(crate::rescue::FOUND);
+        while Self::dir_lookup(io, h, ROOT_INO, &name)?.is_some() {
+            name.push('+');
+        }
+        Self::dir_add(io, h, ROOT_INO, &name, dir, FileType::Dir)?;
+        for (ino, t) in loose {
+            let what = match t {
+                FileType::Dir => "cartella",
+                FileType::File => "file",
+                FileType::Symlink => "collegamento",
+            };
+            Self::dir_add(io, h, dir, &alloc::format!("{what} {ino}"), ino, t)?;
+        }
+        m.dir = Some(name);
+        Ok(m)
+    }
+
+    fn plant(io: &mut Io, h: &mut Head, ino: Ino, ftype: FileType, size: u64) -> Result<(), Error> {
+        let st = Stat { ino, ftype, mode: 0o700, acl: false, uid: 0, gid: 0, nlink: 2, size, mtime: 0, ctime: 0, crtime: 0, gen: 0, parent: ROOT_INO, zone: 0 };
+        h.t()?.insert(io, Key::new(ino, K_INODE, 0), st.enc()).map(drop)
+    }
+
     fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize], strict: bool) -> Result<Pool, (Error, Io)> {
         let mut meta = Tree::open(meta_root, Cfg { crypt: None, red: META_RED });
         let mut seedm = Vec::from(seed);

@@ -155,6 +155,16 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **Ritrovare un file cancellato (`Pool::deleted`, `bring_back`).** Si cerca per nome in tutte le copie, dalla più recente. Si confrontano gli alberi di due copie vicine leggendo solo i nodi diversi: su 20.000 file, meno di 600 blocchi. Un file spostato, o salvato con un file nuovo, non risulta cancellato. Torna al suo posto con data e permessi, coi blocchi che la copia ha già: anche un file di molti GB torna subito e non occupa altro spazio (si riscrive solo se qualche suo blocco è anche di un altro file). I nomi in una cassaforte chiusa non si vedono, e una cassaforte cancellata non torna in chiaro. Si usa dal Cestino della scrivania («File cancellati», `desk/src/apps/files/copie.rs`) e dall'app Server, nella condivisione (solo chi amministra). La scrivania cerca una copia per volta (`Pool::hunt`, `hunt_step`) e intanto non si ferma. **Limiti:** fra due copie con più di 60.000 nodi diversi quella coppia si salta.
 - **Dopo un ritorno a uno snapshot** qualche blocco può restare occupato senza motivo (`Pool::may_leak`): lo ritrova la verifica periodica.
 
+### Recupero d'emergenza (`src/rescue.rs`)
+
+- **Quando.** Il montaggio torna già da solo indietro di qualche transazione. Se non basta, `Rescue` tira fuori i file.
+- **Come.** Legge soltanto: ciò che si scrive resta in memoria. I rami dell'albero che non si leggono si tolgono, e il loro tratto si riempie dalle ultime 8 transazioni o dagli snapshot. Le impronte dicono sempre che cosa è buono.
+- **Ciò che perde il nome** finisce in «Ritrovati». Un file con un pezzo perso esce con zeri al suo posto, e si sa quanti.
+- **Anche cifrato.** Dischi, volumi e cassaforti, con le loro password.
+- **Da un altro computer:** `cargo run --release -p kintsugi --example recupera -- <cartella> <disco>...` (dischi interi, partizioni o immagini).
+- **Misura:** 24 pool con dal 5 al 40% dei blocchi distrutti, senza copie dei dati: 2.522 file interi su 3.600, nessuno falso.
+- **Limiti.** Serve almeno un'etichetta, in testa o in coda a un disco; con i dischi cifrati, anche una copia della loro intestazione. **Manca** il comando dentro HaikuOS.
+
 ### Memoria dei dati letti (`src/cache.rs`)
 
 - **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
@@ -197,6 +207,7 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
 | Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
+| Recupero d'emergenza da un pool che non si monta più, senza scrivere sui dischi | Fatto | `tests/recupero.rs`, `examples/recupera.rs` |
 | Rilevamento delle scritture mal indirizzate | Fatto | `misdirected_write_detected` |
 | Verifica completa in linea (fsck) | Fatto | dopo ogni test |
 | Invio e ricezione, completo e incrementale, autenticato | Fatto | `send_receive_incremental` |
