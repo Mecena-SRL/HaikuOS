@@ -131,6 +131,19 @@ pub fn external_ports() -> alloc::vec::Vec<(u8, alloc::vec::Vec<(u8, u8)>)> {
     a.external_ports()
 }
 
+/// Chiede al firmware il comando dell'USB4 (`Aml::usb4_control`). Con l'interprete di sempre, se c'è: ciò che il
+/// firmware si segna deve restare.
+pub fn usb4_control(want: u32) -> Option<u32> {
+    if let Some(a) = aml() {
+        return a.usb4_control(want);
+    }
+    let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
+    for t in crate::acpi::tables().map(crate::acpi::bytes).filter(|t| matches!(t.get(..4), Some(b"DSDT" | b"SSDT"))) {
+        let _ = a.load(t);
+    }
+    a.usb4_control(want)
+}
+
 /// Batterie presenti (vuoto senza batteria o senza ACPI).
 pub fn status() -> alloc::vec::Vec<Battery> {
     aml().map(|a| a.batteries()).unwrap_or_default()

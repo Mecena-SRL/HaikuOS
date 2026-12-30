@@ -332,6 +332,27 @@ impl<H: Host> Aml<H> {
         out
     }
 
+    /// Chiede al firmware il comando dell'USB4 (`_OSC` di `\\_SB`): prima dice che lo sappiamo fare, poi chiede `want`
+    /// (1 USB 3, 2 DisplayPort, 4 PCIe, 8 fra computer). Torna ciò che concede; `None` se non ne sa niente.
+    pub fn usb4_control(&mut self, want: u32) -> Option<u32> {
+        // 0811b06e-4a27-44f9-8d60-3cbbc22e7b48: il sistema intero. 23a0d13a-26ab-486c-9c5f-0ffa525a575a: l'USB4.
+        const SYSTEM: [u8; 16] = [0x6E, 0xB0, 0x11, 0x08, 0x27, 0x4A, 0xF9, 0x44, 0x8D, 0x60, 0x3C, 0xBB, 0xC2, 0x2E, 0x7B, 0x48];
+        const USB4: [u8; 16] = [0x3A, 0xD1, 0xA0, 0x23, 0xAB, 0x26, 0x6C, 0x48, 0x9C, 0x5F, 0x0F, 0xFA, 0x52, 0x5A, 0x57, 0x5A];
+        const NATIVE: u32 = 1 << 18;
+        let mut ask = |id: &[u8; 16], words: &[u32]| {
+            let buf = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let args = vec![Obj::Buf(id.to_vec()), Obj::Int(1), Obj::Int(words.len() as u64), Obj::Buf(buf)];
+            let Some(Ok(Obj::Buf(b))) = self.child(&path("\\_SB"), "_OSC", args) else { return None };
+            let w: Vec<u32> = b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            // Errore, identificativo o versione sconosciuti (bit 1-3). Il 4, «meno di quanto chiesto», va bene.
+            (w.len() == words.len() && w[0] & 0xE == 0).then(|| w[w.len() - 1])
+        };
+        if ask(&SYSTEM, &[0, NATIVE])? & NATIVE == 0 {
+            return None;
+        }
+        ask(&USB4, &[0, 0, want])
+    }
+
     /// I microfoni attaccati ai processori AMD: se il firmware li ha descritti, e che cosa risponde il metodo `_WOV`, se c'è.
     pub fn amd_mics(&mut self) -> (bool, Option<bool>) {
         let owners = |ns: &BTreeMap<Vec<u8>, Obj>, name: &[u8]| -> Vec<Vec<u8>> { ns.keys().filter(|k| k.ends_with(name)).map(|k| k[..k.len() - 4].to_vec()).collect() };
