@@ -327,9 +327,8 @@ impl Hc {
             if hcs1 == u32::MAX || db.max(ports) + 0x400 > len || rt + 0x420 > len {
                 return None;
             }
-        } else {
-            legacy_handoff(b, hcc1);
         }
+        legacy_handoff(b, hcc1, if pool.external() { len } else { usize::MAX });
         let mem = pool.alloc(3)?;
         let (rt, m) = (b + (cap(0x18) & !0x1F) as usize, mem.phys as usize);
         let mut u = Hc {
@@ -688,9 +687,10 @@ fn intel_ports(d: pci::Dev) {
 
 /// Il firmware usa il controller per la tastiera del BIOS (USB legacy): lo si chiede (bit OS) e si
 /// spengono i suoi SMI. Senza, sui PC veri il firmware continua a scrivere nei registri.
-fn legacy_handoff(b: usize, hcc1: u32) {
+fn legacy_handoff(b: usize, hcc1: u32, len: usize) {
     let mut off = ((hcc1 >> 16) as usize) << 2;
-    while off != 0 {
+    // Un controller esterno può mentire: si resta nei suoi registri, e si va solo avanti.
+    while off != 0 && off + 8 <= len {
         let at = b + off;
         let v = unsafe { read_volatile(at as *const u32) };
         if v & 0xFF == 1 {

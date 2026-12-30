@@ -117,6 +117,20 @@ fn aml() -> Option<&'static mut Aml<Hw>> {
     }
 }
 
+/// Porte PCIe rivolte all'esterno secondo il firmware (`Aml::external_ports`). Con un interprete a parte: serve
+/// prima di ogni driver, e solo a chi ha tabelle che ne parlano.
+pub fn external_ports() -> alloc::vec::Vec<(u8, alloc::vec::Vec<(u8, u8)>)> {
+    let tabs = || crate::acpi::tables().map(crate::acpi::bytes).filter(|t| matches!(t.get(..4), Some(b"DSDT" | b"SSDT")));
+    if !tabs().any(|t| t.windows(18).any(|w| w == b"ExternalFacingPort")) {
+        return alloc::vec::Vec::new();
+    }
+    let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
+    for t in tabs() {
+        let _ = a.load(t);
+    }
+    a.external_ports()
+}
+
 /// Batterie presenti (vuoto senza batteria o senza ACPI).
 pub fn status() -> alloc::vec::Vec<Battery> {
     aml().map(|a| a.batteries()).unwrap_or_default()

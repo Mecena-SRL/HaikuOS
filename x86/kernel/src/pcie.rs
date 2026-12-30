@@ -9,7 +9,8 @@
 //! - Un dock è uno switch: riceve numeri di bus e indirizzi (`haiku_tbolt::pci`), poi ogni
 //!   dispositivo che ha dentro si tratta come gli altri. Le sue porte con slot si seguono come quelle del
 //!   PC, ma solo a lettura periodica: da fuori non si accettano interrupt.
-//! - I dispositivi già presenti all'avvio restano nel dominio di base, come prima.
+//! - Già presenti all'avvio: dietro una porta rivolta all'esterno (`early`) valgono come appena inseriti;
+//!   gli altri restano nel dominio di base.
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -167,6 +168,8 @@ struct State {
     kept: Vec<(Bdf, [u32; KEEP.len()])>,
     /// Il registro della finestra ECAM, salvato prima di S3.
     ecam: Option<[u32; 2]>,
+    /// Porte rivolte all'esterno, chiuse prima dei driver di avvio. Vero: lo schermo in uso è lì dietro.
+    outside: Vec<(Bdf, bool)>,
     irqs: u64,
     next: u64,
 }
@@ -181,6 +184,7 @@ static mut S: State = State {
     ecam: None,
     irqs: 0,
     next: 0,
+    outside: Vec::new(),
 };
 
 fn st() -> &'static mut State {
@@ -291,16 +295,71 @@ fn route_irq(c: &mut Cfg, f: &Function) -> Option<&'static str> {
     Some("MSI")
 }
 
-/// Enumerazione, porte hotplug, protezione. Dopo `apic::init` e dopo i driver di avvio.
-pub fn init() {
-    let s = st();
+/// Legge da capo tutti i bus.
+fn scan(s: &mut State) {
     if let Some(e) = find_ecam() {
         s.cfg = Cfg::Ecam(e);
     }
+    let (first, last) = if let Cfg::Ecam(e) = s.cfg { (e.start_bus, e.end_bus) } else { (0, 255) };
+    s.topo.clear();
+    s.topo.scan(&mut s.cfg, first, last);
+}
+
+/// Controller Thunderbolt o USB4.
+fn nhi(f: &Function) -> bool {
+    (f.class, f.sub, f.prog_if) == (0x0C, 3, 0x40) || f.vendor == 0x8086 && haiku_tbolt::icm::family(f.device).is_some()
+}
+
+/// Prima di ogni driver PCI: le porte rivolte all'esterno del computer si chiudono, con ciò che hanno già
+/// attaccato. Quei bus non sono dei driver di avvio e non fanno DMA; `init` poi li tratta come appena inseriti.
+/// Solo se la protezione è richiesta: con la voce normale non si potrebbe usarli, e si dice soltanto.
+pub fn early() {
+    let s = st();
+    scan(s);
+    let facing: Vec<u16> = crate::battery::external_ports().iter().filter_map(|(bus, steps)| s.topo.follow(*bus, steps)).collect();
+    let out = |i: u16| s.topo.outside(i, &facing, nhi);
+    // Le porte dentro una già chiusa seguono lei.
+    let ports: Vec<(u16, Function)> = (0..128)
+        .filter(|&i| out(i) && !s.topo.ancestors(i).any(|a| s.topo.find(a.bdf).is_some_and(out)))
+        .filter_map(|i| Some((i, *s.topo.get(i)?)))
+        .filter(|(_, f)| f.secondary > f.bdf.bus)
+        .collect();
+    for (i, f) in ports {
+        let below: Vec<Bdf> = s.topo.as_slice().filter(|g| (f.secondary..=f.subordinate).contains(&g.bdf.bus)).map(|g| g.bdf).collect();
+        let who = format!("porta {} rivolta all'esterno, {} dispositivi", name(f.bdf), below.len());
+        if !iommu::wanted() {
+            if !below.is_empty() {
+                log(format!("[avviso] PCIe: {}: senza la voce «protezione DMA» valgono come interni\n", who));
+            }
+            continue;
+        }
+        let mut r = |x| s.cfg.read32(f.bdf, x);
+        let open = [bar::mem_window(r(reg::MEM_WINDOW)), bar::pref_window(r(reg::PREF_WINDOW), r(reg::PREF_BASE_HI), r(reg::PREF_LIMIT_HI))];
+        let screen = crate::fb::map_span().is_some_and(|(at, _)| open.iter().flatten().any(|w| (w.0..w.1).contains(&at)));
+        pci::set_external(f.secondary, f.subordinate);
+        let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
+        let safe = iommu::init() && covered(root, &f) && iommu::deny_buses(f.secondary, f.subordinate);
+        if !safe {
+            for d in below.iter().chain([&f.bdf]) {
+                command(&mut s.cfg, *d, 0, reg::CMD_MASTER);
+            }
+        }
+        log(format!(
+            "[ok] PCIe: {}: chiusa prima dei driver, {}{}{}\n",
+            who,
+            if safe { "DMA negato dalla IOMMU" } else { "bus master spento" },
+            if screen { ", lo schermo è lì e resta acceso" } else { "" },
+            if f.hotplug_port() { "" } else { ", senza hotplug: ciò che c'è resta spento" },
+        ));
+        s.outside.push((f.bdf, screen));
+    }
+}
+
+/// Enumerazione, porte hotplug, protezione. Dopo `apic::init` e dopo i driver di avvio.
+pub fn init() {
+    let s = st();
+    scan(s);
     let c = &mut s.cfg;
-    let last = if let Cfg::Ecam(e) = *c { e.end_bus } else { 255 };
-    let first = if let Cfg::Ecam(e) = *c { e.start_bus } else { 0 };
-    s.topo.scan(c, first, last);
     s.topo.as_slice().for_each(describe);
     log(format!(
         "[ok] PCIe: {} funzioni, configurazione {}{}\n",
@@ -327,7 +386,10 @@ pub fn init() {
         let iommu = iommu::init() && covered(root, &f);
         // Nella prova un dock attaccato all'avvio si tratta come appena arrivato: QEMU non sa
         // inserire uno switch con dentro qualcosa.
-        let empty = !s.topo.as_slice().any(|g| g.parent == i) || cfg!(feature = "pcie-test");
+        let there = s.topo.as_slice().any(|g| g.parent == i);
+        // Con lo schermo dietro la porta non si tolgono indirizzi: resta com'è, ma senza DMA.
+        let (out, screen) = s.outside.iter().find(|o| o.0 == f.bdf).map_or((cfg!(feature = "pcie-test"), false), |o| (true, o.1));
+        let empty = !there || out && !screen;
         let mut p = Port { idx: i, at: n, f, x, iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: !empty, inside: s.topo.hotplug_port_of(i).is_some() };
         if empty {
             forget(c, &mut s.topo, &p);
@@ -340,7 +402,12 @@ pub fn init() {
             f.secondary,
             irq.unwrap_or("a lettura periodica"),
             if acs { "attivo" } else { "ASSENTE" },
-            if empty { "vuota" } else { "occupata all'avvio (trattata come interna)" },
+            match (there, out, screen) {
+                (false, ..) => "vuota",
+                (_, true, false) => "occupata all'avvio (trattata come appena inserita)",
+                (_, true, true) => "occupata all'avvio (lo schermo resta acceso, senza DMA)",
+                _ => "occupata all'avvio (trattata come interna)",
+            },
             if iommu { "IOMMU attiva, nessun accesso senza finestra" } else { "IOMMU assente o non sicura, sempre bloccato" },
         ));
         s.ports[n] = Some(p);

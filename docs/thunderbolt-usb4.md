@@ -42,6 +42,7 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 | Dialogo col firmware Thunderbolt dei PC Intel, permesso della persona | `tbolt/src/icm.rs`, `x86/kernel/src/tbolt.rs` (`pc`), `desk/src/tbolt.rs` | 9 test sull'host; `test-thunderbolt.sh` |
 | Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` | `test-pcie.sh`, scenario a; `test-iommu.sh`; `test-iommu-s3.sh` |
 | Lo stesso sui PC AMD (AMD-Vi) | `mk/src/amdvi.rs`, `x86/kernel/src/amdvi.rs` | `test-pcie.sh`, scenari e, f, g; `test-iommu.sh`; `test-iommu-s3.sh`; `test-driver.sh` |
+| Dispositivi già collegati all'avvio | `aml/` (`external_ports`), `pcie/src/enumerate.rs` (`outside`), `pcie.rs` (`early`) | `test-pcie-avvio.sh` |
 | Interrupt falsi scartati | `mk/src/vtd.rs`, `iommu.rs` (`msi`), `amdvi.rs` | `test-pcie.sh`, scenari a ed e |
 | Porte con slot dentro un dock, scheda audio USB dietro un dock | `pcie.rs` (`inner`), `tbolt/src/pci.rs` (`assign_dock`), `usbsnd.rs` | `test-pcie.sh`, scenari d e g |
 
@@ -74,6 +75,19 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 - Senza IOMMU, il bus master spento **sul dispositivo** ferma il DMA.
 - Spegnerlo **solo sulla porta** non lo ferma in QEMU. La specifica PCIe lo prevede: **da verificare** su hardware reale. Fino ad allora, senza IOMMU un dispositivo che ignora il proprio bus master non è fermato con certezza.
 
+### Dispositivi già collegati all'avvio
+
+Con la voce «protezione DMA», chi è attaccato a una presa esterna già all'accensione vale come appena inserito.
+
+- **Chi è esterno:** le porte che il firmware dichiara (`ExternalFacingPort`, letto dall'AML) e le porte con slot dei controller Thunderbolt di Intel.
+- **Quando:** prima di ogni driver PCI (`pcie::early`). La IOMMU nega il DMA a quei bus, e i driver di avvio non li vedono. Quando parte la scrivania, dischi, dock e USB ricevono la loro finestra.
+- **Senza una IOMMU sicura:** restano spenti, tastiera del dock compresa. Si riavvia con la voce normale.
+- **Schermo su una scheda esterna:** la scheda resta accesa, perché è lì che si vede il sistema, ma non fa DMA. Il resto di quel dock non parte.
+- **Voce normale:** nulla cambia, valgono come interni. Il log avvisa.
+- **Sistema avviato da un SSD Thunderbolt o da una chiavetta nel dock:** con la protezione quel disco è esterno. Non si monta da solo e le impostazioni non si salvano: **usa la voce normale**. Non provato.
+
+Prova: `test-pcie-avvio.sh`, con una tabella ACPI fatta come quella dei portatili (`porte-esterne.py`).
+
 ### Come si accende
 
 Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce normale la IOMMU resta spenta e ogni dispositivo inserito resta bloccato.
@@ -101,7 +115,10 @@ Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri 
 
 ### Limiti noti
 
-- I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort`.
+- **Già collegati all'avvio, casi rimasti aperti:**
+  - se il firmware non dichiara la porta e i ponti non sono Thunderbolt di Intel, il dispositivo vale come interno. Succede con prese OCuLink o ExpressCard, e forse con USB4 su AMD: **da verificare**. Il log dice `trattata come interna`;
+  - prima del kernel comandano firmware e GRUB: fino ad allora protegge solo il firmware («Kernel DMA Protection»);
+  - su un PC con il controller Thunderbolt su scheda separata, il confine sono le porte del controller. Chi sostituisce la scheda stessa non è fermato.
 - **Dentro un dock** le porte spesso non hanno ACS: due dispositivi dello stesso dock possono parlarsi senza passare dalla IOMMU. Uno ostile può toccare i registri del vicino, non la memoria del PC. Collega allo stesso dock solo cose di cui ti fidi.
 - AMD con SEV-SNP acceso dal firmware (server): regole diverse per le voci, **da verificare**.
 - L'IOMMU non difende da una tastiera falsa: un dispositivo USB può sempre fingersi una tastiera e scrivere comandi.
@@ -205,6 +222,5 @@ Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh
 ## 7. Prossimi passi, in ordine
 
 1. **Prova su PC veri**, Intel e AMD, della voce «protezione DMA» (§4). Se regge, diventa quella normale.
-2. **`ExternalFacingPort`**: chiude il buco dei dispositivi già collegati all'avvio.
-3. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
-4. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.
+2. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
+3. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.
