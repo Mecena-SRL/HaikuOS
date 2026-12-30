@@ -193,6 +193,9 @@ fn entry(name: [u8; 11], case: u8, attr: u8, cl: u32, size: u32) -> [u8; 32] {
     e
 }
 
+/// Quanto di un file si scrive o rilegge per volta: un multiplo di ogni cluster.
+const CHUNK: usize = 1 << 20;
+
 /// Copia file (percorso con `/`, nomi 8.3 o lunghi con LFN, come `kernel.bin.sig`) su un volume appena formattato da `format`:
 /// cartelle create, cluster contigui. Non adatto a volumi già usati.
 pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), FatError> {
@@ -272,13 +275,18 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
     }
     for ((_, b), cl) in files.iter().zip(&file_cl) {
         if !b.is_empty() {
-            // I cluster pieni come sono, l'ultimo completato con zeri.
-            let (full, tail) = b.split_at(b.len() / csz as usize * csz as usize);
-            io(sector::write(d, at(*cl), full))?;
-            if !tail.is_empty() {
-                let mut buf = tail.to_vec();
-                buf.resize(csz as usize, 0);
-                io(sector::write(d, at(*cl) + full.len() as u64 / SECTOR, &buf))?;
+            // A pezzi: `kernel.bin` intero, copiato, sarebbe un quarto di tutto l'heap.
+            for (i, c) in b.chunks(CHUNK).enumerate() {
+                let to = at(*cl) + (i * CHUNK) as u64 / SECTOR;
+                let end = c.len().next_multiple_of(csz as usize);
+                if end == c.len() {
+                    io(sector::write(d, to, c))?;
+                } else {
+                    let mut last = Vec::with_capacity(end);
+                    last.extend_from_slice(c);
+                    last.resize(end, 0);
+                    io(sector::write(d, to, &last))?;
+                }
             }
         }
     }
@@ -367,22 +375,21 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
     None
 }
 
-/// Il file contiguo `path` è uguale a `data`? Riletto a pezzi, senza tenerlo tutto in memoria.
-pub fn same(d: &Dev, p: &Part, path: &str, data: &[u8]) -> bool {
-    let Some((lba, size)) = find(d, p, path).filter(|f| f.1 as usize == data.len()) else { return false };
-    let mut lba = lba;
-    size == 0 || data.chunks(sector::PIECE).all(|c| {
-        let n = (c.len() as u64).div_ceil(SECTOR);
-        let ok = sector::read(d, lba, n).is_ok_and(|v| v[..c.len()] == *c);
-        lba += n;
-        ok
-    })
-}
-
 /// Legge per intero un file contiguo (vedi `find`).
 pub fn read_file(d: &Dev, p: &Part, path: &str) -> Option<Vec<u8>> {
     let (lba, size) = find(d, p, path)?;
     let mut v = sector::read(d, lba, (size as u64).div_ceil(SECTOR).max(1)).ok()?;
     v.truncate(size as usize);
     Some(v)
+}
+
+/// Vero se il file `path` ha proprio questi byte: letto a pezzi, senza tenerlo intero.
+pub fn same(d: &Dev, p: &Part, path: &str, data: &[u8]) -> bool {
+    find(d, p, path).is_some_and(|(lba, size)| {
+        size as usize == data.len()
+            && data.chunks(CHUNK).enumerate().all(|(i, c)| {
+                let at = lba + (i * CHUNK) as u64 / SECTOR;
+                sector::read(d, at, (c.len() as u64).div_ceil(SECTOR)).is_ok_and(|v| v.get(..c.len()) == Some(c))
+            })
+    })
 }

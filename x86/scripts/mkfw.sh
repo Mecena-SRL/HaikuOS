@@ -19,4 +19,4 @@ P=()
 [ ! -d "$T/rtw89" ] || { (pack rtw89 rtw89 'rtw*.bin') & P+=($!); }
 [ ! -d "$T/mt7921" ] || { (pack mt7921 mt7921 'WIFI_*.bin') & P+=($!); }
 for p in "${P[@]}"; do wait "$p"; done
-tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cf "$OUT" -C "$T" --exclude='*.md' "$@"
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cf "$OUT" -C "$T" --exclude='*.md' --exclude=bluetooth/pacco "$@"

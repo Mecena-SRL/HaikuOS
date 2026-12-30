@@ -23,7 +23,7 @@ pub const MT: &str = "wifi-mt7921";
 pub const SOF: &str = "audio-sof";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 54] = [
+const LIST: [(&str, &str, usize, &str); 60] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -66,13 +66,20 @@ const LIST: [(&str, &str, usize, &str); 54] = [
     (BLUETOOTH, "intel-ax200.tar.lzma", 516633, "d7a202b7e5e6f004b5146ef73eb8f0b528310d1c6a77ace2259d2277a01433bd"),
     (BLUETOOTH, "intel-ax210.tar.lzma", 996839, "fc43b6373fdbcd877e9021246fc4d2b9f60ba174503c8052013e7af9d66552f0"),
     (BLUETOOTH, "intel-be200.tar.lzma", 638286, "defb962a6411aa0a8ee26d58701e717209012ec20dd2c18f963fbbe62ffb3ac9"),
-    (BLUETOOTH, "mt7902.tar.lzma", 516213, "a5cd9d9a82051aa1aa1dea3226f88e185e41f32b9fb67520be966232da9a5bc1"),
-    (BLUETOOTH, "mt7920.tar.lzma", 323695, "9af0e15b1e64543a5ee9a7c73e4d0fa1752dc184d01210c30205cb39fad33d10"),
     (BLUETOOTH, "mt7922.tar.lzma", 524996, "7c154fc2d764d076e7c6b56f86c7a12155e56ee317db61edc356dd095e9cacfe"),
     (BLUETOOTH, "mt7925.tar.lzma", 454495, "637d919a5331544436da7a2fe240cbdb52dc9b211531b94eef5124bf363b4cd6"),
     (BLUETOOTH, "mt7961.tar.lzma", 337731, "bd1868cf2412fbb8925fa555d26c422e6647e841dee6867d4b4f6a3410b9ad11"),
     (BLUETOOTH, "qualcomm.tar.lzma", 426649, "88d0f6de97cf699febf5c5cda376ce4d52c37710856a35aa0f48ec34ff1abee9"),
     (BLUETOOTH, "realtek.tar.lzma", 416846, "42554547908992f0ccd747b9d4cf449eba2baa0e1d86f1278b2670646da0d237"),
+    // Altri controller Bluetooth, nel pacco di sistema: il modulo è pieno.
+    (BLUETOOTH, "intel-0190.tar.lzma", 944509, "05ed2052bbe9685249262c1347b1534e805d79b682285b9a014418fa6198312b"),
+    (BLUETOOTH, "intel-02a2.tar.lzma", 774911, "a72e2b84dff0cc521cca72a5c0d2e7cc08791bb9ae1674b9a9636a42a4502da9"),
+    (BLUETOOTH, "intel-ax211.tar.lzma", 1003582, "82a337dfbadccde339759a252c6ca964d601b799b99be82a8d970dbbf72ae10d"),
+    (BLUETOOTH, "intel-be201.tar.lzma", 642759, "1d4065839f8f2fbbcb8c1765d824f4a36008717eda9b1ea539d98936562a16e2"),
+    (BLUETOOTH, "mt7668.tar.lzma", 232864, "b5f004caf12f1ef376d21df9b7c76e6fa5a9fc56c9ba6fc2c8d770eea8100e13"),
+    (BLUETOOTH, "mt7902.tar.lzma", 516213, "a5cd9d9a82051aa1aa1dea3226f88e185e41f32b9fb67520be966232da9a5bc1"),
+    (BLUETOOTH, "mt7920.tar.lzma", 323695, "9af0e15b1e64543a5ee9a7c73e4d0fa1752dc184d01210c30205cb39fad33d10"),
+    (BLUETOOTH, "qualcomm-2.tar.lzma", 70255, "39041d1966672f4e9965ab6eb32a6ad2f79f60680bd856f8920e785bc458ff25"),
     // Una generazione di schede per archivio (firmware/nvidia/SOURCE.md).
     (NVIDIA, "ga.tar.lzma", 470142, "dc30f478636e5c91cc13783f50cdab1e455f0e40ea79b6d61375ce06789cae9f"),
     (NVIDIA, "gm.tar.lzma", 22756, "7d8e0e5263612619477734da558078b90452f6f81fd610b2e231e0fc51b5fe21"),
@@ -121,13 +128,25 @@ fn dir(driver: &str, path: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// L'immagine di prova delle radio non passa da GRUB, che porta il modulo: i suoi blob li ha dentro.
+/// I blob che non stanno nel modulo: quelli nel pacco di sistema (`sistema/`), con la licenza accanto a quella
+/// degli altri; e quelli dell'immagine di prova delle radio, che non passa da GRUB.
 fn inside(_path: &str) -> Option<&'static [u8]> {
     #[cfg(feature = "radio-test")]
     match _path {
         "htc_9271-1.4.0.fw" => return Some(include_bytes!("../../../firmware/ath9k_htc/htc_9271-1.4.0.fw")),
-        "intel-ax200.tar.lzma" => return Some(include_bytes!("../../../firmware/bluetooth/intel-ax200.tar.lzma")),
         "realtek.tar.lzma" => return Some(include_bytes!("../../../firmware/bluetooth/realtek.tar.lzma")),
+        _ => {}
+    }
+    #[cfg(target_arch = "x86_64")]
+    match _path {
+        "intel-0190.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/intel-0190.tar.lzma")),
+        "intel-02a2.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/intel-02a2.tar.lzma")),
+        "intel-ax211.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/intel-ax211.tar.lzma")),
+        "intel-be201.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/intel-be201.tar.lzma")),
+        "mt7668.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/mt7668.tar.lzma")),
+        "mt7902.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/mt7902.tar.lzma")),
+        "mt7920.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/mt7920.tar.lzma")),
+        "qualcomm-2.tar.lzma" => return Some(haiku_sistema::grande!("../../../firmware/bluetooth/pacco/qualcomm-2.tar.lzma")),
         _ => {}
     }
     None

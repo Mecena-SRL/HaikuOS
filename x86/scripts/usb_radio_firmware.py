@@ -43,6 +43,43 @@ class Intel:
         else: s.die(f"comando {op:04x} senza firmware")
 
 
+class Lunar(Intel):
+    """AX211 dei portatili Lunar Lake: due programmi, il primo sa solo prendere il secondo. Dal pacco di sistema."""
+    PID = 0x0037
+    NAMES = ["ibt-0190-0041-iml", "ibt-0190-0041-usb"]
+
+    def __init__(s, *a):
+        s.files = [file("pacco/intel-0190", n + ".sfi") for n in Lunar.NAMES]
+        super().__init__(*a)
+        s.ddc = file("pacco/intel-0190", Lunar.NAMES[1] + ".ddc")
+
+    def reset(s):
+        super().reset(); s.stage = 0
+
+    def data(s, b):
+        op, n, kind = struct.unpack("<HBB", b[:4])
+        if op != 0xFC09 or n != len(b) - 3 or s.run: s.die("pezzo di firmware")
+        s.got[kind] += b[4:]
+        f, g = s.files[s.stage], s.got
+        whole = (g[0], g[3], g[2], g[1]) == (f[644:772], f[772:868], f[868:964], f[964:])
+        if len(g[1]) > len(f) - 964 or len(g[1]) == len(f) - 964 and not whole: s.die("firmware diverso")
+        s.done(op, b"\0")
+        if whole:
+            s.say("firmware intero,", len(f), "byte"); s.run = True
+            s.bulk(0xFF, bytes([6, 0, 9, 0xFC, 0]))
+
+    def command(s, op, p):
+        if op == 0xFC05 and p == b"\xFF":
+            fields = {0x10: struct.pack("<I", 0x1000900), 0x11: struct.pack("<I", 0x410), 0x12: struct.pack("<I", 0x223700),
+                      0x1C: bytes([3 if s.up else s.stage + 1]), 0x2F: b"\1", 0x50: b"usb\0" if s.stage else b""}
+            s.done(op, b"\0" + b"".join(bytes([k, len(v)]) + v for k, v in fields.items()))
+        elif op == 0xFC01 and s.run and p[:4] == b"\0\1\0\1" and s.stage == 0:
+            s.stage, s.run, s.got = 1, False, {k: b"" for k in range(4)}
+            s.event(0xFF, bytes([2] + [0] * 6))
+        elif op == 0xFC0D: s.die("comando dei vecchi Intel")
+        else: return super().command(op, p)
+
+
 class Realtek:
     """RTL8761B, quello delle chiavette più comuni."""
     VID, PID = 0x0BDA, 0x8771

@@ -73,7 +73,8 @@ sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
 # AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
 # processore audio dei portatili Intel (firmware/sof/SOURCE.md),
-# Wi-Fi Intel, MediaTek e Realtek (SOURCE.md in firmware/iwlwifi, mt7921 e rtw89). Il disco BIOS non cambia.
+# Wi-Fi Intel, MediaTek e Realtek (SOURCE.md in firmware/iwlwifi, mt7921 e rtw89).
+# `bluetooth/pacco` sta nel pacco di sistema (sistema/lista.txt). Il disco BIOS non cambia.
 FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi mt7921 nvidia rtw89 sof)
 (cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} \;)
 # I driver Realtek e MediaTek sono scritti a partire da codice BSD: l'avviso viaggia col sistema.
