@@ -354,6 +354,7 @@ dependencies = [
 name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
+ "haiku-blk",
  "haiku-caps",
  "haiku-cpu",
  "haiku-desk",
@@ -369,6 +370,10 @@ dependencies = [
  "haiku-virtio",
  "haudio",
 ]
+
+[[package]]
+name = "haiku-blk"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-browser"

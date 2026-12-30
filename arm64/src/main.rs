@@ -54,6 +54,9 @@ mod ecam;
 #[allow(dead_code)] // del kernel x86-64: qui servono l'elenco e le BAR
 #[path = "../../x86/kernel/src/pci.rs"]
 mod pci;
+/// I driver condivisi con l'x86-64 lo chiamano così.
+#[cfg(feature = "desk")]
+use heap as mem;
 #[cfg(feature = "desk")]
 mod blkdev;
 #[cfg(feature = "desk")]
