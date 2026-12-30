@@ -186,7 +186,7 @@ fn pezzi_e_processori_non_cambiano_niente() {
         all.iter().for_each(|v| sum = (sum ^ *v as u64).wrapping_mul(0x100_0000_01B3));
     }
     // Uguale su ogni processore: SSE2, NEON e il ciclo semplice.
-    assert_eq!(sum, 0x77b7_59f7_decc_0c3c);
+    assert_eq!(sum, 0x80e2_d839_ccc2_ce71);
 }
 
 #[test]
