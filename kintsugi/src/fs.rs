@@ -615,7 +615,7 @@ pub struct Pool {
     infos: BTreeMap<DsId, DsInfo>,
     next_ds: u64,
     gc_gen: u64,
-    rng: Rng,
+    pub(crate) rng: Rng,
     now: i64,
     /// Esecutore per il lavoro parallelo (predefinito: sequenziale).
     exec: Box<dyn crate::par::Executor>,
@@ -630,6 +630,8 @@ pub struct Pool {
     tiered: TierReport,
     /// Può esserci spazio che ritrova solo `gc` ([`Pool::may_leak`]): si guarda prima di dire che è pieno.
     orphans: bool,
+    /// Un disco è tornato dopo un'assenza: i blocchi della sua vecchia mappa li ritrova `gc`.
+    returned: bool,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -642,6 +644,8 @@ pub struct Pool {
     /// Al montaggio c'era un registro che non si è potuto riapplicare: mancano gli ultimi salvataggi.
     pub log_lost: bool,
     ahead: crate::cache::Ahead,
+    /// Cifratura di tutto il pool (`cifra`).
+    pub(crate) mantle: Option<crate::velo::Mantle>,
 }
 
 /// Un giro su tutti i blocchi del pool, a piccoli passi. Si visitano gli alberi e si mettono in coda i blocchi;
@@ -965,6 +969,10 @@ impl Pool {
             }
             sizes.push((d.blocks(), rng.bytes::<16>()));
         }
+        let mut devs: Vec<_> = devs.into_iter().map(crate::velo::Veil::wrap).collect();
+        for v in devs.iter_mut().filter_map(|d| d.velo()) {
+            v.clear().map_err(|_| Error::Io)?;
+        }
         let tiers: Vec<Tier> = devs.iter().map(|d| if d.rotational() { Tier::Slow } else { Tier::Fast }).collect();
         let mut io = Io::new(devs.into_iter().map(Some).collect(), &sizes, guid, 1);
         for (d, t) in tiers.into_iter().enumerate() {
@@ -980,7 +988,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(),
+            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, returned: false, mantle: None, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(),
             damaged: Vec::new(),
             pass: None,
             replayed: 0,
@@ -998,7 +1006,26 @@ impl Pool {
     ///
     /// Se c'è un registro di salvataggi (`save`) si riapplica. Se non ci si riesce si torna alla transazione
     /// da cui parte, e `log_lost` lo dice.
+    ///
+    /// Con dischi cifrati (`velo`) non ancora aperti risponde `Locked`: vedi [`Pool::mount_locked`].
     pub fn mount(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
+        Self::mount_with(devs, seed, None)
+    }
+
+    /// Come [`Pool::mount`], con la password (o la chiave di recupero) dei dischi cifrati. `BadKey` se è sbagliata.
+    pub fn mount_locked(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8], secret: &[u8]) -> Result<Pool, Error> {
+        Self::mount_with(devs, seed, Some(secret))
+    }
+
+    fn mount_with(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8], secret: Option<&[u8]>) -> Result<Pool, Error> {
+        let mut devs: Vec<_> = devs.into_iter().map(|d| d.map(crate::velo::Veil::wrap)).collect();
+        let mantles = crate::velo::open(&mut devs, secret)?;
+        let mut p = Self::mount_plain(devs, seed)?;
+        p.dress(mantles);
+        Ok(p)
+    }
+
+    fn mount_plain(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
         let (mut p, log) = Self::mount_base(devs, seed)?;
         if log.is_empty() {
             return Ok(p);
@@ -1112,6 +1139,7 @@ impl Pool {
                             p.io.devs[d].rebuilding = true;
                         }
                     }
+                    p.returned = p.behind();
                     if txg != newest {
                         p.io.forget_newer(txg);
                     }
@@ -1188,7 +1216,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(), damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, returned: false, mantle: None, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(), damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -4521,7 +4549,7 @@ impl Pool {
     /// Dopo che il volume ha ripreso blocchi da uno snapshot, ciò che lascia può restare occupato anche se non lo
     /// tiene più nessuno: lo ritrova `gc`.
     pub fn may_leak(&self) -> bool {
-        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0))
+        self.returned || self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0))
     }
 
     /// Raccolta dello spazio: libera i blocchi che nessuna radice raggiunge più (dopo la
@@ -4590,6 +4618,7 @@ impl Pool {
             h.info.dedup_gen = gen;
             h.info_dirty = true;
         }
+        self.returned = false;
         self.sync()
     }
 
@@ -5160,6 +5189,7 @@ impl Pool {
                 s.dev.take().ok_or(Error::Invalid)?
             }
         };
+        let dev = self.don(dev)?;
         let guid = self.rng.bytes();
         // Il disco vecchio, se risponde ancora, resta da leggere finché la ricostruzione non finisce.
         self.io.retire(idx);
@@ -5372,6 +5402,7 @@ impl Pool {
         if self.io.devs.iter().filter(|d| !d.removed).count() >= crate::io::MAX_DEVS || dev.blocks() < 4 * LABEL + 64 {
             return Err(Error::Invalid);
         }
+        let dev = self.don(dev)?;
         let g = self.rng.bytes();
         let tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         let i = self.io.add_device(dev, g, tier);

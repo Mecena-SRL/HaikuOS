@@ -38,12 +38,15 @@ pub mod seal;
 pub mod service;
 pub mod send;
 pub mod simd;
+pub mod velo;
+mod cifra;
 pub mod fold;
 #[cfg(feature = "guasti")]
 pub mod guasti;
 #[rustfmt::skip]
 mod fold_gen;
 
+pub use cifra::Cover;
 pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use defrag::Defrag;
 pub use fs::*;
