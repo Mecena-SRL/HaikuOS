@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn pool_info_e_nuovo_volume() {
         let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed, ..Default::default() };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None, ..Default::default() }], work: None };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None, ..Default::default() }], work: None, cover: None };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);

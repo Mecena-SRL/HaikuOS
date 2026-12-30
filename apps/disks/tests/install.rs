@@ -213,6 +213,11 @@ fn installa_su_disco_cifrato() {
     w.handle(Act::Field(4));
     w.handle(Act::Field(5));
     assert_eq!((w.cifra, w.ia), (Some(true), Some((true, true))));
+    // Dalla tastiera: Tab fino alla scelta, spazio la cambia; le lettere non finiscono nel nome.
+    for a in [Act::Tab, Act::Tab, Act::Tab, Act::Char(' '), Act::Char('x'), Act::Erase, Act::Take(1)] {
+        w.handle(a);
+    }
+    assert_eq!((w.field, w.cifra, w.user.name.as_str()), (4, Some(true), ""));
     (w.user.name, w.user.password, w.again) = ("ivan".into(), "segreta".into(), "segreta".into());
     assert!(w.problem().is_some_and(|p| p.contains("8 caratteri")));
     // Sulla PSP nemmeno sei righe finiscono sotto i pulsanti.
