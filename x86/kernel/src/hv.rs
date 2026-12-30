@@ -21,7 +21,7 @@ mod svm;
 mod vmx;
 
 /// Spazio del processo del gestore fra quelli grandi (`paging::big_space`).
-const QUALE: usize = 3;
+pub const QUALE: usize = 3;
 const EFER: u32 = 0xC000_0080;
 /// Il gestore in ring 3 (`apps/vm`, rifatto da `apps/build.sh`).
 const GESTORE: &[u8] = include_bytes!("../../../apps/bin/vm-x86_64.elf");
@@ -90,16 +90,10 @@ struct Vm {
 }
 
 static mut VM: Option<Box<Vm>> = None;
-static ATTIVA: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn vm() -> Option<&'static mut Vm> {
     // SAFETY: una macchina sola, chiamata dal core 0; le sue trappole arrivano sullo stesso core.
     unsafe { (*core::ptr::addr_of_mut!(VM)).as_deref_mut() }
-}
-
-/// Il processo in ring 3 che sta girando è il gestore.
-pub fn attivo() -> bool {
-    ATTIVA.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Tabelle annidate: l'indirizzo `i * 4096` dell'ospite è la pagina `pagine[i]`. Torna radice e tabelle.
@@ -210,9 +204,7 @@ pub fn passo(tasto: Option<u64>) -> Option<u64> {
     let dst = v.p.bytes(at, size)?.as_ptr() as *mut Concessione;
     // SAFETY: memoria del processo, fermo, allineata a 16.
     unsafe { dst.write(v.info) };
-    ATTIVA.store(true, core::sync::atomic::Ordering::Relaxed);
-    let esito = user::run_driver(v.p.cr3, v.p.entry, at - 8, at, 2000);
-    ATTIVA.store(false, core::sync::atomic::Ordering::Relaxed);
+    let esito = user::run_driver(&v.p, at - 8, at, 2000);
     v.info.op = 1;
     let esito = esito.filter(|&e| e != SPENTO);
     if esito.is_none() {

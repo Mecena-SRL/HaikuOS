@@ -16,6 +16,9 @@ fn punta(d: &mut Desk, x: i32, y: i32) {
     d.pointer(x, y);
 }
 
+#[path = "../tests/comune/disco_copie.rs"]
+mod disco_copie;
+
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     // Un fotogramma prima: ciò che si decide al disegno (la barra unica che sale o scende, l'ispettore
     // che si chiude) ha il tempo di finire, se no la foto coglie l'inizio del movimento.
@@ -3187,10 +3190,31 @@ fn main() {
             snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
     }
+    if want("cancellati") {
+        let mut d = new(10);
+        haiku_desk::custodia::carica(&mut d.fs, Box::new(disco_copie::DiscoCopie::nuovo()));
+        d.fs.empty_trash();
+        let id = d.open(AppKind::Files, None);
+        let t = d.fs.trash;
+        files_of(&mut d, id).go(t);
+        shot(&mut d, &dir, "desk_cancellati_offre");
+        files_of(&mut d, id).vai_copie();
+        for k in 1..6 {
+            d.tick(d.now + k);
+        }
+        shot(&mut d, &dir, "desk_cancellati");
+    }
     if want("server_riservata") {
-        use haiku_desk::apps::server::{set_regole, Regole, Server};
+        use haiku_desk::apps::server::{set_regole, Cancellato, Regole, Server};
         use haiku_server::Access;
-        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true };
+        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true, spazio: |_, _| (31_400_000_000, 50_000_000_000), limita: |_, _, _| true, rimetti: |_, _| Ok(1), cerca: |_, _| Some(1), cancellati: |_| {
+            static DATI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if DATI.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let c = |nome: &str, cartella, quando, byte| Cancellato { nome: nome.into(), cartella, quando, byte, copia: 1, file: (quando as u64, 0) };
+            Some(vec![c("Compleanno di mamma.mp4", false, 480_000, 812_000_000), c("Estate/Grecia/Tramonto a Santorini.jpg", false, 401_000, 4_300_000), c("Vecchi conti", true, 300_000, 0)])
+        } };
         set_regole(&R);
         let mut d = new(10);
         let id = d.open(AppKind::Server, None);
@@ -3203,6 +3227,36 @@ fn main() {
             d.pointer(d.w / 2 + 60, d.h / 2);
             d.event(haiku_desk::input::Event::Wheel(-4));
             snap(&mut d, &dir, &format!("server_riservata_{k}"));
+        }
+        // I file cancellati.
+        for z in [haiku_desk::apps::server::CERCA_C, haiku_desk::apps::server::RIMETTI] {
+            for giu in 0..40 {
+                let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+                if let Some(r) = sv.hit(z) {
+                    if z == haiku_desk::apps::server::CERCA_C {
+                        d.click(r.cx(), r.cy());
+                    }
+                    break;
+                }
+                d.pointer(d.w / 2 + 60, d.h / 2);
+                d.event(haiku_desk::input::Event::Wheel(if giu < 20 { 5 } else { -1 }));
+                snap(&mut d, &dir, "server_cancellati");
+            }
+        }
+        d.event(haiku_desk::input::Event::Wheel(if h < 400 { -1 } else { -3 }));
+        snap(&mut d, &dir, "server_cancellati");
+        // Il limite di spazio di un utente.
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        sv.show(8, false);
+        snap(&mut d, &dir, "server_utenti");
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        if let Some(r) = sv.hit(200) {
+            d.click(r.cx(), r.cy());
+        }
+        for k in 0..3 {
+            snap(&mut d, &dir, &format!("server_utente_{k}"));
+            d.pointer(d.w / 2 + 60, d.h / 2);
+            d.event(haiku_desk::input::Event::Wheel(-3));
         }
     }
     if want("desktop") {

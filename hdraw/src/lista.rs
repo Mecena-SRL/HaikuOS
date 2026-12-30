@@ -156,7 +156,7 @@ impl Cosa {
     pub(crate) fn copre(&self) -> Option<(Rect, i32)> {
         match *self {
             Cosa::Piena { r, rad, c } if alpha(c[0] & c[1]) == 255 => Some((r, rad)),
-            Cosa::Immagine { r, rad, opaca: true, .. } | Cosa::Vetro { r, rad, .. } => Some((r, rad)),
+            Cosa::Immagine { r, rad, opaca: true, .. } | Cosa::Film { r, rad, .. } | Cosa::Vetro { r, rad, .. } => Some((r, rad)),
             _ => None,
         }
     }
@@ -192,6 +192,8 @@ impl Cosa {
             Cosa::Immagine { r, rad, come: Come::Da(x, y), .. } => (q(7, &r, &[rad, x, y]), trita(7, &[x, y])),
             // Anche il contenuto: un grafico ridisegnato sta dove stava, con le stesse misure.
             Cosa::Immagine { ref b, r, rad, .. } => una(trita_64(q(8, &r, &[rad, b.w, b.h]), b.px.ver())),
+            // Ogni fotogramma ha un numero suo: guardarne i campioni per risparmiare qualche tessera costa di più.
+            Cosa::Film { ref f, r, rad } => una(trita_64(q(11, &r, &[rad, f.w, f.h, f.passo, f.bt709 as i32, f.pieni as i32]), f.px.ver())),
             Cosa::Vetro { r, rad, tinta, f, passate, .. } => una(q(9, &r, &[rad, tinta as i32, f, passate as i32])),
             Cosa::Rendi { r, rad, .. } => una(q(10, &r, &[rad])),
             Cosa::Prendi { .. } | Cosa::Scritta { .. } => una(0),
@@ -287,7 +289,7 @@ impl Lista {
                 t.h = trita_64(trita(t.h, &[parte(&c, &q)]), h);
             }
         }
-        let q = self.forme.di(&cosa);
+        let q = self.forme.per(&mut cosa);
         self.d.push(Disegno { area, op, cosa, q });
     }
 

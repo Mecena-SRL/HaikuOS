@@ -177,6 +177,8 @@ const FL: u8 = 3;
 const DISC: u8 = 4;
 const SET: u8 = 5;
 const HEALTH: u8 = 6;
+const RDN: u8 = 7;
+const WRN: u8 = 8;
 
 fn e2u(e: Error) -> u32 {
     match e {
@@ -210,6 +212,7 @@ impl haiku_mk::chan::Device for BlkDev {
         let d = &mut self.0;
         match code {
             RD => d.read(arg, buf),
+            RDN => d.read_many(arg as usize, buf),
             FL => d.flush(),
             DISC => d.discard(arg, u64::from_le_bytes(buf[..8].try_into().unwrap())),
             SET => {
@@ -233,10 +236,13 @@ impl haiku_mk::chan::Device for BlkDev {
         .map_err(e2u)
     }
     fn call_ro(&mut self, code: u8, arg: u64, buf: &[u8]) -> Result<usize, u32> {
-        if code != WR {
-            return Err(e2u(Error::Controller));
+        match code {
+            WR => self.0.write(arg, buf),
+            WRN => self.0.write_many(arg as usize, buf),
+            _ => Err(Error::Controller),
         }
-        self.0.write(arg, buf).map(|_| 0).map_err(e2u)
+        .map(|_| 0)
+        .map_err(e2u)
     }
 }
 
@@ -272,6 +278,16 @@ impl Block for MkBlock {
         self.conta[2].fetch_add(buf.len() as u64, core::sync::atomic::Ordering::Relaxed);
         self.ch.call_ro(WR, lba, buf).map(|_| ()).map_err(u2e)
     }
+    fn read_many(&mut self, n: usize, buf: &mut [u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[1].fetch_add((buf.len() - n * haiku_blk::batch::ENTRY) as u64, core::sync::atomic::Ordering::Relaxed);
+        self.ch.call_rw(RDN, n as u64, buf).map(|_| ()).map_err(u2e)
+    }
+    fn write_many(&mut self, n: usize, buf: &[u8]) -> Result<(), Error> {
+        let _t = misure::qui(misure::MK_DISCO);
+        self.conta[2].fetch_add((buf.len() - n * haiku_blk::batch::ENTRY) as u64, core::sync::atomic::Ordering::Relaxed);
+        self.ch.call_ro(WRN, n as u64, buf).map(|_| ()).map_err(u2e)
+    }
     fn flush(&mut self) -> Result<(), Error> {
         let _t = misure::qui(misure::MK_DISCO);
         self.ch.call(FL, 0, &[], &mut []).map(|_| ()).map_err(u2e)
@@ -286,13 +302,18 @@ impl Block for MkBlock {
     }
 }
 
+/// Mette il driver dietro il canale mk.
+pub fn channel(dev: Box<dyn Block>, name: &str) -> Box<dyn Block> {
+    Box::new(MkBlock { info: *dev.info(), conta: misure::disco(name), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) })
+}
+
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
     let s = format!("{}{}", kind.name(), n);
-    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), conta: misure::disco(&s), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
+    let dev = channel(dev, &s);
     let mut name = [0u8; 8];
     let len = s.len().min(8);
     name[..len].copy_from_slice(&s.as_bytes()[..len]);
@@ -408,7 +429,11 @@ pub fn apply(t: &Tuner) {
     for (k, kind) in KINDS.iter().enumerate() {
         let Some((q, s)) = r.knobs[k] else { continue };
         for d in r.disks.iter_mut().filter(|d| d.dev.info().kind == *kind) {
-            let tu = tune::tuning(d.dev.info(), t.chosen(q), t.chosen(s));
+            // Le varianti 0 sono quelle di chi non ha misurato.
+            let tu = match (t.chosen(q), t.chosen(s)) {
+                (0, 0) => d.dev.info().clamp(Tuning::USUAL),
+                (q, s) => tune::tuning(d.dev.info(), q, s),
+            };
             d.dev.set_tuning(tu);
         }
     }
@@ -450,7 +475,7 @@ pub fn calibrate(t: &mut Tuner, budget_us: u64) {
             test_area(&mut *d.dev).map(|a| (d, a))
         });
         let Some((d, a)) = found else {
-            log(&format!("[profilo] {}: nessuna area di prova, resto sulla base", kind.name()));
+            log(&format!("[profilo] {}: nessuna area di prova, uso la regolazione comune", kind.name()));
             continue;
         };
         let info = *d.dev.info();
@@ -659,7 +684,7 @@ pub fn fail(what: &str, e: Error) {
 
 
 /// Prova dell'IOMMU: il disco AHCI isolato non può scrivere in una pagina vietata.
-/// `None` = niente VT-d o niente AHCI.
+/// `None` = niente IOMMU o niente AHCI.
 #[cfg(feature = "iommu")]
 pub fn iommu_selftest() -> Option<bool> {
     if !crate::iommu::init() {
@@ -683,7 +708,8 @@ pub fn iommu_selftest() -> Option<bool> {
     let untouched = bad.bytes()[..512].iter().all(|b| *b == 0xAB);
     let src = (dev as u16) << 3 | func as u16;
     let fault = crate::iommu::take_fault();
-    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys);
+    // L'unità AMD di QEMU 8.2 non scrive mai il registro dei guasti: lì vale solo la pagina intatta.
+    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys) || crate::amdvi::on() && fault.is_none();
     let inside = d.dev.read(0, &mut good.bytes()[..512]).is_ok() && good.bytes()[510..512] == [0x55, 0xAA];
     crate::iommu::isolate(dev, func, 0, 0);
     if !(untouched && blocked && inside) {

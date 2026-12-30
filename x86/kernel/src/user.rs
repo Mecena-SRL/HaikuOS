@@ -14,7 +14,7 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use haiku_cushion::Fpu;
 use haiku_mk::ledger::Res;
@@ -24,6 +24,7 @@ use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAG
 use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt;
 use crate::paging::{self, USER_BASE};
+use crate::processo::Processo;
 
 /// Pagine di ogni app: (indirizzo, quante, blocco del heap). Vengono dalla memoria unificata
 /// (`unimem.rs`, blocco = 0): si occupa solo ciò che l'app tocca. Se è spenta, dal heap del kernel.
@@ -410,7 +411,7 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
             apic_tick_rust();
         }
         if in_driver() {
-            if DRIVER_TICKS[c].fetch_sub(1, Ordering::Relaxed) <= 1 {
+            if DRIVER_TICKS[c].fetch_sub(1, Ordering::Relaxed) <= 1 || BASTA.load(Ordering::Relaxed) {
                 user_leave(KILLED);
             }
             return;
@@ -463,10 +464,12 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
                 user_leave(EXITED)
             }
         }
-        if crate::hv::attivo() {
-            return crate::hv::call(nr, msg, reply);
-        }
-        return crate::driver::call(nr, msg, reply);
+        // Ognuno ha solo le sue: il servizio IA, che legge file di chiunque, non ne ha.
+        return match IN_DRIVER[idt::cpu()].load(Ordering::Relaxed) {
+            crate::driver::QUALE => crate::driver::call(nr, msg, reply),
+            crate::hv::QUALE => crate::hv::call(nr, msg, reply),
+            _ => u64::MAX,
+        };
     }
     #[cfg(feature = "scrivania-fuori")]
     if current_app() == 0 {
@@ -556,7 +559,7 @@ pub fn doom(app: u8) {
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     if in_driver() {
-        crate::console::puts("[sandbox] driver guasto: vettore ");
+        crate::console::puts("[sandbox] processo isolato guasto: vettore ");
         crate::console::put_dec(vector as u32);
         crate::console::puts("\n");
         // SAFETY: come in `user_call`.
@@ -681,8 +684,10 @@ pub fn arma_scrivania() -> u64 {
     }
 }
 
-/// Il driver isolato in corso: le trappole dal ring 3 sono sue.
-static IN_DRIVER: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
+/// Il processo isolato in corso su ogni core (`Processo::quale`, mai zero): le trappole dal ring 3 sono sue.
+static IN_DRIVER: [AtomicUsize; idt::CPUS] = [const { AtomicUsize::new(0) }; idt::CPUS];
+/// Un core del servizio IA si è guastato: gli altri, che lo aspetterebbero, escono al prossimo tick.
+pub static BASTA: AtomicBool = AtomicBool::new(false);
 /// Tick (1 ms) che gli restano per tornare.
 static DRIVER_TICKS: [AtomicU32; idt::CPUS] = [const { AtomicU32::new(0) }; idt::CPUS];
 /// Uno per il core di avvio, gli altri per gli aiutanti dell'IA.
@@ -690,45 +695,49 @@ const DRIVER_POSTI: usize = 8;
 static mut DRIVER_STACK: [KStack; DRIVER_POSTI] = [const { KStack([0; KSTACK]) }; DRIVER_POSTI];
 static DRIVER_ESITO: [AtomicU64; idt::CPUS] = [const { AtomicU64::new(0) }; idt::CPUS];
 
-/// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro `ms`.
+/// Esegue il processo isolato `p` finché torna (`RITORNA`). `None` se si guasta o non torna entro `ms`.
 /// Lo usa anche il servizio IA.
-pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
-    run_isolato(0, cr3, rip, rsp, arg, ms)
+pub fn run_driver(p: &Processo, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
+    run_isolato(0, p, rsp, arg, ms)
 }
 
-/// Lo stesso su un core secondario, con lo stack `posto` (da 1): un aiutante del servizio IA.
-pub fn run_aiutante(posto: usize, cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) {
+/// Lo stesso su un core secondario, con lo stack `posto` (da 1): un aiutante del servizio IA. Se non torna bene
+/// ferma anche gli altri ([`BASTA`]).
+pub fn run_aiutante(posto: usize, p: &Processo, rsp: u64, arg: u64, ms: u32) {
     // Il tetto di tempo conta col timer di quel core.
     crate::smp::slice_timer(1);
-    run_isolato(posto, cr3, rip, rsp, arg, ms);
+    if run_isolato(posto, p, rsp, arg, ms) != Some(0) {
+        BASTA.store(true, Ordering::Relaxed);
+    }
     crate::smp::slice_timer(0);
 }
 
-fn run_isolato(posto: usize, cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
+fn run_isolato(posto: usize, p: &Processo, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
     let c = idt::cpu();
     // SAFETY: lo stack `posto` è di questo core soltanto, e un isolato non ne chiama un altro.
     unsafe {
         let top = addr_of!(DRIVER_STACK) as u64 + (posto.min(DRIVER_POSTI - 1) as u64 + 1) * KSTACK as u64;
+        crate::spectre::enter(p.id);
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
         *((top - 32) as *mut u64) = if crate::kpti::on() {
-            crate::kpti::arm(top - 32, cr3)
+            crate::kpti::arm(top - 32, p.cr3)
         } else {
             idt::set_rsp0(top - 32);
-            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            asm!("mov cr3, {}", in(reg) p.cr3, options(nostack));
             0
         };
         DRIVER_TICKS[c].store(ms, Ordering::Relaxed);
-        IN_DRIVER[c].store(true, Ordering::Relaxed);
-        let r = user_enter(rip, rsp, arg, top, 0x202);
-        IN_DRIVER[c].store(false, Ordering::Relaxed);
+        IN_DRIVER[c].store(p.quale, Ordering::Relaxed);
+        let r = user_enter(p.entry, rsp, arg, top, 0x202);
+        IN_DRIVER[c].store(0, Ordering::Relaxed);
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         (r == EXITED).then(|| DRIVER_ESITO[c].load(Ordering::Relaxed))
     }
 }
 
 fn in_driver() -> bool {
-    IN_DRIVER[idt::cpu()].load(Ordering::Relaxed)
+    IN_DRIVER[idt::cpu()].load(Ordering::Relaxed) != 0
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
@@ -1157,15 +1166,15 @@ pub fn iso_seq(prog: u8) -> Option<u32> {
     with_mono(|m| Some(m.front[app as usize].seq).filter(|&s| s != 0))
 }
 
-/// Ultima bitmap finita dell'app isolata `prog`, letta sul posto: `f(pixel, larghezza, altezza, riga in
-/// pixel, contatore)`. Falso se l'app non c'è o non ne ha consegnata una. Il monolite resta bloccato
+/// Ultima bitmap finita dell'app isolata `prog`, letta sul posto: `f(pixel, larghezza, altezza, riga,
+/// tipo)` come in `mk::Front`. Falso se l'app non c'è o non ne ha consegnata una. Il monolite resta bloccato
 /// finché `f` gira: `f` non deve chiamarlo (il lucchetto non è rientrante), solo leggere. Solo dal core 0.
 pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) -> bool {
     let Some(app) = iso_slot(prog) else { return false };
     with_mono(|m| {
         let mut sp = space(app);
         let Some((px, fr)) = m.surface(app, &mut sp) else { return false };
-        f(px, fr.sw, fr.sh, fr.stride as usize, fr.seq);
+        f(px, fr.sw, fr.sh, fr.stride as usize, fr.tipo);
         true
     })
 }

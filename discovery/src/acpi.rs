@@ -161,6 +161,14 @@ pub fn scopes(b: &[u8]) -> impl Iterator<Item = Scope> + '_ {
     })
 }
 
+/// Registri delle unità VT-d del segmento 0.
+pub fn units(t: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    dmar(t).into_iter().flat_map(|d| d.1).filter_map(|r| match r {
+        Remap::Drhd { base, segment: 0, .. } => Some(base),
+        _ => None,
+    })
+}
+
 /// Registri dell'unità VT-d che copre tutto ciò che sta sotto il bridge `dev.func` del bus 0
 /// (segmento 0): quella che lo elenca come bridge, altrimenti quella "tutti". `None` = nessuna, o
 /// caso ambiguo (due unità, o un'altra unità che elenca qualcosa più in basso): chi chiama blocca.
@@ -275,6 +283,60 @@ pub fn ivhd_entries(b: &[u8]) -> impl Iterator<Item = DevEntry> + '_ {
     })
 }
 
+/// Registri delle unità AMD-Vi del segmento 0, una volta sola ciascuna: la stessa unità può avere
+/// più blocchi (0x10, 0x11, 0x40), dal più vecchio al più completo.
+pub fn amd_units(t: &[u8]) -> impl Iterator<Item = Ivhd<'_>> {
+    let all = move || {
+        ivrs(t).into_iter().flat_map(|i| i.1).filter_map(|b| match b {
+            Ivrs::Hardware(h) if h.segment == 0 => Some(h),
+            _ => None,
+        })
+    };
+    all().enumerate().filter(move |(i, h)| !all().enumerate().any(|(j, o)| o.base == h.base && (o.kind, *i) > (h.kind, j))).map(|(_, h)| h)
+}
+
+/// Il blocco elenca `rid`? `Some(true)`: sì, ma le sue richieste portano il nome di un altro (alias).
+fn listed(h: &Ivhd, rid: u16) -> Option<bool> {
+    let (mut got, mut from) = (None, None);
+    for e in ivhd_entries(h.entries) {
+        let hit = match e.kind {
+            1 => true,
+            2 | 0x42 | 0x46 => e.device == rid,
+            3 | 0x43 | 0x47 => {
+                from = Some((e.device, e.kind == 0x43));
+                continue;
+            }
+            4 => {
+                let Some((a, alias)) = from.take() else { continue };
+                if (a..=e.device).contains(&rid) {
+                    got = Some(alias || got == Some(true));
+                }
+                continue;
+            }
+            _ => false,
+        };
+        if hit {
+            got = Some(e.kind == 0x42 || got == Some(true));
+        }
+    }
+    got
+}
+
+/// Registri dell'unità AMD-Vi del dispositivo `rid` (segmento 0). `None`: nessuna, più d'una, o il
+/// dispositivo si presenta con il nome di un altro.
+pub fn amd_unit_of(t: &[u8], rid: u16) -> Option<u64> {
+    let mut it = amd_units(t).filter_map(|h| listed(&h, rid).map(|alias| (h.base, alias)));
+    it.next().filter(|x| !x.1 && it.next().is_none()).map(|x| x.0)
+}
+
+/// Come `amd_unit_of` per la porta `rid` e per tutto ciò che sta sotto, bus `[first, last]`: chi sta
+/// sotto una porta passa dalla stessa unità, e nessun'altra deve dire che è suo.
+pub fn amd_unit_below(t: &[u8], rid: u16, first: u8, last: u8) -> Option<u64> {
+    let base = amd_unit_of(t, rid)?;
+    let other = |r: u16| amd_units(t).any(|h| h.base != base && listed(&h, r).is_some());
+    (!(first..=last).any(|b| (0..=0xFF).any(|f| other((b as u16) << 8 | f)))).then_some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +442,7 @@ mod tests {
             drhd(b, 0xFED9_1000, true, &[(3, 0x1E, 7)]);
         });
         assert_eq!(unit_below(&p, 7, 0), Some(0xFED9_1000));
+        assert_eq!(units(&p).collect::<Vec<_>>(), [0xFED9_0000, 0xFED9_1000]);
         // La porta Thunderbolt con un'unità propria vince su "tutti".
         let t = table(&|b| {
             drhd(b, 0xFED8_4000, false, &[(2, 7, 0)]);
@@ -432,5 +495,42 @@ mod tests {
         let e: Vec<_> = ivhd_entries(hw.entries).map(|e| (e.kind, e.device)).collect();
         assert_eq!(e, [(3, 0x0008), (4, 0x00FF), (1, 0)]);
         assert_eq!(v[1], Ivrs::Memory { kind: 0x21, device: 0xA0, start: 0x9_0000, len: 0x1000 });
+    }
+
+    /// IVRS con blocchi `(tipo, base, voci)`.
+    fn ivrs_of(blocks: &[(u8, u64, &[[u8; 4]])]) -> Vec<u8> {
+        let mut b = vec![0; 12];
+        for (kind, base, e) in blocks {
+            let head = if *kind == 0x10 { 24 } else { 40 };
+            let mut h = vec![*kind, 0, (head + 4 * e.len()) as u8, 0, 2, 0, 0x40, 0];
+            h.extend_from_slice(&base.to_le_bytes());
+            h.resize(head, 0);
+            e.iter().for_each(|x| h.extend_from_slice(x));
+            b.extend_from_slice(&h);
+        }
+        mk(b"IVRS", &b)
+    }
+
+    #[test]
+    fn unita_amd() {
+        // Un PC: la stessa unità in due blocchi, tutto da 00:00.3 a ff:1f.6.
+        let pc: &[[u8; 4]] = &[[3, 3, 0, 0], [4, 0xFE, 0xFF, 0]];
+        let t = ivrs_of(&[(0x10, 0xFD00_0000, pc), (0x11, 0xFD00_0000, pc)]);
+        assert_eq!(amd_units(&t).map(|h| (h.kind, h.base)).collect::<Vec<_>>(), [(0x11, 0xFD00_0000)]);
+        assert_eq!((amd_unit_of(&t, 0x18), amd_unit_of(&t, 0)), (Some(0xFD00_0000), None));
+        assert_eq!(amd_unit_below(&t, 0x18, 1, 40), Some(0xFD00_0000));
+        // QEMU: ogni dispositivo per nome; la porta 00:03.0, il suo bus non elencato.
+        let t = ivrs_of(&[(0x10, 0xFED8_0000, &[[2, 0x10, 0, 0], [2, 0x18, 0, 0]])]);
+        assert_eq!(amd_unit_below(&t, 0x18, 1, 4), Some(0xFED8_0000));
+        assert_eq!(amd_unit_below(&t, 0x20, 1, 4), None, "porta non elencata");
+        // Server: due unità, ognuna i suoi bus. Se dicono la stessa cosa non si sceglie.
+        let t = ivrs_of(&[(0x11, 1, &[[3, 0, 0, 0], [4, 0xFF, 0x3F, 0]]), (0x11, 2, &[[3, 0, 0x40, 0], [4, 0xFF, 0x7F, 0]])]);
+        assert_eq!((amd_unit_of(&t, 0x18), amd_unit_of(&t, 0x4018)), (Some(1), Some(2)));
+        assert_eq!((amd_unit_below(&t, 0x18, 1, 8), amd_unit_below(&t, 0x18, 1, 0x41)), (Some(1), None));
+        let t = ivrs_of(&[(0x11, 1, &[[1, 0, 0, 0]]), (0x11, 2, &[[1, 0, 0, 0]])]);
+        assert_eq!(amd_unit_of(&t, 0x18), None);
+        // Alias: 05:00.0 si presenta come il suo ponte.
+        let t = ivrs_of(&[(0x11, 1, &[[1, 0, 0, 0], [0x42, 0, 5, 0], [0, 0x28, 0, 0]])]);
+        assert_eq!((amd_unit_of(&t, 0x500), amd_unit_of(&t, 0x501)), (None, Some(1)));
     }
 }

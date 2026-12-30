@@ -33,6 +33,13 @@ impl Px {
     }
 }
 
+impl Px {
+    /// La memoria, per scriverci altro; vuota se i pixel li tiene ancora qualcuno.
+    pub fn riusa(self) -> Vec<u32> {
+        Arc::try_unwrap(self.v).unwrap_or_default()
+    }
+}
+
 impl From<Vec<u32>> for Px {
     fn from(v: Vec<u32>) -> Px {
         Px { v: Arc::new(v), ver: AtomicU64::new(0) }

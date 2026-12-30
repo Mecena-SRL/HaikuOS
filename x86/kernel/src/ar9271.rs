@@ -490,7 +490,8 @@ impl Ar9271 {
 
     /// Endpoint configurati e memoria della chiavetta `d`.
     fn open(host: usize, d: Dev, cfg: &[u8]) -> Result<Ar9271, &'static str> {
-        let parts = endpoints(cfg).and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?, Dma::new(2)?, Dma::new(5)?)));
+        let pool = crate::usbhid::pool(host).unwrap_or(crate::blkdev::Mem::System);
+        let parts = endpoints(cfg).and_then(|e| Some((e, pool.alloc(2)?, pool.alloc(1)?, pool.alloc(2)?, pool.alloc(5)?)));
         let Some((eps, ring_mem, bufs, tx_mem, rx_mem)) = parts else {
             crate::usbhid::hc(host, |hc| hc.disable(d));
             return Err("endpoint o memoria mancanti");

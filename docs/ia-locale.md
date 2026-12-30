@@ -130,7 +130,8 @@ che vede solo il modello e la sua memoria; il programma viaggia nel pacco
 (`apps/bin/ia-x86_64.elf`, da ricopiare quando `apps/ia` o `ia/` cambiano); il kernel (`x86/kernel/src/ia.rs`) legge il
 modello, un file grande (`docs/file-di-sistema.md`), alla prima domanda, in pagine prese in prestito dalla memoria unificata, e lo chiama
 un passo (un token) alla volta: tra un passo e l'altro la scrivania risponde. A ogni passo il kernel fa entrare il
-servizio anche sui core liberi (al più 7), che si dividono i conti; un core occupato non si aspetta. Prova: `x86/scripts/test-ia.sh qwen3.5-0.8b-q4.gguf`
+servizio anche sui core liberi (al più 7), che si dividono i conti; un core occupato non si aspetta. Se uno si guasta escono tutti entro un
+millesimo di secondo e il servizio si chiude. Al kernel il servizio può solo tornare: le chiamate dei driver non sono sue. Prova: `x86/scripts/test-ia.sh qwen3.5-0.8b-q4.gguf`
 (in QEMU senza KVM la risposta dello 0.8B arriva in circa 5 minuti con 4 core, 14 con uno). Sull'host, su un Xeon:
 4 s con un core, 1,5 s con quattro. Limiti di oggi: contesto 4096,
 circa 1 GB di RAM preso finché il sistema è acceso (2 GB col

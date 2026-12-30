@@ -41,7 +41,7 @@ def risposta():
     q = next((i for i, l in enumerate(righe) if "% ia " in l), None)
     if q is None: return None
     dopo = righe[q + 1:]
-    fine = next((i for i, l in enumerate(dopo) if l.startswith("admin@haiku")), None)
+    fine = next((i for i, l in enumerate(dopo) if "@haiku ~ %" in l), None)
     return None if fine is None else "\n".join(dopo[:fine])
 t0 = time.time(); r = None
 while r is None and time.time() - t0 < 3000: time.sleep(10); r = risposta()

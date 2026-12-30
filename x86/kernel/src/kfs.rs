@@ -30,6 +30,7 @@ use haiku_desk::apps::diapason::{consegna, nastri, suoni};
 use core::cell::{Cell, RefCell};
 use haiku_cushion::files::{Item, Stat, Store, What};
 use alloc::rc::Rc;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Cartella dei documenti dell'utente mostrata nel file manager.
 pub const DOCS: &str = "/documenti";
@@ -60,6 +61,8 @@ pub struct Entry {
     pub boot: bool,
     /// Non risponde più (fuori dal pool a sistema acceso): non si interroga.
     pub dead: bool,
+    /// Collegato a caldo da fuori: mai scelto da solo per il pool o per gli aggiornamenti.
+    pub external: bool,
     /// Il disco del driver, per leggerne la salute (NVMe, AHCI).
     raw: Option<Raw>,
     /// Ultima salute letta (vedi [`housekeeping`]).
@@ -87,6 +90,8 @@ enum Work {
     Remove(usize),
     /// Controllo dei soli alberi dopo l'avvio: si dice solo se manca qualcosa.
     Trees,
+    /// Dati freddi sull'HDD, o spazio libero da compattare: solo a sistema fermo, cede il posto a ogni altro.
+    Tidy,
     /// Un volume cambia protezione. `check`: la verifica che ha interrotto (`asked`), da rifare dopo.
     Protect { check: Option<bool> },
     /// Un disco è tornato, o la ricostruzione era a metà allo spegnimento.
@@ -121,10 +126,13 @@ struct State {
     foto: Vec<String>,
     /// Gli altri file di casa che la scrivania conosce (percorsi veri).
     segui: Vec<String>,
+    /// La ricerca in corso fra i file cancellati: il suo numero e, per una condivisione, la cartella.
+    caccia: Option<(u64, kintsugi::Hunt, Option<String>)>,
+    cacce: u64,
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(),
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(), caccia: None, cacce: 0,
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -238,14 +246,19 @@ pub fn boot() {
         let model = String::from(dev.info().model.as_str().trim());
         let bus = if dev.info().kind == haiku_blk::Kind::Nvme { Bus::Nvme } else { Bus::Ahci };
         match BlkDisk::new(dev) {
-            Some(b) => st().pending.push(Pending { boot: false, raw: Some(b.dev.clone()), name: Box::leak(name.into_boxed_str()), model, bus, dev: Box::new(b) }),
+            Some(mut b) => {
+                if crate::mem::big_heap() {
+                    b.max = 4 << 20;
+                }
+                st().pending.push(Pending { boot: false, raw: Some(b.dev.clone()), name: Box::leak(name.into_boxed_str()), model, bus, dev: Box::new(b) });
+            }
             None => kprintln!(&format!("[avviso] Kintsugi: {} ha settori non adatti, ignorato", name)),
         }
     }
     let s = st();
     for p in core::mem::take(&mut s.pending) {
         let dev: part::Shared = Rc::new(RefCell::new(p.dev));
-        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, raw: p.raw, smart: None });
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, external: false, raw: p.raw, smart: None });
     }
     if s.disks.iter().all(|e| e.boot) {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
@@ -257,7 +270,7 @@ pub fn boot() {
     }
     let t0 = timer::now_us();
     let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
+    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && !e.external) {
         classify(i, &e.name, &e.dev, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
@@ -378,6 +391,7 @@ pub fn boot() {
                 p.set_cache(24 << 20, 24 << 20);
             } else {
                 p.set_cache(0, 256 << 10);
+                p.set_pile(128 << 10);
             }
             let s = st();
             s.work = p.progress().map(|g| match g.leaving {
@@ -520,7 +534,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
-    let work = p.progress().filter(|g| !g.trees).map(|g| haiku_disks::pool::Work { kind: match g {
+    let work = p.progress().filter(|g| !g.trees && !g.tidy).map(|g| haiku_disks::pool::Work { kind: match g {
         _ if g.leaving.is_some() => WorkKind::Leave,
         _ if g.rebuild => WorkKind::Rebuild,
         _ if g.protecting.is_some() => WorkKind::Protect,
@@ -680,7 +694,7 @@ fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
 fn why(e: Error) -> String {
     match e {
         Error::NoSpace => "lo spazio non basta".into(),
-        Error::Quota => "il volume ha raggiunto il suo limite".into(),
+        Error::Quota => "il limite di spazio è raggiunto".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
         Error::Held => "la copia è bloccata fino alla sua data".into(),
         e => format!("{:?}", e),
@@ -861,7 +875,7 @@ pub fn check() -> Result<String, String> {
 fn start_check(asked: bool) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    if let Some(g) = pool.progress().filter(|g| !g.trees) {
+    if let Some(g) = pool.progress().filter(|g| !g.trees && !g.tidy) {
         // La ricostruzione verifica già ogni blocco.
         return Err(if g.protecting.is_some() { "un volume sta cambiando protezione, aspetta che finisca".into() } else if g.leaving.is_some() { "un disco sta uscendo dal pool, aspetta che finisca".into() } else if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
     }
@@ -906,6 +920,15 @@ fn work(idle_us: u64) {
         }
     }
     let Some(p) = s.pool.as_mut() else { return };
+    if w == Work::Tidy {
+        let t = p.tiered();
+        match r {
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: spazio non riordinato: {}", why(e))),
+            Ok(_) if t.demoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD", t.demoted)),
+            Ok(_) => kprintln!(&format!("[ok] Kintsugi: spazio libero compattato, {} blocchi spostati", p.compacted())),
+        }
+        return;
+    }
     let r = match r {
         Ok(r) => r.unwrap_or_default(),
         Err(e) => {
@@ -1241,6 +1264,15 @@ pub fn musica_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     musica_pezzo(&nome, 0, n).ok_or("Il disco non risponde")
 }
 
+/// La casa aperta è di questo utente: anche ciò che scrive da qui conta nel suo limite di spazio.
+pub fn casa_di(uid: u32) {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.as_ref(), s.pool.as_mut()) else { return };
+    if let Err(e) = p.give(s.fs, h, uid).and_then(|_| p.save()) {
+        kprintln!(&format!("[avviso] Kintsugi: la casa aperta non è ancora del suo utente ({:?})", e));
+    }
+}
+
 /// La casa di chi è entrato per la scrivania (`haiku_desk::custodia`). Senza utenti: `/carta/.casa`, con i
 /// documenti e la musica dove stanno già.
 pub struct CasaDisco;
@@ -1254,6 +1286,23 @@ fn in_casa(rel: &str) -> String {
         _ => return format!("{}/{rel}", st().home.clone().unwrap_or_else(|| format!("{CARTA}/.casa"))),
     };
     resto.map_or_else(|| base.clone(), |r| format!("{base}/{r}"))
+}
+
+/// Dove sta in casa un percorso del disco, come lo dice `in_casa`; `None` se la scrivania non lo mostra.
+fn da_casa(path: &str) -> Option<String> {
+    let mut basi: Vec<(String, &str)> = [".Shared", "Documents", "Music"].iter().map(|n| (in_casa(n), *n)).collect();
+    basi.push((in_casa("").trim_end_matches('/').into(), ""));
+    basi.sort_by_key(|b| core::cmp::Reverse(b.0.len()));
+    let (rel, nome) = basi.iter().find_map(|(b, n)| Some((path.strip_prefix(&b[..])?.strip_prefix('/')?, *n)))?;
+    let rel: String = if nome.is_empty() { rel.into() } else { format!("{nome}/{rel}") };
+    mostrato(&rel).then_some(rel).filter(|r| r != ".Trash" && r != ".Shared")
+}
+
+/// La scrivania mostra questo percorso della casa?
+fn mostrato(rel: &str) -> bool {
+    let nascosto = rel.split('/').enumerate().any(|(i, n)| n.starts_with('.') && n != ".obsidian" && !(i == 0 && (n == ".Trash" || n == ".Shared")));
+    let dentro = |d: &str| rel.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    !nascosto && !dentro("Library") && !dentro("Music/Diapason")
 }
 
 /// Il file di casa numero `h`, intero, se in memoria c'è posto.
@@ -1299,13 +1348,28 @@ impl haiku_desk::custodia::Disco for CasaDisco {
         st().home.clone().unwrap_or_default()
     }
 
-    fn lista(&mut self) -> Vec<haiku_desk::custodia::Voce> {
+    fn lista(&mut self, da: &str) -> Vec<haiku_desk::custodia::Voce> {
         use haiku_desk::custodia::Voce;
-        st().segui.clear();
+        let voce = |rel: String| {
+            let path = in_casa(&rel);
+            let s = st();
+            let p = s.pool.as_mut()?;
+            let x = p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok()?;
+            let cartella = x.ftype == kintsugi::FileType::Dir;
+            (cartella || x.ftype == kintsugi::FileType::File).then(|| Voce { rel, cartella, size: x.size, mtime: ((x.mtime - 1_767_225_600).max(0) / 60) as u32 })
+        };
         let mut out: Vec<Voce> = Vec::new();
+        if da.is_empty() {
+            st().segui.clear();
+        } else {
+            out.extend(voce(da.into()));
+            if !out.first().is_some_and(|v| v.cartella) {
+                return out;
+            }
+        }
         // In ampiezza: ogni cartella viene prima di quello che contiene.
-        let mut i = 0;
-        let mut dir = String::new();
+        let mut i = out.len();
+        let mut dir = String::from(da);
         loop {
             let path = in_casa(&dir);
             let s = st();
@@ -1317,17 +1381,9 @@ impl haiku_desk::custodia::Disco for CasaDisco {
                 nomi.dedup();
             }
             for nome in nomi {
-                let rel = if dir.is_empty() { nome.clone() } else { format!("{dir}/{nome}") };
-                if nome.starts_with('.') && nome != ".obsidian" && rel != ".Trash" && rel != ".Shared" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
-                    continue;
-                }
-                let path = in_casa(&rel);
-                let s = st();
-                let Some(p) = s.pool.as_mut() else { break };
-                let Ok(x) = p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)) else { continue };
-                let cartella = x.ftype == kintsugi::FileType::Dir;
-                if cartella || x.ftype == kintsugi::FileType::File {
-                    out.push(Voce { rel, cartella, size: x.size, mtime: ((x.mtime - 1_767_225_600).max(0) / 60) as u32 });
+                let rel = if dir.is_empty() { nome } else { format!("{dir}/{nome}") };
+                if mostrato(&rel) && out.len() < 8192 {
+                    out.extend(voce(rel));
                 }
             }
             while i < out.len() && !out[i].cartella {
@@ -1343,6 +1399,18 @@ impl haiku_desk::custodia::Disco for CasaDisco {
             crate::console::puts(&format!("[casa] {} tra file e cartelle\n", out.len()));
         }
         out
+    }
+
+    fn cerca_cancellati(&mut self, testo: &str) -> Option<u64> {
+        caccia(st().fs, "/", testo, None)
+    }
+
+    fn cancellati(&mut self, ricerca: u64) -> Option<Vec<haiku_desk::apps::server::Cancellato>> {
+        deleted_next(ricerca)
+    }
+
+    fn rimetti(&mut self, rel: &str, copia: u64) -> Result<u32, &'static str> {
+        riporta(st().fs, &in_casa(rel), copia)
     }
 
     fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>> {
@@ -2046,6 +2114,8 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
 /// Un volume cifrato non sbloccato non si apre: le richieste ricevono «non trovato».
 pub struct PoolStore;
 
+use haiku_server::vfs::FsError;
+
 impl PoolStore {
     /// Il volume `name` esiste nel pool.
     pub fn volume(name: &str) -> Option<DsId> {
@@ -2062,6 +2132,16 @@ impl PoolStore {
             return Some((p.find(name)?, inner));
         }
         Some((st().fs, String::from(path)))
+    }
+
+    /// Una modifica a nome di `who`, salvata.
+    fn change(path: &str, who: Option<haiku_server::Uid>, f: impl FnOnce(&mut Pool, DsId, &str) -> Result<(), Error>) -> Result<(), FsError> {
+        let (ds, path) = Self::route(path).ok_or(FsError::Failed)?;
+        let p = st().pool.as_mut().ok_or(FsError::Failed)?;
+        p.set_owner(who.unwrap_or(0));
+        let r = f(p, ds, &path).and_then(|_| p.save());
+        p.set_owner(0);
+        r.map(|_| ()).map_err(|e| if matches!(e, Error::Quota | Error::NoSpace) { FsError::Full } else { FsError::Failed })
     }
 }
 
@@ -2089,15 +2169,11 @@ impl haiku_server::vfs::Store for PoolStore {
         let (ds, path) = Self::route(path)?;
         st().pool.as_mut()?.read_file(ds, &path).ok()
     }
-    fn write(&mut self, path: &str, data: &[u8]) -> bool {
-        let Some((ds, path)) = Self::route(path) else { return false };
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.write_file(ds, &path, data).and_then(|_| p.save()).is_ok()
+    fn write(&mut self, path: &str, data: &[u8], who: Option<haiku_server::Uid>) -> Result<(), FsError> {
+        Self::change(path, who, |p, ds, path| p.write_file(ds, path, data).map(|_| ()))
     }
-    fn mkdir(&mut self, path: &str) -> bool {
-        let Some((ds, path)) = Self::route(path) else { return false };
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.mkdir(ds, &path).and_then(|_| p.save()).is_ok()
+    fn mkdir(&mut self, path: &str, who: Option<haiku_server::Uid>) -> Result<(), FsError> {
+        Self::change(path, who, |p, ds, path| p.mkdir(ds, path).map(|_| ()))
     }
     fn remove(&mut self, path: &str) -> bool {
         let Some((ds, path)) = Self::route(path) else { return false };
@@ -2110,13 +2186,9 @@ impl haiku_server::vfs::Store for PoolStore {
         };
         r.and_then(|_| p.save()).is_ok()
     }
-    fn rename(&mut self, from: &str, to: &str) -> bool {
-        let (Some((a, from)), Some((b, to))) = (Self::route(from), Self::route(to)) else { return false };
-        if a != b {
-            return false;
-        }
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.rename(a, &from, &to).and_then(|_| p.save()).is_ok()
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        let (a, from) = Self::route(from).ok_or(FsError::Failed)?;
+        Self::change(to, None, |p, b, to| if a == b { p.rename(a, &from, to) } else { Err(Error::Invalid) })
     }
     fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
         use haiku_server::vfs::Op;
@@ -2159,6 +2231,116 @@ pub fn folder_rules(path: &str) -> Vec<(String, haiku_desk::apps::server::Riserv
         out.push((e.name, (!own.is_empty()).then(|| who.collect())));
     }
     out
+}
+
+/// Limite di una cartella (`uid` vuoto) o di un utente nel volume che la contiene: occupati e massimo, in
+/// byte (massimo 0: nessuno).
+pub fn space_limit(path: &str, uid: Option<u32>) -> (u64, u64) {
+    let get = || -> Option<(u64, u64)> {
+        let (ds, inner) = PoolStore::route(path)?;
+        let p = st().pool.as_mut()?;
+        let of = match uid {
+            Some(u) => kintsugi::LimitOf::User(u),
+            None => kintsugi::LimitOf::Dir(p.lookup(ds, &inner).ok()?),
+        };
+        p.limits(ds).ok()?.iter().find(|l| l.of == of).map(|l| (l.used, l.max))
+    };
+    get().unwrap_or_default()
+}
+
+pub fn set_space_limit(path: &str, uid: Option<u32>, max: u64) -> bool {
+    let Some((ds, inner)) = PoolStore::route(path) else { return false };
+    let Some(p) = st().pool.as_mut() else { return false };
+    let r = match uid {
+        Some(u) => p.set_user_limit(ds, u, max),
+        None => p.set_dir_limit(ds, &inner, max),
+    };
+    let who = uid.map_or(String::from("cartella"), |u| format!("utente {u}"));
+    match r.and_then(|_| p.save()) {
+        Ok(_) => crate::console::puts(&format!("[ok] Kintsugi: {path}, {who}: limite {} MB\n", max >> 20)),
+        Err(e) => {
+            crate::console::puts(&format!("[errore] Kintsugi: limite di {path}, {who}: {}\n", why(e)));
+            return false;
+        }
+    }
+    true
+}
+
+/// Comincia a cercare i file cancellati sotto `path` che le copie hanno ancora, con `text` nel nome; la ricerca
+/// di prima si ferma.
+pub fn deleted_find(path: &str, text: &str) -> Option<u64> {
+    let (ds, inner) = PoolStore::route(path)?;
+    caccia(ds, &inner, text, Some(inner.trim_end_matches('/').into()))
+}
+
+fn caccia(ds: DsId, dir: &str, text: &str, base: Option<String>) -> Option<u64> {
+    let s = st();
+    let h = s.pool.as_mut()?.hunt(ds, dir, text).ok()?;
+    s.cacce += 1;
+    s.caccia = Some((s.cacce, h, base));
+    Some(s.cacce)
+}
+
+/// Quelli della prossima copia; `None` alla fine o se la ricerca non è più questa.
+pub fn deleted_next(n: u64) -> Option<Vec<haiku_desk::apps::server::Cancellato>> {
+    let s = st();
+    let (_, h, base) = s.caccia.as_mut().filter(|c| c.0 == n)?;
+    let Some(l) = s.pool.as_mut().and_then(|p| p.hunt_step(h)) else {
+        s.caccia = None;
+        return None;
+    };
+    let nome = |path: &str| match &*base {
+        Some(b) => path.strip_prefix(&b[..]).map(|p| p.trim_start_matches('/').into()),
+        None => da_casa(path),
+    };
+    Some(l.into_iter().filter_map(|d| Some(haiku_desk::apps::server::Cancellato {
+        nome: nome(&d.path)?,
+        cartella: d.ftype == kintsugi::FileType::Dir,
+        quando: ((d.mtime - 1_767_225_600).max(0) / 60) as u32,
+        byte: d.size,
+        copia: d.snap,
+        file: d.file,
+    })).collect())
+}
+
+/// Prova in QEMU: un file della condivisione, cancellato dopo una copia, si ritrova e torna.
+#[cfg(feature = "nas-test")]
+pub fn prova_cancellati() {
+    use haiku_server::vfs::Store;
+    let mut s = PoolStore;
+    let f = "/volumi/Prova/Persi/lettera.txt";
+    // I dati di prova si caricano due volte: alla seconda il file è già tornato.
+    if s.stat(f).is_some() {
+        return;
+    }
+    let _ = s.mkdir("/volumi/Prova/Persi", None);
+    let _ = s.write(f, b"cara anna", None);
+    let copia = PoolStore::volume("Prova").zip(st().pool.as_mut()).is_some_and(|(ds, p)| p.snapshot(ds, "prova").is_ok());
+    let _ = s.remove(f);
+    let trova = |t: &str| {
+        let n = deleted_find("/volumi/Prova", t).unwrap_or(0);
+        core::iter::from_fn(|| deleted_next(n)).flatten().collect::<Vec<_>>()
+    };
+    let l = trova("LETTERA");
+    let ok = copia && s.stat(f).is_none() && l.len() == 1 && l[0].nome == "Persi/lettera.txt" && bring_back(f, l[0].copia) == Ok(1) && s.stat(f).is_some_and(|e| e.size == 9) && trova("").is_empty();
+    crate::console::puts(if ok { "[ok] Kintsugi: file cancellato ritrovato nella copia\n" } else { "[ERRORE] Kintsugi: file cancellato non ritrovato\n" });
+}
+
+/// Rimette un file cancellato com'era nella copia `snap`. I nomi e la grandezza non finiscono sul log.
+pub fn bring_back(path: &str, snap: u64) -> Result<u32, &'static str> {
+    let (ds, inner) = PoolStore::route(path).ok_or("Non riuscito")?;
+    riporta(ds, &inner, snap)
+}
+
+fn riporta(ds: DsId, path: &str, snap: u64) -> Result<u32, &'static str> {
+    let p = st().pool.as_mut().ok_or("Non riuscito")?;
+    p.bring_back(ds, snap, path).and_then(|n| p.save().map(|_| n)).map_err(|e| match e {
+        Error::NoSpace => "Non c'è abbastanza spazio",
+        Error::Quota => "Supera il limite di spazio",
+        Error::Exists => "Lì c'è già un file con questo nome",
+        Error::Invalid => "Era in una cassaforte cancellata: non si può rimettere",
+        _ => "Non riuscito",
+    })
 }
 
 /// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
@@ -2256,8 +2438,10 @@ const TIER_EVERY_US: u64 = 60_000_000;
 /// Inattività prima del tiering, e prima della verifica programmata.
 const TIER_IDLE_US: u64 = 10_000_000;
 const SCRUB_IDLE_US: u64 = 120_000_000;
-/// Blocchi da 4 KB spostati al massimo per giro di tiering (la scrivania resta reattiva).
-const TIER_BUDGET: u64 = 256;
+/// Blocchi da 4 KB spostati al massimo per giro di tiering (64 MB), a piccoli passi.
+const TIER_BUDGET: u64 = 16_384;
+/// Ogni quanto guardare se lo spazio libero è a pezzetti.
+const COMPACT_EVERY_US: u64 = 600_000_000;
 const SCRUB_FILE: &str = "/sistema/ultima-verifica";
 
 use haiku_disks::pool::{days, scrub_due, Protection};
@@ -2272,6 +2456,58 @@ const SMART_EVERY_US: u64 = 3_600_000_000;
 /// Avvisi nuovi sui dischi, da mostrare alla persona: titolo e testo.
 pub fn alerts() -> Vec<(String, String)> {
     core::mem::take(&mut st().alerts)
+}
+
+/// Cambia a ogni disco collegato o scollegato: chi mostra l'elenco lo rilegge.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub fn changes() -> u32 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+/// Il pool usa (o legge ancora) il disco `i`: il suo posto nell'elenco non si riusa.
+fn in_pool(s: &State, i: usize) -> bool {
+    s.members.iter().flatten().chain(&s.olds).any(|m| m.0 == i)
+}
+
+/// Disco collegato a sistema acceso: compare in Dischi. Non si monta e non si scrive nulla.
+pub fn attach(name: &str, dev: Box<dyn haiku_blk::Block>) -> bool {
+    let model = String::from(dev.info().model.as_str().trim());
+    let Some(b) = BlkDisk::new(dev) else { return false };
+    let raw = Some(b.dev.clone());
+    let e = Entry { name: name.into(), model, bus: Bus::Nvme, dev: Rc::new(RefCell::new(Box::new(b))), protected: Vec::new(), busy: false, boot: false, dead: false, external: true, raw, smart: None };
+    let s = st();
+    s.alerts.push(("Disco collegato".into(), format!("{}: lo trovi in Dischi", e.model)));
+    // Gli indici sono di tutti (pool, Dischi): si riusa il posto di un disco esterno andato via.
+    match (0..s.disks.len()).find(|&i| s.disks[i].external && s.disks[i].dead && !in_pool(s, i)) {
+        Some(i) => s.disks[i] = e,
+        None => s.disks.push(e),
+    }
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+    haiku_desk::apps::dischi::CAMBI.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Il disco `name` se ne va. `asked`: c'è ancora, quindi il pool, se lo usa, scrive prima ciò che ha.
+pub fn detach(name: &str, asked: bool) {
+    let s = st();
+    let Some(i) = s.disks.iter().position(|e| e.external && !e.dead && e.name == name) else { return };
+    let used = in_pool(s, i);
+    let mut safe = true;
+    if asked && used {
+        safe = s.pool.as_mut().is_none_or(|p| p.sync().is_ok());
+    }
+    let e = &mut s.disks[i];
+    (e.dead, e.raw, e.smart) = (true, None, None);
+    if asked && safe && !used {
+        let t = format!("Ora puoi staccare {}", e.model);
+        s.alerts.push(("Disco scollegato".into(), t));
+    }
+    while let Some(n) = s.disks.len().checked_sub(1).filter(|&n| s.disks[n].external && s.disks[n].dead && !in_pool(s, n)) {
+        s.disks.truncate(n);
+    }
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+    haiku_desk::apps::dischi::CAMBI.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Dischi del pool usciti a sistema acceso, o mancanti dall'avvio: registro e avviso, una volta.
@@ -2345,6 +2581,13 @@ fn watch_health() {
             s.alerts.push((format!("Disco {}", e.model), msg.into()));
         }
     }
+    // Il pool consuma di più l'SSD già più consumato: così non si rompono tutti insieme.
+    if let Some(p) = s.pool.as_mut() {
+        for (slot, m) in s.members.iter().enumerate() {
+            let used = m.and_then(|m| s.disks.get(m.0)?.smart?.percent_used);
+            p.set_wear(slot, used.unwrap_or(0));
+        }
+    }
 }
 
 /// Manutenzione del pool di sistema, dal ciclo della scrivania. `idle_us`: tempo dall'ultimo input.
@@ -2366,6 +2609,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     let _t = crate::misure::qui(crate::misure::FILE);
     clock(now_us);
     static mut NEXT_TIER: u64 = 0;
+    static mut NEXT_COMPACT: u64 = 0;
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
     static mut NEXT_PLAN: u64 = 0;
@@ -2377,9 +2621,12 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         *next_smart = now_us + SMART_EVERY_US;
         watch_health();
     }
-    if st().pool.as_ref().is_some_and(|p| p.progress().is_some()) {
-        // Un lavoro per volta: tiering e verifica aspettano.
-        return work(idle_us);
+    if let Some(g) = st().pool.as_ref().and_then(|p| p.progress()) {
+        // Un lavoro per volta: gli altri aspettano. Riordinare si fa solo a sistema fermo, e intanto non ferma
+        // le copie automatiche e il resto.
+        if !g.tidy || idle_us >= TIER_IDLE_US {
+            return work(idle_us);
+        }
     }
     crate::system::step(now_us, idle_us);
     let Some(p) = st().pool.as_mut() else { return };
@@ -2387,10 +2634,24 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };
     if idle_us >= TIER_IDLE_US && now_us >= *next_tier {
         *next_tier = now_us + TIER_EVERY_US;
-        match p.maintain(TIER_BUDGET) {
-            Ok(r) if r.demoted + r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD, {} sull'SSD", r.demoted, r.promoted)),
+        match p.start_maintain(TIER_BUDGET) {
+            Ok(r) if r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'SSD", r.promoted)),
             Ok(_) => {}
             Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
+        }
+        // SAFETY: kernel a thread singolo, usata solo da qui.
+        let next_compact = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_COMPACT) };
+        if p.progress().is_none() && now_us >= *next_compact {
+            *next_compact = now_us + COMPACT_EVERY_US;
+            match p.start_compact() {
+                Ok(true) => *next_compact = now_us,
+                Ok(false) => {}
+                Err(e) => kprintln!(&format!("[avviso] Kintsugi: spazio libero non compattato: {}", why(e))),
+            }
+        }
+        if p.progress().is_some() {
+            st().work = Some(Work::Tidy);
+            return;
         }
     }
     // SAFETY: kernel a thread singolo, usata solo da qui.
@@ -2428,8 +2689,22 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         if !scrub_due(last_scrub(), days(y, m, d)) {
             return;
         }
+        recount_limits();
         if let Err(e) = start_check(false) {
             kprintln!(&format!("[errore] Kintsugi: verifica programmata non riuscita: {}", e));
+        }
+    }
+}
+
+/// I conti dei limiti di spazio, rifatti dai file: un sistema più vecchio, avviato dall'altro slot, non li tiene.
+fn recount_limits() {
+    let Some(p) = st().pool.as_mut() else { return };
+    let vols: Vec<(DsId, String)> = p.datasets().iter().filter(|d| d.kind == kintsugi::DsKind::Fs && !p.is_locked(d.id)).map(|d| (d.id, d.name.clone())).collect();
+    for (ds, name) in vols {
+        match p.recount_limits(ds) {
+            Ok(false) => {}
+            Ok(true) => kprintln!(&format!("[ok] Kintsugi: volume {name}: limiti di spazio ricontati")),
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: volume {name}: limiti di spazio non ricontati: {}", why(e))),
         }
     }
 }

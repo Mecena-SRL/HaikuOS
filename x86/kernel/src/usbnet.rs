@@ -88,7 +88,7 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
     let (tx, rx) = (Ring::new(d.at(EP_RING[0])), Ring::new(d.at(EP_RING[1])));
     // Tutto ciò che può mancare si prende prima di accendere.
     let r = (|| {
-        let mem = Dma::new(0).zip(Dma::new(5)).zip(Dma::new(3)).map(|((a, b), c)| (a, b, c)).ok_or("memoria")?;
+        let mem = hc.pool.alloc(0).zip(hc.pool.alloc(5)).zip(hc.pool.alloc(3)).map(|((a, b), c)| (a, b, c)).ok_or("memoria")?;
         // Un trasferimento non attraversa 64 KB: i buffer stanno su multipli della loro misura.
         if mem.1.phys as usize % RX_MAX != 0 {
             return Err("memoria");

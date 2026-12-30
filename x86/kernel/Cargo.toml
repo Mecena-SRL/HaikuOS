@@ -108,6 +108,8 @@ nas-test = []
 iommu = []
 # Prova in QEMU: aspetta un dispositivo `edu` a caldo e prova il blocco del DMA (scripts/test-pcie.sh).
 pcie-test = []
+# Prova in QEMU: un controller Thunderbolt finto in memoria condivisa, col suo firmware fuori (scripts/test-thunderbolt.sh).
+tbolt-test = []
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
 # Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).

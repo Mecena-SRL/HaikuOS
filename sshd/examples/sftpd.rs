@@ -1,6 +1,6 @@
 //! Prova sull'host: SSH/SFTP su un socket vero, per provarlo con un client:
 //!   cargo run --example sftpd -- 2222      (utente anna, password uno; cartella /Foto)
-use haiku_server::vfs::{Entry, Op, Store};
+use haiku_server::vfs::{Entry, FsError, Op, Store};
 use haiku_server::{Accounts, Shares};
 use haiku_sshd::backend::GateBackend;
 use haiku_sshd::Session;
@@ -28,25 +28,21 @@ impl Store for Mem {
     fn read(&mut self, p: &str) -> Option<Vec<u8>> {
         self.0.get(p).cloned().flatten()
     }
-    fn write(&mut self, p: &str, d: &[u8]) -> bool {
+    fn write(&mut self, p: &str, d: &[u8], _: Option<u32>) -> Result<(), FsError> {
         self.0.insert(p.into(), Some(d.to_vec()));
-        true
+        Ok(())
     }
-    fn mkdir(&mut self, p: &str) -> bool {
+    fn mkdir(&mut self, p: &str, _: Option<u32>) -> Result<(), FsError> {
         self.0.insert(p.trim_end_matches('/').into(), None);
-        true
+        Ok(())
     }
     fn remove(&mut self, p: &str) -> bool {
         self.0.remove(p.trim_end_matches('/')).is_some()
     }
-    fn rename(&mut self, a: &str, b: &str) -> bool {
-        match self.0.remove(a) {
-            Some(v) => {
-                self.0.insert(b.into(), v);
-                true
-            }
-            None => false,
-        }
+    fn rename(&mut self, a: &str, b: &str) -> Result<(), FsError> {
+        let v = self.0.remove(a).ok_or(FsError::Failed)?;
+        self.0.insert(b.into(), v);
+        Ok(())
     }
     fn may(&mut self, _: &str, _: &Accounts, _: Option<u32>, _: Op) -> bool {
         true
@@ -60,7 +56,7 @@ fn main() {
     let mut shares = Shares::default();
     shares.add(&acc, anna, "Foto", "/Foto", false).unwrap();
     let mut store = Mem::default();
-    store.mkdir("/Foto");
+    store.mkdir("/Foto", None).unwrap();
     let l = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
     eprintln!("in ascolto su {port}");
     let mut n = 0u8;
