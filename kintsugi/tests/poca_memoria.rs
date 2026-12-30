@@ -56,4 +56,35 @@ fn a_small_heap_is_enough() {
         assert_eq!(b, text);
         assert!(n < 1 << 20, "{n}");
     }
+    drop(p);
+    long_passes();
+}
+
+/// La memoria di un giro su tutto il pool dipende dalla coda, non da quanti blocchi ci sono: con 40.000 record un
+/// elenco intero sarebbe più di 10 MB (e più di 2 GB per ogni TB di disco).
+fn long_passes() {
+    let d = Shared::new(512 * 256);
+    let mut p = Pool::format(vec![Box::new(d)], b"c").unwrap();
+    let fs = p.find("root").unwrap();
+    p.set_cache(0, 256 << 10);
+    p.set_queue(500);
+    let mut buf = vec![7u8; 64 * 65536];
+    for i in 0..10 {
+        let f = p.create(fs, &format!("/g{i}")).unwrap();
+        for k in 0..63u64 {
+            buf.chunks_mut(65536).enumerate().for_each(|(j, c)| c[..8].copy_from_slice(&(i << 40 | k << 20 | j as u64).to_le_bytes()));
+            p.write(fs, f, k * buf.len() as u64, &buf).unwrap();
+        }
+        p.sync().unwrap();
+    }
+    let mut blocks = 0;
+    let n = peak(|| {
+        p.start_pass().unwrap();
+        blocks = loop {
+            if let Some(r) = p.pass_step(64).unwrap() {
+                break r.blocks;
+            }
+        }
+    });
+    assert!(blocks > 40_000 && n < 2 << 20, "{blocks} blocchi, {n} byte");
 }

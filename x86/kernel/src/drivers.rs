@@ -150,7 +150,13 @@ pub fn boot() -> Boot {
     puts("\n");
     let mut b = Boot { cpu_mhz: 0, fb: None, disk: false, ps2: None, sata: 0, status: [Status::Stopped; MANIFESTS.len()] };
     let mut ready = 0;
+    let mut fenced = false;
     for m in ordered(&p, &MANIFESTS) {
+        // Processore, memoria e porte legacy ci sono. Prima di chi cerca schede PCI si dice quali non sono sue.
+        if !fenced && matches!(m.kind, Kind::Gpu | Kind::Storage) && m.deps.contains(&Kind::Memory) {
+            fenced = true;
+            crate::pcie::early();
+        }
         let ok = activate(m.name, &mut b);
         let i = MANIFESTS.iter().position(|x| x.name == m.name).unwrap_or(0);
         b.status[i] = if ok { Status::Ready } else { Status::Stopped };
