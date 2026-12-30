@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "haiku-sdhci"
+version = "0.1.0"
+edition = "2021"
+description = "Lettori SD ed eMMC secondo la SD Host Controller Specification (sans-io, no_std)"
+
+[dependencies]
+haiku-blk = { path = "../blk" }

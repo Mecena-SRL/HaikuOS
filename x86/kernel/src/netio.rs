@@ -41,7 +41,7 @@ fn err(e: NetError) -> HttpError {
 
 /// Fa girare la scheda `n` per chi si è fermato ad aspettarla.
 fn spin(n: usize) {
-    crate::ar9271::settle(n);
+    crate::wifi::settle(n);
     nic::with(n, |i| i.link.poll(clock()));
 }
 

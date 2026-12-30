@@ -72,12 +72,15 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
 # AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
-# processore audio dei portatili Intel (firmware/sof/SOURCE.md).
-# Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu bluetooth nvidia sof)
-(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} +)
-tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
+# processore audio dei portatili Intel (firmware/sof/SOURCE.md),
+# Wi-Fi Intel, MediaTek e Realtek (SOURCE.md in firmware/iwlwifi, mt7921 e rtw89).
+# `bluetooth/pacco` sta nel pacco di sistema (sistema/lista.txt). Il disco BIOS non cambia.
+FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi mt7921 nvidia rtw89 sof)
+(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} \;)
+# I driver Realtek e MediaTek sono scritti a partire da codice BSD: l'avviso viaggia col sistema.
+cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
+cp ../mt7921/LICENSE-BSD build/iso/boot/LICENSE.mt7921-driver
+bash scripts/mkfw.sh build/nvfw.tar "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp build/kernel.lz4 build/esp/boot/kernel.bin

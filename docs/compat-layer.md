@@ -364,6 +364,9 @@ disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
 
+**I controller di gioco** (`cushion/src/input.rs`). Per i programmi Linux `/dev/input/eventN`, che SDL cerca da sé perché `udev` non c'è; per quelli Windows
+XInput (tutte le versioni, anche per numero) e `joyGetPosEx`. Il programma vede sempre un Xbox 360, qualunque sia quello vero. Li ha solo chi è davanti: gli
+altri li vedono fermi, e la loro vibrazione smette. Prove: `cushion/tests/pad.rs`, `controller_windows` (`apps/win/controller.c`, `gioco.c`). **Manca** DirectInput.
 **Trascinare** (`apps/huser/src/drag.rs`). La scrivania sa quali finestre prendono file (`Window::drops`); quando la persona ne lascia lì,
 li dà al programma come se li avesse scelti in «Apri» (`App::molla`, `Event::Drop`), e niente altro. Il programma li riceve con
 `WM_DROPFILES` o con `IDropTarget`: a questo si chiede per due secondi se li vuole, perché Chrome lo domanda a un altro processo. Si

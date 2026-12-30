@@ -1,10 +1,11 @@
 //! Batteria e alimentatore dall'AML (`haiku-aml`): DSDT e SSDT, EC sulle porte del suo `_CRS`.
-//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A): desktop e VM non lo usano. Da qui passa anche ciò che il
-//! firmware dice degli altoparlanti di un portatile.
+//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A), un dispositivo HID su I2C
+//! (PNP0C50, `i2chid.rs`) o un controller dei Mac (APP0001, APP000B, `mac.rs`): desktop e VM non lo usano.
+//! Da qui passa anche ciò che il firmware dice degli altoparlanti di un portatile.
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use haiku_aml::{Aml, Battery, Host, CMOS, EC, IO, MEM, PCI};
 
-struct Hw {
+pub struct Hw {
     ec: (u16, u16),
 }
 
@@ -94,14 +95,16 @@ impl Host for Hw {
 static mut AML: Option<Aml<Hw>> = None;
 static mut TRIED: bool = false;
 
-fn aml() -> Option<&'static mut Aml<Hw>> {
-    // SAFETY: solo il core di avvio legge la batteria (scrivania e avvio).
+/// L'interprete con DSDT e SSDT caricate, se serve a qualcuno.
+pub fn aml() -> Option<&'static mut Aml<Hw>> {
+    // SAFETY: solo il core di avvio usa l'interprete (avvio, scrivania, risveglio).
     unsafe {
         if !TRIED {
             TRIED = true;
             let aml_tabs = || crate::acpi::tables().filter(|t| matches!(crate::acpi::bytes(*t).get(..4), Some(b"DSDT" | b"SSDT")));
-            // EISAID("PNP0C0A") come lo scrive iasl.
-            if aml_tabs().any(|t| crate::acpi::bytes(t).windows(5).any(|w| w == [0x0C, 0x41, 0xD0, 0x0C, 0x0A])) {
+            // Gli EISAID di quei nomi come li scrive iasl, o il secondo per esteso.
+            let used = |w: &[u8]| matches!(w, [0x0C, 0x41, 0xD0, 0x0C, 0x0A | 0x50, ..] | [0x0C, 0x06, 0x10, 0, 1 | 0x0B, ..] | b"PNP0C50");
+            if aml_tabs().any(|t| crate::acpi::bytes(t).windows(7).any(used)) {
                 let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
                 for t in aml_tabs() {
                     let _ = a.load(crate::acpi::bytes(t));
@@ -129,6 +132,19 @@ pub fn external_ports() -> alloc::vec::Vec<(u8, alloc::vec::Vec<(u8, u8)>)> {
         let _ = a.load(t);
     }
     a.external_ports()
+}
+
+/// Chiede al firmware il comando dell'USB4 (`Aml::usb4_control`). Con l'interprete di sempre, se c'è: ciò che il
+/// firmware si segna deve restare.
+pub fn usb4_control(want: u32) -> Option<u32> {
+    if let Some(a) = aml() {
+        return a.usb4_control(want);
+    }
+    let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
+    for t in crate::acpi::tables().map(crate::acpi::bytes).filter(|t| matches!(t.get(..4), Some(b"DSDT" | b"SSDT"))) {
+        let _ = a.load(t);
+    }
+    a.usb4_control(want)
 }
 
 /// Batterie presenti (vuoto senza batteria o senza ACPI).

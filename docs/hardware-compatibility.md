@@ -32,7 +32,7 @@ Priorità: **P1** avvio e uso base; **P2** sistema utilizzabile; **P3** più ava
 | **Virtualizzazione** | CPUID (VMX/SVM), ID ARM (EL2) | Nessuna necessità per avviare; rilevamento e stato | KVM-like: solo dopo P2 | P3 | No |
 | **Tastiera** | USB HID, PS/2 (i8042), UEFI Simple Text Input | HID boot protocol (standard) | Layout per lingua (tabelle dati, non codice) | P1 | Eventi: sì (`input.rs`) |
 | **Mouse / touchpad** | USB HID, PS/2 | HID boot protocol | Precisione touchpad (multi-touch HID) | P1 mouse, P2 touchpad | Eventi: sì |
-| **Controller / GBA pulsanti** | Fisso | Registri tasti | Gamepad USB HID | P1 (GBA), P2 (USB) | Sì |
+| **Controller / GBA pulsanti** | Fisso | Registri tasti | Xbox, PlayStation, Switch Pro, Steam, HID via USB ([driver-sources.md](driver-sources.md)) | P1 (GBA), P2 (USB) | Sì |
 | **USB (host)** | PCI: xHCI (0x0C03 30) | xHCI, EHCI/OHCI solo se servono | Hub e dispositivi via HID/classi standard | P1 | No |
 | **Stampanti** | USB Printer Class, rete (IPP Everywhere) | IPP Everywhere via rete (standard) | Driver PCL/PostScript solo se IPP non basta | P2 | No |
 | **Schermi touch** | USB HID, I2C-HID | HID standard | Per controller | P3 | No |
@@ -85,6 +85,8 @@ Tastiera interna del Mac (`x86/kernel/src/bce.rs`, dal driver FreeBSD apple_bce)
 senza MSI. Righe del log: `[bce] ...` dice il passo fermo e lo stato; `[bce] VHCI: porte ..., collegate [...]`, poi una
 riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sulla prima attesa, provare con MSI attivo.
 
+**MacBook Pro 15" e 16" con due schede grafiche** (e gli iMac con gmux): la luce dello schermo la dà il controller gmux, coi suoi tre modi (porte fino al 2011, indice coi Retina, memoria coi T2), sugli stessi tasti F1/F2 e col coperchio. Non si passa da una scheda all'altra: resta quella scelta dal firmware. **Da verificare** su un Mac.
+
 ### MacBook Pro 13" del 2013 (10,2 inizio anno, 11,1 fine anno)
 
 Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opzione all'accensione.
@@ -92,16 +94,16 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | Parte | Stato |
 |---|---|
 | SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1); in QEMU trovato anche dietro un ponte PCIe |
-| Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), un dito muove, due scorrono, tocco e clic (`usb/src/trackpad.rs`) |
+| Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), trackpad coi dati delle dita e gli stessi gesti di ogni touchpad (`touch/src/apple.rs`, prova `x86/scripts/test-trackpad.sh`) |
 | Comportamento come macOS | sui Mac ⌘ fa da Ctrl (⌘C ⌘V ⌘S ⌘W ⌘Q ⌘Tab ⌘Spazio ⌘frecce ⇧⌘3/4/5), ⌥frecce saltano le parole, ⌃↑ e ⌃←/→ (o tre dita) mostrano le finestre e cambiano tavolo, nel Terminale ⌃C interrompe e ⌘C copia (`desk/src/desk/mac.rs`); provato solo nei test |
-| Trackpad | puntatore accelerato; scorrimento a due dita con inerzia, anche di lato (Griglia e programmi Windows); si preme e si trascina anche con un secondo dito; il trascinamento col solo tocco no, come un Mac di serie; provato solo nei test |
-| Impostazioni › Trackpad | compare solo se il kernel trova un trackpad che conta le dita: velocità, tocco, clic destro, scorrimento naturale, inerzia, zoom, tre dita |
+| Trackpad | puntatore accelerato; scorrimento a due dita con inerzia, anche di lato (Griglia e programmi Windows); un motore di gesti solo per tutti i touchpad (`touch/src/pad.rs`); si preme e si trascina anche con un secondo dito; tocco e poi dito giù trascina; provato solo nei test |
+| Impostazioni › Trackpad | compare solo se il kernel trova un touchpad che conta le dita (USB, T2 o I2C): velocità, tocco, clic destro, scorrimento naturale, inerzia, zoom, tre dita |
 | Luminosità, luce dei tasti | F1/F2 e F5/F6 (`x86/kernel/src/mac.rs`); con un modificatore restano tasti F |
 | Schermo Retina | quello del firmware UEFI, scala intera |
 | Scheda grafica | HD 4000 (10,2) e Iris 5100 (11,1): il driver calcola e copia sullo schermo ([gpu-intel.md](gpu-intel.md)), provato solo su schede finte |
 | Audio, Bluetooth | codec Cirrus (altoparlanti, cuffie, ottica, microfoni) e Broadcom USB: [audio-mac.md](audio-mac.md) |
 | Processore | Ivy Bridge e Haswell: in QEMU partono coi 4 core; microcodice Intel nella ISO |
-| Ventole e temperature | le ventole le regola l'SMC da sé; gradi e giri si leggono in Informazioni |
+| Ventole e temperature | le ventole le regola l'SMC da sé; giri di ognuna e gradi di processore, grafica, memoria e batteria si leggono in Informazioni (`applehw/`; l'SMC di QEMU in `x86/scripts/test-mac.sh`) |
 | Coperchio | chiuso spegne schermo e luce dei tasti, senza sospendere |
 | Batteria | interprete AML, da provare |
 | Rete | Wi-Fi Broadcom (BCM4331 / BCM4360) senza driver: usare un adattatore Ethernet USB CDC (ECM/NCM) o la chiavetta AR9271 |
@@ -113,7 +115,8 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
 - **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Driver scritto il 22/12/2026, provato solo su una scheda finta: [gpu-nvidia.md](gpu-nvidia.md).
-- **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
+- **Gesti Mac:** il trackpad dei Mac col T2 (2018-2020) si mette nel modo coi dati di tutte le dita, e i gesti sono quelli di ogni altro touchpad (`touch/src/apple.rs`, formati da t2linux). Se rifiuta resta un mouse, e il log lo dice: `[bce] trackpad …: niente dati delle dita`. **Da verificare** su un Mac vero.
+- **Altri trackpad Apple:** MacBook dal 2009 al 2015 e Magic Trackpad 2 col cavo. I MacBook del 2008 (0223-0225, 0230-0232) hanno il pulsante su un endpoint a parte: restano mouse a un dito.
 
 ## 9. Obiettivi del 9/12/2026: macchine e mappa dei driver
 
@@ -132,10 +135,10 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 |---|---|---|
 | Scheda madre e chipset | PCI con bridge, APIC e fino a 64 CPU logiche (oltre 8 provate solo in QEMU), IOMMU VT-d e AMD-Vi (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit ovunque stiano | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 64 CPU logiche |
 | Rete cablata | Intel 8254x (`e1000.rs`), 82574 (`nicdrv/`, e1000e), 82576, RTL8139, PCnet, virtio-net, USB (ECM, NCM, RNDIS); scritti ma da verificare su hardware: Realtek RTL8111/8168, Intel I217/I218/I219, I210/I211/I350, Realtek RTL8125/8126, Intel I225/I226 | Realtek RTL8127, Marvell/Aquantia AQC |
-| Wi-Fi e Bluetooth | chiavetta AR9271 (reti aperte, WPA2 e WPA3, coi dati) e avvio dei controller Bluetooth USB, provati solo con dispositivi finti | Wi-Fi: Intel AX2xx, Realtek, MediaTek, Broadcom (Mac), tutti con firmware chiuso, nella sandbox firmware. Bluetooth: quello di Intel, Realtek, MediaTek e Qualcomm c'è (27/12/2026), e i Broadcom dei Mac non ne vogliono ([audio-mac.md](audio-mac.md) §3) |
+| Wi-Fi e Bluetooth | chiavetta AR9271 (reti aperte, WPA2 e WPA3, coi dati) e avvio dei controller Bluetooth USB, provati solo con dispositivi finti; Intel AX200/AX201/AX210/AX211 (`iwl/`) Realtek RTL8851BE e RTL8852BE/BTE (`rtw89/`) e MediaTek MT7921/MT7922/MT7920/MT7902/MT7925 (`mt7921/`), solo contro un modello software: su scheda **da verificare** | Wi-Fi: Intel BE200 e successive, le altre Realtek e MediaTek, Broadcom (Mac), tutti con firmware chiuso, nella sandbox firmware. Bluetooth: quello di Intel, Realtek, MediaTek e Qualcomm c'è (27/12/2026), e i Broadcom dei Mac non ne vogliono ([audio-mac.md](audio-mac.md) §3) |
 | GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dai Core del 2012 ai Core Ultra del 2024, e le schede Arc A ([gpu-intel.md](gpu-intel.md)), AMD Radeon HD 7000, R7, R9 e Fury, RX da 400 a 6000, Steam Deck e la grafica degli A8 e A10 dal 2014 e dei Ryzen dal 2000 al 9000 ([gpu-amd.md](gpu-amd.md)) e NVIDIA Maxwell 2, Pascal, Turing e Ampere, da GTX 950 a RTX 3090 Ti ([gpu-nvidia.md](gpu-nvidia.md)), tutte e tre per calcolo e copia sullo schermo, mai su una scheda vera; più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, Arc B e Core Ultra 200V e 300; AMD: frequenza ed energia, modi video, le famiglie prima delle Vega e dopo RDNA 2; NVIDIA prima del 2014 e dalle RTX 40 in poi |
 | Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore, Mac col T2 solo contro un T2 finto ([audio.md](audio.md)) | telefoni |
-| USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
-| Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
+| USB | xHCI, hub, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default (hub USB 2, solo all'avvio) | chiavette e dischi USB, webcam |
+| Input | PS/2, USB HID, tastiera del T2, touchpad I2C-HID coi gesti e schermi a tocco I2C-HID e controller di gioco USB e Bluetooth (mai provati su hardware vero) | Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
 | ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio) e da firmware UEFI con ACPI, schermo, PCI Express, mouse e tastiera USB; `rpi/` per Raspberry Pi; ARMv7 su QEMU | dischi, rete e chiavette USB delle macchine vere ([arm64-avvio.md](arm64-avvio.md)) |

@@ -106,8 +106,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     let wheel = init_ps2();
     let mut dec = Ps2::new();
-    dec.wheel = wheel;
-    crate::usbhid::set_wheel(wheel);
+    // La rotella può arrivare da USB o da un touchpad anche se il mouse PS/2 non ce l'ha.
+    dec.wheel = true;
+    crate::input::packets(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::apps::web::set_motore(&PAGINE);
     static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
@@ -136,7 +137,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Dati leggibili anche tornando all'altra copia del sistema.
     crate::kfs::set_zstd(crate::update::zstd_ok());
     crate::kfs::set_registro(crate::update::registro_ok());
-    haiku_desk::wifi::set(&crate::ar9271::HOOKS);
+    haiku_desk::wifi::set(&crate::wifi::HOOKS);
     haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
@@ -175,6 +176,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         random: crate::rng::u64,
         free: || (crate::mem::frames_free(), crate::mem::heap_free()),
         net: crate::linuxnet::new,
+        pads: crate::usbpad::pads,
+        rumble: crate::usbpad::rumble,
         officina: haiku_sistema::grande!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
@@ -279,7 +282,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::usbnet::test();
         }
         if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
-            crate::ar9271::test();
+            crate::wifi::test();
             crate::btusb::test();
         }
         #[cfg(feature = "audio-test")]
@@ -299,10 +302,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if sposta != 0 {
             rtc::shift(sposta);
         }
-        d.trackpad = crate::usbhid::trackpad();
-        if d.trackpad {
+        d.trackpad = {
             let c = &d.cfg;
-            crate::usbhid::scelte(haiku_usb::trackpad::Scelte {
+            crate::usbhid::scelte(haiku_touch::pad::Scelte {
                 velocita: c.tp_pct,
                 tocco: c.tp_tocco,
                 destro: c.tp_destro,
@@ -311,8 +313,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 inerzia: c.tp_inerzia,
                 zoom: c.tp_zoom,
                 tre: c.tp_tre,
-            });
-        }
+            })
+        };
         if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
             ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
             ripetizione(ripeti.0, ripeti.1);
@@ -439,6 +441,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 if b != d.battery {
                     d.battery = b;
                     d.invalidate();
+                }
+                if let Some(on) = b.and_then(|_| crate::battery::ac()) {
+                    crate::pstate::power(!on);
                 }
             }
             last_sec = t.sec;

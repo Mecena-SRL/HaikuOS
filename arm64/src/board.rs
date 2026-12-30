@@ -62,7 +62,7 @@ fn virt() -> Board {
     b.ram.push((0x4000_0000, 128 << 20));
     let mut cpu = Few::new((0, 0));
     cpu.push((0x0801_0000, 0x1_0000));
-    b.gic = Some(Gic { v3: false, dist: (0x0800_0000, 0x1_0000), cpu });
+    b.gic = Some(Gic { v3: false, dist: (0x0800_0000, 0x1_0000), cpu, stride: 0 });
     b.uart = Some(Uart { kind: UartKind::Pl011, base: 0x0900_0000, irq: 33 });
     (0..32).for_each(|i| b.virtio.push(0x0a00_0000 + i * 0x200));
     b.fwcfg = Some(0x0902_0000);

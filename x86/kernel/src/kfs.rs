@@ -44,6 +44,8 @@ pub enum Bus {
     Ide,
     Ahci,
     Nvme,
+    Sd,
+    Emmc,
 }
 
 /// Un disco noto al file system di sistema, condiviso con l'app Dischi.
@@ -244,7 +246,12 @@ pub fn boot() {
     }
     for (name, dev) in blkdev::take_for_fs() {
         let model = String::from(dev.info().model.as_str().trim());
-        let bus = if dev.info().kind == haiku_blk::Kind::Nvme { Bus::Nvme } else { Bus::Ahci };
+        let bus = match dev.info().kind {
+            haiku_blk::Kind::Nvme => Bus::Nvme,
+            haiku_blk::Kind::Sd => Bus::Sd,
+            haiku_blk::Kind::Emmc => Bus::Emmc,
+            _ => Bus::Ahci,
+        };
         match BlkDisk::new(dev) {
             Some(mut b) => {
                 if crate::mem::big_heap() {
@@ -289,6 +296,8 @@ pub fn boot() {
                 members.push(Some(d));
                 member_places.push((place, slot, name));
             }
+            // Una scheda SD vuota è della persona: il pool non ci nasce da solo.
+            Role::Blank(_) if s.disks[place.0].bus == Bus::Sd => {}
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
         }
@@ -590,6 +599,8 @@ pub fn conta_dischi(mut f: impl FnMut(&str, &str, &str, Option<u64>, u64)) {
             Bus::Ide => "IDE",
             Bus::Ahci => "SATA",
             Bus::Nvme => "NVMe",
+            Bus::Sd => "SD",
+            Bus::Emmc => "eMMC",
         };
         let liberi = disco().map(|x| x.0).filter(|_| solo && suo(&d));
         f(&d.name, &d.model, bus, liberi, d.dev.borrow().blocks() * BS as u64);

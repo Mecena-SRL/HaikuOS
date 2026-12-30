@@ -24,10 +24,11 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 9] = [
+    let files: [(&str, &[u8]); 10] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
         ("boot/kernel.bin.sig", b"firma"),
+        ("boot/kernel32.bin", b"k32"),
         ("boot/kernel32.bin.sig", b"firma32"),
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
@@ -35,7 +36,7 @@ fn installa_su_disco_vuoto() {
         ("BIOS/mbr.bin", &[0xEB; 440]),
         ("BIOS/core.bin", &big[..70_000]),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 9);
+    assert_eq!(install::untar(&tar(&files)).len(), 10);
     let mut steps = Vec::new();
     install::install(&d, &install::untar(&tar(&files)), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
@@ -277,4 +278,15 @@ fn volume_sigillato_dallo_slot() {
     assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), bad);
     let v = p.verify().unwrap();
     assert!(v.errors.is_empty() && v.leaked == 0 && v.free_but_used == 0, "{v:?}");
+}
+
+#[test]
+fn firma_senza_il_suo_file() {
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let mut files: Vec<(&str, &[u8])> = vec![("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/nvfw.tar.sig", b"firma")];
+    let go = |f: &[(&str, &[u8])]| install::install(&d, f, b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {});
+    assert!(go(&files).unwrap_err().contains("boot/nvfw.tar"));
+    // I firmware arrivano da un altro modulo (installmode.rs).
+    files.push(("boot/nvfw.tar", b"fw"));
+    go(&files).unwrap();
 }

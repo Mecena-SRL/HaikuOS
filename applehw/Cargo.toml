@@ -1,0 +1,9 @@
+[package]
+name = "haiku-applehw"
+version = "0.1.0"
+edition = "2021"
+description = "Controller dei Mac con processore Intel: SMC (ventole, temperature, luce dei tasti) e gmux (schermo), sans-io"
+
+[dependencies]
+
+[workspace]

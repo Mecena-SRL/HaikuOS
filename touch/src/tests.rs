@@ -159,7 +159,7 @@ fn tipo_e_modo() {
     let d = [0x05, 0x0D, 0x09, 0x0E, 0xA1, 0x01, 0x85, 5, 0x09, 0x52, 0x09, 0x53, 0x15, 0, 0x25, 10, 0x75, 8, 0x95, 2, 0xB1, 2, 0xC0];
     let mut f = [Field::default(); 4];
     let n = parse(&d, &mut f).unwrap();
-    assert!(n == 1 && is_device_mode(&f[0]));
+    assert!(n == 2 && is_device_mode(&f[0]) && !is_device_mode(&f[1]));
     assert_eq!(longest(&f[..n], |f| f.feature), 3);
     let mut r = [5, 0, 7];
     set_mode(&f[0], &mut r, MODE_MULTI).unwrap();

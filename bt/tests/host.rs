@@ -42,6 +42,9 @@ struct Peer {
     slip: u32,
     irk: Option<[u8; 16]>,
     id: ([u8; 6], u8),
+    /// Chi è (0x2A50), e ciò che gli si scrive senza aspettare risposta.
+    pnp: Option<[u8; 7]>,
+    told: Vec<Vec<u8>>,
     /// Annuncia, si collega.
     awake: bool,
     // Abbinamento.
@@ -261,7 +264,9 @@ impl World {
             0x0A if g(1) == 12 => [&[0x0B][..], &self.p.map[..self.p.map.len().min(59)]].concat(),
             0x0C if g(1) == 12 => [&[0x0D][..], &self.p.map[(g(3) as usize).min(self.p.map.len())..]].concat(),
             0x0A if g(1) == 17 => vec![0x0B, id, 1],
-            0x0A if g(1) == 20 => vec![0x0B, 1, 2],
+            0x0A if g(1) == 20 => vec![0x0B, if self.p.pnp.is_some() { 3 } else { 1 }, 2],
+            8 if m[5..] == [0x50, 0x2A] && self.p.pnp.is_some() => [&[9, 9, 50, 0][..], &self.p.pnp.unwrap()].concat(),
+            0x52 => return self.p.told.push(m[1..].to_vec()),
             0x12 => {
                 self.p.switches.push(g(1));
                 vec![0x13]
@@ -385,6 +390,33 @@ fn tastiera_con_codice() {
     w.h.forget(&a);
     w.until("dimenticata", |w| w.h.quiet() && !w.up);
     assert!(w.h.bonds().is_empty() && w.h.changed());
+}
+
+#[test]
+fn controller_xbox() {
+    use haiku_gamepad::btn::*;
+    // Rapporto 1: due leve da 8 bit, croce, quindici pulsanti.
+    let map = [
+        0x05, 1, 0x09, 5, 0xA1, 1, 0x85, 1, 0x09, 0x30, 0x09, 0x31, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 2, 0x81, 2, 0x09, 0x39, 0x15, 1, 0x25, 8, 0x75, 4, 0x95, 1, 0x81, 0x42, 0x05, 9, 0x19, 1, 0x29,
+        15, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 15, 0x81, 2, 0x95, 5, 0x81, 3, 0xC0,
+    ];
+    let p = Peer { map: map.to_vec(), adv: vec![3, 3, 0x12, 0x18, 3, 0x19, 0xC4, 3], pnp: Some([2, 0x5E, 4, 0x13, 0x0B, 9, 5]), ..mouse() };
+    let mut w = World::new(p, vec![]);
+    assert_eq!(w.pair(), Step::Done);
+    assert_eq!(w.h.bonds()[0].what, What::Gamepad);
+    // Leva a destra e il primo pulsante, senza il numero del rapporto.
+    w.say(4, &[0x1B, 15, 0, 255, 128, 0x10, 0, 0]);
+    w.turn();
+    let mut seen = vec![];
+    w.h.pads(|_, g| {
+        seen.push((g.kind.name(), g.pad.buttons, g.pad.lx));
+        g.rumble(65535, 0);
+    });
+    assert_eq!(seen, [("Xbox", A, 32767)]);
+    assert!(w.h.input.is_empty());
+    // Il rapporto 3 si scrive al suo attributo.
+    w.until("vibra", |w| !w.p.told.is_empty());
+    assert_eq!(w.p.told[0], [19, 0, 3, 0, 0, 100, 0, 255, 0, 255]);
 }
 
 #[test]

@@ -193,6 +193,7 @@ dependencies = [
  "aes",
  "blake2",
  "cmac",
+ "haiku-gamepad",
  "haiku-hid",
  "haiku-scarta",
  "haiku-usb",
@@ -208,9 +209,26 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
+ "haiku-gamepad",
  "haiku-office",
  "haiku-sistema",
+ "haiku-vol",
  "hdraw",
+]
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
 ]
 
 [[package]]
@@ -262,6 +280,10 @@ dependencies = [
  "haiku-hid",
  "haiku-serial",
 ]
+
+[[package]]
+name = "haiku-vol"
+version = "0.1.0"
 
 [[package]]
 name = "hdraw"
