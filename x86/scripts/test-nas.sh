@@ -62,4 +62,6 @@ CODE=$(echo "$HN" | sed -n 's/^CODE //p')
 sleep 2
 if [ -n "$CODE" ] && grep -q "abbinamento in attesa: Intruso codice $CODE" build/nas.log; then echo "OK    HaikuNet: stesso codice sui due lati ($CODE)"; else echo "FALLITO HaikuNet: codice sul log"; fail=1; fi
 echo "$HN" | grep -q '^OK$' || fail=1
+kill $Q 2>/dev/null; wait $Q 2>/dev/null
+bash scripts/build.sh >/dev/null 2>&1   # kernel normale di nuovo
 exit $fail

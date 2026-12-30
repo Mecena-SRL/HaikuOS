@@ -19,7 +19,7 @@ use crate::{event, op, Event};
 /// Il numero USB di Intel: mentre prende il firmware risponde sulla pipe dei dati, non su quella degli eventi.
 pub const INTEL: u16 = 0x8087;
 /// Chi monta moduli MediaTek: a loro si può chiedere il numero del chip.
-const MEDIATEK: [u16; 6] = [0x0E8D, 0x0489, 0x13D3, 0x04CA, 0x043E, 0x35F5];
+const MEDIATEK: [u16; 7] = [0x0E8D, 0x0489, 0x13D3, 0x04CA, 0x043E, 0x2C7C, 0x35F5];
 
 /// Una richiesta di controllo: tipo, richiesta, valore, indice.
 pub type Setup = (u8, u8, u16, u16);
@@ -185,8 +185,12 @@ async fn run(p: Rc<Port>, vid: u16, pid: u16) -> Done {
     }
     // MediaTek senza firmware non sa che cos'è un comando HCI: prima il numero del chip. Gli altri rifiutano.
     if MEDIATEK.contains(&vid) {
-        if let Some(chip @ (0x7922 | 0x7925 | 0x7961)) = chip(&p, 0x7001_0200).await {
-            return mediatek(&p, chip).await;
+        // I primi lo tengono altrove.
+        let first = chip(&p, 0x8000_0008).await.filter(|c| matches!(c, 0x7663 | 0x7668));
+        match if first.is_some() { first } else { chip(&p, 0x7001_0200).await } {
+            Some(chip @ (0x7663 | 0x7668)) => return mediatek_old(&p, chip).await,
+            Some(chip @ (0x7902 | 0x7922 | 0x7925 | 0x7961)) => return mediatek(&p, chip).await,
+            _ => {}
         }
     }
     let _ = p.command(op::RESET, &[]).await;
@@ -200,7 +204,7 @@ async fn run(p: Rc<Port>, vid: u16, pid: u16) -> Done {
 }
 
 /// Gli archivi Intel, col nome che il controller chiede e il file che vale per lui: molti sono uguali.
-const SFI: [(&str, &str, &[&str]); 11] = [
+const SFI: [(&str, &str, &[&str]); 20] = [
     ("intel-8", "ibt-11-5", &[]),
     ("intel-8", "ibt-12-16", &[]),
     ("intel-9", "ibt-17-0-1", &["ibt-18-0-1"]),
@@ -216,6 +220,16 @@ const SFI: [(&str, &str, &[&str]); 11] = [
     ("intel-ax210", "ibt-0040-0041", &["ibt-0040-1050", "ibt-0040-4150", "ibt-1040-0041", "ibt-1040-1050", "ibt-1040-4150"]),
     ("intel-ax210", "ibt-0180-0041", &["ibt-0180-1050", "ibt-0180-4150"]),
     ("intel-be200", "ibt-0291-0291", &[]),
+    ("intel-ax211", "ibt-0093-0041", &["ibt-0093-1050", "ibt-0093-4150"]),
+    ("intel-ax211", "ibt-0040-1020", &["ibt-0040-2120", "ibt-1040-1020", "ibt-1040-2120"]),
+    ("intel-be201", "ibt-0093-0291", &[]),
+    // In due tempi: prima un programma che sa solo prendere l'altro.
+    ("intel-0190", "ibt-0190-0041-iml", &["ibt-1190-0041-iml"]),
+    ("intel-0190", "ibt-0190-0041-usb", &["ibt-0190-0041", "ibt-1190-0041-usb", "ibt-1190-0041"]),
+    ("intel-0190", "ibt-0190-0291-iml", &[]),
+    ("intel-0190", "ibt-0190-0291-usb", &["ibt-0190-0291"]),
+    ("intel-02a2", "ibt-02a2-01a1-iml", &[]),
+    ("intel-02a2", "ibt-02a2-01a1", &["ibt-02a2-01a1-usb"]),
 ];
 
 async fn intel(p: &Port, pid: u16) -> Done {
@@ -224,8 +238,8 @@ async fn intel(p: &Port, pid: u16) -> Done {
         p.command(op::RESET, &[]).await?;
     }
     let v = p.command(0xFC05, &[0xFF]).await?;
-    // Fino agli AX200 la versione è di nove byte; dopo, un elenco di campi. `ecdsa`: come sono firmati.
-    let (name, body, ecdsa) = if v.len() == 9 && v[0] == 0x37 {
+    // Fino agli AX200 la versione è di nove byte; dopo, un elenco di campi.
+    let (told, conf) = if v.len() == 9 && v[0] == 0x37 {
         if v[1] < 0x0B {
             return patch(p, &v).await;
         }
@@ -234,37 +248,97 @@ async fn intel(p: &Port, pid: u16) -> Done {
         }
         let boot = p.command(0xFC0D, &[]).await?;
         let n = if v[1] < 0x11 { format!("ibt-{}-{}", v[1], u16at(&boot, 3).unwrap_or(0)) } else { format!("ibt-{}-{}-{}", v[1], v[2], v[4]) };
-        (n, 644, false)
+        program(p, &n, 644, false).await?
     } else {
-        let field = |t: u8| {
-            let mut d = &v[..];
-            while let [k, n, rest @ ..] = d {
-                let x = rest.get(..*n as usize)?;
-                if *k == t {
-                    return Some(x.iter().rev().fold(0u32, |a, b| a << 8 | *b as u32));
-                }
-                d = &rest[x.len()..];
+        let mut about = Fields(v);
+        let mut last = None;
+        // In piedi (3); se no gli manca un programma, o due: quello di mezzo (2) prende l'altro.
+        while about.number(0x1C) != 3 {
+            if last.is_some() && about.number(0x1C) != 2 {
+                return Err("il controller non è partito".into());
             }
-            None
-        };
-        if field(0x1C) == Some(3) {
-            return Ok(None);
+            last = Some(program(p, &about.name(), 964, about.number(0x2F) == 1).await?);
+            if !about.halves() || about.number(0x1C) == 2 {
+                break;
+            }
+            about = Fields(p.command(0xFC05, &[0xFF]).await?);
         }
-        let top = |t| field(t).map(|x| (x & 0xF00_0000) >> 16 | (x & 0xF) << 12 | (x & 0xFF0) >> 4).unwrap_or(0);
-        (format!("ibt-{:04x}-{:04x}", top(0x10), top(0x11)), 964, field(0x2F) == Some(1))
+        let Some(last) = last else { return Ok(None) };
+        last
     };
-    let (archive, real, _) = SFI.iter().find(|s| s.1 == name || s.2.contains(&&*name)).ok_or_else(|| format!("manca {name}"))?;
+    // Regolazioni della scheda: ognuna comincia con quanto è lunga.
+    let mut d = &conf[..];
+    while let Some(x) = d.first().and_then(|n| d.get(..1 + *n as usize)) {
+        p.command(0xFC8B, x).await?;
+        d = &d[x.len()..];
+    }
+    Ok(Some(told))
+}
+
+/// Come si presenta un Intel dagli AX210 in poi: campi (tipo, lunghezza, valore).
+struct Fields(Vec<u8>);
+
+impl Fields {
+    fn get(&self, t: u8) -> &[u8] {
+        let mut d = &self.0[..];
+        while let [k, n, rest @ ..] = d {
+            let Some(x) = rest.get(..*n as usize) else { break };
+            if *k == t {
+                return x;
+            }
+            d = &rest[x.len()..];
+        }
+        &[]
+    }
+
+    fn number(&self, t: u8) -> u32 {
+        self.get(t).iter().take(4).rev().fold(0, |a, b| a << 8 | *b as u32)
+    }
+
+    /// Vero per chi prende il programma in due tempi.
+    fn halves(&self) -> bool {
+        self.number(0x12) >> 16 & 0x3F >= 0x1E
+    }
+
+    /// Il programma che vuole adesso.
+    fn name(&self) -> String {
+        let top = |t| {
+            let x = self.number(t);
+            (x & 0xF00_0000) >> 16 | (x & 0xF) << 12 | (x & 0xFF0) >> 4
+        };
+        let n = format!("ibt-{:04x}-{:04x}", top(0x10), top(0x11));
+        // Quello di mezzo sa come è collegato, e lo dice.
+        let id = self.get(0x50).split(|c| *c == 0).next().and_then(|x| core::str::from_utf8(x).ok()).unwrap_or("");
+        match self.number(0x1C) {
+            1 if self.halves() => n + "-iml",
+            2 if !id.is_empty() => format!("{n}-{id}"),
+            _ => n,
+        }
+    }
+}
+
+/// Manda il programma `name`, che comincia a `body`, e lo fa partire. Dà il nome del file e le regolazioni che ha
+/// accanto. `ecdsa`: come vuole la firma chi ne accetta due.
+async fn program(p: &Port, name: &str, body: usize, ecdsa: bool) -> Result<(String, Vec<u8>), String> {
+    let (archive, real, _) = SFI.iter().find(|s| s.1 == name || s.2.contains(&name)).ok_or_else(|| format!("manca {name}"))?;
     let (sfi, ddc) = (format!("{real}.sfi"), format!("{real}.ddc"));
     let mut files = (p.files)(archive);
-    let mut take = |n: &str| files.iter().position(|f| f.0 == n).map(|k| files.swap_remove(k).1).ok_or_else(|| format!("manca {n}"));
-    let (b, conf) = (take(&sfi)?, take(&ddc)?);
+    let mut take = |n: &str| files.iter().position(|f| f.0 == n).map(|k| files.swap_remove(k).1);
+    let b = take(&sfi).ok_or_else(|| format!("manca {sfi}"))?;
+    // Il programma di mezzo non ne ha.
+    let conf = take(&ddc).unwrap_or_default();
     drop(files);
 
-    // Intestazione, chiave e firma, poi il programma: comandi interi, a gruppi lunghi un multiplo di 4 byte.
+    // Intestazione, chiave e firma (i più nuovi ne hanno due), poi il programma: comandi interi, a gruppi lunghi un
+    // multiplo di 4 byte.
     let mut s = Sender { p, flying: 0, room: 1 };
-    let head: [_; 3] = if ecdsa { [(0, 644..772), (3, 772..868), (2, 868..964)] } else { [(0, 0..128), (3, 128..384), (2, 388..644)] };
-    for (kind, r) in head {
-        s.send(kind, b.get(r).ok_or("file troppo corto")?).await?;
+    let (head, body): (&[_], usize) = match (u32at(&b, 8), ecdsa) {
+        (Some(0x6_9700), _) => (&[(0, 0, 128), (3, 128, 96), (2, 224, 96), (5, 320, 52), (4, 372, 1744)], 2116),
+        (_, true) => (&[(0, 644, 128), (3, 772, 96), (2, 868, 96)], body),
+        _ => (&[(0, 0, 128), (3, 128, 256), (2, 388, 256)], body),
+    };
+    for &(kind, at, n) in head {
+        s.send(kind, b.get(at..at + n).ok_or("file troppo corto")?).await?;
     }
     let (mut from, mut at, mut start) = (body, body, 0);
     while at + 3 <= b.len() {
@@ -289,13 +363,7 @@ async fn intel(p: &Port, pid: u16) -> Done {
     go.extend(start.to_le_bytes());
     p.send(Ask::Command(packet(0xFC01, &go)));
     p.heard(5_000_000, |e| told(2, e)).await.ok_or_else(|| format!("{sfi} non è partito"))?;
-    // Regolazioni della scheda: ognuna comincia con quanto è lunga.
-    let mut d = &conf[..];
-    while let Some(x) = d.first().and_then(|n| d.get(..1 + *n as usize)) {
-        p.command(0xFC8B, x).await?;
-        d = &d[x.len()..];
-    }
-    Ok(Some(sfi))
+    Ok((sfi, conf))
 }
 
 /// Il programma Intel, un pezzo dopo l'altro sulla pipe dei dati: quanti insieme lo dice il controller.
@@ -452,13 +520,14 @@ async fn chip(p: &Port, at: u32) -> Option<u32> {
 }
 
 /// Un comando MediaTek: la risposta si va a prendere con una richiesta di controllo, finché non c'è.
-async fn wmt(p: &Port, op: u8, flag: u8, d: &[u8]) -> Result<u8, String> {
+/// Dà il suo segno, e i due byte dopo se ci sono.
+async fn wmt(p: &Port, op: u8, flag: u8, d: &[u8]) -> Result<(u8, Option<usize>), String> {
     let n = (d.len() as u16 + 1).to_le_bytes();
     p.send(Ask::Command(packet(0xFC6F, &[&[1, op, n[0], n[1], flag], d].concat())));
     for _ in 0..4000 {
         let e = p.read((0xC0, 1, 48, 0), 64).await.ok_or("richiesta USB rifiutata")?;
         match e[..] {
-            [0xE4, _, _, o, _, _, r, ..] if o == op => return Ok(r),
+            [0xE4, _, _, o, _, _, r, ..] if o == op => return Ok((r, u16at(&e, 7))),
             [] => p.pause(500).await,
             _ => return Err(format!("risposta strana al passo {op:02x}")),
         }
@@ -466,11 +535,57 @@ async fn wmt(p: &Port, op: u8, flag: u8, d: &[u8]) -> Result<u8, String> {
     Err(format!("nessuna risposta al passo {op:02x}"))
 }
 
-/// MediaTek MT7921, MT7922, MT7925.
+/// Un pezzo di programma MediaTek a 250 byte per volta: il primo, quelli in mezzo e l'ultimo hanno segni diversi.
+/// Falso se il controller lo rifiuta (`no`).
+async fn pieces(p: &Port, d: &[u8], no: Option<u8>) -> Result<bool, String> {
+    let n = d.len().div_ceil(250);
+    for (i, c) in d.chunks(250).enumerate() {
+        let place = if i == 0 { 1 } else if i + 1 == n { 3 } else { 2 };
+        if Some(wmt(p, 1, place, c).await?.0) == no {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// MediaTek MT7663 e MT7668 (2018-2020): un file solo, e un'accensione che si può dover aspettare.
+async fn mediatek_old(p: &Port, id: u32) -> Done {
+    let mut told = None;
+    // 2: non ha ancora il programma.
+    if wmt(p, 0x17, 1, &[]).await?.0 == 2 {
+        let (name, b) = p.file("mt7668", &[&format!("mt{id:x}pr2h.bin")])?;
+        // Prima la corrente alla memoria che lo riceve.
+        wmt(p, 6, 3, &[1]).await?;
+        pieces(p, b.get(30..).ok_or("file troppo corto")?, None).await?;
+        wmt(p, 7, 4, &[]).await?;
+        p.pause(12_000).await;
+        told = Some(name);
+    }
+    // Acceso (0404), si sta accendendo (0420), o spento. I byte arrivano dal più alto.
+    let mut on = Some(0x2004);
+    for _ in 0..1000 {
+        on = wmt(p, 6, 4, &[0]).await?.1;
+        if on != Some(0x2004) {
+            break;
+        }
+        p.pause(5_000).await;
+    }
+    match on {
+        Some(0x0404) => {}
+        Some(0x2004) => return Err("il chip non finisce di accendersi".into()),
+        _ => wmt(p, 6, 0, &[1]).await.map(|_| ())?,
+    }
+    // Quando può dormire fra un comando e l'altro: senza, va lo stesso.
+    let _ = p.command(0xFC7A, &[5, 0x40, 6, 0x40, 6, 0, 0]).await;
+    Ok(told)
+}
+
+/// MediaTek MT7902, MT7920, MT7921, MT7922, MT7925.
 async fn mediatek(p: &Port, id: u32) -> Done {
     let (ver, kind) = (chip(p, 0x8002_1004).await.unwrap_or(0) as u8, chip(p, 0x7001_0020).await.unwrap_or(0));
-    let first = if id == 0x7961 && kind & 0x80 != 0 { "1a" } else { "1" };
-    let (name, b) = p.file(&format!("mt{id:04x}"), &[&format!("BT_RAM_CODE_MT{id:04X}_{first}_{:x}_hdr.bin", ver as u32 + 1)])?;
+    // L'MT7920 dice di essere un MT7921.
+    let (archive, first) = if id == 0x7961 && kind & 0x80 != 0 { ("mt7920".into(), "1a") } else { (format!("mt{id:04x}"), "1") };
+    let (name, b) = p.file(&archive, &[&format!("BT_RAM_CODE_MT{id:04X}_{first}_{:x}_hdr.bin", ver as u32 + 1)])?;
     let mut sent = false;
     // Intestazione (32), descrizione (64: quante sezioni a 12), poi 64 byte per sezione.
     'section: for k in 0..u32at(&b, 44).unwrap_or(0) as usize {
@@ -483,7 +598,7 @@ async fn mediatek(p: &Port, id: u32) -> Done {
         // Ce l'ha già (2), la sta prendendo dal Wi-Fi, che sta nello stesso chip (1), o la vuole.
         let mut tries = 20;
         loop {
-            match wmt(p, 1, 0, &[&[0], &m[12..]].concat()).await? {
+            match wmt(p, 1, 0, &[&[0], &m[12..]].concat()).await?.0 {
                 2 => continue 'section,
                 1 if tries > 0 => p.pause(100_000).await,
                 1 => return Err("il chip è occupato".into()),
@@ -491,12 +606,8 @@ async fn mediatek(p: &Port, id: u32) -> Done {
             }
             tries -= 1;
         }
-        let last = d.len().div_ceil(250) - 1;
-        for (i, c) in d.chunks(250).enumerate() {
-            let place = if i == 0 { 1 } else if i == last { 3 } else { 2 };
-            if wmt(p, 1, place, c).await? == 1 {
-                return Err(format!("{name} rifiutato"));
-            }
+        if !pieces(p, d, Some(1)).await? {
+            return Err(format!("{name} rifiutato"));
         }
         sent = true;
     }
@@ -507,18 +618,21 @@ async fn mediatek(p: &Port, id: u32) -> Done {
     Ok(sent.then_some(name))
 }
 
-/// Qualcomm QCA6174 e QCA9377 (ROM 3.2), WCN6855, WCN7850: un programma e le regolazioni, ognuno con l'inizio in
+/// Qualcomm QCA6174 e QCA9377 (ROM 2.0, 3.0, 3.2), WCN6855, WCN7850: un programma e le regolazioni, ognuno con l'inizio in
 /// una richiesta di controllo e il resto sulla pipe dei dati.
 async fn qualcomm(p: &Port) -> Done {
     // ROM, programma e RAM (4 byte ognuno), chip, macchina, segni (2). Chi non è Qualcomm rifiuta.
     let about = |v: Option<Vec<u8>>| v.filter(|v| v.len() >= 12).map(|mut v| (v.resize(20, 0), v).1);
     let Some(v) = about(p.read((0xC0, 9, 0, 0), 20).await) else { return Ok(None) };
     let rom = u32at(&v, 0).unwrap_or(0);
-    let head = match rom {
-        0x302 => 28,
-        0x13_0200 | 0x13_0201 | 0x19_0200 => 40,
+    let (archive, head) = match rom {
+        0x200 | 0x201 | 0x300 => ("qualcomm-2", 28),
+        0x302 => ("qualcomm", 28),
+        0x13_0200 | 0x13_0201 | 0x19_0200 => ("qualcomm", 40),
         _ => return Ok(None),
     };
+    // La 2.1 usa i file della 2.0.
+    let same = if rom == 0x201 { 0x200 } else { rom };
     let done = *p.read((0xC0, 5, 0, 0), 1).await.as_ref().and_then(|s| s.first()).ok_or("non dice a che punto è")?;
     let load = async |name: &str, b: &[u8], head: usize| {
         let (h, body) = b.split_at_checked(head).ok_or("file troppo corto")?;
@@ -530,7 +644,7 @@ async fn qualcomm(p: &Port) -> Done {
     };
     let mut told = None;
     if done & 0x80 == 0 {
-        let (name, b) = p.file("qualcomm", &[&format!("rampatch_usb_{rom:08x}.bin")])?;
+        let (name, b) = p.file(archive, &[&format!("rampatch_usb_{same:08x}.bin")])?;
         // Quello del file, dopo la ROM per cui è fatto, dev'essere più nuovo.
         if u16at(&b, 20) > u32at(&v, 4).map(|n| n as usize) {
             load(&name, &b, head).await?;
@@ -539,14 +653,14 @@ async fn qualcomm(p: &Port) -> Done {
     }
     let v = about(p.read((0xC0, 9, 0, 0), 20).await).ok_or("non dice più chi è")?;
     if done & 0x40 == 0 {
-        let base = format!("nvm_usb_{rom:08x}{}", if matches!(u32at(&v, 8), Some(0x400C_1200 | 0x400C_1211)) { "_gf" } else { "" });
+        let base = format!("nvm_usb_{same:08x}{}", if matches!(u32at(&v, 8), Some(0x400C_1200 | 0x400C_1211)) { "_gf" } else { "" });
         // Con più regolazioni per lo stesso chip decide la macchina; quelle uguali stanno in un file solo.
         let board = if v[15] == 0x80 { (v[12] as u16) << 8 | v[13] as u16 } else { 0 };
         let board = match (rom, board) {
             (0x13_0200, 0x105 | 0x110) | (0x19_0200, 0x106 | 0x109 | 0x10A | 0x10C) => 0x104,
             (_, b) => b,
         };
-        let (name, b) = p.file("qualcomm", &[&format!("{base}_{board:04x}.bin"), &format!("{base}.bin")])?;
+        let (name, b) = p.file(archive, &[&format!("{base}_{board:04x}.bin"), &format!("{base}.bin")])?;
         load(&name, &b, 4).await?;
         if rom >= 0x13_0201 {
             // Riparte da sé.

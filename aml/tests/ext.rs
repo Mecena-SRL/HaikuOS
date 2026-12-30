@@ -21,3 +21,14 @@ fn porte_rivolte_all_esterno() {
     // La presa Thunderbolt, quella dietro un ponte, quella dell'altro bus. Non quella spenta, né quella finta.
     assert_eq!(v, [(0, vec![(7, 0)]), (0, vec![(0x1C, 4), (0, 0)]), (0x80, vec![(1, 0)])]);
 }
+
+#[test]
+fn comando_dell_usb4() {
+    let mut a = Aml::new(Niente);
+    assert_eq!(a.usb4_control(7), None);
+    a.load(include_bytes!("data/osc.aml")).unwrap();
+    assert_eq!(a.skipped, 0);
+    // Gli schermi (2) il firmware non li dà.
+    assert_eq!(a.usb4_control(7), Some(5));
+    assert_eq!(a.usb4_control(4), Some(4));
+}

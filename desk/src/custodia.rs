@@ -2,6 +2,7 @@
 //! il riavvio. All'accesso `carica` mette in casa ciò che sta sul disco; poi `custodisci` porta sul disco quello
 //! che è cambiato (creato, scritto, rinominato, spostato, eliminato). Il disco vero lo dà il kernel (`Disco`).
 //! Etichette, stelle, preferiti e note dei file stanno in `Library/Segni`, una riga per file.
+use crate::apps::server::Cancellato;
 use crate::fs::{Fs, Id, Kind};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -23,8 +24,9 @@ pub struct Voce {
 pub trait Disco {
     /// Di chi è la casa aperta adesso: se non è più quella caricata, non si tocca niente.
     fn casa(&self) -> String;
-    /// Tutto quello che c'è, le cartelle prima del loro contenuto (senza `Library` e i file nascosti).
-    fn lista(&mut self) -> Vec<Voce>;
+    /// Tutto quello che c'è in casa, le cartelle prima del loro contenuto (senza `Library` e i file nascosti); con
+    /// un percorso, quello e ciò che contiene.
+    fn lista(&mut self, da: &str) -> Vec<Voce>;
     /// I primi `n` byte.
     fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>>;
     /// Scrive un file intero, creando le cartelle.
@@ -35,10 +37,56 @@ pub trait Disco {
     fn togli(&mut self, rel: &str) -> bool;
     /// Il numero da dare a `Fs::fetch` per questo file.
     fn numero(&mut self, rel: &str) -> u64;
+    /// Cerca fra i file buttati via che le copie automatiche hanno ancora, con questo testo nel nome (niente:
+    /// tutti). Dà il numero della ricerca; `None` se il disco non fa copie.
+    fn cerca_cancellati(&mut self, _testo: &str) -> Option<u64> {
+        None
+    }
+    /// I prossimi trovati, una copia alla volta; `None` quando sono finiti o è partita un'altra ricerca.
+    fn cancellati(&mut self, _ricerca: u64) -> Option<Vec<Cancellato>> {
+        None
+    }
+    /// Rimette sul disco quello con questo percorso, com'era in quella copia.
+    fn rimetti(&mut self, _rel: &str, _copia: u64) -> Result<u32, &'static str> {
+        Err("Non riuscito")
+    }
     /// Byte di memoria liberi.
     fn memoria(&self) -> usize {
         usize::MAX
     }
+}
+
+/// Perché un cancellato non si rimette ([`Disco::rimetti`]).
+pub const PERCHE: [&str; 5] = [
+    "Non riuscito",
+    "Non c'è abbastanza spazio",
+    "Supera il limite di spazio",
+    "Lì c'è già un file con questo nome",
+    "Era in una cassaforte cancellata: non si può rimettere",
+];
+
+/// I cancellati in byte, per la scrivania che gira come processo. Mai vuoto.
+pub fn in_byte(v: &[Cancellato]) -> Vec<u8> {
+    let mut t = alloc::vec![1];
+    for c in v {
+        for n in [c.byte, c.copia, c.file.0, c.file.1, (c.quando as u64) << 32 | (c.cartella as u64) << 31 | c.nome.len() as u64] {
+            t.extend_from_slice(&n.to_le_bytes());
+        }
+        t.extend_from_slice(c.nome.as_bytes());
+    }
+    t
+}
+
+pub fn da_byte(t: &[u8]) -> Vec<Cancellato> {
+    let mut v = Vec::new();
+    let mut t = t.get(1..).unwrap_or_default();
+    while let Some((testa, resto)) = t.split_first_chunk::<40>() {
+        let [byte, copia, a, b, n]: [u64; 5] = core::array::from_fn(|i| u64::from_le_bytes(core::array::from_fn(|k| testa[8 * i + k])));
+        let Some((nome, resto)) = resto.split_at_checked(n as usize & 0x7FFF_FFFF) else { break };
+        v.push(Cancellato { nome: String::from_utf8_lossy(nome).into_owned(), cartella: n >> 31 & 1 == 1, quando: (n >> 32) as u32, byte, copia, file: (a, b) });
+        t = resto;
+    }
+    v
 }
 
 /// Il contenuto di un nodo, quanto basta a capire se è cambiato.
@@ -206,57 +254,70 @@ fn posto<'a>(fs: &mut Fs, rel: &'a str) -> (Id, &'a str) {
     (fs.mkdirs(base, dir, 0), nome)
 }
 
+/// Quanto si è già letto mettendo in casa ciò che sta sul disco.
+#[derive(Default)]
+struct Letti {
+    byte: u64,
+    immagini: usize,
+}
+
+/// Mette in casa una voce del disco.
+fn entra(fs: &mut Fs, disco: &mut dyn Disco, v: &Voce, letti: &mut Letti) -> Id {
+    let (dir, nome) = posto(fs, &v.rel);
+    let c_era = fs.lookup(dir, nome);
+    let id = match c_era {
+        _ if v.cartella => c_era.filter(|&i| fs.node(i).is_dir()).unwrap_or_else(|| fs.mkdirs(dir, nome, 0)),
+        // Già in casa (foto e brani restano sul disco, i documenti sono già letti): basta saperlo.
+        Some(i) if fs.is_remote(i) || byte(fs, i).is_some_and(|b| b.len() as u64 == v.size && disco.leggi(&v.rel, b.len()).as_deref() == Some(b)) => i,
+        _ => {
+            let h = disco.numero(&v.rel);
+            let est = nome.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+            let media = ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "mid", "mp4", "mov", "mkv", "webm", "avi"].contains(&est.as_str());
+            let foto = crate::importa::di_foto(nome);
+            letti.immagini += foto as usize;
+            let subito = (!media && !(foto && letti.immagini > IMMAGINI) && v.size <= SUBITO && letti.byte + v.size <= SUBITO_TUTTI).then(|| disco.leggi(&v.rel, v.size as usize)).flatten();
+            let nuovo = match subito {
+                Some(d) => {
+                    letti.byte += v.size;
+                    let n = crate::importa::add_file(fs, dir, nome, d, v.mtime);
+                    if matches!(fs.node(n).kind, Kind::Image { .. }) {
+                        fs.casa(n, h);
+                    }
+                    n
+                }
+                None => {
+                    let testa = if media { disco.leggi(&v.rel, TESTA.min(v.size as usize)).unwrap_or_default() } else { Vec::new() };
+                    fs.add_casa(dir, nome, testa, h, v.size, v.mtime)
+                }
+            };
+            match c_era {
+                Some(i) => {
+                    fs.prendi(i, nuovo);
+                    i
+                }
+                None => nuovo,
+            }
+        }
+    };
+    // I documenti letti prima di qui non hanno la data: la dà il disco.
+    if !v.cartella {
+        fs.node_mut(id).mtime = v.mtime;
+    }
+    if fs.node(id).parent == fs.trash {
+        let casa = fs.home;
+        fs.node_mut(id).from = Some(casa);
+    }
+    id
+}
+
 /// Mette in casa ciò che sta sul disco; il resto della casa (gli esempi) si scrive solo se qualcuno lo cambia.
 pub fn carica(fs: &mut Fs, mut disco: Box<dyn Disco>) {
     fs.disco = None;
     fs.originali.clear();
     let mut tenuti = BTreeMap::new();
-    let (mut letti, mut immagini, casa) = (0u64, 0, disco.casa());
-    for v in disco.lista() {
-        let (dir, nome) = posto(fs, &v.rel);
-        let c_era = fs.lookup(dir, nome);
-        let id = match c_era {
-            _ if v.cartella => c_era.filter(|&i| fs.node(i).is_dir()).unwrap_or_else(|| fs.mkdirs(dir, nome, 0)),
-            // Già in casa (foto e brani restano sul disco, i documenti sono già letti): basta saperlo.
-            Some(i) if fs.is_remote(i) || byte(fs, i).is_some_and(|b| b.len() as u64 == v.size && disco.leggi(&v.rel, b.len()).as_deref() == Some(b)) => i,
-            _ => {
-                let h = disco.numero(&v.rel);
-                let est = nome.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
-                let media = ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "mid", "mp4", "mov", "mkv", "webm", "avi"].contains(&est.as_str());
-                let foto = crate::importa::di_foto(nome);
-                immagini += foto as usize;
-                let subito = (!media && !(foto && immagini > IMMAGINI) && v.size <= SUBITO && letti + v.size <= SUBITO_TUTTI).then(|| disco.leggi(&v.rel, v.size as usize)).flatten();
-                let nuovo = match subito {
-                    Some(d) => {
-                        letti += v.size;
-                        let n = crate::importa::add_file(fs, dir, nome, d, v.mtime);
-                        if matches!(fs.node(n).kind, Kind::Image { .. }) {
-                            fs.casa(n, h);
-                        }
-                        n
-                    }
-                    None => {
-                        let testa = if media { disco.leggi(&v.rel, TESTA.min(v.size as usize)).unwrap_or_default() } else { Vec::new() };
-                        fs.add_casa(dir, nome, testa, h, v.size, v.mtime)
-                    }
-                };
-                match c_era {
-                    Some(i) => {
-                        fs.prendi(i, nuovo);
-                        i
-                    }
-                    None => nuovo,
-                }
-            }
-        };
-        // I documenti letti prima di qui non hanno la data: la dà il disco.
-        if !v.cartella {
-            fs.node_mut(id).mtime = v.mtime;
-        }
-        if fs.node(id).parent == fs.trash {
-            let casa = fs.home;
-            fs.node_mut(id).from = Some(casa);
-        }
+    let (mut letti, casa) = (Letti::default(), disco.casa());
+    for v in disco.lista("") {
+        let id = entra(fs, &mut *disco, &v, &mut letti);
         tenuti.insert(id, Tenuto { rel: v.rel, su_disco: true, segno: segno(fs, id) });
     }
     for id in 0..fs.len() {
@@ -394,6 +455,44 @@ fn passo(fs: &mut Fs, c: &mut Custodia) -> Result<(), String> {
     male
 }
 
+impl Fs {
+    /// Comincia a cercare fra i file buttati via che le copie automatiche hanno ancora ([`Disco::cerca_cancellati`]).
+    pub fn cerca_cancellati(&mut self, testo: &str) -> Option<u64> {
+        // Ciò che si è appena buttato via non è ancora sparito dal disco.
+        let _ = custodisci(self);
+        let c = self.disco.as_mut()?;
+        if c.casa == c.disco.casa() { c.disco.cerca_cancellati(testo) } else { None }
+    }
+
+    /// Un passo della ricerca ([`Disco::cancellati`]).
+    pub fn cancellati(&mut self, ricerca: u64) -> Option<Vec<Cancellato>> {
+        let c = self.disco.as_mut()?;
+        if c.casa == c.disco.casa() { c.disco.cancellati(ricerca) } else { None }
+    }
+
+    /// Rimette in casa un file o una cartella buttati via, com'erano nella copia. Dà dove sono adesso.
+    pub fn rimetti_cancellato(&mut self, da: &Cancellato) -> Result<Id, &'static str> {
+        let (dir, resto) = base(self, &da.nome);
+        if self.resolve(dir, resto).is_some() {
+            return Err(PERCHE[3]);
+        }
+        let _ = custodisci(self);
+        let mut c = self.disco.take().ok_or("Non riuscito")?;
+        let r = if c.casa == c.disco.casa() { c.disco.rimetti(&da.nome, da.copia) } else { Err("Non riuscito") };
+        let mut primo = Err("Non riuscito");
+        if r.is_ok() {
+            let mut letti = Letti::default();
+            for v in c.disco.lista(&da.nome) {
+                let id = entra(self, &mut *c.disco, &v, &mut letti);
+                c.tenuti.insert(id, Tenuto { rel: v.rel, su_disco: true, segno: segno(self, id) });
+                primo = primo.or(Ok(id));
+            }
+        }
+        self.disco = Some(c);
+        r.and(primo)
+    }
+}
+
 /// Il file `id`, in arrivo, adesso sta nella casa in `rel`.
 pub(crate) fn arrivato(fs: &mut Fs, id: Id, rel: &str) {
     let Some(mut c) = fs.disco.take() else { return };
@@ -437,6 +536,8 @@ pub(crate) mod prove {
 
     /// Percorso → contenuto (`None`: cartella).
     pub(crate) type Dati = Rc<RefCell<BTreeMap<String, Option<Vec<u8>>>>>;
+    /// Dove il disco finto tiene la sua copia automatica.
+    const COPIA: &str = "@copia/";
     pub(crate) struct Finto(pub Dati, pub Vec<String>);
 
     std::thread_local!(static CASA: Dati = Dati::default());
@@ -484,8 +585,9 @@ pub(crate) mod prove {
         fn casa(&self) -> String {
             "/Users/prova".into()
         }
-        fn lista(&mut self) -> Vec<Voce> {
-            self.0.borrow().iter().map(|(r, d)| Voce { rel: r.clone(), cartella: d.is_none(), size: d.as_ref().map_or(0, |d| d.len() as u64), mtime: 7 }).collect()
+        fn lista(&mut self, da: &str) -> Vec<Voce> {
+            let qui = |r: &str| da.is_empty() || r == da || r.strip_prefix(da).is_some_and(|x| x.starts_with('/'));
+            self.0.borrow().iter().filter(|x| qui(x.0) && !x.0.starts_with(COPIA)).map(|(r, d)| Voce { rel: r.clone(), cartella: d.is_none(), size: d.as_ref().map_or(0, |d| d.len() as u64), mtime: 7 }).collect()
         }
         fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>> {
             self.0.borrow().get(rel)?.as_ref().map(|d| d[..n.min(d.len())].to_vec())
@@ -519,12 +621,66 @@ pub(crate) mod prove {
             self.1.push(rel.into());
             self.1.len() as u64 - 1
         }
+        /// La copia è ciò che sta sotto `COPIA`.
+        fn cerca_cancellati(&mut self, testo: &str) -> Option<u64> {
+            self.1.push(testo.into());
+            Some(self.1.len() as u64)
+        }
+        fn cancellati(&mut self, ricerca: u64) -> Option<Vec<Cancellato>> {
+            let testo = self.1.get(ricerca as usize - 1).filter(|_| ricerca == self.1.len() as u64)?.clone();
+            self.1.push(String::new());
+            let m = self.0.borrow();
+            Some(m.iter().filter_map(|(r, d)| {
+                let nome = r.strip_prefix(COPIA).filter(|n| n.contains(&testo) && !m.contains_key(*n))?;
+                Some(Cancellato { nome: nome.into(), cartella: d.is_none(), quando: 7, byte: d.as_ref().map_or(0, |d| d.len() as u64), copia: 1, file: (nome.len() as u64, 0) })
+            }).collect())
+        }
+        fn rimetti(&mut self, rel: &str, _copia: u64) -> Result<u32, &'static str> {
+            let v: Vec<_> = self.0.borrow().iter().filter_map(|(r, d)| r.strip_prefix(COPIA).filter(|n| *n == rel || n.starts_with(&format!("{rel}/"))).map(|n| (n.to_string(), d.clone()))).collect();
+            for (n, d) in &v {
+                match d {
+                    Some(d) => self.scrivi(n, d),
+                    None => self.cartella(n),
+                };
+            }
+            if v.is_empty() { Err("Non riuscito") } else { Ok(v.len() as u32) }
+        }
     }
 
     fn avvia(d: &Dati) -> Fs {
         let mut fs = Fs::new();
         carica(&mut fs, Box::new(Finto(d.clone(), Vec::new())));
         fs
+    }
+
+    /// Un file buttato via e una cartella tornano dalla copia, subito in casa e senza riscriverli; al riavvio ci
+    /// sono ancora.
+    #[test]
+    fn un_cancellato_torna_dalla_copia() {
+        let d = Dati::default();
+        for (n, c) in [("Lavoro", None), ("Lavoro/conti.txt", Some(b"uno".to_vec())), ("Downloads/a.txt", Some(b"due".to_vec()))] {
+            d.borrow_mut().insert(format!("{COPIA}{n}"), c);
+        }
+        let mut fs = avvia(&d);
+        assert!(fs.resolve(fs.home, "Lavoro").is_none());
+        let k = fs.cerca_cancellati("").unwrap();
+        let v = fs.cancellati(k).unwrap();
+        assert!(fs.cancellati(k).is_none());
+        let v = da_byte(&in_byte(&v));
+        assert_eq!((v[1].cartella, v[0].quando, v[0].byte, v[0].copia, v[0].file), (true, 7, 3, 1, (15, 0)));
+        assert_eq!(v.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), ["Downloads/a.txt", "Lavoro", "Lavoro/conti.txt"]);
+        let id = fs.rimetti_cancellato(&v[1]).unwrap();
+        assert!(fs.node(id).is_dir() && fs.path(id).ends_with("/Lavoro"));
+        let a = fs.rimetti_cancellato(&v[0]).unwrap();
+        assert!(matches!(&fs.node(a).kind, Kind::Text(t) if t == "due") && fs.node(a).parent == fs.downloads);
+        assert_eq!(fs.rimetti_cancellato(&v[0]), Err("Lì c'è già un file con questo nome"));
+        // Cambiato e buttato di nuovo, segue la strada di sempre.
+        fs.node_mut(a).kind = Kind::Text("tre".into());
+        custodisci(&mut fs).unwrap();
+        assert_eq!(d.borrow()["Downloads/a.txt"], Some(b"tre".to_vec()));
+        let fs = avvia(&d);
+        let f = fs.resolve(fs.home, "Lavoro/conti.txt").unwrap();
+        assert!(matches!(&fs.node(f).kind, Kind::Text(t) if t == "uno"));
     }
 
     #[test]
