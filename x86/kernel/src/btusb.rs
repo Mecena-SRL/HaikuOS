@@ -481,10 +481,19 @@ fn kick() {
 
 impl BtUsb {
     /// Il controller se ne va, e con lui tutti.
-    fn end(&self) {
+    fn end(&mut self) {
+        self.games.iter_mut().for_each(|g| g.nav.release(&mut |n| home().up.push(n)));
         self.voices.iter().for_each(Voice::leave);
         home().lift = self.host.is_some();
     }
+}
+
+/// Un controller di gioco: il suo numero in `usbpad.rs`, e i tasti che tiene giù.
+struct Game {
+    who: Id,
+    id: u32,
+    nav: haiku_gamepad::nav::State,
+    here: bool,
 }
 
 /// Cuffie o casse pronte: la loro scheda nel motore.
@@ -519,6 +528,7 @@ pub struct BtUsb {
     held: Option<Vec<u8>>,
     alts: Vec<Alt>,
     voices: Vec<Voice>,
+    games: Vec<Game>,
     /// Il firmware del produttore, finché non c'è, e da quando.
     loader: Option<Loader>,
     from: u64,
@@ -608,7 +618,7 @@ impl BtUsb {
         let w = Wire { usb, events, data, raw: vid == INTEL, out, flow: None, heard, got, from, call: None, _rings: rings, _bufs: bufs };
         wire(|x| *x = Some(w));
         let loader = Some(Loader::new(vid, pid, files));
-        Ok(BtUsb { id, heard: heard2, got: got2, out: to, held: None, alts: alts(cfg), voices: Vec::new(), loader, from: now_us(), init: Init::default(), host: None, end: 0 })
+        Ok(BtUsb { id, heard: heard2, got: got2, out: to, held: None, alts: alts(cfg), voices: Vec::new(), games: Vec::new(), loader, from: now_us(), init: Init::default(), host: None, end: 0 })
     }
 
     /// Il firmware del produttore, poi l'avvio. Anche se non è andata bene: qualcuno ne ha uno suo che basta.
@@ -673,6 +683,9 @@ impl BtUsb {
         while let Some(m) = next(&self.got, 4, data_len) {
             h.acl(&m);
         }
+        let mut usb = 0;
+        crate::usbhid::pads(|p| usb += p.count() as u8);
+        h.players = usb;
         h.tick(now_us() / 1000);
         loop {
             if let Some(d) = self.held.take_if(|d| self.out.room() >= d.len()) {
@@ -701,6 +714,18 @@ impl BtUsb {
                 Input::Media(u, on) => crate::usbhid::feed_media(u, on),
             }
         }
+        self.games.iter_mut().for_each(|g| g.here = false);
+        h.pads(|who, g| {
+            let k = self.games.iter().position(|x| x.who == who).unwrap_or_else(|| {
+                puts(&format!("[ok] controller di gioco Bluetooth: {}{}\n", g.kind.name(), if g.rumbles() { ", con vibrazione" } else { "" }));
+                self.games.push(Game { who, id: crate::usbpad::number(), nav: Default::default(), here: true });
+                self.games.len() - 1
+            });
+            self.games[k].here = true;
+            crate::usbpad::drive(&mut self.games[k].nav, &g.pad, now_us(), &mut crate::usbhid::feed_nav);
+        });
+        // Chi se n'è andato non tiene giù niente.
+        self.games.retain_mut(|g| g.here || (g.nav.release(&mut crate::usbhid::feed_nav), false).1);
         if h.changed() {
             let m = home();
             (m.bonds, m.dirty) = (h.bonds().to_vec(), true);
@@ -814,12 +839,14 @@ struct Home {
     dirty: bool,
     /// Il controller se n'è andato: chi teneva giù un tasto non può più dire di averlo alzato.
     lift: bool,
+    /// Come `lift`, per i controller di gioco.
+    up: Vec<haiku_gamepad::nav::Nav>,
     /// Tasti delle cuffie che la scrivania non ha ancora preso.
     keys: VecDeque<Tasto>,
 }
 
 static mut DEV: Option<BtUsb> = None;
-static mut HOME: Home = Home { bonds: Vec::new(), off: false, dirty: false, lift: false, keys: VecDeque::new() };
+static mut HOME: Home = Home { bonds: Vec::new(), off: false, dirty: false, lift: false, up: Vec::new(), keys: VecDeque::new() };
 
 fn dev() -> &'static mut Option<BtUsb> {
     // SAFETY: solo dal core 0 (avvio e ciclo principale), un chiamante alla volta.
@@ -833,6 +860,21 @@ fn home() -> &'static mut Home {
 
 fn host() -> Option<&'static mut Host> {
     dev().as_mut()?.host.as_mut()
+}
+
+/// I controller di gioco collegati, col loro numero.
+pub fn pads(mut f: impl FnMut(u32, &mut haiku_gamepad::Dev)) {
+    let Some(b) = dev() else { return };
+    let Some(h) = &mut b.host else { return };
+    h.pads(|who, g| {
+        if let Some(x) = b.games.iter().find(|x| x.who == who) {
+            f(x.id, g);
+        }
+    });
+}
+
+pub fn players() -> u8 {
+    dev().as_ref().map_or(0, |b| b.games.len() as u8)
 }
 
 /// Avvia il controller Bluetooth trovato da `usbhid.rs`. Ne serve uno: gli altri si spengono.
@@ -861,6 +903,7 @@ pub fn tick() {
         crate::usbhid::feed(true, &[0; 4]);
         [0xE9, 0xEA].into_iter().for_each(|u| crate::usbhid::feed_media(u, false));
     }
+    home().up.drain(..).for_each(crate::usbhid::feed_nav);
     let Some(b) = dev() else { return };
     if let Err(e) = b.turn() {
         puts(&format!("[bt] controller USB: {}\n", e));
@@ -872,7 +915,7 @@ pub fn tick() {
 
 /// Il dispositivo `id` (`Radio::id`) non c'è più, o il sistema si sospende.
 pub fn stop(hc: &mut Hc, id: usize) {
-    if let Some(b) = dev().take_if(|b| b.id == id) {
+    if let Some(mut b) = dev().take_if(|b| b.id == id) {
         b.end();
         wire(|w| w.take().map(|mut w| w.usb.close(hc)));
     }

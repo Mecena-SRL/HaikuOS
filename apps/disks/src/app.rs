@@ -18,6 +18,7 @@ pub enum Bus {
     Ide,
     Usb,
     Sd,
+    Emmc,
     Virtual,
 }
 
@@ -29,6 +30,7 @@ impl Bus {
             Bus::Ide => "IDE",
             Bus::Usb => "USB",
             Bus::Sd => "Scheda SD",
+            Bus::Emmc => "eMMC",
             Bus::Virtual => "Virtuale",
         }
     }

@@ -1,0 +1,13 @@
+[package]
+name = "haiku-i2chid"
+version = "0.1.0"
+edition = "2021"
+description = "Touchpad, mouse e tastiere HID su I2C: controller DesignWare (Intel LPSS, AMD) e protocollo, sans-io"
+
+[dependencies]
+haiku-hid = { path = "../hid" }
+haiku-nicdrv = { path = "../nicdrv" }
+haiku-touch = { path = "../touch" }
+haiku-usb = { path = "../usb" }
+
+[workspace]

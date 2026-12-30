@@ -2241,6 +2241,83 @@ impl Session {
                 put64!(a[0], (w.mono)() / 100);
                 1
             }
+            // Controller di gioco: 1167 è `ERROR_DEVICE_NOT_CONNECTED`.
+            "XInputGetState" | "XInputGetStateEx" => match self.pads.state(a[0] & 0xFFFF_FFFF, name.ends_with("Ex")) {
+                Some(b) => {
+                    put!(a[1], &b);
+                    0
+                }
+                None => 1167,
+            },
+            "XInputGetCapabilities" => match self.pads.caps(a[0] & 0xFFFF_FFFF) {
+                Some(b) => {
+                    put!(a[2], &b);
+                    0
+                }
+                None => 1167,
+            },
+            "XInputSetState" => {
+                let b = self.m(t)?.get(a[1], 4)?;
+                if self.pads.shake(a[0] & 0xFFFF_FFFF, le(&b, 0, 2) as u16, le(&b, 2, 2) as u16) { 0 } else { 1167 }
+            }
+            "XInputGetBatteryInformation" => match self.pads.caps(a[0] & 0xFFFF_FFFF) {
+                // Col filo, carico.
+                Some(_) => {
+                    put!(a[2], &[1, 3]);
+                    0
+                }
+                None => 1167,
+            },
+            "XInputGetKeystroke" => {
+                // 255 è «chiunque». 4306: nessun tasto nuovo.
+                let who = a[0] & 0xFF;
+                let mut r = 1167;
+                for k in if who == 255 { 0..4 } else { who..who + 1 } {
+                    match self.pads.stroke(k) {
+                        Some(Some((code, down))) => {
+                            put!(a[2], &pack(&[(code as u64, 2), (0, 2), (if down { 1 } else { 2 }, 2), (k, 1), (0, 1)]));
+                            return Ok(0);
+                        }
+                        Some(None) => r = 4306,
+                        None => {}
+                    }
+                }
+                r
+            }
+            "XInputEnable" => 0,
+            // Gli stessi, per i programmi più vecchi. 167: staccato.
+            "joyGetNumDevs" => 16,
+            "joyGetPos" => match self.pads.joy(a[0]) {
+                Some(j) => {
+                    put!(a[1], &pack(&[(j[0] as u64, 4), (j[1] as u64, 4), (j[2] as u64, 4), (j[6] as u64 & 15, 4)]));
+                    0
+                }
+                None => 167,
+            },
+            "joyGetPosEx" => match self.pads.joy(a[0]) {
+                Some(j) => {
+                    let v = j[..6].iter().chain([&j[6], &j[6].count_ones(), &j[7], &0, &0]).flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+                    put!(a[1] + 8, &v);
+                    0
+                }
+                None => 167,
+            },
+            "joyGetDevCapsA" | "joyGetDevCapsW" => match self.pads.joy(a[0]) {
+                Some(_) => {
+                    let wide = name.ends_with('W') as usize + 1;
+                    let mut b = pack(&[(0x045E, 2), (0x028E, 2)]);
+                    haiku_gamepad::evdev::NAME.bytes().for_each(|c| b.extend(&[c, 0][..wide]));
+                    b.resize(4 + 32 * wide, 0);
+                    // Da dove a dove va ogni asse, 10 pulsanti, ogni quanto si legge; e che cosa c'è: Z, R, U, croce.
+                    let m = 65535;
+                    b.extend(pack(&[0, m, 0, m, 0, m, 10, 10, 1000, 0, m, 0, m, 0, 0, 0x37, 6, 5, 32].map(|v| (v, 4))));
+                    b.resize(b.len() + (32 + 260) * wide, 0);
+                    b.truncate(a[2] as u32 as usize);
+                    put!(a[1], &b);
+                    0
+                }
+                None => 167,
+            },
             "GetTickCount" | "GetTickCount64" => (w.mono)() / 1_000_000,
             "ProcessPrng" | "BCryptGenRandom" | "SystemFunction036" => {
                 let bcrypt = name == "BCryptGenRandom";

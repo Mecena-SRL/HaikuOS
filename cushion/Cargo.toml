@@ -14,6 +14,8 @@ haiku-sistema = { path = "../sistema" }
 haiku-caps = { path = "../caps" }
 # I pixel delle finestre: la scrivania li disegna senza copiarli.
 hdraw = { path = "../hdraw" }
+# Com'è fatto un controller di gioco, e i codici con cui lo vede Linux.
+haiku-gamepad = { path = "../gamepad" }
 # DEFLATE, senza altro dietro.
 haiku-office = { path = "../office" }
 # Le immagini di Android sono volumi ext4: si montano in sola lettura.

@@ -534,6 +534,10 @@ name = "haiku-aml"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-applehw"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-appunti"
 version = "0.1.0"
 dependencies = [
@@ -567,6 +571,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cmac",
+ "haiku-gamepad",
  "haiku-hid",
  "haiku-usb",
  "p256",
@@ -632,6 +637,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-ext",
+ "haiku-gamepad",
  "haiku-office",
  "haiku-sistema",
  "haiku-vol",
@@ -720,6 +726,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-ehci"
+version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
+
+[[package]]
 name = "haiku-elfload"
 version = "0.1.0"
 
@@ -753,6 +766,13 @@ name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
  "haiku-gpu",
+]
+
+[[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
 ]
 
 [[package]]
@@ -817,11 +837,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hwdb"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
+name = "haiku-i2chid"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-nicdrv",
+ "haiku-touch",
+ "haiku-usb",
+]
+
+[[package]]
 name = "haiku-ia"
 version = "0.1.0"
 dependencies = [
  "haiku-gpu",
  "libm",
+]
+
+[[package]]
+name = "haiku-iwl"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
 ]
 
 [[package]]
@@ -834,6 +879,7 @@ dependencies = [
  "haiku-accounts",
  "haiku-adb",
  "haiku-aml",
+ "haiku-applehw",
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
@@ -843,21 +889,27 @@ dependencies = [
  "haiku-desk",
  "haiku-discovery",
  "haiku-disks",
+ "haiku-ehci",
  "haiku-elfload",
  "haiku-engine",
  "haiku-ext",
  "haiku-fatfs",
  "haiku-fusion",
+ "haiku-gamepad",
  "haiku-gpu",
  "haiku-gpudrv",
  "haiku-gui",
  "haiku-hid",
  "haiku-hnet",
+ "haiku-hwdb",
+ "haiku-i2chid",
+ "haiku-iwl",
  "haiku-linuxfs",
  "haiku-macfs",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",
+ "haiku-mt7921",
  "haiku-net",
  "haiku-nicdrv",
  "haiku-ntfs",
@@ -869,8 +921,11 @@ dependencies = [
  "haiku-ps2",
  "haiku-ptp",
  "haiku-router",
+ "haiku-rtl8169",
+ "haiku-rtw89",
  "haiku-scarta",
  "haiku-sched",
+ "haiku-sdhci",
  "haiku-serial",
  "haiku-server",
  "haiku-servertls",
@@ -884,6 +939,8 @@ dependencies = [
  "haiku-unimem",
  "haiku-updfetch",
  "haiku-usb",
+ "haiku-usb11",
+ "haiku-usbhost",
  "haiku-uvc",
  "haiku-virtio",
  "haiku-vol",
@@ -947,6 +1004,14 @@ name = "haiku-monitor"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-mt7921"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
 ]
 
 [[package]]
@@ -1057,6 +1122,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-rtl8169"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-rtw89"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
+]
+
+[[package]]
 name = "haiku-scarta"
 version = "0.1.0"
 dependencies = [
@@ -1069,6 +1146,13 @@ dependencies = [
 [[package]]
 name = "haiku-sched"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-sdhci"
+version = "0.1.0"
+dependencies = [
+ "haiku-blk",
+]
 
 [[package]]
 name = "haiku-serial"
@@ -1202,6 +1286,20 @@ version = "0.1.0"
 dependencies = [
  "haiku-hid",
  "haiku-serial",
+]
+
+[[package]]
+name = "haiku-usb11"
+version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
+
+[[package]]
+name = "haiku-usbhost"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]

@@ -103,6 +103,8 @@ pub struct Nvme {
     slept: u32,
     /// Attesa massima per accendere o spegnere il controller (CAP.TO), µs.
     to: u64,
+    /// Attesa dopo lo spegnimento, per i controller che non sopportano domande subito.
+    settle_ms: u32,
     /// Richieste inviate e non ancora completate.
     flying: u32,
     offline: bool,
@@ -127,6 +129,9 @@ impl Nvme {
             return Err(Error::Controller);
         }
         regs.w32(nvme::REG_CC, regs.r32(nvme::REG_CC) & !1);
+        if self.settle_ms > 0 {
+            wait_until(self.settle_ms as u64 * 1000, || false);
+        }
         if !wait_until(self.to, || !nvme::csts(regs.r32(nvme::REG_CSTS)).ready) {
             return Err(Error::Timeout);
         }
@@ -179,34 +184,37 @@ impl Nvme {
         res.unwrap_or(Err(Error::Timeout))
     }
 
-    /// `apple`: controller del chip T2 (106b:2005): voci I/O da 128 byte, niente Identify CNS 2.
-    fn init(regs: Mmio, apple: bool, pci: pci::Dev) -> Result<Nvme, Error> {
-        Nvme::init_in(regs, apple, pci, Mem::System, u64::MAX)
+    fn init(regs: Mmio, pci: pci::Dev) -> Result<Nvme, Error> {
+        Nvme::init_in(regs, pci, Mem::System, u64::MAX)
     }
 
     /// Controller collegato a caldo: memoria DMA solo da `mem`, valori dichiarati non creduti.
     /// `len`: byte della BAR 0.
     pub fn hot(regs: Mmio, len: u64, pci: pci::Dev, mem: Mem) -> Result<Nvme, Error> {
-        Nvme::init_in(regs, false, pci, mem, len)
+        Nvme::init_in(regs, pci, mem, len)
     }
 
-    fn init_in(regs: Mmio, apple: bool, pci: pci::Dev, mem: Mem, len: u64) -> Result<Nvme, Error> {
+    fn init_in(regs: Mmio, pci: pci::Dev, mem: Mem, len: u64) -> Result<Nvme, Error> {
+        // I dischi dei Mac sono **da verificare** su un Mac.
+        let id = pci::read(pci.bus, pci.dev, pci.func, 0);
+        let odd = nvme::quirks(id as u16, (id >> 16) as u16);
         let cap = nvme::cap(regs.r64(nvme::REG_CAP));
         if !cap.nvm || cap.mps_min != 0 {
             return Err(Error::Controller);
         }
         // Il passo dei doorbell lo dichiara il disco: fuori dalla BAR scriveremmo su un altro dispositivo.
-        if doorbell(cap.dstrd, 1, true) as u64 + 4 > len || cap.mqes < 2 {
+        if doorbell(cap.dstrd, 1, true) as u64 + 4 > len || cap.mqes < 2 && odd.queue.is_none() {
             return Err(Error::Controller);
         }
         let mut to = (cap.timeout_ms as u64 * 1000).max(500_000);
         if mem.external() {
             to = to.min(HOT_TO_US);
         }
-        let aq = ADMIN_Q.min(cap.mqes.min(4096) as u16);
+        let declared = if cap.mqes < 2 { 64 } else { cap.mqes.min(4096) as u16 };
+        let aq = ADMIN_Q.min(declared);
         let admin = Pair::new(&mem, 0, aq, 6).ok_or(Error::Controller)?;
-        let qs = IO_Q.min(cap.mqes.min(4096) as u16);
-        let io = Pair::new(&mem, 1, qs, if apple { 7 } else { 6 }).ok_or(Error::Controller)?;
+        let qs = IO_Q.min(declared).min(odd.queue.unwrap_or(IO_Q));
+        let io = Pair::new(&mem, 1, qs, if odd.wide { 7 } else { 6 }).ok_or(Error::Controller)?;
         let prp_lists = mem.alloc(5).ok_or(Error::Controller)?;
         // Prima di `d`: se l'avvio fallisce, `d` si ferma (Drop) prima che questa pagina si liberi.
         let mut page = mem.alloc(0).ok_or(Error::Controller)?;
@@ -226,6 +234,7 @@ impl Nvme {
             cfg: pci::save(pci),
             slept: blkdev::sleeps(),
             to,
+            settle_ms: odd.settle_ms,
             flying: 0,
             offline: false,
             mem,
@@ -235,7 +244,7 @@ impl Nvme {
         d.admin(nvme::identify(0, 1, 0, pb))?;
         let ctrl = nvme::ctrl((&*page.bytes()).try_into().map_err(|_| Error::Controller)?);
         page.bytes().fill(0);
-        if !apple && d.admin(nvme::identify(0, 2, 0, pb)).is_ok() {
+        if !odd.no_list && d.admin(nvme::identify(0, 2, 0, pb)).is_ok() {
             let n = nvme::first_ns((&*page.bytes()).try_into().map_err(|_| Error::Controller)?);
             if n != 0 {
                 d.nsid = n;
@@ -479,13 +488,14 @@ impl Nvme {
     }
 }
 
-/// Cerca i controller NVMe (classe 01h, sottoclasse 08h, interfaccia 02h) sul bus 0, li avvia e
+/// Cerca i controller NVMe (`haiku_blk::nvme::is`) sul bus 0, li avvia e
 /// registra il namespace di ognuno. Torna il numero di dischi NVMe pronti.
 pub fn probe() -> u32 {
     let mut devs = [None; 4];
     let mut n = 0;
     pci::scan(|d| {
-        if d.class == 0x01 && d.sub == 0x08 && d.prog_if == 0x02 && n < devs.len() {
+        let device = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
+        if n < devs.len() && nvme::is(d.vendor, device, [d.class, d.sub, d.prog_if]) {
             devs[n] = Some(d);
             n += 1;
         }
@@ -501,9 +511,7 @@ pub fn probe() -> u32 {
         // Memoria e bus master; interrupt INTx spenti (si lavora in polling).
         let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
         pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
-        // Apple T2 (ANS2): quirk da Linux (nvme-pci, 2019) e FreeBSD. **da verificare** sul MacBook.
-        let apple = pci::read(d.bus, d.dev, d.func, 0) == 0x2005_106B;
-        match Nvme::init(Mmio(bar), apple, *d) {
+        match Nvme::init(Mmio(bar), *d) {
             Ok(nv) => {
                 if let Some(l) = live().iter_mut().find(|l| l.is_none()) {
                     *l = Some(nv.regs);

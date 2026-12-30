@@ -272,9 +272,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
         if let Some(t) = temperature() {
             d += &alloc::format!(" · {t} °C");
         }
-        if let Some(rpm) = crate::mac::fan() {
-            d += &alloc::format!(" · ventola {rpm} giri/min");
-        }
+        d += &crate::mac::detail();
         out.cpu_detail = d;
         out.gpus = hw.gpus().map(|g| (gpu_name(g), known(g).map_or(0, |f| crate::gpus::speed(f.chip.unwrap_or(f.family.name))))).collect();
     }

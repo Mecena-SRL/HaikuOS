@@ -3251,6 +3251,7 @@ impl Desk {
         let _t = crate::misure::conto(0, luogo::SCRIVANIA);
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
+        crate::linux::coperta(self.overlay != Overlay::None);
         self.segui_app();
         // Ogni due secondi: ciò che è cambiato in casa va su disco.
         if now_ms / 2000 != now_ms.wrapping_sub(dt) / 2000 {

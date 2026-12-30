@@ -14,8 +14,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 use haiku_cushion::files::{Files, Source, Stat, Store, Tree, What};
 use haiku_cushion::mem::Page;
+use haiku_cushion::input::Pad;
 use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
 use haiku_pkg::capo::{capo_len, Capo};
@@ -34,10 +36,21 @@ pub struct Hooks {
     /// La rete per un programma che ha il permesso. Buttarla chiude le sue connessioni.
     /// La rete per il programma con questa chiave (`Run::chi`), con la sua preferenza (`crate::vie`).
     pub net: fn(&str) -> Box<dyn Net>,
+    /// I controller di gioco, col loro numero. Vero: li usa un programma, e finché lo ripete non fanno da tastiera e mouse.
+    pub pads: fn(bool) -> Vec<(u32, Pad)>,
+    /// La vibrazione del controller: motore grande e piccolo.
+    pub rumble: fn(u32, u16, u16),
     /// Il programma che prepara le app dai pacchetti (`apps/officina`), in gzip; vuoto se non c'è.
     pub officina: &'static [u8],
     /// Un GitHub finto, solo per le prove (`x86/scripts/github-finto.py`); vuoto: quello vero.
     pub github: &'static str,
+}
+
+/// Sopra le finestre c'è qualcosa della scrivania (l'Indice, il blocco): i controller servono a lei.
+static COPERTA: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn coperta(si: bool) {
+    COPERTA.store(si, Ordering::Relaxed);
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -574,6 +587,10 @@ pub struct Run {
     lavora: bool,
     /// Può essere un programma di installazione: alla fine si guarda che cosa ha lasciato.
     pub installa: bool,
+    /// È il programma che la persona sta usando: i controller di gioco sono suoi.
+    pub davanti: bool,
+    /// Quelli che sta facendo vibrare.
+    tremano: Vec<u32>,
 }
 
 impl Run {
@@ -603,7 +620,7 @@ impl Run {
         if let Some(b) = input {
             s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, muto: false, casa: None, salvata: 0, lavora: false, installa: false })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, muto: false, casa: None, salvata: 0, lavora: false, installa: false, davanti: false, tremano: Vec::new() })
     }
 
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
@@ -793,6 +810,7 @@ impl Run {
         } else {
             self.net.get_or_insert_with(|| (h.net)(&self.chi));
         }
+        self.giochi(&h);
         let end = mono() + ns;
         // I file che scrive stanno in memoria: al massimo tre quarti di quella libera adesso.
         self.root.tree.max = self.root.tree.used() + (h.free)().0 * 3072;
@@ -831,6 +849,26 @@ impl Run {
             self.casa.iter().for_each(|c| c.sync());
         }
         new || self.s.code.is_some()
+    }
+
+    /// I controller di gioco: chi non è davanti li vede fermi, e quello che faceva vibrare smette.
+    fn giochi(&mut self, h: &Hooks) {
+        let davanti = self.davanti && !COPERTA.load(Ordering::Relaxed);
+        let mut v = (h.pads)(self.s.pads.used() && davanti);
+        if !davanti {
+            v.iter_mut().for_each(|p| p.1 = Pad::default());
+            self.tremano.drain(..).for_each(|id| (h.rumble)(id, 0, 0));
+        }
+        self.s.pads.set(&v, (h.mono)());
+        for (id, a, b) in core::mem::take(&mut self.s.pads.rumble) {
+            if davanti {
+                (h.rumble)(id, a, b);
+                self.tremano.retain(|&t| t != id);
+                if (a, b) != (0, 0) {
+                    self.tremano.push(id);
+                }
+            }
+        }
     }
 
     /// KB di memoria e fili, per il Monitor attività.

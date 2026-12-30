@@ -52,6 +52,8 @@ pub fn state(st: u8) -> State {
 pub struct Identify {
     pub model: Text<40>,
     pub serial: Text<20>,
+    /// Versione del firmware.
+    pub firmware: Text<8>,
     pub lba: bool,
     pub lba48: bool,
     pub sectors: u64,
@@ -112,6 +114,7 @@ pub fn identify(id: &[u8; 512]) -> Identify {
     Identify {
         model: ata_text(id, 27, 20),
         serial: ata_text(id, 10, 10),
+        firmware: ata_text(id, 23, 4),
         lba: caps & (1 << 9) != 0,
         lba48,
         sectors,
@@ -252,6 +255,7 @@ mod tests {
         let mut id = [0u8; 512];
         put_text(&mut id, 27, b"QEMU HARDDISK");
         put_text(&mut id, 10, b"QM00001");
+        put_text(&mut id, 23, b"2.5+");
         put(&mut id, 49, 1 << 9 | 1 << 8);
         put(&mut id, 60, 0x8000);
         put(&mut id, 61, 0x0000);
@@ -266,6 +270,7 @@ mod tests {
     #[test]
     fn identify_sata() {
         let i = identify(&sample());
+        assert_eq!(i.firmware.as_str(), "2.5+");
         assert_eq!(i.model.as_str(), "QEMU HARDDISK");
         assert_eq!(i.serial.as_str(), "QM00001");
         assert!(i.lba && i.lba48);

@@ -8,12 +8,12 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{agpu, ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
+use crate::{agpu, ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, sdhci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 11] = [
+pub const MANIFESTS: [Manifest; 12] = [
     vgpu::MANIFEST,
     igpu::MANIFEST,
     agpu::MANIFEST,
@@ -21,6 +21,7 @@ pub const MANIFESTS: [Manifest; 11] = [
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
     Manifest { name: "storage-nvme", kind: Kind::Storage, archs: X86, required: false, bytes: 16384, queue_depth: 32, deps: &[Kind::Memory] },
+    Manifest { name: "storage-sdhci", kind: Kind::Storage, archs: X86, required: false, bytes: 4096, queue_depth: 1, deps: &[Kind::Memory] },
     Manifest { name: "storage-ata", kind: Kind::Storage, archs: X86, required: false, bytes: 1024, queue_depth: 1, deps: &[Kind::Cpu] },
     Manifest { name: "input-ps2", kind: Kind::Input, archs: X86, required: false, bytes: 1024, queue_depth: 16, deps: &[Kind::Cpu] },
     Manifest { name: "memory-buddy", kind: Kind::Memory, archs: X86, required: true, bytes: 16384, queue_depth: 0, deps: &[Kind::Cpu] },
@@ -108,6 +109,7 @@ fn activate(name: &str, b: &mut Boot) -> bool {
             puts(" dischi\n");
             n > 0
         }
+        "storage-sdhci" => sdhci::probe() > 0,
         "storage-ahci" => {
                 // Prima: i dischi e le schede dietro Thunderbolt devono già esserci.
                 crate::tbolt::init();
@@ -181,13 +183,21 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
+    // USB 2.0 (EHCI), solo con la feature `ehci`: i controller li tiene `usbbus`.
+    crate::ehci::init();
+    // USB 1.1 (feature `usb11`), dopo l'EHCI che gli lascia le porte low/full speed.
+    crate::usb11::init();
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
     crate::usbhid::radios();
+    // Wi-Fi Intel o Realtek su PCI, se non c'è già una chiavetta.
+    crate::wifi::init();
     crate::bcmwl::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
+    // Touchpad, mouse e tastiere su I2C, dichiarati in ACPI.
+    crate::i2chid::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
     if up > 0 && cfg!(feature = "hotspot") {

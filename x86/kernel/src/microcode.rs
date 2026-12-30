@@ -34,7 +34,7 @@ global_asm!(
 );
 
 extern "C" {
-    fn ucode_wrmsr(msr: u32, v: u64) -> u32;
+    pub fn ucode_wrmsr(msr: u32, v: u64) -> u32;
     static ucode_wrmsr_at: u8;
     static ucode_wrmsr_bad: u8;
 }
@@ -66,7 +66,7 @@ fn intel() -> bool {
 }
 
 /// SAFETY: il registro deve esistere su questa CPU.
-unsafe fn rdmsr(n: u32) -> u64 {
+pub unsafe fn rdmsr(n: u32) -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdmsr", in("ecx") n, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
     (hi as u64) << 32 | lo as u64

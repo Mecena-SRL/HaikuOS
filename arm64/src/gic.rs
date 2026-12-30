@@ -35,18 +35,23 @@ pub fn affinity() -> u64 {
 fn redist() -> Option<usize> {
     let a = affinity();
     let want = (a >> 32 << 24 | a & 0xFF_FFFF) as u32;
-    for &(start, len) in &board::get().gic.as_ref()?.cpu[..] {
+    let gic = board::get().gic.as_ref()?;
+    for &(start, len) in &gic.cpu[..] {
         let mut r = start as usize;
         while r + 2 * SGI <= (start + len) as usize {
-        // SAFETY: zona dei ridistributori, mappata come dispositivo (`mmu::enable`).
-        let (lo, aff) = unsafe { (rd((r + 8) as *const u32), rd((r + 12) as *const u32)) }; // TYPER
-        if aff == want {
-            return Some(r);
-        }
-        if lo & 1 << 4 != 0 {
-            break; // l'ultimo della fila
-        }
-        r += if lo & 1 << 1 != 0 { 4 * SGI } else { 2 * SGI }; // con le VLPI (v4) è doppio
+            // SAFETY: zona dei ridistributori, mappata come dispositivo (`mmu::enable`).
+            let (lo, aff) = unsafe { (rd((r + 8) as *const u32), rd((r + 12) as *const u32)) }; // TYPER
+            if aff == want {
+                return Some(r);
+            }
+            if lo & 1 << 4 != 0 {
+                break; // l'ultimo della fila
+            }
+            r += match gic.stride as usize {
+                0 if lo & 1 << 1 != 0 => 4 * SGI, // con le VLPI (v4) è doppio
+                0 => 2 * SGI,
+                s => s,
+            };
         }
     }
     None

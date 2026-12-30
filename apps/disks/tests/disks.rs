@@ -151,6 +151,33 @@ fn fat32_format_is_valid_for_other_systems() {
     assert!(haiku_disks::fat32::format(&d, &small, "X", 1).is_err());
 }
 
+#[test]
+fn file_grandi_a_pezzi() {
+    let d = mem(64);
+    let v: Vec<u8> = (0..5 * sector::PIECE / 2).map(|i| (i * 31 >> 7) as u8).collect();
+    // Da un settore a metà blocco, più di un pezzo: intorno non cambia niente.
+    sector::write(&d, 0, &vec![0xEE; 4 << 20]).unwrap();
+    sector::write(&d, 803, &v[..v.len() - 512]).unwrap();
+    let all = image(&d);
+    let (a, b) = (803 * 512, 803 * 512 + v.len() - 512);
+    assert!(all[a..b] == v[..v.len() - 512] && all[..a].iter().chain(&all[b..4 << 20]).all(|x| *x == 0xEE));
+    assert!(sector::read(&d, 803, 5).unwrap() == v[..2560]);
+    // File con misure a cavallo di settori, cluster e pezzi.
+    let p = Part { kind: Kind::Efi, guid: Guid::ZERO, first: 2048, last: 2048 + 50 * MB - 1, attrs: 0, name: "".into() };
+    haiku_disks::fat32::format(&d, &p, "PROVA", 1).unwrap();
+    let sizes = [0, 1, 511, 4096, sector::PIECE, sector::PIECE + 1, v.len() - 3, v.len()];
+    let names: Vec<String> = sizes.iter().map(|n| format!("boot/F{n}")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().zip(sizes).map(|(n, s)| (&n[..], &v[..s])).collect();
+    haiku_disks::fat32::write_files(&d, &p, &files).unwrap();
+    for (n, b) in &files {
+        assert!(haiku_disks::fat32::read_file(&d, &p, n).unwrap() == *b, "{n}");
+        assert!(haiku_disks::fat32::same(&d, &p, n, b) && !haiku_disks::fat32::same(&d, &p, n, b"altro"), "{n}");
+    }
+    let (lba, _) = haiku_disks::fat32::find(&d, &p, "boot/F4096").unwrap();
+    sector::write(&d, lba + 7, &[0; 512]).unwrap();
+    assert!(!haiku_disks::fat32::same(&d, &p, "boot/F4096", &v[..4096]));
+}
+
 fn view_with_table(mb: u64) -> (Dev, View) {
     let d = mem(mb);
     Table::new(sector::sectors(&d), g("11111111-2222-3333-4444-555555555555")).write(&d).unwrap();

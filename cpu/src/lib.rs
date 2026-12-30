@@ -24,6 +24,7 @@ pub mod feat;
 pub mod ident;
 pub mod numa;
 pub mod pkg;
+pub mod pstate;
 pub mod run;
 pub mod topo;
 pub mod ucode;

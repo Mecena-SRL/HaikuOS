@@ -638,6 +638,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-ext",
+ "haiku-gamepad",
  "haiku-office",
  "haiku-servertls",
  "haiku-sistema",
@@ -672,8 +673,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
+
+[[package]]
 name = "haiku-gpu"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-hid"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-hwdb"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
 
 [[package]]
 name = "haiku-mk"

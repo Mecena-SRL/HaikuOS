@@ -230,6 +230,10 @@ pub fn install(d: &Dev, files: &[(&str, &[u8])], seed: &[u8], mode: Mode, user: 
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
     }
+    // Una firma senza il suo file: il disco partirebbe monco.
+    if let Some((n, _)) = files.iter().find(|(n, _)| n.strip_suffix(".sig").is_some_and(|f| files.iter().all(|x| x.0 != f))) {
+        return Err(format!("archivio d'installazione senza {}", &n[..n.len() - 4]));
+    }
     let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
     let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();
     // Il sistema deve entrare con un po' di margine nello slot (o nella EFI senza slot).

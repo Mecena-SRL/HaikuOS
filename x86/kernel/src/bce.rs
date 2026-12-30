@@ -1,7 +1,7 @@
 //! Tastiera e trackpad interni dei Mac col chip T2. Non stanno sull'xHCI: li espone la funzione 1
 //! del T2 (BCE, 106b:1801) come controller USB virtuale (VHCI) fatto di mailbox e code DMA.
 //! Sottoinsieme minimo in polling dal core 0: avvio del BCE, VHCI, porte, endpoint 0 e un endpoint
-//! interrupt IN per interfaccia HID boot; i rapporti vanno a `usbhid::feed`. Niente MSI e niente
+//! interrupt IN per interfaccia HID; i rapporti vanno a `usbhid::feed`, quelli del trackpad dopo i gesti (`haiku_touch::apple`). Niente MSI e niente
 //! interrupt: le code si registrano col vettore 4 come nel driver originale, ma nessuno lo ascolta
 //! (se il firmware non va avanti senza MSI attivo, il log si ferma al passo che aspetta: **da verificare**).
 //! Il suono (funzione 3, 106b:1803) usa altre due code dello stesso BCE: qui c'è solo il trasporto, il
@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use haiku_touch::apple::{Switch, Trackpad, BUF_T2, VENDOR};
 use haudio::bce::{qe, Bell, Cq, Mail, Sq};
 use haudio::hal::{Card, Mem};
 
@@ -26,6 +27,9 @@ const MBOX_REPLY: usize = 0x810;
 const MBOX_CTR: usize = 0x108;
 const TIMESTAMP: usize = 0xC000;
 const DOORBELL: usize = 0x44000;
+
+/// Nel buffer dell'endpoint 0, dove stanno i dati da mandare (all'inizio c'è la richiesta).
+const OUT_AT: u64 = 64;
 
 const SHORT: u64 = 2_000_000;
 const LONG: u64 = 30_000_000;
@@ -259,6 +263,16 @@ struct Ep {
     out_done: Option<u16>,
     armed: bool,
     paused: bool,
+    /// Trackpad coi dati grezzi delle dita, e la sua interfaccia.
+    pad: Option<Box<Trackpad>>,
+    intf: u8,
+}
+
+impl Ep {
+    /// Byte chiesti a ogni rapporto: quelli delle dita sono più lunghi di un pacchetto.
+    fn len(&self) -> usize {
+        if self.pad.is_some() { BUF_T2 } else { self.mps as usize }
+    }
 }
 
 struct Dev {
@@ -269,6 +283,8 @@ struct Dev {
     setup_req: bool,
     /// Trasferimento di controllo in corso: le richieste del firmware sono per la fase dati.
     busy: bool,
+    /// Byte che il firmware chiede nella fase dati verso il dispositivo.
+    data_req: Option<usize>,
     status: Option<u16>,
 }
 
@@ -390,6 +406,7 @@ impl T2 {
         let Some(d) = self.devs.iter_mut().find(|d| d.id == dev) else { return };
         match m.cmd & !0x4000 {
             0x1000 if ep & 0xF == 0 && !d.busy => d.setup_req = true,
+            0x1000 if ep & 0x8F == 0 => d.data_req = Some(m.p2 as usize),
             0x1005 => {
                 d.status = Some(m.status);
                 d.busy = false;
@@ -451,17 +468,18 @@ impl T2 {
         };
         let inq = self.bce.new_sq(32, cq.qid, &format!("VHC1-{}-{:02x}", dev, a | 0x80), false)?;
         let buf = dma(4096)?;
-        Ok(Ep { addr: a, mps, mouse, cq, inq, out, buf, in_done: None, out_done: None, armed: false, paused: false })
+        Ok(Ep { addr: a, mps, mouse, cq, inq, out, buf, in_done: None, out_done: None, armed: false, paused: false, pad: None, intf: 0 })
     }
 
-    /// Trasferimento di controllo su ep0 (fase dati solo IN). Torna i byte ricevuti nel buffer.
+    /// Trasferimento di controllo su ep0. I dati stanno nel buffer: quelli ricevuti, e torna quanti; o quelli
+    /// da mandare, da `OUT_AT` in poi.
     fn control(&mut self, d: usize, s: [u8; 8]) -> R<usize> {
         let len = u16::from_le_bytes([s[6], s[7]]) as usize;
         let what = format!("richiesta {:02x}/{:02x}", s[0], s[1]);
         self.wait(&what, SHORT, |t| t.devs[d].setup_req.then_some(()))?;
         let b2 = self.bce.b2;
         let dv = &mut self.devs[d];
-        (dv.setup_req, dv.busy, dv.status) = (false, true, None);
+        (dv.setup_req, dv.busy, dv.status, dv.data_req) = (false, true, None, None);
         (dv.ep0.in_done, dv.ep0.out_done) = (None, None);
         let buf = dv.ep0.buf;
         wr64(buf, u64::from_le_bytes(s));
@@ -472,19 +490,34 @@ impl T2 {
         if st != 0 {
             return Err(format!("{}: setup, stato {}", what, st));
         }
-        if len > 0 {
+        if len > 0 && s[0] & 0x80 == 0 {
+            // Verso il dispositivo si manda quando il firmware lo chiede, e quanto ne chiede.
+            let n = self.wait(&what, SHORT, |t| t.devs[d].data_req.take())?.min(len);
+            let ep = &mut self.devs[d].ep0;
+            ep.out_done = None;
+            if let Some(q) = ep.out.as_mut() {
+                q.push(b2, &qe(n as u64, buf + OUT_AT));
+            }
+        } else if len > 0 {
             let dv = &mut self.devs[d];
             dv.ep0.inq.push(b2, &qe(len as u64, buf));
             send(b2, &mut self.msg[ASYNC], Msg::new(0x1000, dv.id as u32, len as u64));
         }
         let st = self.wait(&what, SHORT, |t| {
             let dv = &t.devs[d];
-            dv.status.filter(|&st| st != 1 || len == 0 || dv.ep0.in_done.is_some())
+            dv.status.filter(|&st| st != 1 || len == 0 || s[0] & 0x80 == 0 || dv.ep0.in_done.is_some())
         })?;
         if st != 1 {
             return Err(format!("{}: stato {}", what, st));
         }
         Ok(self.devs[d].ep0.in_done.map_or(0, |x| x.1.min(len)))
+    }
+
+    /// Chiede al trackpad i dati grezzi delle dita.
+    fn raw_mode(&mut self, d: usize, intf: u8) -> R<()> {
+        let [a, b] = usbhid::NEW_MODE;
+        wr64(self.devs[d].ep0.buf + OUT_AT, u16::from_le_bytes([a, b]) as u64);
+        self.control(d, [0x21, 9, 2, 3, intf, 0, 2, 0]).map(|_| ())
     }
 
     /// Reset della porta, dispositivo, ep0, configurazione e interfacce HID boot.
@@ -498,11 +531,14 @@ impl T2 {
         let id = id as u8;
         // Il dispositivo va in lista prima di ENDPOINT_CREATE: i suoi eventi arrivano durante l'attesa.
         let ep0 = self.ep_queues(id, 0, 64, false)?;
-        self.devs.push(Dev { id, ep0, eps: Vec::new(), setup_req: false, busy: false, status: None });
+        self.devs.push(Dev { id, ep0, eps: Vec::new(), setup_req: false, busy: false, data_req: None, status: None });
         let d = self.devs.len() - 1;
         self.exec("ENDPOINT_CREATE ep0", 0x40, id as u32, 0, SHORT)?;
-        let n = self.control(d, [0x80, 6, 0, 2, 0, 0, 9, 0])?;
         let buf = self.devs[d].ep0.buf;
+        // Di che trackpad si tratta: se non lo si sa leggere, o non risponde, resta un mouse.
+        let n = self.control(d, [0x80, 6, 0, 1, 0, 0, 18, 0])?;
+        let (vendor, product) = if n >= 12 { (rd64(buf + 8) as u16, (rd64(buf + 8) >> 16) as u16) } else { (0, 0) };
+        let n = self.control(d, [0x80, 6, 0, 2, 0, 0, 9, 0])?;
         let total = if n >= 4 { rd64(buf) as u32 >> 16 & 0xFFFF } else { 0 };
         if n < 9 || total < 9 {
             return Err(format!("descrittore di configurazione: {} byte", n));
@@ -518,10 +554,23 @@ impl T2 {
         self.control(d, [0, 9, c[5], 0, 0, 0, 0, 0])?;
         let (mut kbd, mut mouse) = (0, 0);
         for (intf, is_mouse, a, mps, int) in ifs {
-            // Protocollo boot e rapporti solo quando cambiano: errori ignorati, come su xHCI.
-            let _ = self.control(d, [0x21, 0x0B, 0, 0, intf, 0, 0, 0]);
-            let _ = self.control(d, [0x21, 0x0A, 0, 0, intf, 0, 0, 0]);
-            let ep = self.ep_queues(id, a, mps as u16, is_mouse)?;
+            let mut pad = Trackpad::new(product).filter(|p| is_mouse && vendor == VENDOR && p.switch == Switch::New);
+            if pad.is_some() {
+                match self.raw_mode(d, intf) {
+                    Ok(()) => log(&format!("[bce] trackpad {:04x}: dati delle dita, gesti", product)),
+                    Err(e) => {
+                        log(&format!("[bce] trackpad {:04x}: niente dati delle dita, {}", product, e));
+                        pad = None;
+                    }
+                }
+            }
+            if pad.is_none() {
+                // Protocollo boot e rapporti solo quando cambiano: errori ignorati, come su xHCI.
+                let _ = self.control(d, [0x21, 0x0B, 0, 0, intf, 0, 0, 0]);
+                let _ = self.control(d, [0x21, 0x0A, 0, 0, intf, 0, 0, 0]);
+            }
+            let mut ep = self.ep_queues(id, a, mps as u16, is_mouse)?;
+            (ep.pad, ep.intf) = (pad.map(Box::new), intf);
             self.devs[d].eps.push(ep);
             // Tipo interrupt (3), intervallo - 1, pacchetto massimo e burst (un pacchetto).
             let p2 = 3 | (int.saturating_sub(1) as u64) << 8 | (mps as u64) << 16 | (mps as u64) << 32;
@@ -604,24 +653,49 @@ pub fn poll() {
     let Some(t) = (unsafe { (*core::ptr::addr_of_mut!(T2_STATE)).as_mut() }) else { return };
     t.pump();
     let b2 = t.bce.b2;
-    for d in &mut t.devs {
+    let (now, mut lost) = (timer::now_us(), None);
+    let mouse = &mut |m: [u8; 4]| usbhid::gesture(m);
+    for (k, d) in t.devs.iter_mut().enumerate() {
         for ep in &mut d.eps {
             if let Some((st, n)) = ep.in_done.take() {
                 ep.armed = false;
                 if st == 0 {
                     // SAFETY: buffer DMA dell'endpoint, 4 KB; il firmware non lo tocca finché non si riarma.
-                    let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, n.min(ep.mps as usize)) };
-                    usbhid::feed(ep.mouse, r);
+                    let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, n.min(ep.len())) };
+                    if let Some(p) = &mut ep.pad {
+                        p.typing(usbhid::TYPED.load(core::sync::atomic::Ordering::Relaxed));
+                        p.feed(r, now, mouse);
+                    } else {
+                        usbhid::feed(ep.mouse, r);
+                    }
                 }
             }
+            if ep.pad.as_mut().is_some_and(|p| p.tick(now, mouse)) {
+                lost = Some((k, ep.intf));
+            }
             if !ep.armed && !ep.paused {
-                ep.inq.push(b2, &qe(ep.mps as u64, ep.buf));
-                let m = Msg::new(0x1000, (ep.addr as u32) << 8 | d.id as u32, ep.mps as u64);
+                let n = ep.len() as u64;
+                ep.inq.push(b2, &qe(n, ep.buf));
+                let m = Msg::new(0x1000, (ep.addr as u32) << 8 | d.id as u32, n);
                 send(b2, &mut t.msg[ASYNC], m);
                 ep.armed = true;
             }
         }
     }
+    // Il trackpad è tornato un mouse: si richiedono i dati grezzi. Se non risponde, non ci si riprova.
+    if let Some((k, intf)) = lost {
+        if let Err(e) = t.raw_mode(k, intf) {
+            log(&format!("[bce] trackpad: {}", e));
+            t.devs[k].eps.iter_mut().filter_map(|e| e.pad.as_mut()).for_each(|p| p.switch = Switch::None);
+        }
+    }
+}
+
+/// Le scelte delle Impostazioni › Trackpad. Vero se il trackpad manda i dati delle dita.
+pub fn scelte(c: haiku_touch::pad::Scelte) -> bool {
+    // SAFETY: come in `poll`.
+    let Some(t) = (unsafe { (*core::ptr::addr_of_mut!(T2_STATE)).as_mut() }) else { return false };
+    t.devs.iter_mut().flat_map(|d| d.eps.iter_mut()).filter_map(|e| e.pad.as_mut()).map(|p| p.scelte(c)).count() > 0
 }
 
 /// La posta del suono e i registri della sua funzione. La tocca solo il motore audio, anche dal suo interrupt.

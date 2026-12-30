@@ -28,6 +28,8 @@ struct Peer {
     io: u8,
     pin: &'static str,
     map: Vec<u8>,
+    /// Numeri di USB, se li dice; e quante volte gli si è chiesto.
+    id: Option<(u16, u16)>,
     awake: bool,
     key: Option<[u8; 16]>,
     size: u8,
@@ -46,13 +48,16 @@ struct World {
     chans: HashMap<u16, (u16, u16, u8)>,
     next: u16,
     leds: Vec<Vec<u8>>,
+    /// Messaggi sul canale dei comandi.
+    asked: Vec<Vec<u8>>,
+    cards: usize,
 }
 
 impl World {
     fn new(p: Peer, bonds: Vec<Bond>) -> World {
         let mut i = Init::default();
         (i.addr, i.acl) = ([9; 6], (339, 4));
-        World { h: Host::new(&i, rnd, bonds), p, now: 0, events: VecDeque::new(), up: false, crypt: false, listening: false, part: vec![], chans: HashMap::new(), next: 0x70, leds: vec![] }
+        World { h: Host::new(&i, rnd, bonds), p, now: 0, events: VecDeque::new(), up: false, crypt: false, listening: false, part: vec![], chans: HashMap::new(), next: 0x70, leds: vec![], asked: vec![], cards: 0 }
     }
 
     fn ev(&mut self, code: u8, p: &[u8]) {
@@ -179,6 +184,14 @@ impl World {
                 1 => {
                     let hid = m[9..12] == [0x19, 0x11, 0x24] || m[8..11] == [0x19, 0x11, 0x24];
                     let body = match hid {
+                        _ if m[9..12] == [0x19, 0x12, 0] || m[8..11] == [0x19, 0x12, 0] => {
+                            self.cards += 1;
+                            self.p.id.map_or(vec![0x35, 0], |(v, p)| {
+                                let n = |a: u16, v: u16| [&[9][..], &a.to_be_bytes(), &[9], &v.to_be_bytes()].concat();
+                                let r = [n(0x201, v), n(0x202, p), n(0x205, 2)].concat();
+                                [&[0x35, r.len() as u8 + 2, 0x35, r.len() as u8][..], &r].concat()
+                            })
+                        }
                         true if !self.p.map.is_empty() => {
                             let d = [&[0x35, 0, 8, 0x22, 0x25, self.p.map.len() as u8][..], &self.p.map].concat();
                             let mut d = [&[0x35, 0][..], &d].concat();
@@ -196,6 +209,7 @@ impl World {
                     self.say(his, &[&[7, m[1], m[2], 0, b.len() as u8][..], &b].concat());
                 }
                 0x13 => self.leds.push(m.to_vec()),
+                0x11 => self.asked.push(m.to_vec()),
                 _ => panic!("canale {psm:x}"),
             }
             return;
@@ -403,6 +417,70 @@ fn mouse_lasciato_e_richiamato() {
     w.until("richiamato", |w| w.h.state(&HIM).0);
 }
 
+/// Un gamepad: due leve, croce, 12 pulsanti, rapporto 1.
+fn pad(id: Option<(u16, u16)>) -> Peer {
+    let map = [
+        0x05, 1, 0x09, 5, 0xA1, 1, 0x85, 1, 0x09, 0x30, 0x09, 0x31, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 2, 0x81, 2, 0x09, 0x39, 0x15, 0, 0x25, 7, 0x75, 4, 0x95, 1, 0x81, 0x42, 0x05, 9, 0x19, 1, 0x29,
+        12, 0x25, 1, 0x75, 1, 0x95, 12, 0x81, 2, 0xC0,
+    ];
+    Peer { class: 0x2508, io: 3, map: map.to_vec(), id, ..keyboard() }
+}
+
+fn pads(w: &mut World) -> Vec<(&'static str, u32, i16)> {
+    let mut v = vec![];
+    w.h.pads(|_, g| v.push((g.kind.name(), g.pad.buttons, g.pad.lx)));
+    v
+}
+
+#[test]
+fn controller_di_gioco() {
+    use haiku_gamepad::btn::*;
+    // Uno senza marca: niente tasti, un controller.
+    let mut w = World::new(pad(None), vec![]);
+    assert_eq!(w.pair(), Step::Done);
+    assert_eq!((w.h.bonds()[0].what, pads(&mut w)), (What::Gamepad, vec![("HID", 0, 0)]));
+    let c = w.to(0x13, 0);
+    w.say(c, &[0xA1, 1, 255, 128, 0x14, 0]);
+    w.turn();
+    assert_eq!((pads(&mut w), w.input()), (vec![("HID", DOWN | A, 32767)], vec![]));
+
+    // Un DualSense: si sveglia, si accende, vibra. Al ritorno non gli si chiede chi è.
+    let mut w = World::new(pad(Some((0x054C, 0x0CE6))), vec![]);
+    assert_eq!(w.pair(), Step::Done);
+    w.until("acceso", |w| !w.leds.is_empty());
+    assert_eq!((&w.asked[..], w.cards), (&[vec![0x43, 5], vec![0x43, 0x20]][..], 1));
+    assert_eq!((w.leds[0].len(), &w.leds[0][..4]), (79, &[0xA2, 0x31, 0, 0x10][..]));
+    // Il firmware nuovo, dal canale dei comandi.
+    let mut fw = vec![0; 65];
+    (fw[0], fw[1], fw[45], fw[46]) = (0xA3, 0x20, 0x15, 2);
+    let c = w.to(0x11, 0);
+    w.say(c, &fw);
+    w.turn();
+    w.h.pads(|who, g| {
+        assert_eq!(who, HIM);
+        g.rumble(0x1200, 0);
+    });
+    w.until("vibra", |w| w.leds.len() == 2);
+    assert_eq!(w.leds[1][..8], [0xA2, 0x31, 0x10, 0x10, 2, 0, 0, 0x12]);
+    let c = w.to(0x13, 0);
+    w.say(c, &[0xA1, 1, 0, 128, 128, 128, 0x28, 0, 0, 0, 0]);
+    w.turn();
+    assert_eq!(pads(&mut w), [("DualSense", A, -32767)]);
+    let l = w.h.bonds()[0].line();
+    assert!(l.ends_with("\t054c0ce6") && Bond::parse(&l).as_ref() == Some(&w.h.bonds()[0]));
+    w.leave(0x13);
+    w.turn();
+    assert!(pads(&mut w).is_empty());
+    let mut w = World::new(Peer { key: w.p.key, ..pad(Some((0x054C, 0x0CE6))) }, vec![Bond::parse(&l).unwrap()]);
+    w.until("tornato", |w| w.h.state(&HIM).0);
+    assert_eq!((pads(&mut w), w.cards), (vec![("DualSense", 0, 0)], 0));
+    // Un abbinamento di prima, senza numero: glielo si chiede.
+    let old = l.rsplit_once('\t').unwrap().0;
+    let mut w = World::new(Peer { key: w.p.key, ..pad(Some((0x054C, 0x0CE6))) }, vec![Bond::parse(old).unwrap()]);
+    w.until("tornato", |w| w.h.state(&HIM).0);
+    assert_eq!((pads(&mut w), w.cards), (vec![("DualSense", 0, 0)], 1));
+}
+
 #[test]
 fn dati_a_caso() {
     let mut x = 1u64;
@@ -410,7 +488,7 @@ fn dati_a_caso() {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (x >> 40) as u8
     };
-    for p in [keyboard(), mouse()] {
+    for p in [keyboard(), mouse(), pad(None), pad(Some((0x057E, 0x2009)))] {
         let mut w = World::new(p, vec![]);
         assert_eq!(w.pair(), Step::Done);
         for _ in 0..20_000 {

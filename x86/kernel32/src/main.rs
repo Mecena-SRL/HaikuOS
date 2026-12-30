@@ -92,8 +92,15 @@ mod netio;
 #[path = "../../kernel/src/tlsio.rs"]
 mod tlsio;
 // Ciò che `netio` chiede e a 32 bit non c'è ancora: Wi-Fi, VPN, misure.
-mod ar9271 {
+mod wifi {
     pub fn settle(_: usize) {}
+    pub fn present(_: (u16, u16)) -> bool {
+        false
+    }
+}
+/// Nessun driver gira su una pila sua.
+mod fibra {
+    pub fn pass(_: u64) {}
 }
 mod vpn {
     use haiku_router::fuse::Prefer;
