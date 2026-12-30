@@ -86,17 +86,22 @@ fn plain(n: &str) -> &str {
     n.rsplit_once('@').filter(|(a, b)| !a.is_empty() && !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit())).map_or(n, |x| x.0)
 }
 
+/// I controller di gioco: `xinput1_1` … `xinput1_4`, `xinput9_1_0`.
+fn is_xinput(dll: &str) -> bool {
+    dll.starts_with("xinput1_") || dll.starts_with("xinput9_")
+}
+
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 73] = [
+    const S: [&str; 74] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
         "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
-        "ndfapi", "pdh", "tbs", "shcore", "shfolder", "mpr", "lz32", "sfc", "sfc_os", "sensapi", "imagehlp", "sspicli", "olepro32", "cryptbase", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
+        "ndfapi", "pdh", "tbs", "shcore", "shfolder", "mpr", "lz32", "sfc", "sfc_os", "sensapi", "imagehlp", "sspicli", "olepro32", "cryptbase", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb", "xinputuap",
     ];
-    dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
+    dll.starts_with("api-ms-win-") || is_xinput(dll) || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
 /// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
@@ -225,6 +230,16 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             196 => "SHAlloc",
             680 => "IsUserAnAdmin",
             727 => "SHGetImageList",
+            _ => return None,
+        },
+        (d, _) if is_xinput(d) => match ord {
+            2 => "XInputGetState",
+            3 => "XInputSetState",
+            4 => "XInputGetCapabilities",
+            5 => "XInputEnable",
+            7 => "XInputGetBatteryInformation",
+            8 => "XInputGetKeystroke",
+            100 => "XInputGetStateEx",
             _ => return None,
         },
         _ => return None,

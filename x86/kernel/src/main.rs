@@ -52,6 +52,8 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod pstate;
+mod sdhci;
 mod fusione;
 mod gpus;
 mod vgpu;
@@ -59,9 +61,16 @@ mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
+mod iwlwifi;
+mod mt7921;
+mod rtw89;
+mod fibra;
+mod wifi;
 mod btusb;
 mod vnet;
 mod e1000;
+mod ehci;
+mod r8169;
 mod nicpci;
 mod corelock;
 mod nic;
@@ -71,11 +80,14 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usb11;
+mod usbbus;
 mod usbradio;
 mod usbhid;
 mod usbadb;
 mod usbflow;
 mod usbprint;
+mod usbpad;
 mod usbtouch;
 mod usbptp;
 mod usbsnd;
@@ -84,6 +96,7 @@ mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
+mod i2chid;
 mod bcmwl;
 mod xhci;
 mod nasd;
@@ -254,8 +267,10 @@ pub extern "C" fn kmain() -> ! {
         });
     }
     if let Some(on) = battery::ac() {
+        pstate::power(!on);
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    pstate::init();
     snd::init();
     let cores = smp::start();
     misure::parti();
@@ -568,7 +583,7 @@ pub extern "C" fn kmain() -> ! {
             #[cfg(feature = "prova-s3")]
             {
                 #[cfg(feature = "radio-test")]
-                ar9271::test_s3(true);
+                wifi::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
                 let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
@@ -582,7 +597,7 @@ pub extern "C" fn kmain() -> ! {
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
                 #[cfg(feature = "radio-test")]
-                ar9271::test_s3(false);
+                wifi::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();

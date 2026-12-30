@@ -1,7 +1,7 @@
 # Firmware dei controller Bluetooth
 
 - Chiusi, dei produttori: girano nel controller, mai sulla CPU. Qui non si guardano dentro, tranne le intestazioni che dicono come mandarli.
-- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026.
+- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026. `mt7920` e `mt7902`: commit `217ca6e4`, dal pacchetto Ubuntu detto in [../mt7921/SOURCE.md](../mt7921/SOURCE.md).
 - Licenze, accanto ai file come chiedono: tutte permettono di ridistribuirli in forma binaria e vietano di decompilarli.
 - Un archivio per famiglia. Di file uguali con nomi diversi ce n'è uno solo: i nomi li sa `bt/src/vendor.rs`.
 

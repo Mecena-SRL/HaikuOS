@@ -19,11 +19,9 @@ pub mod eth;
 pub mod hid;
 pub mod hub;
 pub mod msc;
-pub mod pad;
 pub mod pipe;
 pub mod registry;
 pub mod setup;
-pub mod trackpad;
 
 #[cfg(test)]
 mod tests;

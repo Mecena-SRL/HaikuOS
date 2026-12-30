@@ -10,7 +10,9 @@ use core::convert::Infallible;
 use core::future::{poll_fn, Future};
 use core::pin::pin;
 
-use crate::host::{kind_of, Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
+use haiku_gamepad::Out;
+
+use crate::host::{kind_of, Bond, Link, Shared, Step, Tell, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
 use crate::input::Map;
 use crate::voice::{record, Phone, RFCOMM};
 use crate::{op, sdp};
@@ -335,7 +337,15 @@ impl Shared {
                     Some(true) => (m.get(1).copied().unwrap_or(0), m.get(2..).unwrap_or(&[])),
                     Some(false) => (0, &m[1..]),
                 };
-                self.inputs.read(0, id, r, &mut self.input);
+                match &mut self.game {
+                    Some(g) => _ = g.report(&m[1..]),
+                    None => self.inputs.read(0, id, r, &mut self.input),
+                }
+                None
+            }
+            // Un rapporto chiesto (`Out::Get`).
+            CONTROL if self.crypt == Some(0) && m[0] == 0xA3 => {
+                self.game.iter_mut().for_each(|g| g.answer(&m[1..]));
                 None
             }
             RFCOMM => {
@@ -690,7 +700,11 @@ impl Link {
             None => self.services().await?,
         };
         if let Some(m) = Map::new(&map) {
-            return self.hid(m, map, name, new, ours).await;
+            let mut id = known.as_ref().and_then(|b| b.id);
+            if id.is_none() && m.pad() {
+                id = self.who().await.ok().flatten();
+            }
+            return self.hid(m, map, id, name, new, ours).await;
         }
         let (mut music, mut voice) = (pin!(self.music(known, name, ours)), pin!(self.voice(handle)));
         poll_fn(|cx| {
@@ -711,7 +725,7 @@ impl Link {
                 // I tasti: di solito li apre lui.
                 b.classic.dial = Some(b.now + POLITE_MS);
                 if let Some(k) = b.classic.key.filter(|_| new && ours) {
-                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), What::Sound, k, Vec::new())), Some(Step::Done));
+                    (b.bond, b.step) = (Some(Bond::classic(self.addr, name.clone(), What::Sound, k, Vec::new(), None)), Some(Step::Done));
                 }
             }
             self.serve().await?;
@@ -721,9 +735,13 @@ impl Link {
     }
 
     /// Un ingresso: i suoi due canali, poi i rapporti arrivano da soli (`Shared::channel`); qui restano le luci.
-    async fn hid(&self, m: Map, map: Vec<u8>, name: String, new: bool, ours: bool) -> Result<Infallible, Why> {
+    async fn hid(&self, m: Map, map: Vec<u8>, id: Option<(u16, u16)>, name: String, new: bool, ours: bool) -> Result<Infallible, Why> {
         let what = kind_of(core::slice::from_ref(&m)).ok_or(UNKNOWN)?;
-        self.b.borrow_mut().inputs.maps = vec![m];
+        {
+            let b = &mut *self.b.borrow_mut();
+            b.game = haiku_gamepad::Dev::radio(id.unwrap_or_default(), &m.fields, b.player).filter(|_| m.pad());
+            b.inputs.maps = vec![m];
+        }
         for psm in [CONTROL, REPORTS] {
             // Chi ha chiamato apre lui, di solito; se ha già cominciato lo si lascia finire.
             let has = |b: &mut Shared| b.classic.chans.iter().any(|c| c.psm == psm).then_some(());
@@ -738,18 +756,44 @@ impl Link {
             b.ready = Some(what);
             if new {
                 let k = b.classic.key.ok_or("non sa ricordare l'abbinamento")?;
-                (b.bond, b.step) = (Some(Bond::classic(self.addr, name, what, k, map)), Some(Step::Done));
+                (b.bond, b.step) = (Some(Bond::classic(self.addr, name, what, k, map, id)), Some(Step::Done));
             }
         }
         let mut lit = 0;
         loop {
-            let on = self.wait(u64::MAX / 2, |b| if b.classic.open(REPORTS, 0).is_none() { Some(None) } else { (b.leds != lit).then_some(Some(b.leds)) }).await;
-            lit = on.flatten().ok_or(LOST)?;
+            let tell = self.wait(u64::MAX / 2, |b| match b.classic.open(REPORTS, 0) {
+                None => Some(None),
+                Some(_) if b.leds != lit => Some(Some(Tell::Leds(b.leds))),
+                Some(_) => b.game_out().map(|o| Some(Tell::Game(o))),
+            });
+            let tell = tell.await.flatten().ok_or(LOST)?;
             let b = &mut *self.b.borrow_mut();
+            lit = match tell {
+                Tell::Leds(on) => on,
+                Tell::Game(o) => {
+                    let (psm, m) = match o {
+                        Out::Send(v) => (REPORTS, [&[0xA2][..], &v].concat()),
+                        Out::Get(_, value, ..) => (CONTROL, vec![0x43, value as u8]),
+                        Out::Put(_, value, _, v) => (CONTROL, [&[0x50 | (value >> 8) as u8 & 3][..], &v].concat()),
+                    };
+                    if let Some(his) = b.classic.open(psm, 0).map(|c| c.his) {
+                        b.out.push_back((his, m));
+                    }
+                    continue;
+                }
+            };
             if let (Some((id, r)), Some(his)) = (b.inputs.maps[0].leds(lit), b.classic.open(REPORTS, 0).map(|c| c.his)) {
                 b.out.push_back((his, [&[0xA2, id][..1 + (id != 0) as usize], &r].concat()));
             }
         }
+    }
+
+    /// Produttore e modello. Chi non lo dice resta un controller qualunque.
+    async fn who(&self) -> Result<Option<(u16, u16)>, Why> {
+        let mine = self.channel(SDP).await?;
+        let r = self.query(200, mine, sdp::PNP, &[sdp::VENDOR, sdp::PRODUCT, sdp::NUMBERS]).await?;
+        self.b.borrow_mut().hang(mine);
+        Ok(sdp::who(&r))
     }
 
     /// Che cosa offre: il descrittore HID, vuoto se suona e basta.

@@ -1,5 +1,5 @@
 //! Ingressi HID: dal descrittore e dai rapporti di un dispositivo qualunque (tastiere anche a mappe di bit, tasti
-//! multimediali, mouse, gamepad) a ciò che il sistema sa usare. Un gamepad fa da tastiera: leva e croce sono le
+//! multimediali, mouse, gamepad) a ciò che il sistema sa usare. Un gamepad che `haiku-gamepad` non sa leggere fa da tastiera: leva e croce sono le
 //! frecce, i pulsanti Invio, Esc, Spazio, Tab, Pagina su e giù.
 use alloc::vec::Vec;
 
@@ -46,6 +46,8 @@ impl Item {
 /// Un descrittore letto.
 pub struct Map {
     items: Vec<Item>,
+    /// Tutti i campi di un gamepad, come li vuole `haiku-gamepad`.
+    pub fields: Vec<Field>,
 }
 
 const KEYS: u32 = 7;
@@ -66,7 +68,12 @@ impl Map {
             Ok(())
         })
         .ok()?;
-        let m = Map { items };
+        let mut m = Map { items, fields: Vec::new() };
+        if m.pad() {
+            m.fields.resize(256, Field::default());
+            let n = haiku_hid::parse(desc, &mut m.fields).unwrap_or(0);
+            m.fields.truncate(n);
+        }
         (m.keyboard() || m.mouse() || m.pad() || m.has(MEDIA)).then_some(m)
     }
 

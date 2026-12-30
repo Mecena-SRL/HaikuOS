@@ -9,13 +9,16 @@
 //!   il primo ha il conteggio, i seguenti hanno conteggio 0.
 //!
 //! Limiti noti (tutti **da verificare** con dispositivi veri):
-//! - Niente dimensioni fisiche (unità, esponente): le coordinate si normalizzano su 0..=65535.
 //! - Un solo report id di tocco per dispositivo.
 #![cfg_attr(not(test), no_std)]
+
+pub mod apple;
+pub mod pad;
 
 use haiku_hid::Field;
 
 pub const PAGE_GENERIC_DESKTOP: u16 = 0x01;
+pub const PAGE_BUTTONS: u16 = 0x09;
 pub const PAGE_DIGITIZER: u16 = 0x0D;
 
 // Usage della pagina 0x0D.
@@ -29,6 +32,8 @@ const U_HEIGHT: u16 = 0x49;
 const U_ID: u16 = 0x51;
 const U_DEVICE_MODE: u16 = 0x52;
 const U_COUNT: u16 = 0x54;
+const U_SURFACE: u16 = 0x57;
+const U_BUTTONS: u16 = 0x58;
 // Pagina 0x01.
 const U_X: u16 = 0x30;
 const U_Y: u16 = 0x31;
@@ -51,7 +56,6 @@ pub enum Error {
 }
 
 /// Tipo di dispositivo, dall'usage dell'applicazione (collezione di primo livello).
-/// `haiku-hid` non lo restituisce: lo passa chi legge il descrittore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     TouchScreen,
@@ -161,6 +165,12 @@ pub struct Layout {
     count: Option<Bits>,
     x_range: (i32, i32),
     y_range: (i32, i32),
+    /// Larghezza e altezza della superficie in micrometri (0 = non dichiarate).
+    pub um: (u32, u32),
+    /// Primo pulsante e quanti.
+    buttons: Option<(Bits, u8)>,
+    /// Touchscreen o touchpad, se il descrittore lo dice.
+    pub kind: Option<Kind>,
 }
 
 impl Layout {
@@ -175,20 +185,38 @@ impl Layout {
 
     /// Costruisce il layout dai campi di `haiku_hid::parse`: il primo report con un contatto.
     pub fn from_fields(fields: &[Field]) -> Result<Layout, Error> {
-        let rid = fields
-            .iter()
-            .find(|f| usable(f) && (role_of(f.usage_page, f.usage).is_some() || is_count(f)))
-            .map(|f| f.report_id)
-            .ok_or(Error::NoTouch)?;
-        Layout::for_report(fields, rid)
+        // Prima un'applicazione che è davvero un tocco: le penne usano gli stessi usage.
+        let part = |f: &&Field| usable(f) && (role_of(f.usage_page, f.usage).is_some() || is_count(f));
+        let first = fields.iter().filter(part).find(|f| kind_of(f).is_some());
+        let first = first.or_else(|| fields.iter().filter(part).find(|f| f.app >> 16 != PAGE_GENERIC_DESKTOP as u32)).ok_or(Error::NoTouch)?;
+        Layout::for_report(fields, first.report_id)
     }
 
     fn for_report(fields: &[Field], rid: u8) -> Result<Layout, Error> {
-        let mut l = Layout { report_id: rid, contacts: [ContactLayout::default(); MAX_CONTACTS], slots: 0, count: None, x_range: (0, 0), y_range: (0, 0) };
+        let mut l = Layout {
+            report_id: rid,
+            contacts: [ContactLayout::default(); MAX_CONTACTS],
+            slots: 0,
+            count: None,
+            x_range: (0, 0),
+            y_range: (0, 0),
+            um: (0, 0),
+            buttons: None,
+            kind: fields.iter().filter(|f| usable(f) && f.report_id == rid).find_map(kind_of),
+        };
         let mut cur = ContactLayout::default();
         for f in fields.iter().filter(|f| usable(f) && f.report_id == rid) {
             if is_count(f) {
                 l.count = Some(bits(f, 0));
+                continue;
+            }
+            if f.usage_page == PAGE_BUTTONS && f.size == 1 {
+                // In fila o in campi separati: valgono se il posto è quello subito dopo.
+                match &mut l.buttons {
+                    Some((b, n)) if b.bit + *n as u32 == f.bit => *n = (*n as u32 + f.count).min(8) as u8,
+                    Some(_) => {}
+                    None => l.buttons = Some((bits(f, 0), f.count.min(8) as u8)),
+                }
                 continue;
             }
             // Un campo può portare più valori ("Usage X, Usage Y, Count 2"); oltre gli usage dichiarati è riempimento.
@@ -201,8 +229,8 @@ impl Layout {
                 }
                 *cur.slot(role) = Some(bits);
                 match role {
-                    Role::X if l.x_range == (0, 0) => l.x_range = range(f),
-                    Role::Y if l.y_range == (0, 0) => l.y_range = range(f),
+                    Role::X if l.x_range == (0, 0) => (l.x_range, l.um.0) = (range(f), f.um),
+                    Role::Y if l.y_range == (0, 0) => (l.y_range, l.um.1) = (range(f), f.um),
                     _ => {}
                 }
             }
@@ -258,9 +286,12 @@ impl Layout {
         } else {
             0
         };
-        let mut d = Decoded { count: None, contacts: [Contact::default(); MAX_CONTACTS], slots: self.slots };
+        let mut d = Decoded { count: None, contacts: [Contact::default(); MAX_CONTACTS], slots: self.slots, buttons: 0 };
         if let Some(b) = self.count {
             d.count = Some(b.get(report, skip).ok_or(Error::Truncated)? as u32 as u8);
+        }
+        if let Some((b, n)) = self.buttons {
+            d.buttons = Bits { size: n, ..b }.get(report, skip).ok_or(Error::Truncated)? as u8;
         }
         for (i, c) in self.contacts[..self.slots].iter().enumerate() {
             let get = |b: Option<Bits>| -> Result<Option<i32>, Error> {
@@ -379,6 +410,10 @@ pub fn longest(fields: &[Field], pick: impl Fn(&Field) -> bool) -> usize {
     fields.iter().filter(|f| pick(f)).map(|f| (f.bit + f.size * f.count).div_ceil(8) as usize + (f.report_id != 0) as usize).max().unwrap_or(0)
 }
 
+fn kind_of(f: &Field) -> Option<Kind> {
+    Kind::from_application_usage(f.app as u16).filter(|_| f.app >> 16 == PAGE_DIGITIZER as u32)
+}
+
 fn usable(f: &Field) -> bool {
     f.input && !f.constant && f.variable
 }
@@ -416,6 +451,8 @@ pub struct Decoded {
     pub count: Option<u8>,
     pub contacts: [Contact; MAX_CONTACTS],
     pub slots: usize,
+    /// Pulsanti premuti: bit 0 il primo (la superficie che si schiaccia).
+    pub buttons: u8,
 }
 
 /// Fotogramma completo: tutte le dita di un istante.
@@ -423,6 +460,7 @@ pub struct Decoded {
 pub struct Frame {
     pub contacts: [Contact; MAX_CONTACTS],
     pub n: usize,
+    pub buttons: u8,
 }
 
 impl Frame {
@@ -454,7 +492,7 @@ impl Assembler {
                 self.pending = true;
             }
             // Conteggio 0 senza fotogramma in corso: tutte le dita sono state alzate.
-            Some(_) if !self.pending => return Ok(Some(Frame::default())),
+            Some(_) if !self.pending => return Ok(Some(Frame { buttons: d.buttons, ..Frame::default() })),
             Some(_) => {}
             None => {
                 self.expected = l.slots;
@@ -462,6 +500,7 @@ impl Assembler {
                 self.pending = true;
             }
         }
+        self.frame.buttons |= d.buttons;
         let take = (self.expected - self.frame.n).min(d.slots);
         for c in &d.contacts[..take] {
             self.frame.contacts[self.frame.n] = *c;
@@ -489,6 +528,11 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// C'è almeno un dito.
+    pub fn down(&self) -> bool {
+        self.active.iter().any(|a| a.is_some())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -548,6 +592,12 @@ pub fn set_mode(f: &Field, report: &mut [u8], mode: u8) -> Result<(), Error> {
 /// Vero se il campo è il modo del dispositivo (così il chiamante sa che esiste un report feature).
 pub fn is_device_mode(f: &Field) -> bool {
     f.feature && f.usage_page == PAGE_DIGITIZER && f.usage == U_DEVICE_MODE
+}
+
+/// Interruttori di superficie (0x57) e pulsanti (0x58) dei touchpad di precisione: devono valere 1
+/// perché il dispositivo mandi dita e pulsanti.
+pub fn is_switch(f: &Field) -> bool {
+    f.usage_page == PAGE_DIGITIZER && matches!(f.usage, U_SURFACE | U_BUTTONS)
 }
 
 #[cfg(test)]

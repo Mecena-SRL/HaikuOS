@@ -2,6 +2,7 @@
 //! di gestione (sonda, autenticazione, associazione, deautenticazione) e il collegamento completo
 //! `Link`: aperta, WPA2-Personal (4-way) o WPA3-Personal (SAE, poi 4-way). Sans-io: il driver passa
 //! i frame ricevuti e trasmette quelli preparati qui.
+use crate::ht::{self, Air, Caps, Plan};
 use crate::sae::{self, Sae};
 use crate::wpa::{self, Akm, Gtk, Install, Supplicant};
 
@@ -28,6 +29,8 @@ pub struct Bss {
     pub security: Security,
     /// Segnale in dBm (dal driver).
     pub rssi: i8,
+    /// Oltre 802.11g, se l'AP lo offre.
+    pub air: Air,
 }
 
 impl Bss {
@@ -62,10 +65,15 @@ fn rsn_security(rsn: &[u8]) -> Security {
 
 /// Beacon o risposta a una sonda → rete. `rssi` dal driver.
 pub fn parse_bss(f: &[u8], rssi: i8) -> Option<Bss> {
+    parse_bss_on(f, rssi, 0)
+}
+
+/// Come `parse_bss`, sul canale `heard` dove la radio l'ha sentita: a 5 GHz il beacon di solito non lo dice.
+pub fn parse_bss_on(f: &[u8], rssi: i8, heard: u8) -> Option<Bss> {
     if f.len() < 36 || f[0] & 0x0c != 0 || !matches!(f[0] >> 4, 5 | 8) {
         return None;
     }
-    let mut b = Bss { bssid: f[16..22].try_into().ok()?, ssid: [0; 32], ssid_len: 0, channel: 0, security: Security::Open, rssi };
+    let mut b = Bss { bssid: f[16..22].try_into().ok()?, ssid: [0; 32], ssid_len: 0, channel: 0, security: Security::Open, rssi, air: Air::default() };
     if u16::from_le_bytes([f[34], f[35]]) & 0x10 != 0 {
         b.security = Security::Other; // privacy senza RSN: WEP o WPA1
     }
@@ -80,10 +88,15 @@ pub fn parse_bss(f: &[u8], rssi: i8) -> Option<Bss> {
             _ => {}
         }
     }
+    if b.channel == 0 || heard > 14 {
+        b.channel = heard;
+    }
+    b.air = Air::parse(b.channel, ies(&f[36..]));
     Some(b)
 }
 
 /// Reti trovate, la più forte prima; al massimo `N`.
+#[derive(Clone)]
 pub struct Scan<const N: usize> {
     list: [Option<Bss>; N],
 }
@@ -129,8 +142,21 @@ fn put(out: &mut [u8], at: usize, b: &[u8]) -> Option<usize> {
     Some(at + b.len())
 }
 
-/// Velocità di base annunciate (1, 2, 5.5, 11, 6, 9, 12, 18 Mbit/s).
+/// Velocità annunciate a 2,4 GHz (1, 2, 5.5, 11, 6, 9, 12, 18 Mbit/s) e, nell'elemento esteso,
+/// 24, 36, 48 e 54.
 const RATES: [u8; 10] = [1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
+const RATES_EXT: [u8; 6] = [50, 4, 0x30, 0x48, 0x60, 0x6c];
+/// A 5 GHz niente CCK: 6, 12 e 24 di base, poi 9, 18, 36, 48, 54.
+const RATES_5: [u8; 10] = [1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+
+/// Elementi delle velocità per il canale dato.
+fn put_rates(out: &mut [u8], n: usize, channel: u8) -> Option<usize> {
+    if channel > 14 {
+        return put(out, n, &RATES_5);
+    }
+    let n = put(out, n, &RATES)?;
+    put(out, n, &RATES_EXT)
+}
 
 /// Sonda: tutte le reti (`ssid` vuoto) o una per nome.
 pub fn probe_request(out: &mut [u8], own: Mac, ssid: &[u8], seq: u16) -> Option<usize> {
@@ -149,15 +175,15 @@ pub fn auth(out: &mut [u8], own: Mac, bssid: Mac, alg: u16, seq_no: u16, body: &
     put(out, n, body)
 }
 
-/// Richiesta di associazione; `rsn` vuoto per una rete aperta.
-pub fn assoc_request(out: &mut [u8], own: Mac, bssid: Mac, ssid: &[u8], rsn: &[u8], seq: u16) -> Option<usize> {
+/// Richiesta di associazione; `rsn` vuoto per una rete aperta. Le velocità dipendono dal canale.
+pub fn assoc_request(out: &mut [u8], own: Mac, bssid: Mac, ssid: &[u8], channel: u8, rsn: &[u8], seq: u16) -> Option<usize> {
     let n = mgmt(out, 0, own, bssid, bssid, seq);
     let cap: u16 = if rsn.is_empty() { 0x0001 } else { 0x0011 }; // ESS, privacy
     let n = put(out, n, &cap.to_le_bytes())?;
     let n = put(out, n, &10u16.to_le_bytes())?; // intervallo di ascolto
     let n = put(out, n, &[0, ssid.len() as u8])?;
     let n = put(out, n, ssid)?;
-    let n = put(out, n, &RATES)?;
+    let n = put_rates(out, n, channel)?;
     put(out, n, rsn)
 }
 
@@ -225,6 +251,8 @@ pub struct Link {
     seq: u16,
     /// Numero di associazione dato dall'AP.
     aid: u16,
+    /// 802.11n o ac: cosa si usa con l'AP e cosa sa fare la scheda.
+    fast: Option<(Plan, Caps)>,
     state: State,
 }
 
@@ -232,7 +260,7 @@ impl Link {
     /// Comincia: prepara il primo frame in `out`. `rnd`: 96 byte casuali (SNonce e SAE).
     pub fn start(bss: Bss, own: Mac, password: &[u8], rnd: [u8; 96], out: &mut [u8]) -> Result<(Link, Step), Fail> {
         let snonce = rnd[..32].try_into().unwrap();
-        let mut l = Link { own, bss, pmk: None, snonce, seq: 0, aid: 0, state: State::Auth };
+        let mut l = Link { own, bss, pmk: None, snonce, seq: 0, aid: 0, fast: None, state: State::Auth };
         let n = match bss.security {
             Security::Open => auth(out, own, bss.bssid, 0, 1, &[], l.next()),
             Security::Wpa2 => {
@@ -250,6 +278,11 @@ impl Link {
             Security::Other => return Err(Fail::Unsupported),
         };
         Ok((l, Step::Send(n.ok_or(Fail::Unsupported)?)))
+    }
+
+    /// Chiede 802.11n o ac nell'associazione. Va detto prima della risposta dell'AP all'autenticazione.
+    pub fn fast(&mut self, plan: Plan, caps: Caps) {
+        self.fast = Some((plan, caps));
     }
 
     /// Numero di sequenza della prossima trama.
@@ -291,7 +324,9 @@ impl Link {
     fn assoc(&mut self, out: &mut [u8]) -> Step {
         self.state = State::Assoc;
         let (own, b, rsn, seq) = (self.own, self.bss, self.rsn(), self.next());
-        assoc_request(out, own, b.bssid, b.ssid(), rsn, seq).map_or(Step::Down(Fail::Unsupported), Step::Send)
+        let Some(n) = assoc_request(out, own, b.bssid, b.ssid(), b.channel, rsn, seq) else { return Step::Down(Fail::Unsupported) };
+        let more = self.fast.map_or(Some(0), |(p, c)| ht::elements(&p, &c, &mut out[n..]));
+        more.map_or(Step::Down(Fail::Unsupported), |m| Step::Send(n + m))
     }
 
     /// Un frame ricevuto dalla scheda. Quelli di altre reti si ignorano.

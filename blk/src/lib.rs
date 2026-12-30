@@ -21,6 +21,7 @@ pub mod ata;
 pub mod dma;
 pub mod health;
 pub mod nvme;
+pub mod odd;
 pub mod pump;
 pub mod recover;
 pub mod ring;
@@ -52,6 +53,10 @@ pub enum Kind {
     Ide,
     Ahci,
     Nvme,
+    /// Scheda SD in un lettore SDHCI.
+    Sd,
+    /// Memoria eMMC saldata.
+    Emmc,
 }
 
 impl Kind {
@@ -60,6 +65,8 @@ impl Kind {
             Kind::Ide => "ide",
             Kind::Ahci => "ahci",
             Kind::Nvme => "nvme",
+            Kind::Sd => "sd",
+            Kind::Emmc => "emmc",
         }
     }
 }

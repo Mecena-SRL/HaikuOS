@@ -67,6 +67,38 @@ pub fn shutdown_done(csts: u32) -> bool {
     csts >> 2 & 3 == 2
 }
 
+/// Stranezze dei controller che toccano questo driver, da Linux 7.4 (`drivers/nvme/host/pci.c`: solo fatti).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quirks {
+    /// Voci delle code I/O da 128 byte (chip T2 di Apple).
+    pub wide: bool,
+    /// Niente elenco dei namespace (Identify CNS 2).
+    pub no_list: bool,
+    /// Voci delle code I/O, al posto di quelle dichiarate.
+    pub queue: Option<u16>,
+    /// Dopo lo spegnimento, millisecondi da aspettare prima di guardare se è pronto.
+    pub settle_ms: u32,
+}
+
+pub fn quirks(vendor: u16, device: u16) -> Quirks {
+    let none = Quirks::default();
+    match (vendor, device) {
+        // MacBook 12" (2015 e qualche 2017): con più di una richiesta in volo si azzera e perde dati.
+        (0x106b, 0x2001) => Quirks { queue: Some(2), ..none },
+        (0x106b, 0x2005) => Quirks { wide: true, no_list: true, ..none },
+        // Samsung PM1725: certe versioni dichiarano code da una voce sola.
+        (0x144d, 0xa821 | 0xa822) => Quirks { queue: Some(64), settle_ms: 2300, ..none },
+        // Seagate Nytro, HGST e WD SN200, Memblaze PBlaze4.
+        (0x1bb1, 0x0100) | (0x1c58, 0x0003 | 0x0023) | (0x1c5f, 0x0540) => Quirks { settle_ms: 2300, ..none },
+        _ => none,
+    }
+}
+
+/// È un disco NVMe: per classe (01.08.02), e quelli dei Mac per numero, come fa Linux.
+pub fn is(vendor: u16, device: u16, class: [u8; 3]) -> bool {
+    class == [1, 8, 2] || vendor == 0x106b && matches!(device, 0x2001 | 0x2003 | 0x2005)
+}
+
 /// Stato del controller da CSTS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Csts {
@@ -274,6 +306,16 @@ mod tests {
         let v: u64 = 0x07FF | 1 << 16 | 0x0F << 24 | 1 << 37 | 4 << 52;
         assert_eq!(cap(v), Cap { mqes: 2048, timeout_ms: 7500, dstrd: 0, nvm: true, mps_min: 0, mps_max: 4 });
         assert_eq!(cap(2u64 << 32).dstrd, 2);
+    }
+
+    #[test]
+    fn stranezze() {
+        assert_eq!(quirks(0x8086, 0x5845), Quirks::default());
+        assert_eq!(quirks(0x106b, 0x2001).queue, Some(2));
+        assert_eq!(quirks(0x144d, 0xa822), Quirks { queue: Some(64), settle_ms: 2300, ..Quirks::default() });
+        let t2 = quirks(0x106b, 0x2005);
+        assert!(t2.wide && t2.no_list && t2.queue.is_none());
+        assert!(is(0x144d, 0xa808, [1, 8, 2]) && is(0x106b, 0x2003, [1, 0x80, 2]) && !is(0x144d, 0x2003, [1, 0x80, 2]) && !is(0x144d, 0xa808, [1, 8, 1]));
     }
 
     #[test]

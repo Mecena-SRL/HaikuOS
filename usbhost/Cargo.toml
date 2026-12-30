@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "haiku-usbhost"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Dispositivi e hub software per i test dei controller (richiede std).
+finto = []
+
+[dependencies]
+haiku-usb = { path = "../usb" }
