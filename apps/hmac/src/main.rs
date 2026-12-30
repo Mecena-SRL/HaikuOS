@@ -11,8 +11,9 @@
 #![allow(dangling_pointers_from_temporaries)]
 extern crate alloc;
 
-/// Una funzione o un dato che i programmi trovano per nome.
-pub struct Export(pub &'static str, pub *const u8);
+/// Una funzione o un dato che i programmi trovano per nome. Il terzo sono i tipi, risposta e argomenti, come li scrive Rust:
+/// servono al ponte coi programmi per Apple Silicon (`arm.rs`).
+pub struct Export(pub &'static str, pub *const u8, pub &'static str);
 // SAFETY: sono indirizzi fissi.
 unsafe impl Sync for Export {}
 
@@ -20,14 +21,18 @@ unsafe impl Sync for Export {}
 macro_rules! c {
     ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => { $(
         $(#[$m])* pub unsafe extern "C" fn $n($($a: $t),*) $(-> $r)? $b
-        export!($n);
+        export!(stringify!($n) => $n, concat!($(stringify!($r),)? $("|", stringify!($t)),*));
     )* };
 }
 /// Mette nell'elenco cose già scritte: `nome` o `"nome" => cosa`.
 macro_rules! export {
     ($n:ident) => { export!(stringify!($n) => $n); };
-    ($k:expr => $n:expr) => { const _: () = { #[used] #[link_section = "elenco"] static E: $crate::Export = $crate::Export($k, $n as *const u8); }; };
+    ($k:expr => $n:expr) => { export!($k => $n, ""); };
+    ($k:expr => $n:expr, $t:expr) => { const _: () = { #[used] #[link_section = "elenco"] static E: $crate::Export = $crate::Export($k, $n as *const u8, $t); }; };
 }
+/// Per Apple Silicon la stessa funzione è un'altra: `$k` 0, la seconda al posto della prima; se no la seconda è quella a cui vanno
+/// gli argomenti variabili della prima, che cominciano dopo `$k`. Con 8 in più, la nostra li ha scritti come se fossero fissi.
+macro_rules! instead { ($n:expr, $k:expr, $to:expr) => { const _: () = { #[used] #[link_section = "altri"] static E: $crate::arm::Other = $crate::arm::Other($n as *const u8, $k, $to as *const u8); }; } }
 macro_rules! also { ($($k:literal $n:expr;)*) => { $( export!($k => $n); )* } }
 /// Un dato che il programma legge o scrive.
 macro_rules! data { ($($n:ident: $t:ty = $v:expr;)*) => { $( pub static mut $n: $t = $v; export!(stringify!($n) => &raw const $n); )* } }
@@ -50,6 +55,7 @@ macro_rules! variadic {
                 "call {}", "leave", "ret", sym $to)
         }
         export!($n);
+        instead!($n, $k, $to);
     )* };
 }
 
@@ -59,6 +65,7 @@ mod unwind;
 mod objc;
 mod runtime;
 mod app;
+mod arm;
 mod assets;
 mod band;
 mod tools;

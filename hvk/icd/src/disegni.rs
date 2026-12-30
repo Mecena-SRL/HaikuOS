@@ -10,8 +10,8 @@ use crate::vk::*;
 use crate::{attaccata, di, fila};
 use h3d::formati::Formato;
 use h3d::miscela::{Chi, Conto, Miscela, Peso, Uscita};
-use h3d::programmi::{facce, Fila, Forma, Linea, Modo, Stampo, Tipo};
-use h3d::quadro::{self, Misure, Registro, Scritto};
+use h3d::programmi::{facce, Fila, Forma, Geometria, Linea, Modo, Stampo, Tipo};
+use h3d::quadro::{self, Misure, Registro, Riquadro, Scritto, RIQUADRI};
 use haiku_gpu::hal::Gpu;
 use hvk::calcolo::{Legami, Note, GRUPPI};
 use hvk::disegno::{Attributo, Disegno};
@@ -30,9 +30,9 @@ pub struct Stato {
     /// Un triangolo può essere solo i suoi lati, o i suoi angoli. Quanto è larga una linea.
     riempi: Forma,
     larga: f32,
-    vista: [f32; 4],
-    limiti: [f32; 2],
-    forbici: [u32; 4],
+    /// Dove finisce ciò che si disegna, e quanti ce ne sono fra cui un programma può scegliere.
+    riquadri: [Riquadro; RIQUADRI],
+    quanti: u32,
     fisso: [f32; 4],
     butta: VkCullModeFlags,
     orario: bool,
@@ -84,8 +84,8 @@ impl Default for Colore {
 /// Ciò che un comando può cambiare, e come si copia.
 type Copia = fn(&mut Stato, &Stato);
 const MOBILI: &[(VkDynamicState, Copia)] = &[
-    (VK_DYNAMIC_STATE_VIEWPORT, |a, b| (a.vista, a.limiti) = (b.vista, b.limiti)),
-    (VK_DYNAMIC_STATE_SCISSOR, |a, b| a.forbici = b.forbici),
+    (VK_DYNAMIC_STATE_VIEWPORT, viste),
+    (VK_DYNAMIC_STATE_SCISSOR, forbici),
     (VK_DYNAMIC_STATE_BLEND_CONSTANTS, |a, b| a.fisso = b.fisso),
     (VK_DYNAMIC_STATE_DEPTH_BIAS, |a, b| a.spinta = b.spinta),
     (VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, |a, b| facce_di(a, b, |a, b| a.guarda = b.guarda)),
@@ -93,8 +93,11 @@ const MOBILI: &[(VkDynamicState, Copia)] = &[
     (VK_DYNAMIC_STATE_STENCIL_REFERENCE, |a, b| facce_di(a, b, |a, b| a.valore = b.valore)),
     (VK_DYNAMIC_STATE_LINE_WIDTH, |a, b| a.larga = b.larga),
     (VK_DYNAMIC_STATE_LINE_STIPPLE_EXT, |a, b| a.tratti = b.tratti),
-    (VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, |a, b| (a.vista, a.limiti) = (b.vista, b.limiti)),
-    (VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, |a, b| a.forbici = b.forbici),
+    (VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, |a, b| {
+        a.quanti = b.quanti;
+        viste(a, b);
+    }),
+    (VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, forbici),
     (VK_DYNAMIC_STATE_CULL_MODE, |a, b| a.butta = b.butta),
     (VK_DYNAMIC_STATE_FRONT_FACE, |a, b| a.orario = b.orario),
     (VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, |a, b| a.fila = b.fila),
@@ -130,6 +133,12 @@ const SCRITTI: &[(VkDynamicState, Copia)] = &[
     (VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT, |a, b| colori_di(a, b, |a, b| a.voci = b.voci)),
     (VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT, |a, b| colori_di(a, b, |a, b| a.maschera = b.maschera)),
 ];
+fn viste(a: &mut Stato, b: &Stato) {
+    a.riquadri.iter_mut().zip(&b.riquadri).for_each(|(a, b)| (a.dove, a.limiti) = (b.dove, b.limiti));
+}
+fn forbici(a: &mut Stato, b: &Stato) {
+    a.riquadri.iter_mut().zip(&b.riquadri).for_each(|(a, b)| a.forbici = b.forbici);
+}
 fn colori_di(a: &mut Stato, b: &Stato, f: impl Fn(&mut Colore, &Colore)) {
     a.colori.iter_mut().zip(&b.colori).for_each(|(a, b)| f(a, b));
 }
@@ -148,6 +157,8 @@ pub struct Grafica {
 /// Ciò che serve per tradurre i programmi di un disegno.
 struct Sorgente {
     vertici: Tenuto,
+    /// Chi da ogni figura ne crea altre.
+    geometria: Option<(Tenuto, Geometria)>,
     pixel: Option<Tenuto>,
     legami: Arc<Legami>,
     attributi: BTreeMap<u32, Attributo>,
@@ -176,7 +187,8 @@ struct Vestito {
 }
 impl Sorgente {
     fn scrivi(&self, v: &Veste, note: &Note, conta: bool) -> Result<Scritto, Errore> {
-        let mut f = Disegno::nuovo(self.vertici.p(), self.pixel.as_ref().map(|p| p.p()), &self.legami, note, &self.attributi, v.uscite.len() as u32, v.punti);
+        let (geometria, pixel) = (self.geometria.as_ref().map(|g| (g.0.p(), g.1)), self.pixel.as_ref().map(|p| p.p()));
+        let mut f = Disegno::nuovo(self.vertici.p(), geometria, pixel, &self.legami, note, &self.attributi, v.uscite.len() as u32, v.punti);
         f.simmetrica = v.simmetrica;
         // Un'immagine a cui nessuno dà un colore resta com'è.
         let uscite: Vec<_> = (0..).zip(&v.uscite).map(|(k, u)| if f.colora(k) { *u } else { Uscita { miscela: None, maschera: 0, ..*u } }).collect();
@@ -234,6 +246,10 @@ fn peso(v: VkBlendFactor) -> Result<Peso, Errore> {
         VK_BLEND_FACTOR_CONSTANT_ALPHA => Peso::Alfa(Fisso),
         VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA => Peso::MenoAlfa(Fisso),
         VK_BLEND_FACTOR_SRC_ALPHA_SATURATE => Peso::Satura,
+        VK_BLEND_FACTOR_SRC1_COLOR => Peso::Colore(Secondo),
+        VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR => Peso::MenoColore(Secondo),
+        VK_BLEND_FACTOR_SRC1_ALPHA => Peso::Alfa(Secondo),
+        VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA => Peso::MenoAlfa(Secondo),
         _ => return Err(Errore::Manca("un peso per mescolare", v as u32)),
     })
 }
@@ -279,7 +295,7 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     let mobili = i.pDynamicState.as_ref().map_or(&[][..], |m| fila(m.pDynamicStates, m.dynamicStateCount));
     let copie = mobili.iter().map(|m| MOBILI.iter().chain(SCRITTI).find(|q| q.0 == *m).map(|q| q.1).ok_or(Errore::Manca("uno stato che cambia", *m as u32))).collect::<Result<_, _>>()?;
     let cambia = |quale| mobili.contains(&quale);
-    let mut s = Stato { limiti: [0.0, 1.0], ..Default::default() };
+    let mut s = Stato { riquadri: [Riquadro { limiti: [0.0, 1.0], ..Default::default() }; RIQUADRI], ..Default::default() };
 
     // I vertici.
     let (v, a) = (&*i.pVertexInputState, forse(i.pInputAssemblyState));
@@ -312,8 +328,9 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     // Senza pixel, ciò che segue può non esserci: non si guarda nemmeno.
     s.nulla = r.rasterizerDiscardEnable != 0 && !cambia(VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
     if let Some(v) = i.pViewportState.as_ref().filter(|_| !s.nulla) {
-        v.pViewports.as_ref().into_iter().for_each(|v| s.vista(v));
-        v.pScissors.as_ref().into_iter().for_each(|v| s.forbici(v));
+        s.viste(0, fila(v.pViewports, v.viewportCount));
+        s.forbici(0, fila(v.pScissors, v.scissorCount));
+        s.quanti = v.viewportCount;
     }
     let vista = i.pViewportState.as_ref().filter(|_| !s.nulla).map_or(std::ptr::null(), |v| v.pNext);
     let simmetrica = attaccata::<VkPipelineViewportDepthClipControlCreateInfoEXT>(vista, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT);
@@ -350,13 +367,16 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
 
     // I programmi.
     let fasi = fila(i.pStages, i.stageCount);
-    if let Some(f) = fasi.iter().find(|f| !matches!(f.stage, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) {
+    if let Some(f) = fasi.iter().find(|f| !matches!(f.stage, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) {
         return Err(Errore::Manca("un programma per", f.stage));
     }
     let fase = |q| fasi.iter().find(|f| f.stage == q).map(|f| passo(f)).transpose();
     let vertici = fase(VK_SHADER_STAGE_VERTEX_BIT)?.ok_or(Errore::Rotto("un disegno senza vertici"))?;
-    let salva = !vertici.p().salvati().0.is_empty();
-    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, salva, ogni };
+    let stream = attaccata::<VkPipelineRasterizationStateStreamCreateInfoEXT>(r.pNext, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT);
+    let disegna = stream.map_or(0, |s| s.rasterizationStream);
+    let geometria = fase(VK_SHADER_STAGE_GEOMETRY_BIT)?.map(|p| p.p().geometria(disegna).ok_or(Errore::Rotto("geometria")).map(|e| (p, e))).transpose()?;
+    let salva = !geometria.as_ref().map_or(&vertici, |g| &g.0).p().salvati().0.is_empty();
+    let sorgente = Sorgente { vertici, geometria, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, salva, ogni };
     // Se la veste la dicono anche i comandi si aspetta il primo disegno.
     let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente, salva)).map_err(|e| e.1)?)] };
     Ok(Grafica { sorgente, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
@@ -369,6 +389,10 @@ fn in_fila(t: VkPrimitiveTopology) -> Option<Fila> {
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST => Fila::Sciolti,
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP => Fila::Striscia,
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN => Fila::Ventaglio,
+        VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY => Fila::LineeVicine,
+        VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => Fila::SpezzataVicina,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY => Fila::ScioltiVicini,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY => Fila::StrisciaVicina,
         _ => return None,
     })
 }
@@ -384,25 +408,31 @@ impl Stato {
         let prima = std::mem::replace(self, g.stato.clone());
         g.mobili.iter().for_each(|m| m(self, &prima));
     }
-    /// Si disegnano punti, o i triangoli solo cogli angoli: quanto sono grossi lo dice ogni vertice.
-    fn punti(&self) -> bool {
-        self.fila == Fila::Punti || self.fila.forma() == Forma::Triangoli && self.riempi == Forma::Punti
+    /// Che cosa si vede alla fine: un triangolo può essere solo i suoi lati, o i suoi angoli. Di un punto ogni vertice dice quanto è grosso.
+    fn si_vede(&self, s: &Sorgente) -> Forma {
+        match self.forma(s) {
+            Forma::Triangoli => self.riempi,
+            f => f,
+        }
+    }
+    fn forma(&self, s: &Sorgente) -> Forma {
+        s.geometria.as_ref().map_or(self.fila.forma(), |g| g.1.forma)
     }
     fn veste(&self, s: &Sorgente, salva: bool) -> Veste {
-        let (forma, campioni) = (self.fila.forma(), 1u32 << self.lisci);
-        let linee = forma == Forma::Linee || forma == Forma::Triangoli && self.riempi == Forma::Linee;
+        let (campioni, si_vede) = (1u32 << self.lisci, self.si_vede(s));
         let modo = Modo {
             stampo: s.stampo,
             passi: s.passi,
             conta: false,
-            forma,
+            forma: self.forma(s),
+            vicini: s.geometria.is_none() && self.fila.vertici() > 3,
             lisci: self.lisci,
             ogni: s.ogni * campioni as f32 > 1.0,
             alfa: self.alfa,
             esclusi: (!self.campioni & ((1 << campioni) - 1)) as u8,
             piena: self.piena,
             ultimo: self.ultimo,
-            linea: if linee { self.linea } else { Linea::default() },
+            linea: if si_vede == Forma::Linee { self.linea } else { Linea::default() },
             salva: salva && s.salva,
         };
         let uscita = |(f, c): (&Option<Formato>, &Colore)| {
@@ -414,7 +444,7 @@ impl Stato {
             };
             Uscita { formato: f.unwrap_or(Formato::RGBA8), miscela, maschera: if f.is_some() && !resta { c.maschera } else { 0 } }
         };
-        Veste { modo, uscite: s.formati.iter().zip(&self.colori).map(uscita).collect(), punti: self.punti(), simmetrica: self.simmetrica }
+        Veste { modo, uscite: s.formati.iter().zip(&self.colori).map(uscita).collect(), punti: si_vede == Forma::Punti, simmetrica: self.simmetrica }
     }
     fn tratti(&mut self, passo: u32, disegno: u16) {
         self.tratti = disegno as u32 | passo.max(1) << 16;
@@ -422,11 +452,11 @@ impl Stato {
     fn colori<T>(&mut self, da: u32, v: &[T], f: impl Fn(&mut Colore, &T)) {
         self.colori[da as usize..].iter_mut().zip(v).for_each(|(c, v)| f(c, v));
     }
-    fn vista(&mut self, v: &VkViewport) {
-        (self.vista, self.limiti) = ([v.x, v.y, v.width, v.height], [v.minDepth, v.maxDepth]);
+    fn viste(&mut self, da: u32, v: &[VkViewport]) {
+        self.riquadri[da as usize..].iter_mut().zip(v).for_each(|(q, v)| (q.dove, q.limiti) = ([v.x, v.y, v.width, v.height], [v.minDepth, v.maxDepth]));
     }
-    fn forbici(&mut self, r: &VkRect2D) {
-        self.forbici = [r.offset.x as u32, r.offset.y as u32, r.extent.width, r.extent.height];
+    fn forbici(&mut self, da: u32, r: &[VkRect2D]) {
+        self.riquadri[da as usize..].iter_mut().zip(r).for_each(|(q, r)| q.forbici = [r.offset.x as u32, r.offset.y as u32, r.extent.width, r.extent.height]);
     }
 }
 /// I comandi che cambiano lo stato e basta, e che cosa si fa dopo.
@@ -441,10 +471,13 @@ macro_rules! scelte {
     )* }
 }
 scelte! { |_| () =>
-    fn vkCmdSetViewport(_da: u32, _n: u32, v: *const VkViewport) s => s.vista(&*v);
-    fn vkCmdSetViewportWithCount(_n: u32, v: *const VkViewport) s => s.vista(&*v);
-    fn vkCmdSetScissor(_da: u32, _n: u32, r: *const VkRect2D) s => s.forbici(&*r);
-    fn vkCmdSetScissorWithCount(_n: u32, r: *const VkRect2D) s => s.forbici(&*r);
+    fn vkCmdSetViewport(da: u32, n: u32, v: *const VkViewport) s => s.viste(da, fila(v, n));
+    fn vkCmdSetViewportWithCount(n: u32, v: *const VkViewport) s => {
+        s.viste(0, fila(v, n));
+        s.quanti = n;
+    };
+    fn vkCmdSetScissor(da: u32, n: u32, r: *const VkRect2D) s => s.forbici(da, fila(r, n));
+    fn vkCmdSetScissorWithCount(n: u32, r: *const VkRect2D) s => s.forbici(0, fila(r, n));
     fn vkCmdSetBlendConstants(v: *const [f32; 4]) s => s.fisso = *v;
     fn vkCmdSetDepthBias(passi: f32, tetto: f32, inclinato: f32) s => s.spinta = [passi, inclinato, tetto];
     fn vkCmdSetDepthBounds(_da: f32, _a: f32) _s => {};
@@ -538,11 +571,10 @@ impl Comandi {
         let d = quadro::Disegno {
             fila: s.fila,
             riempi: s.riempi,
-            largo: if s.punti() { 0.0 } else { s.larga },
+            largo: if s.si_vede(&g.sorgente) == Forma::Punti { 0.0 } else { s.larga },
             costanti,
-            vista: s.vista,
-            limiti: s.limiti,
-            forbici: if s.nulla { [0; 4] } else { s.forbici },
+            riquadro: if s.nulla { Riquadro::default() } else { s.riquadri[0] },
+            altri: if p.riquadri() && !s.nulla { s.riquadri[1..s.quanti.max(1) as usize].to_vec() } else { Vec::new() },
             facce: facce(s.butta & VK_CULL_MODE_FRONT_BIT != 0, s.butta & VK_CULL_MODE_BACK_BIT != 0, s.orario),
             riparte: s.riparte,
             passa: if s.prova { s.confronto } else { 7 },
@@ -564,7 +596,7 @@ impl Comandi {
 }
 /// Ciò che dice un comando di disegno, nell'ordine in cui sta in memoria.
 fn con_vertici(d: &quadro::Disegno, [quanti, istanze, primo, prima]: [u32; 4]) -> quadro::Disegno {
-    quadro::Disegno { figure: d.fila.figure(quanti), istanze, prima_istanza: prima, vertice: primo as i32, ..d.clone() }
+    quadro::Disegno { vertici: quanti, istanze, prima_istanza: prima, vertice: primo as i32, ..d.clone() }
 }
 fn con_indici(d: &quadro::Disegno, [da, larghi, ci_sono]: [u32; 3], [quanti, istanze, primo, piu, prima]: [u32; 5]) -> quadro::Disegno {
     let indici = Some([da.wrapping_add(primo.wrapping_mul(larghi)), larghi, ci_sono.saturating_sub(primo)]);

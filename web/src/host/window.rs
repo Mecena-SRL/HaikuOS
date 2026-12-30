@@ -16,6 +16,7 @@ pub const JS_STREAM: usize = 4;
 pub const JS_WORKER: usize = 5;
 pub const JS_IDB: usize = 6;
 pub const JS_TABS: usize = 7;
+pub const JS_CANVAS: usize = 8;
 
 /// Dove la pagina ha chiesto di andare.
 pub enum Go {

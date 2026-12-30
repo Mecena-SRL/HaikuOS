@@ -76,6 +76,8 @@ mod cpumk;
 mod timer;
 mod uart;
 mod user;
+#[cfg(feature = "x86")]
+mod x86;
 
 
 // Tabella dei vettori EL1 (2 KB, voci da 128 byte). Solo IRQ da SP_EL1 (voce 0x280) è usata.
@@ -660,6 +662,8 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     } else {
         "[ERRORE] app da file ELF\n"
     });
+    #[cfg(feature = "x86")]
+    puts(if x86::run() { "[ok] programmi Linux x86 su ARM64\n" } else { "[ERRORE] programmi x86\n" });
     match user::cfi_selftest(cfi.0, cfi.1) {
         (None, None) => puts("[ok] CFI: la CPU non ha BTI ne' PAC, le istruzioni restano NOP\n"),
         (b, p) if b != Some(false) && p != Some(false) => {

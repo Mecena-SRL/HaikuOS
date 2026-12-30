@@ -104,6 +104,7 @@ pub(super) fn raw(b: &[u8]) -> Result<(Meta, Raw)> {
     let num = match (w.tag, w.m.bits) {
         (1, 1..=8) => Num::U8,
         (1, 9..=32) => Num::Le,
+        (7, 8) => Num::Mu,
         (3, 32) => Num::F32,
         (3, 64) => Num::F64,
         _ => return Err(Error::Unsupported),
@@ -145,9 +146,25 @@ pub fn head(rate: u32, channels: u16, bits: u16, n: u32) -> [u8; 44] {
 /// WAV da consegna (Broadcast Wave, EBU Tech 3285): 24 bit, con l'ora del primo campione scritta nel file, così un
 /// altro programma lo rimette al suo posto. `pcm` è Q31 interlacciato; `time` il timecode del primo campione.
 pub fn broadcast(rate: u32, channels: u16, pcm: &[i32], time: Option<Timecode>) -> Result<Vec<u8>> {
-    let frame = channels as usize * 3;
-    let n = pcm.len() / channels.max(1) as usize * frame;
-    if channels == 0 || rate == 0 || n > u32::MAX as usize - 4096 {
+    let n = pcm.len() / channels.max(1) as usize;
+    let mut o = broadcast_head(rate, channels, n as u64, time)?;
+    o.extend(bytes24(&pcm[..n * channels as usize]));
+    if o.len() % 2 == 1 {
+        o.push(0);
+    }
+    Ok(o)
+}
+
+/// Q31 → 24 bit, tre byte dal meno pesante.
+pub fn bytes24(pcm: &[i32]) -> Vec<u8> {
+    pcm.iter().flat_map(|s| <[u8; 3]>::try_from(&(s.saturating_add(0x80) >> 8).to_le_bytes()[..3]).unwrap()).collect()
+}
+
+/// Ciò che in [`broadcast`] sta prima dei campioni (`n` per canale): chi esporta un film lungo li scrive man mano. Se i loro byte
+/// sono dispari, in fondo ne va uno in più.
+pub fn broadcast_head(rate: u32, channels: u16, n: u64, time: Option<Timecode>) -> Result<Vec<u8>> {
+    let n = n * channels as u64 * 3;
+    if channels == 0 || rate == 0 || n > u32::MAX as u64 - 4096 {
         return Err(Error::Unsupported);
     }
     let mut bext = alloc::vec![0u8; 602];
@@ -167,8 +184,7 @@ pub fn broadcast(rate: u32, channels: u16, pcm: &[i32], time: Option<Timecode>) 
         ixml.resize(ixml.len().next_multiple_of(2), b' ');
     }
     bext[346] = 1; // versione
-    let mut o = Vec::with_capacity(n + 1024);
-    o.extend(b"RIFF\0\0\0\0WAVE");
+    let mut o = b"RIFF\0\0\0\0WAVE".to_vec();
     let mut chunk = |id: &[u8; 4], body: &[u8]| {
         o.extend(id);
         o.extend((body.len() as u32).to_le_bytes());
@@ -183,13 +199,7 @@ pub fn broadcast(rate: u32, channels: u16, pcm: &[i32], time: Option<Timecode>) 
     chunk(b"fmt ", &fmt);
     o.extend(b"data");
     o.extend((n as u32).to_le_bytes());
-    for &s in &pcm[..n / 3] {
-        o.extend(&(s.saturating_add(0x80) >> 8).to_le_bytes()[..3]);
-    }
-    if n % 2 == 1 {
-        o.push(0);
-    }
-    let size = o.len() as u32 - 8;
+    let size = o.len() as u32 - 8 + (n + n % 2) as u32;
     o[4..8].copy_from_slice(&size.to_le_bytes());
     Ok(o)
 }

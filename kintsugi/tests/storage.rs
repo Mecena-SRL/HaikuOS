@@ -1747,9 +1747,15 @@ fn a_replaced_disk_still_gives_what_it_can() {
         p.sync().unwrap();
         on.set(true);
         // Il guasto si vede scrivendo; ciò che era in volo si può perdere, i file di prima no.
-        let _ = p.write_file(fs, "/dopo", &pat(60_000, 99));
+        // Il disco esce mentre parte un gruppo di scritture: quelle hanno la protezione di ciò che c'era già.
+        let _ = p.write_file(fs, "/durante", &pat(60_000, 98));
         let _ = p.sync();
         assert_eq!(p.missing(), [1], "{what}");
+        assert_eq!(p.read_file(fs, "/durante").unwrap(), pat(60_000, 98), "{what}");
+        p.unlink(fs, "/durante").unwrap();
+        // Da qui in poi protezione piena sui dischi rimasti.
+        p.write_file(fs, "/dopo", &pat(60_000, 99)).unwrap();
+        let _ = p.sync();
         let new = Shared::new(32 * 256);
         p.start_replace(1, boxed(&new)).unwrap();
         assert_eq!(p.retired().len(), 1, "{what}");
@@ -2160,4 +2166,44 @@ fn random_ops_on_a_full_pool() {
         p.sync().unwrap();
         clean(&mut p);
     }
+}
+
+/// Un disco che muore durante il TRIM: niente altro lo tocca, ma esce subito dal pool e si avvisa. Uno
+/// che rifiuta solo il TRIM resta.
+#[test]
+fn a_disk_that_dies_while_trimming_is_noticed() {
+    struct NoTrim(Shared, std::rc::Rc<std::cell::Cell<bool>>);
+    impl BlockDevice for NoTrim {
+        fn blocks(&self) -> u64 {
+            self.0.blocks()
+        }
+        fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), kintsugi::dev::DevError> {
+            self.0.read(lba, buf)
+        }
+        fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), kintsugi::dev::DevError> {
+            self.0.write(lba, buf)
+        }
+        fn flush(&mut self) -> Result<(), kintsugi::dev::DevError> {
+            self.0.flush()
+        }
+        fn discard(&mut self, _: u64, _: u64) -> Result<(), kintsugi::dev::DevError> {
+            self.0 .0.borrow_mut().failed = self.1.get();
+            Err(kintsugi::dev::DevError)
+        }
+    }
+    let disks: Vec<Shared> = (0..2).map(|_| Shared::new(16 * 256)).collect();
+    let dies = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut p = Pool::format(vec![boxed(&disks[0]), Box::new(NoTrim(disks[1].clone(), dies.clone()))], b"s").unwrap();
+    let fs = p.create_fs("dati", props(2, 0)).unwrap();
+    p.write_file(fs, "/a", &pat(90_000, 1)).unwrap();
+    p.sync().unwrap();
+    p.trim().unwrap();
+    assert!(p.missing().is_empty());
+    dies.set(true);
+    p.trim().unwrap();
+    assert_eq!(p.missing(), [1]);
+    assert_eq!(p.read_file(fs, "/a").unwrap(), pat(90_000, 1));
+    p.write_file(fs, "/b", &pat(90_000, 2)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.read_file(fs, "/b").unwrap(), pat(90_000, 2));
 }

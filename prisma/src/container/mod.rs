@@ -97,6 +97,9 @@ pub struct Track {
     pub timescale: u32,
     pub codec_private: Vec<u8>,
     pub duration_ms: u64,
+    /// Dove finisce davvero il suono, nei tick di `pts`: oltre c'è solo ciò che il codificatore aggiunge per riempire
+    /// l'ultimo pacchetto. `None`: il file non lo dice.
+    pub end: Option<i64>,
     /// Lingua ISO 639-2 ("ita", "eng"); vuota se ignota.
     pub lang: String,
     /// Fourcc originale (AVI, IVF, MP4) o formato dei pixel per `Raw`.
@@ -298,6 +301,25 @@ impl Reader {
             _ => return Err(Error::Format),
         };
         Ok(Reader { format, tracks, meta, time, f, st })
+    }
+
+    /// D'ora in poi solo i pacchetti della traccia `id`.
+    pub fn only(&mut self, id: u32) {
+        match &mut self.st {
+            State::Mp4(c) => c.only(id),
+            State::Mkv(c) => c.only(id),
+        }
+    }
+
+    /// Salta: i prossimi pacchetti della traccia `id` partono da un fotogramma chiave (o da un po' prima) che si vede entro
+    /// `ms`, o dal primo.
+    pub fn seek(&mut self, id: u32, ms: u64, read: &mut ReadAt) -> Result<()> {
+        let scale = |id| self.tracks.iter().find(|t| t.id == id).map_or(1, |t| t.timescale);
+        match &mut self.st {
+            State::Mp4(c) => c.seek(scale, ms),
+            State::Mkv(c) => c.seek(self.f, read, id as u64, (ms as i128 * scale(id) as i128 / 1000).min(1 << 60) as i64)?,
+        }
+        Ok(())
     }
 
     /// Il prossimo pacchetto in ordine di file; `None` alla fine.

@@ -13,11 +13,16 @@ pub const FINESTRA: usize = 512 << 20;
 
 pub struct Processo {
     pub cr3: u64,
+    /// Lo stesso di [`Processo::carica`]: dice al kernel quali chiamate ha.
+    pub quale: usize,
+    /// Per la barriera tra programmi (`spectre::enter`).
+    pub id: u64,
     pub entry: u64,
     pub rsp: u64,
     /// Immagine e stack, come li vede il kernel.
     mem: usize,
     total: usize,
+    codice: usize,
 }
 
 impl Processo {
@@ -73,7 +78,12 @@ impl Processo {
         parti.extend_from_slice(altre);
         let cr3 = paging::big_space(quale, &parti, REGISTRI, registri).ok()?;
         // Alla funzione d'ingresso lo stack arriva come dopo una `call`.
-        Some(Processo { cr3, entry: base + entry, rsp: base + total as u64 - 8, mem: mem as usize, total })
+        Some(Processo { cr3, quale, id: crate::spectre::program(), entry: base + entry, rsp: base + total as u64 - 8, mem: mem as usize, total, codice: code })
+    }
+
+    /// Come `bytes`, fuori dal codice: dove il kernel può scrivere per conto del processo.
+    pub fn scrivibile(&self, va: u64, len: u64) -> Option<*mut u8> {
+        (va >= paging::USER_BASE + self.codice as u64).then(|| self.bytes(va, len)).flatten().map(|b| b.as_ptr() as *mut u8)
     }
 
     /// Byte del processo in `[va, va+len)` (immagine e stack), visti dal kernel.

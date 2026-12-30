@@ -3,7 +3,7 @@
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
 # Bluetooth trova e abbina una tastiera e un mouse LE, una tastiera classica e delle cuffie, che tornano da soli dopo spento, stacco e
-# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
+# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera (al primo avvio in AAC, poi in SBC) anche se la scrivania è ferma, e
 # dal loro microfono un'altra, a 16 kHz (pacchetti grandi con l'Intel, piccoli col Realtek) e a 8 kHz dopo lo stacco. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
@@ -104,13 +104,14 @@ c "\[bt\] tasto" "Cuffie: un loro tasto arriva"
 intera() { # file, durata, che cosa, lunghezza della prima nota se ce n'è un'altra dietro
   local n; n=$(ascolta ../x86/build/$1 ${4:-}); echo "      $n"; [[ $n =~ "nota di "$2" ms, campioni storti 0"$ ]]; esito $? "$3"
 }
-intera usb-radio-musica-1.sbc "1(29|30|31)[0-9]" "Cuffie: la nota arriva intera" 1300
+c "bluetooth: musica in AAC" "Cuffie: scelto l'AAC"
+intera usb-radio-musica-1.aac "1(29|30|31)[0-9]" "Cuffie: la nota arriva intera" 1300
 M="prova microfono: voce dopo [0-9]{1,3} ms, più forte 1[5-7][0-9]{3}, campioni storti 0\s*$"
 c "microfono a 16 kHz" "Microfono: voce a 16 kHz"
 c "$M" "Microfono: la nota arriva intera, anche con la scrivania ferma"
 c "voce finita: [0-9]+ byte, 0 pezzi fuori posto, buco più lungo [0-9]{1,2} ms, alternativa 6" "Microfono: anche a loro la voce arriva al suo passo" $B
 intera usb-radio-voce-1.sbc "[23][0-9]{3}" "Microfono: intanto le cuffie suonano"
-intera usb-radio-musica-2.sbc "[1-4][0-9]{3}" "Microfono chiuso: torna la musica"
+intera usb-radio-musica-2.aac "[1-4][0-9]{3}" "Microfono chiuso: torna la musica"
 c "prova da spento: 0 collegati" "Bluetooth spento: nessun collegamento"
 c "zitta per [2-9]" "Bluetooth spento: la radio tace" $B
 c "prova riacceso" "Bluetooth riacceso: tornano da soli"
@@ -131,6 +132,8 @@ aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio
 aspetta "prova dopo il riavvio: tornati" 1 30; esito $? "Bluetooth: dopo il riavvio tornano da soli"
 aspetta "$M" 1 20; esito $? "Microfono coi pacchetti piccoli: la nota arriva intera"
 sleep 1; intera usb-radio-2-voce-1.sbc "[23][0-9]{3}" "Microfono coi pacchetti piccoli: intanto le cuffie suonano"
+c "bluetooth: musica in SBC" "Cuffie senza AAC: scelto SBC"
+sleep 2; intera usb-radio-2-musica-1.sbc "[1-4][0-9]{3}" "Cuffie senza AAC: la musica torna intera"
 kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
 L3=build/usb-radio-3.log; rm -f $L3; accendi $L3 build/usb-wifi-3.log build/usb-bt-3.log Apple
 L=$L3

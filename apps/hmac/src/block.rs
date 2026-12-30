@@ -16,7 +16,7 @@ const HELPS: u32 = 1 << 25;
 const FIXED: u32 = 1 << 28;
 const SIGNED: u32 = 1 << 30;
 
-unsafe fn two(f: usize, a: usize, b: usize) { core::mem::transmute::<usize, unsafe extern "C" fn(usize, usize)>(f)(a, b) }
+unsafe fn two(f: usize, a: usize, b: usize) { core::mem::transmute::<usize, unsafe extern "C" fn(usize, usize)>(arm::to(f))(a, b) }
 /// I tipi di un blocco, se il compilatore li ha scritti.
 pub unsafe fn types(b: *const Block) -> Option<*const u8> { let f = (*b).flags.load(Relaxed); (f & SIGNED != 0).then(|| *(*b).more.add(if f & HELPS != 0 { 4 } else { 2 }) as *const u8) }
 

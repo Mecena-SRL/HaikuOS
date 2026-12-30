@@ -1,4 +1,4 @@
-//! Segnalazioni sulla riga (bibbia, «Scrivere»): gli sbagli che si riconoscono senza un dizionario. Nella prosa
+//! Segnalazioni sulla riga (bibbia, «Scrivere»): gli sbagli noti e, se c'è il filtro di `parole`, le parole che non esistono. Nella prosa
 //! accenti, apostrofi, parole doppie e spazi; nel codice la prima parentesi che non torna.
 use super::syntax::Lang;
 use alloc::format;
@@ -68,6 +68,8 @@ fn parola(w: &str) -> Option<(&'static str, String)> {
     Some((ACCENTO, w.chars().take(n).chain(['é']).collect()))
 }
 
+const IGNOTA: &str = "Non è nel dizionario";
+
 /// Gli sbagli di una riga di prosa.
 pub fn prosa(l: &str) -> Vec<Nota> {
     let (c, mut v) = (l.chars().collect::<Vec<char>>(), Vec::new());
@@ -102,6 +104,8 @@ pub fn prosa(l: &str) -> Vec<Nota> {
             }
             if let Some((frase, g)) = parola(&w) {
                 v.push(Nota { da: s, a: i, frase, giusto: Some(g) });
+            } else if let Some((salta, giusto)) = super::parole::sconosciuta(&w) {
+                v.push(Nota { da: s + salta, a: s + w.trim_end_matches(['\'', '’']).chars().count(), frase: IGNOTA, giusto });
             }
             let basso = w.to_lowercase();
             if basso == prima.0 && c[prima.1..da].iter().all(|&x| x == ' ') && DOPPIE.split(' ').any(|d| d == basso) {
@@ -126,6 +130,11 @@ pub fn prosa(l: &str) -> Vec<Nota> {
             v.push(Nota { da: i, a: i + 1, frase: "Manca uno spazio", giusto: Some(format!("{} ", c[i])) });
         }
         i += 1;
+    }
+    // Una riga in gran parte sconosciuta è in un'altra lingua: non si segna.
+    let ignote = v.iter().filter(|n| n.frase == IGNOTA).count();
+    if ignote >= 3 && ignote * 5 > l.split_whitespace().count() * 2 {
+        v.retain(|n| n.frase != IGNOTA);
     }
     v
 }

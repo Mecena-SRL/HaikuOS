@@ -1,5 +1,6 @@
 //! Batteria e alimentatore dall'AML (`haiku-aml`): DSDT e SSDT, EC sulle porte del suo `_CRS`.
-//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A): desktop e VM non lo usano.
+//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A): desktop e VM non lo usano. Da qui passa anche ciò che il
+//! firmware dice degli altoparlanti di un portatile.
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use haiku_aml::{Aml, Battery, Host, CMOS, EC, IO, MEM, PCI};
 
@@ -116,6 +117,20 @@ fn aml() -> Option<&'static mut Aml<Hw>> {
     }
 }
 
+/// Porte PCIe rivolte all'esterno secondo il firmware (`Aml::external_ports`). Con un interprete a parte: serve
+/// prima di ogni driver, e solo a chi ha tabelle che ne parlano.
+pub fn external_ports() -> alloc::vec::Vec<(u8, alloc::vec::Vec<(u8, u8)>)> {
+    let tabs = || crate::acpi::tables().map(crate::acpi::bytes).filter(|t| matches!(t.get(..4), Some(b"DSDT" | b"SSDT")));
+    if !tabs().any(|t| t.windows(18).any(|w| w == b"ExternalFacingPort")) {
+        return alloc::vec::Vec::new();
+    }
+    let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
+    for t in tabs() {
+        let _ = a.load(t);
+    }
+    a.external_ports()
+}
+
 /// Batterie presenti (vuoto senza batteria o senza ACPI).
 pub fn status() -> alloc::vec::Vec<Battery> {
     aml().map(|a| a.batteries()).unwrap_or_default()
@@ -129,4 +144,15 @@ pub fn lid_open() -> Option<bool> {
 /// Alimentatore collegato, se le tabelle lo dicono.
 pub fn ac() -> Option<bool> {
     aml()?.ac_online()
+}
+
+/// I collegamenti SoundWire del controller audio, coi valori che li descrivono.
+pub fn soundwire() -> alloc::vec::Vec<(u8, alloc::collections::BTreeMap<alloc::string::String, u64>)> {
+    aml().map(|a| a.soundwire()).unwrap_or_default()
+}
+
+/// Che cosa dice il firmware dei microfoni attaccati a un processore AMD. `None`: non è un portatile.
+pub fn amd_mics() -> Option<haudio::acp::Said> {
+    let (mics, wov) = aml()?.amd_mics();
+    Some(haudio::acp::Said { mics, wov })
 }

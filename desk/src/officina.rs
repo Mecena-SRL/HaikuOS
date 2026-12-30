@@ -3,7 +3,7 @@
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::app::estensione;
-use crate::fs::{Fs, Id};
+use crate::fs::{Fs, Id, Kind};
 use crate::linux::{hooks, Root, Run, CASA};
 use crate::pacchetti::{self, Op};
 use alloc::format;
@@ -158,25 +158,44 @@ pub fn id(nome: &str) -> String {
     nome.trim_end_matches(":i386").chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di un programma per
-/// Windows o Mac? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di WhatsApp, di un programma
+/// per Windows o Mac? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
     if t.starts_with("https://") && windows(t) {
         return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
     }
     let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
     let intero = t.matches('.').count() > 1 && t.starts_with(|c: char| c.is_ascii_lowercase()) && !t.contains('/') && !pacchetto(t) && t.split('.').next().is_some_and(|p| p.bytes().all(|c| c.is_ascii_alphabetic()));
-    (intero || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+    let wa = matches!(t.split('/').next(), Some("whatsapp.com" | "web.whatsapp.com"));
+    (intero || wa || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
 /// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
 fn windows(nome: &str) -> bool {
-    matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
+    let e = estensione(nome.split(['?', '#']).next().unwrap_or(""));
+    matches!(&*e, "exe" | "msi" | "zip" | "dmg" | "pkg" | "appinstaller") || haiku_scarta::MSIX.contains(&&*e)
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub.
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub o a un'app di Windows (`.appinstaller`), un programma
+/// Java, uno script.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage" | "flatpakref")
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "run" | "jar" | "appimage" | "flatpakref" | "appinstaller" | "lua" | "php") || script(nome)
+}
+
+/// Un testo che è un programma: con un doppio clic parte, con «Apri con» si legge. Gli altri linguaggi (Lua, PHP) di solito sono pezzi
+/// di qualcos'altro: lì vale il contrario.
+pub fn script(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "sh" | "py" | "pyw" | "pl" | "rb" | "tcl")
+}
+
+/// Un programma Linux sciolto, dai byte: a 32 o 64 bit, da far partire (non una libreria, né un pezzo da unire).
+pub fn elf(k: &Kind) -> bool {
+    matches!(k, Kind::Office(b) if b.starts_with(b"\x7fELF") && b.len() > 64 && (b[16] == 2 || b[16] == 3 && b.windows(9).take(4096).any(|w| w == b"/ld-linux")) && matches!(b[18], 3 | 62))
+}
+
+/// Un archivio in cui può esserci un programma Linux, come si davano prima dei pacchetti.
+pub fn archivio(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "tgz" | "txz" | "tar") || nome.to_ascii_lowercase().contains(".tar.")
 }
 
 /// L'officina c'è, e un disco per le app anche.

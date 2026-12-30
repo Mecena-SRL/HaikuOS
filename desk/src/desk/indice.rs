@@ -111,9 +111,9 @@ pub fn famiglie() -> Vec<Scaffale> {
     let mut v = vec![
         s("Scrivere e file", &[Files, Notes, Editor, Base, Dictionary, Fonts]),
         s("Parlare", &[Mail, Messages, Phone, Browser, Contacts, Assistente]),
-        s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords]),
-        s("Guardare e giocare", &[Photos, Music, Diapason, Camera, Preview, Isolata]),
-        s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina]),
+        s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords, Monitor]),
+        s("Guardare e giocare", &[Photos, Music, Proiettore, Diapason, Camera, Preview]),
+        s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina, Isolata]),
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
     v[3].voci.push(Voce::Cartella("Giochi".into(), vec![Studio, Chess, Cards, Wilkanoid, Ottone, Kart, Avventura, Flipper, Taverna, Impero]));
@@ -362,7 +362,7 @@ impl Desk {
                 g = gg;
                 metti(0, col, &mut y, 24, El::Gruppo(g));
             }
-            let nota = format!("{} · {}", app_predefinita(&n.kind, &n.name, &self.predefinite).name(), quando(t, ora));
+            let nota = format!("{} · {}", apps_di(fs, f, &self.predefinite)[0].name(), quando(t, ora));
             metti(0, col, &mut y, riga + 14, El::Riga(icona_di(fs, f), fs.display_name(f), nota, SearchHit::File(f)));
         }
         // Gli scaffali vanno interi: quello che non ci sta comincia la pagina dopo, uno più lungo di una

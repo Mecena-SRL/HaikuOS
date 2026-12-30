@@ -40,10 +40,10 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
+/// Pagine al massimo per un'app (codice, dati e stack): 128 MB, per i fotogrammi di Proiettore. x86-64 mette quante tabelle delle
 /// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
 /// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
-pub const MAX_SPACE: usize = 16384;
+pub const MAX_SPACE: usize = 32768;
 pub const MAX_CODE: usize = 1024;
 
 /// Pagine di codice e di dati di un eseguibile ELF PIE a base 0: codice dall'inizio, dati dalla
@@ -319,7 +319,8 @@ impl Keys for KeyQueue {
 }
 
 /// Bitmap finita di un'app (`Call::Pixels`): dove sta nell'app, misure e un contatore che sale a ogni
-/// consegna, per chi la mostra. `seq` 0: nessuna ancora.
+/// consegna, per chi la mostra. `seq` 0: nessuna ancora. `tipo` 0: pixel; con [`FILM`] è il fotogramma di un filmato
+/// com'esce dal decoder, e `stride` sono byte.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Front {
     pub va: u64,
@@ -327,15 +328,25 @@ pub struct Front {
     pub sw: u16,
     pub sh: u16,
     pub seq: u32,
+    pub tipo: u32,
 }
+
+/// Bit di `Front::tipo`: tre piani uno dietro l'altro, luminanza (righe da `stride` byte, multiplo di 8) e i due colori a
+/// metà misura; coi colori di BT.709 invece che di BT.601; coi livelli da 0 a 255 invece che da 16 a 235.
+pub const FILM: u32 = 1;
+pub const FILM_709: u32 = 2;
+pub const FILM_PIENI: u32 = 4;
 
 impl Front {
     /// Byte dal primo pixel all'ultimo della bitmap, se le misure sono ammesse: lati da 1 a `MAX_SURF`,
     /// riga non più corta della larghezza, al massimo 4 Mpixel, indirizzo allineato a 4.
     fn bytes(&self) -> Option<usize> {
         let (sw, sh, st) = (self.sw as usize, self.sh as usize, self.stride as usize);
-        let ok = (1..=MAX_SURF as usize).contains(&sw) && (1..=MAX_SURF as usize).contains(&sh) && st >= sw && st <= 2 * MAX_SURF as usize && st * sh <= 1 << 22 && self.va & 3 == 0;
-        ok.then(|| ((sh - 1) * st + sw) * 4)
+        let film = self.tipo & FILM != 0;
+        let righe = if film { sh + sh.div_ceil(2) } else { sh };
+        let ok = (1..=MAX_SURF as usize).contains(&sw) && (1..=MAX_SURF as usize).contains(&sh) && st >= sw && st <= 2 * MAX_SURF as usize && self.va & 3 == 0;
+        let ok = ok && if film { st % 8 == 0 && st * righe <= 1 << 24 && self.tipo < 8 } else { st * sh <= 1 << 22 && self.tipo == 0 };
+        ok.then(|| if film { st * righe } else { ((sh - 1) * st + sw) * 4 })
     }
 }
 
@@ -355,8 +366,24 @@ pub struct Monolith {
     cpu: [(u16, bool); MAX_APPS],
     /// Thread chiesti dall'app (`SYS_THREAD_START`) e non ancora finiti, un bit a testa.
     extra: [u32; MAX_APPS],
+    /// Che cosa ha chiesto ogni app da quando è partita: disegno, file, rete, suono, tempo e quote, tasti, messaggi
+    /// (docs/monitor.md).
+    pub asks: [[u32; 7]; MAX_APPS],
     /// Chi suona per le app, coi permessi già controllati: lo mette il kernel che ha un motore audio.
     pub sound: Player,
+}
+
+/// La casella di `Monolith::asks` di una chiamata.
+fn ask(c: &Call) -> usize {
+    match c {
+        Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. } | Call::Pixels { .. } => 0,
+        Call::File { op: 30..=34, .. } => 2,
+        Call::Read { .. } | Call::File { .. } => 1,
+        Call::Sound(_) => 3,
+        Call::Input => 5,
+        Call::Send { .. } => 6,
+        Call::Want(_) | Call::Idle | Call::Exit | Call::Time => 4,
+    }
 }
 
 /// App, chiamata e pagina dati (campioni all'inizio).
@@ -369,7 +396,7 @@ fn mute(_: u8, _: Sound, _: &mut [u8]) -> Reply {
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS], sound: mute }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0, tipo: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS], asks: [[0; 7]; MAX_APPS], sound: mute }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -389,6 +416,7 @@ impl Monolith {
         addr_of_mut!((*p).front).write_bytes(0, 1);
         addr_of_mut!((*p).cpu).write_bytes(0, 1);
         addr_of_mut!((*p).extra).write_bytes(0, 1);
+        addr_of_mut!((*p).asks).write_bytes(0, 1);
         addr_of_mut!((*p).sound).write(mute);
     }
 
@@ -406,6 +434,9 @@ impl Monolith {
         }
         if let Some(x) = self.extra.get_mut(app as usize) {
             *x = 0;
+        }
+        if let Some(a) = self.asks.get_mut(app as usize) {
+            *a = [0; 7];
         }
         // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
         if let Some(w) = self.win.0.get_mut(app as usize) {
@@ -475,6 +506,9 @@ impl Monolith {
             return (EFAULT, false);
         }
         let call = Call::decode(&buf);
+        if let (Some(c), Some(a)) = (&call, self.asks.get_mut(app as usize)) {
+            a[ask(c)] = a[ask(c)].saturating_add(1);
+        }
         let r = match call {
             Some(c @ (Call::Draw { .. } | Call::Paint { .. } | Call::Declare { .. })) => {
                 let page = sp.bytes(sp.data_va(), sp.data * PAGE, false).unwrap_or(&mut []);
@@ -502,7 +536,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=62 => match crate::sandbox::first(page, len as usize) {
+                    1..=63 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);
@@ -525,12 +559,12 @@ impl Monolith {
         (0, call == Some(Call::Exit))
     }
 
-    /// `Pixels`: il record all'inizio della pagina dati (`ptr`, `stride`, `sw`, `sh`) dice dov'è la
+    /// `Pixels`: il record all'inizio della pagina dati (`ptr`, `stride`, `sw`, `sh`, e da 20 byte in su `tipo`) dice dov'è la
     /// bitmap finita. Sta nei dati dell'app (una zona sola), allineata, con misure e riga ammesse.
     fn present(&mut self, app: u8, sp: &mut Space, len: u16) -> Reply {
         let Some(r) = sp.bytes(sp.data_va(), len as usize, false) else { return Reply::Denied(Deny::BadCall) };
         let le = |a: usize, n: usize| r[a..a + n].iter().rev().fold(0u64, |v, &b| v << 8 | b as u64);
-        let f = Front { va: le(0, 8), stride: le(8, 4) as u32, sw: le(12, 2) as u16, sh: le(14, 2) as u16, seq: 0 };
+        let f = Front { va: le(0, 8), stride: le(8, 4) as u32, sw: le(12, 2) as u16, sh: le(14, 2) as u16, seq: 0, tipo: if len >= 20 { le(16, 4) as u32 } else { 0 } };
         match f.bytes() {
             Some(n) if sp.bytes(f.va, n, false).is_some() => {
                 let e = &mut self.front[app as usize];
@@ -838,6 +872,19 @@ mod tests {
         assert_eq!(send(&mut m, &mut sp, 15), Reply::Denied(Deny::BadCall), "record corto");
         assert_eq!(send(&mut m, &mut sp, 65), Reply::Denied(Deny::BadCall), "record lungo");
         assert_eq!(m.front[APP as usize].seq, 4);
+        // Un fotogramma di un filmato: tre piani, righe in byte.
+        let film = |sp: &mut Space, m: &mut Monolith, va: u64, st: u32, (sw, sh): (u16, u16), tipo: u32| {
+            rec(sp, va, st, sw, sh);
+            sp.pages[CODE_PAGES].0[16..20].copy_from_slice(&tipo.to_le_bytes());
+            send(m, sp, 20)
+        };
+        assert_eq!(film(&mut sp, &mut m, bmp, 16, (9, 5), FILM | FILM_709), Reply::Ok);
+        assert_eq!(m.surface(APP, &mut sp).map(|(p, f)| (p.len(), f.tipo, f.seq)), Some((16 * 8 / 4, 3, 5)));
+        assert_eq!(film(&mut sp, &mut m, end - 128, 16, (9, 5), FILM), Reply::Ok, "a filo della fine");
+        for (va, st, mis, tipo) in [(bmp, 12, (9, 5), FILM), (bmp, 8, (9, 5), FILM), (bmp, 16, (9, 0), FILM), (end - 124, 16, (9, 5), FILM), (bmp, 16, (9, 5), 8 | FILM), (bmp, 16, (9, 5), FILM_709), (bmp + 1, 16, (9, 5), FILM), (bmp, 8192, (4096, 4096), FILM)] {
+            assert_eq!(film(&mut sp, &mut m, va, st, mis, tipo), Reply::Denied(Deny::BadCall), "{va:#x} {st} {mis:?} {tipo}");
+        }
+        assert_eq!(film(&mut sp, &mut m, bmp, 8, (8, 4), 0), Reply::Ok, "tipo 0: pixel");
         // Senza DISPLAY, niente; una nuova app riparte senza bitmap.
         m.fault(APP);
         assert!(m.launch(APP, &AppManifest { caps: haiku_caps::Caps::INPUT, ..TEST_APP }));

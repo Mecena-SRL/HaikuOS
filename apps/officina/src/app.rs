@@ -1,6 +1,7 @@
 //! Da un pacchetto Debian e dalle sue dipendenze, un'app sola: si tengono i file che servono a farla girare,
 //! al loro posto di Linux (`usr/bin`, `usr/lib`...). Gli script d'installazione non si eseguono: quel che
 //! fanno di utile (nomi alternativi, certificati) si rifà qui.
+use crate::anteprime::{self, Anteprime};
 use crate::catalogo::{self, a_32, Catalogo, Pacchetto, I386};
 use crate::cantiere::{Cantiere, Come};
 use crate::progetto::{self, Progetto, Trovato};
@@ -65,6 +66,8 @@ export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native" DBUS_SESSION_BUS_ADDRES
 # L'app intera è già chiusa: WebKit non deve farsi una sandbox sua.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 LD_PRELOAD=/usr/lib/haiku/hgtk.so
 VECCHIE
+# Solo l'anteprima di un file: niente finestre.
+[ -z "$ANTEPRIMA" ] || { unset LD_PRELOAD DISPLAY DBUS_SESSION_BUS_ADDRESS GTK_USE_PORTAL QT_QPA_PLATFORMTHEME; export QT_QPA_PLATFORM=offscreen SAL_USE_VCLPLUGIN=svp; exec $ANTEPRIMA; }
 exec "PROGRAMMA" OPZIONI"$@"
 "#;
 
@@ -171,6 +174,7 @@ pub fn sgonfia(b: &[u8], forma: &str) -> Option<Vec<u8>> {
             let k = if h[3] & 8 != 0 { b[10..].iter().position(|&c| c == 0)? + 1 } else { 0 };
             v = miniz_oxide::inflate::decompress_to_vec_with_limit(&b[10 + k..], TAR_MAX as usize).ok()?;
         }
+        "bz2" => v = haiku_scarta::bunzip(b, TAR_MAX as usize)?,
         "tar" => v = b.to_vec(),
         _ => return None,
     }
@@ -206,7 +210,7 @@ pub fn icona(p: &str) -> bool {
 
 /// Un file che dice com'è l'app: scheda o icona.
 pub fn da_scheda(n: &str, d: &[u8]) -> bool {
-    n.starts_with("usr/share/applications/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
+    n.starts_with("usr/share/applications/") || n.starts_with("usr/lib/menu/") || n.starts_with("usr/share/menu/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
 }
 
 #[derive(Default)]
@@ -227,6 +231,7 @@ pub struct Fabbrica {
     finestre: bool,
     /// Il programma è a 32 bit, e così le sue librerie.
     piccolo: bool,
+    pub anteprime: Anteprime,
 }
 
 impl Fabbrica {
@@ -316,6 +321,9 @@ impl Fabbrica {
                 if finestre && da_scheda(&n, d) {
                     fuori.push((n.clone(), d.to_vec()));
                 }
+                if anteprime::serve(&n) {
+                    self.anteprime.nota(&n, d);
+                }
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
                     // SDL carica OpenGL quando il gioco glielo chiede: nessun pacchetto lo dice.
@@ -368,6 +376,9 @@ impl Fabbrica {
     fn progetto(&mut self, p: Progetto) -> Vec<(String, Vec<u8>)> {
         let mut fuori = Vec::new();
         for (n, b, f) in p.pezzi {
+            if anteprime::serve(&n) {
+                self.anteprime.nota(&n, &b);
+            }
             if self.finestre && da_scheda(&n, &b) {
                 fuori.push((n.clone(), b.clone()));
             }
@@ -476,6 +487,21 @@ impl Fabbrica {
         if self.file.contains_key("usr/bin/busybox") {
             BASE.split(' ').for_each(|c| self.link(&format!("usr/bin/{c}"), "busybox"));
         }
+        // Il caricatore di prima di glibc, ricompilato nel 2005, inciampa in un segno che non conosce (`DT_RELCOUNT`); e senza un elenco
+        // delle librerie si lamenta a ogni avvio.
+        const LD1: &str = "usr/lib/ld-linux.so.1.9.11";
+        if let Some(Da::Deb(k, p)) = self.file.get(LD1).map(|f| &f.da) {
+            let mut ld = Vec::new();
+            let _ = tar_walk(&membro(&self.debs[*k], b"data.tar").unwrap_or_default(), |e| match e {
+                Entry::File(q, d) if q == &p[..] => ld = d.to_vec(),
+                _ => {}
+            });
+            if let Some(i) = ld.windows(8).position(|w| w == b"\xFA\xFF\xFF\x6F\x0E\0\0\0") {
+                ld[i..i + 4].fill(0);
+            }
+            self.file.insert(LD1.into(), pronto(ld, EXEC));
+            self.file.insert("etc/ld.so.cache".into(), pronto(b"ld.so-1.7.0\0\0\0\0\0".to_vec(), 0));
+        }
         // Tutti i certificati in un file, dove li cercano curl, OpenSSL e gli altri.
         let mut ca = Vec::new();
         for (k, deb) in self.debs.iter().enumerate() {
@@ -488,10 +514,23 @@ impl Fabbrica {
             }
         }
         if !ca.is_empty() {
+            let java = di_java(&ca);
             self.file.retain(|n, _| !n.starts_with("usr/share/ca-certificates/"));
             self.file.insert("etc/ssl/certs/ca-certificates.crt".into(), pronto(ca, 0));
             self.link("usr/lib/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt");
+            if self.file.keys().any(|n| n.starts_with("usr/lib/jvm/")) {
+                self.file.insert("etc/ssl/certs/java/cacerts".into(), pronto(java, 0));
+            }
         }
+    }
+
+    /// Le righe del manifest coi file che l'app apre, e quelli di cui sa fare l'anteprima.
+    pub fn righe_file(&self, fuori: &[(String, Vec<u8>)]) -> String {
+        let schede: Vec<_> = fuori.iter().filter(|f| f.0.ends_with(".desktop")).map(|f| String::from_utf8_lossy(&f.1)).collect();
+        self.anteprime.apre(schede.iter().map(|s| &s[..])) + &self.anteprime.riga(|c| match c.strip_prefix('/') {
+            Some(c) => self.file.contains_key(c),
+            _ => ["usr/bin", "usr/games", "app/bin"].iter().any(|d| self.file.contains_key(&format!("{d}/{c}"))),
+        })
     }
 
     /// Comandi che `k` (il numero di un pacchetto) porta.
@@ -594,6 +633,27 @@ pub fn versione(v: &str) -> String {
     format!("{}.{}.{}", n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
 }
 
+/// Gli stessi certificati come li vuole Java (JKS): di solito li prepara un programma suo, all'installazione.
+fn di_java(pem: &[u8]) -> Vec<u8> {
+    let t = String::from_utf8_lossy(pem);
+    let der: Vec<Vec<u8>> = t.split("-----BEGIN CERTIFICATE-----").skip(1).filter_map(|c| Some(catalogo::base64(c.split_once("-----END")?.0.bytes()))).collect();
+    let corto = |s: &str| [&(s.len() as u16).to_be_bytes(), s.as_bytes()].concat();
+    let mut v = [0xFEED_FEEDu32, 2, der.len() as u32].map(u32::to_be_bytes).concat();
+    for (i, d) in der.iter().enumerate() {
+        v.extend([&2u32.to_be_bytes()[..], &corto(&format!("ca{i}")), &[0; 8], &corto("X.509"), &(d.len() as u32).to_be_bytes(), d].concat());
+    }
+    let sigillo = sha1::Sha1::new().chain_update("changeit".encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>()).chain_update("Mighty Aphrodite").chain_update(&v).finalize();
+    v.extend(&sigillo[..]);
+    v
+}
+
+/// I primi quattro byte di un file, o niente.
+fn primi(f: &str) -> [u8; 4] {
+    let mut b = [0; 4];
+    let _ = std::fs::File::open(f).and_then(|mut f| f.read_exact(&mut b));
+    b
+}
+
 /// Lato di una PNG quadrata.
 fn lato(b: &[u8]) -> Option<u32> {
     let n = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?));
@@ -619,7 +679,11 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
-    let suo = link.is_none() && [".deb", ".rpm", ".sh", ".appimage"].iter().any(|e| file(e));
+    let script = link.is_none() && crate::script::suo(cosa);
+    let shell = link.is_none() && (file(".sh") || file(".run"));
+    // Un archivio con dentro un programma, o il programma da solo.
+    let sciolto = link.is_none() && ([".tgz", ".txz", ".tar"].iter().any(|e| file(e)) || cosa.to_ascii_lowercase().contains(".tar.") || cosa.starts_with('/') && primi(cosa) == *b"\x7fELF" && !file(".appimage"));
+    let suo = script || shell || sciolto || link.is_none() && [".deb", ".rpm", ".appimage"].iter().any(|e| file(e));
     let base = cosa.rsplit('/').next().unwrap_or(cosa);
     let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
@@ -632,11 +696,18 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             zip = v;
             Some(Trovato::Pronto(p))
         }
+        None if script => Some(Trovato::Pronto(crate::script::apri(base, leggi()?)?)),
+        None if sciolto => Some(progetto::da_file(base, leggi()?)?),
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
         None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, leggi()?)?)),
-        None if file(".sh") => {
-            let (p, src) = crate::cantiere::installer(base, leggi()?);
-            Some(Trovato::Sorgenti(p, src, Come::Script))
+        None if shell => {
+            let b = leggi()?;
+            Some(if crate::script::installa(&b) {
+                let (p, src) = crate::cantiere::installer(base, b);
+                Trovato::Sorgenti(p, src, Come::Script)
+            } else {
+                Trovato::Pronto(crate::script::apri(base, b)?)
+            })
         }
         None => None,
     };
@@ -651,7 +722,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
                 return Ok(());
             }
             presentata = true;
-            let p = c.costruisci(&mut cat)?;
+            let p = match c.costruisci(&mut cat) {
+                Err(e) if e == crate::cantiere::NIENTE => crate::script::apri(base, leggi()?)?,
+                p => p?,
+            };
             crate::GIA.store(60, std::sync::atomic::Ordering::Relaxed);
             Some(p)
         }
@@ -660,20 +734,27 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         None if prog.is_none() && file(".deb") => Some(leggi()?),
         d => d,
     };
-    let (mut fab, mut fuori, progetto) = (Fabbrica::default(), Vec::new(), prog.is_some());
-    let mut piccolo = false;
+    let (mut fab, mut fuori, progetto, si_sa) = (Fabbrica::default(), Vec::new(), prog.is_some(), prog.as_ref().and_then(|p| p.finestre));
+    let (mut piccolo, mut uguali) = (false, Vec::new());
     let (nome, p): (String, Pacchetto) = match (&locale, prog) {
         (None, Some(p)) => {
             cat.leggi("main")?;
             // Le librerie che nei suoi file non ci sono.
             let mut serve = String::new();
-            for l in &p.librerie {
+            piccolo = progetto::elfi(&p.pezzi).iter().any(|e| e.piccolo);
+            if piccolo {
+                (serve, uguali) = progetto::a_32_bit(&mut cat, &p.librerie)?;
+            }
+            for l in p.librerie.iter().filter(|_| !piccolo) {
                 let v = [vec![l.clone()], progetto::di_ubuntu(l)].concat();
                 if !v.iter().any(|n| cat.p.contains_key(n)) {
                     cat.leggi("universe")?;
                 }
                 let n = v.iter().find(|n| cat.p.contains_key(*n)).ok_or_else(|| format!("Le serve la libreria {l}, che in Ubuntu 24.04 non c'è."))?;
                 serve += &format!("{n},");
+            }
+            if shell && p.anche.iter().any(|n| !cat.p.contains_key(n)) {
+                cat.leggi("universe")?;
             }
             p.anche.iter().filter(|n| cat.p.contains_key(*n)).for_each(|n| serve += &format!("{n},"));
             let (nome, versione, cosa) = (p.nome.clone(), p.versione.clone(), p.cosa.clone());
@@ -697,9 +778,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
         (None, None) if cosa.ends_with(I386) => {
             piccolo = true;
-            cat.piccoli(true)?;
-            cat.leggi("universe")?;
-            (cosa.into(), cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi a 32 bit di Ubuntu 18.04."))?)
+            let p = cat.a_ritroso(1, |cat| cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi a 32 bit di Ubuntu.")))?;
+            (cosa.into(), p)
         }
         (None, None) => {
             cat.leggi("main")?;
@@ -715,12 +795,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     };
     passo(16, "Guardo di cosa ha bisogno");
     if piccolo && cat.piccoli.is_none() {
-        // Le librerie di oggi, o tutte di prima se una non c'è più: mescolate non vanno d'accordo.
-        cat.piccoli(false)?;
-        if cat.dipendenze(&[], &p.serve, &[nome.clone()]).is_err() {
-            cat.piccoli(true)?;
-        }
-        cat.leggi("universe")?;
+        cat.a_ritroso(0, |cat| cat.dipendenze(&[], &p.serve, &[nome.clone()]))?;
     }
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
     let ha = |r: &[String], n: &str| r.iter().map(|r| r.trim_end_matches(I386)).any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
@@ -731,7 +806,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
     let mut sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
     // Le librerie del 2018 parlano un Wayland che non c'è più.
-    let vecchie = x11 && (sue.is_empty() || cat.piccoli == Some(true));
+    let vecchie = x11 && (sue.is_empty() || cat.piccoli > Some(0));
     if vecchie {
         sue.push("");
     }
@@ -853,7 +928,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let schermo = desk.as_ref().is_some_and(|d| !d.2);
     // Un programma da terminale che si porta dietro quelle librerie (`ffmpeg`): le icone non gli servono.
     // Un progetto senza scheda che le usa, invece, è fatto di finestre.
-    let finestre = fab.finestre && desk.as_ref().map_or(progetto, |_| schermo);
+    let finestre = fab.finestre && si_sa.unwrap_or(desk.as_ref().map_or(progetto, |_| schermo));
     if fab.finestre && !finestre {
         fab.file.retain(|n, _| !icona(n));
     }
@@ -863,6 +938,11 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     fab.file.retain(|n, _| n.split_once("/emoji/").is_none_or(|(_, n)| ["it.", "en."].iter().any(|l| n.starts_with(l))));
     fab.rifinisci();
 
+    for (chi, porta) in uguali {
+        if let Some(n) = fab.file.keys().find(|n| n.ends_with(&format!("/{porta}"))).cloned() {
+            fab.link(&format!("usr/lib/{chi}"), &format!("/{n}"));
+        }
+    }
     // `vim` è `vim.basic`, `nc` è `nc.openbsd`.
     if !fab.file.contains_key(&format!("usr/bin/{nome}")) {
         if let Some(t) = ["basic", "openbsd", "traditional", "tiny"].iter().map(|s| format!("{nome}.{s}")).find(|t| fab.file.contains_key(&format!("usr/bin/{t}"))) {
@@ -904,7 +984,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         fab.file.insert("usr/share/glib-2.0/schemas/zz_haiku.gschema.override".into(), pronto("[org.gnome.desktop.wm.preferences]\nbutton-layout=':'\n[org.gnome.desktop.interface]\ncursor-theme='haiku'\n".into(), 0));
         schermo = "window = \"640x480\"\n";
     }
-    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{schermo}{icona}", versione(&p.versione), cmd.join(","));
+    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{schermo}{icona}", versione(&p.versione), cmd.join(",")) + &fab.righe_file(&fuori);
     haiku_pkg::Manifest::parse(&m).map_err(no("Il pacchetto ha un nome che qui non va bene."))?;
     fab.scrivi(&m)
 }
@@ -941,7 +1021,22 @@ pub fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, 
         let opzioni: String = pezzi.filter(ok).flat_map(|p| [p, " "]).collect();
         Some(((c("NoDisplay") == "true", exec.contains(" -"), f.0.len()), (c("Name"), nome, c("Terminal") == "true", opzioni)))
     });
-    Some(schede.min_by_key(|s| s.0)?.1)
+    schede.min_by_key(|s| s.0).map(|s| s.1).or_else(|| scheda_di_una_volta(fuori))
+}
+
+/// Prima delle schede `.desktop`, Debian aveva le sue: `?package(xmms): needs="X11" title="XMMS" command="/usr/bin/xmms"`.
+fn scheda_di_una_volta(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, String)> {
+    let t: String = fuori.iter().filter(|f| f.0.contains("/menu/")).map(|f| String::from_utf8_lossy(&f.1).replace("\\\n", " ") + "\n").collect();
+    let v = t.lines().filter(|l| l.starts_with('?')).filter_map(|l| {
+        let c = |k: &str| {
+            let r = l.split_once(&format!("{k}="))?.1;
+            Some(if let Some(r) = r.strip_prefix('"') { r.split('"').next()? } else { r.split_whitespace().next()? }.to_string())
+        };
+        let comando = c("command")?;
+        let nome = comando.split_whitespace().next()?.rsplit('/').next()?.to_string();
+        Some((comando.contains(' '), (c("title")?, nome, !c("needs")?.eq_ignore_ascii_case("x11"), String::new())))
+    });
+    Some(v.min_by_key(|s| s.0)?.1)
 }
 
 #[cfg(test)]

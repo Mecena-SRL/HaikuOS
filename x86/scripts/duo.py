@@ -31,6 +31,7 @@ class Vm:
                 "-drive", f"file={data},format=raw,if=none,id=d1", "-device", "ahci,id=ahci", "-device", "ide-hd,drive=d1,bus=ahci.0",
                 "-m", "512M", "-display", "none", "-device", "VGA,vgamem_mb=16", "-no-reboot",
                 "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,id=net0",
+                "-audiodev", "none,id=a0", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a0",
                 "-serial", f"file:{self.log}", "-qmp", f"unix:{sock},server,nowait"]
         for k, v in (("seme", bytes([seme]).decode("latin1")), ("incolla", clip)):
             if v:

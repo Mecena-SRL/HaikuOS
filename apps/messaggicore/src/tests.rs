@@ -307,7 +307,7 @@ fn trama_passa_dal_relay() {
         let mb: [u8; 32] = cifra::unhex(&peer).unwrap().try_into().unwrap();
         assert!(relay.put(mb, 5, &cifra::unhex(&wire).unwrap()));
     }
-    assert_eq!(relay.waiting(), 1);
+    assert_eq!(relay.waiting(), 2, "il nome e il messaggio");
     let mb = b.vault.as_ref().unwrap().mailbox();
     for blob in relay.take(&mb, 6) {
         assert!(b.receive_wire(&cifra::hex(&blob)));
@@ -705,7 +705,7 @@ fn carta_arriva_su_trama() {
     assert!(a.accept_invite(&b.invite().unwrap(), "B"));
     type_(&mut a, "/luogo Bar | via Roma");
     a.key(13);
-    assert_eq!(deliver(&mut a, &mut [&mut b]), 2, "la prechiave e la carta");
+    assert_eq!(deliver(&mut a, &mut [&mut b]), 3, "prechiave, nome e carta");
     b.accept();
     assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
 }
@@ -1057,4 +1057,153 @@ fn silenzia_e_blocca() {
     p[0].menu(16);
     again.load(&p[0].save());
     assert_eq!(again.chats[0].quiet, 1);
+}
+
+#[test]
+fn vocale_col_microfono_al_posto_di_invia() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.out.clear();
+    paint(&mut a);
+    let mic = a.hits.iter().find(|h| h.1 == Hit::Micro).unwrap().0;
+    a.key(K_CLICK | (mic[0] as u32 + 2) << 12 | (mic[1] as u32 + 2));
+    paint(&mut a);
+    assert!(a.voice == Some(0) && a.hits.iter().any(|h| h.1 == Hit::Annulla));
+    let send = a.hits.iter().find(|h| h.1 == Hit::Send).unwrap().0;
+    a.key(K_CLICK | (send[0] as u32 + 2) << 12 | (send[1] as u32 + 2));
+    assert!(a.voice_done);
+    a.voice = None;
+    assert!(a.attach("Vocale-1-2.wav", &[0; 44 + 8000 * 12]));
+    assert_eq!(a.cur().unwrap().msgs.last().unwrap().text, "Vocale 0:12");
+    // Dopo il riavvio il vocale si riconosce ancora (e si può riascoltare).
+    let key = a.cur().unwrap().msgs.last().unwrap().att;
+    let mut c = trama(1);
+    c.load(&a.save());
+    assert!(c.chats.iter().flat_map(|c| &c.msgs).any(|m| m.att == key && key != 0));
+    assert!(is_voice("Vocale-1-2.wav") && !is_voice("Vocale-../x.wav"));
+}
+
+#[test]
+fn profilo_il_nome_arriva_con_la_tilde_e_resta() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.account = "Anna".into();
+    a.told.clear();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.out.clear();
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().any(|c| c.name == "~Anna"), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    let mut c = trama(2);
+    c.load(&b.save());
+    assert!(c.chats.iter().any(|c| c.name == "~Anna"));
+    // Chi non vuole dirlo, non lo dice.
+    a.compose = "/profilo -".into();
+    a.send();
+    assert_eq!(a.my_name(), "");
+    let mut s = trama(3);
+    s.receive(Chan::Sms, "+39 333 1234567", "+39 333 1234567", "ciao");
+    assert!(s.from_book(|_| Some("Carla".into())));
+    assert_eq!(s.chats[0].name, "Carla");
+}
+
+#[test]
+fn copia_e_ripristino_senza_sessioni() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    // La busta col nome e l'invito, rimasta in coda dal primo messaggio.
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    let give = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, _, w) in core::mem::take(&mut from.out) {
+            to.receive_wire(&w);
+        }
+    };
+    let scrivi = |m: &mut Messaggi, t: &str| {
+        m.sel = m.chats.first().map(|c| c.id);
+        m.compose = t.into();
+        m.send();
+    };
+    let has = |m: &Messaggi, t: &str| m.chats.iter().flat_map(|c| &c.msgs).any(|x| x.text == t);
+    give(&mut b, &mut a);
+    scrivi(&mut a, "prima");
+    give(&mut a, &mut b);
+    scrivi(&mut b, "risposta");
+    give(&mut b, &mut a);
+    let copy = a.copy_text();
+    assert!(!copy.lines().any(|l| l.starts_with("P ")), "{copy}");
+    let old = a.copy_text();
+    // Apparecchio nuovo, con un altro seme.
+    let mut n = trama(9);
+    n.restore(&old, 7);
+    assert_eq!(n.vault.as_ref().unwrap().address(), a.vault.as_ref().unwrap().address());
+    assert!(has(&n, "prima") && has(&n, "risposta"));
+    scrivi(&mut n, "dal nuovo");
+    give(&mut n, &mut b);
+    assert!(has(&b, "dal nuovo"));
+    scrivi(&mut b, "ti leggo");
+    give(&mut b, &mut n);
+    assert!(has(&n, "ti leggo"));
+    // Anche chi era stato invitato ricomincia: ha l'invito dell'altro, arrivato col nome.
+    let mut m = trama(8);
+    m.restore(&b.copy_text(), 9);
+    scrivi(&mut m, "anch'io");
+    give(&mut m, &mut n);
+    assert!(has(&n, "anch'io"));
+}
+
+#[test]
+fn profilo_senza_nome_manda_solo_l_invito() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.told.clear();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().all(|c| !c.name.starts_with('~')), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    assert!(b.names.is_empty(), "{:?}", b.names);
+}
+
+#[test]
+fn chiamata_invito_accetto_e_chiudi() {
+    use crate::chiamata::Voce;
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let pass = |from: &mut Messaggi, to: &mut Messaggi| {
+        for (_, w) in core::mem::take(&mut from.ring) {
+            to.receive_wire(&w);
+        }
+    };
+    (a.now_s, b.now_s) = (1000, 1001);
+    a.sel = a.chats.first().map(|c| c.id);
+    a.start_call();
+    assert!(matches!(a.voce.pop(), Some(Voce::Prepara(_))));
+    a.call_ready(([10, 0, 0, 1], 4000), 1000);
+    pass(&mut a, &mut b);
+    assert!(matches!(b.voce.pop(), Some(Voce::Squilla(_))));
+    b.call_ready(([10, 0, 0, 2], 5000), 1002);
+    let Some(Voce::Avvia(k, r)) = b.voce.pop() else { panic!() };
+    assert_eq!(r, ([10, 0, 0, 1], 4000));
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Avvia(k, ([10, 0, 0, 2], 5000))));
+    b.call_closed();
+    pass(&mut b, &mut a);
+    assert_eq!(a.voce.pop(), Some(Voce::Chiudi));
+    assert!(a.call.is_none() && b.call.is_none());
+    // Senza risposta si smette; un invito vecchio non squilla.
+    a.start_call();
+    a.call_ready(([10, 0, 0, 1], 4000), 2000);
+    a.call_tick(2061);
+    assert!(a.call.is_none());
+    a.ring.truncate(1);
+    b.now_s = 2500;
+    pass(&mut a, &mut b);
+    assert!(b.call.is_none() && b.chats.iter().flat_map(|c| &c.msgs).any(|m| m.text == "Chiamata persa"));
 }

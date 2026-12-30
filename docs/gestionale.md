@@ -70,10 +70,36 @@ Documenti o crea «Archivio.hbase» al primo cambio; ogni cambio va nel file e s
   la tabella diventa «Clienti 2» e i collegamenti la seguono (`add_tables`).
 - **Importa da Scaricati** (CSV ed Excel): ogni file diventa una tabella; la prima riga dà i nomi, il tipo si
   indovina (numeri anche all'italiana, `1.200` = milleduecento; date). Excel passa dal lettore di Griglia:
-  per ora 64 righe e 26 colonne, celle di 24 lettere.
+  al più 10.000 righe e 64 colonne del primo foglio.
 - **Grafici**: `as: chart` (anche nei blocchi ```` ```view ```` di Appunti) = una barra per gruppo, lunga quanto
   il primo `calc` o il numero di righe (`View::chart`).
-- **Esporta** la vista aperta in PDF (colonne allineate, 48 righe per pagina) o CSV, in Documenti.
+- **Esporta** la vista aperta in PDF (colonne allineate, 48 righe per pagina), CSV o Excel, in Documenti.
+- **Senza scrivere regole**: un clic sull'intestazione ordina (su, giù, niente); ☰ Campi: ordina, «Solo le
+  righe con questo valore», togli ordine e filtro. ☰ Viste: mostra a tabella, lavagna, calendario o grafico,
+  raggruppa per il campo scelto, salva l'ordine come vista.
+- **Calendario**: il mese con le righe nel loro giorno; due tocchi su un giorno vuoto fanno una riga con quella
+  data. Sul telefono è l'elenco in ordine di data.
+- **Campi e tabelle**: cambiare tipo (i valori si rileggono), spostare, nascondere; rinominare aggiorna formule,
+  viste e somme; duplicare una riga (Ctrl+D); togliere una tabella (i collegamenti restano come testo).
 
-Poi: una tabella del Gestionale dentro una nota di Appunti, storico dei cambi, permessi per persona,
-automazioni, Excel senza i limiti di Griglia.
+## 5. C'è / manca (29/12/2026)
+
+Confronto con Airtable, NocoDB, Baserow e le basi di Notion.
+
+| Funzione | Noi |
+|---|---|
+| Tabelle, collegamenti, somme dai collegati, formule | c'è (formule solo di conto, niente testo o date) |
+| Griglia, lavagna, calendario, elenco (telefono), grafico | c'è |
+| Galleria, linea del tempo, mappa | manca |
+| Modulo per inserire i dati | c'è la scheda della riga; manca un modulo da dare ad altri |
+| Ordina, filtra, raggruppa senza scrivere regole | c'è (un filtro al volo per volta) |
+| Importa CSV ed Excel, esporta PDF, CSV, Excel | c'è (un foglio o una vista per volta) |
+| Allegati e immagini nelle righe | manca |
+| Valuta, percentuale, scelta multipla, valutazione | manca |
+| Copia e incolla di celle, più righe scelte insieme | manca |
+| Storico dei cambi e commenti per riga | manca (Annulla: 20 passi, finché l'app è aperta) |
+| Permessi, lavoro a più mani, collegamento ad altri programmi | manca |
+| Regole automatiche | in parte (avvisi e «metti campo = valore») |
+| Oltre qualche decina di migliaia di righe (file fino a 4 MB) | manca: serve un archivio con indici |
+
+Prossimi, in ordine: allegati, valuta, copia e incolla, storico.

@@ -79,7 +79,7 @@ pub struct Wnd {
     told: (i32, i32),
     /// `WM_SIZE` e `WM_MOVE` partono la prima volta che si mostra.
     fresh: bool,
-    props: Vec<(Vec<u16>, usize)>,
+    pub props: Vec<(Vec<u16>, usize)>,
     icons: [usize; 2],
     /// Le procedure che il programma le ha messo sopra (`SetWindowSubclass`).
     pub subs: Option<common::Subs>,
@@ -188,7 +188,7 @@ fn moved(s: &mut State, h: Hwnd) {
         w.dirty = Rect::size(r.w(), r.h());
         if w.open {
             // SAFETY: solo numeri.
-            unsafe { HaikuWindow(h as u32, 3, (r.l as u32 as usize) | (r.t as u32 as usize) << 32, (r.w() as u32 as usize) | (r.h() as u32 as usize) << 32) };
+            unsafe { HaikuPair(h as u32, 3, two(r.l, r.t), two(r.w(), r.h())) };
             // Senza titolo e grande come lo schermo: lo vuole tutto.
             let (sw, sh) = msg::screen();
             let full = w.style & 0xC0_0000 != 0xC0_0000 && w.owner == 0 && r.l <= 0 && r.t <= 0 && r.r >= sw && r.b >= sh;
@@ -209,16 +209,20 @@ unsafe fn screen(h: Hwnd) {
         // 1 si può ridimensionare, 2 è un menu o simile: senza titolo. Qt non dice di chi è un menu, solo che sta sopra
         // a tutto: è della finestra attiva.
         let (sw, sh) = msg::screen();
-        let owner = if w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh) && s.active != h { s.active } else { w.owner };
-        let popup = w.style & 0xC0_0000 != 0xC0_0000 && owner != 0;
-        Some((w.style & WS_VISIBLE != 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
+        let bare = w.style & 0xC0_0000 != 0xC0_0000;
+        // Lo stesso se il padrone è una finestra che non si vede.
+        let ghost = bare && s.wnds.get(w.owner).is_some_and(|o| o.parent == 0 && !o.open);
+        let owner = if (ghost || w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh)) && s.active != h { s.active } else { w.owner };
+        let popup = bare && owner != 0;
+        // Senza punti non c'è niente da mostrare: i programmi in Delphi ne tengono sempre una così.
+        Some((w.style & WS_VISIBLE != 0 && w.r.w() > 0 && w.r.h() > 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
     }) else { return };
     if on == open {
         return;
     }
     if on {
         let owner = st(|s| paint::top(s, owner));
-        HaikuWindow(h as u32, 0, wake, owner | (flags as usize) << 32);
+        HaikuPair(h as u32, 0, wake as u64, two(owner as i32, flags as i32));
         HaikuWindow(h as u32, 2, text.as_ptr() as usize, text.len());
         st(|s| { if let Some(w) = s.wnds.get_mut(h) { w.open = true; } moved(s, h) });
         menu::bar(h);
@@ -406,11 +410,12 @@ unsafe fn dying(h: Hwnd) {
 
 /// Un valore a 4 o 8 byte fra quelli in più di una finestra o di una classe.
 unsafe fn in_extra(v: &mut [u8], at: i32, n: usize, set: Option<isize>) -> isize {
+    let n = n.min(P);
     let Some(b) = v.get_mut(at as usize..(at as usize).wrapping_add(n)) else {
         SetLastError(1413);
         return 0;
     };
-    let mut old = [0u8; 8];
+    let mut old = [0u8; P];
     old[..n].copy_from_slice(b);
     if let Some(x) = set {
         b.copy_from_slice(&x.to_le_bytes()[..n]);
@@ -544,8 +549,8 @@ w! {
     /// Le scorciatoie da ogni programma: qui no, si dice che il posto è preso.
     fn RegisterHotKey(_h: Hwnd, _i: i32, _m: u32, _k: u32) -> i32 { SetLastError(1409); 0 }
     fn UnregisterHotKey(_h: Hwnd, _i: i32) -> i32 { 1 }
-    fn RegisterClassExW(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); register(&c.get(), units(c.get().name as *const u16), *(p.add(18) as *const usize), true) }
-    fn RegisterClassExA(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); let mut n = wide_ptr(c.get().name as *const u8); n.pop(); register(&c.get(), &n, *(p.add(18) as *const usize), false) }
+    fn RegisterClassExW(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); register(&c.get(), units(c.get().name as *const u16), *(p.add(off(18, 11)) as *const usize), true) }
+    fn RegisterClassExA(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); let mut n = wide_ptr(c.get().name as *const u8); n.pop(); register(&c.get(), &n, *(p.add(off(18, 11)) as *const usize), false) }
     fn RegisterClassW(c: *const ClassArgs) -> u16 { register(&*c, units((*c).name as *const u16), 0, true) }
     fn RegisterClassA(c: *const ClassArgs) -> u16 { let mut n = wide_ptr((*c).name as *const u8); n.pop(); register(&*c, &n, 0, false) }
     fn UnregisterClassW(n: *const u16, inst: usize) -> i32 {
@@ -559,9 +564,8 @@ w! {
         let name = name_of(n as usize);
         st(|s| class(s, &name, inst).map_or(0, |i| {
             let c = &s.classes[i];
-            let v = [c.style as usize, c.proc, c.data.len() | c.extra << 32, c.inst, c.icon, c.cursor, c.brush, c.menu, n as usize, c.small];
-            *p.add(1) = v[0] as u32;
-            (1..10).for_each(|k| (p.add(2 * k) as *mut usize).write_unaligned(v[k]));
+            let v = pack(&[D(*p), D(c.style), Q(c.proc), D(c.data.len() as u32), D(c.extra as u32), Q(c.inst), Q(c.icon), Q(c.cursor), Q(c.brush), Q(c.menu), Q(n as usize), Q(c.small)]);
+            core::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, p as *mut u8, P * v.len());
             1
         }))
     }
@@ -569,7 +573,8 @@ w! {
         let mut b = [0u32; 20];
         let r = GetClassInfoExW(inst, n, b.as_mut_ptr());
         *p = b[1];
-        core::ptr::copy_nonoverlapping(b.as_ptr().add(2), p.add(2), 16);
+        // La stessa senza misura né icona piccola: a 32 bit comincia subito dopo.
+        core::ptr::copy_nonoverlapping(b.as_ptr().add(2), p.add(off(2, 1)), off(16, 9));
         r
     }
     fn GetClassInfoExA(inst: usize, n: *const u8, p: *mut u32) -> i32 { if is_num(n as usize) { GetClassInfoExW(inst, n as *const u16, p) } else { GetClassInfoExW(inst, wide_ptr(n).as_ptr(), p) } }
@@ -638,6 +643,9 @@ w! {
             }
         } else if on && !matches!(how, 4 | 7 | 8) {
             nested(h);
+        } else if !on && { let f = st(|s| s.focus); f != 0 && (f == h || IsChild(h, f) != 0) } {
+            // Nascosto chi ha la tastiera, la prende la finestra che lo contiene.
+            focus(bare(GetAncestor(h, 1)));
         }
         was as i32
     }
@@ -684,6 +692,7 @@ w! {
                 }
             }
         });
+        if r != old { screen(h); }
         if p.flags & 0x40 != 0 {
             ShowWindow(h, if p.flags & 0x10 != 0 { 8 } else { 5 });
         } else if p.flags & 0x80 != 0 {
@@ -818,7 +827,8 @@ w! {
     fn SetUserObjectInformationW(_h: usize, _k: i32, _p: usize, _n: u32) -> i32 { 1 }
     fn WaitForInputIdle(_p: usize, _ms: u32) -> u32 { 0 }
     /// Un programma non spegne il computer, e non preme i tasti al posto della persona.
-    fn ExitWindowsEx(_how: u32, _why: u32) -> i32 { 0 }
+    /// Un programma di installazione che vuole riavviare il computer: qui ha già finito.
+    fn ExitWindowsEx(_how: u32, _why: u32) -> i32 { (GetEnvironmentVariableW(wide(b"__COMPAT_LAYER\0").as_ptr(), core::ptr::null_mut(), 0) != 0) as i32 }
     fn keybd_event(_k: u8, _s: u8, _f: u32, _x: usize) {}
     /// `UOI_FLAGS`: si vede; `UOI_NAME`.
     fn GetUserObjectInformationW(_h: usize, k: i32, o: *mut u8, n: u32, need: *mut u32) -> i32 {
@@ -906,6 +916,8 @@ w! {
     fn SetClassLongPtrA(h: Hwnd, i: i32, v: isize) -> isize { class_long(h, i, 8, Some(v)) }
     fn GetClassLongW(h: Hwnd, i: i32) -> u32 { class_long(h, i, 4, None) as u32 }
     fn GetClassLongA(h: Hwnd, i: i32) -> u32 { class_long(h, i, 4, None) as u32 }
+    fn SetClassLongW(h: Hwnd, i: i32, v: u32) -> u32 { class_long(h, i, 4, Some(v as isize)) as u32 }
+    fn SetClassLongA(h: Hwnd, i: i32, v: u32) -> u32 { class_long(h, i, 4, Some(v as isize)) as u32 }
     fn SetPropW(h: Hwnd, n: *const u16, v: usize) -> i32 { let k = prop(n as usize); st(|s| s.wnds.get_mut(h).map_or(0, |w| { w.props.retain(|p| p.0 != k); w.props.push((k, v)); 1 })) }
     fn GetPropW(h: Hwnd, n: *const u16) -> usize { let k = prop(n as usize); st(|s| s.wnds.get(h).and_then(|w| w.props.iter().find(|p| p.0 == k)).map_or(0, |p| p.1)) }
     fn RemovePropW(h: Hwnd, n: *const u16) -> usize { let k = prop(n as usize); st(|s| s.wnds.get_mut(h).and_then(|w| w.props.iter().position(|p| p.0 == k).map(|i| w.props.remove(i).1)).unwrap_or(0)) }
@@ -1018,6 +1030,29 @@ w! {
     fn SetProcessDPIAware() -> i32 { 1 }
     fn SetProcessDpiAwarenessContext(_c: usize) -> i32 { 1 }
     fn SetThreadDpiAwarenessContext(c: usize) -> usize { c }
+    /// Il contesto è sempre quello del sistema (-2): un punto è un punto.
+    fn GetThreadDpiAwarenessContext() -> usize { !1 }
+    fn GetWindowDpiAwarenessContext(_h: Hwnd) -> usize { !1 }
+    fn GetDpiAwarenessContextForProcess(_p: usize) -> usize { !1 }
+    fn AreDpiAwarenessContextsEqual(a: usize, b: usize) -> i32 { (a == b) as i32 }
+    fn IsValidDpiAwarenessContext(_c: usize) -> i32 { 1 }
+    fn GetAwarenessFromDpiAwarenessContext(_c: usize) -> i32 { 1 }
+    fn GetDpiFromDpiAwarenessContext(_c: usize) -> u32 { 96 }
+    fn GetSystemDpiForProcess(_p: usize) -> u32 { 96 }
+    fn EnableNonClientDpiScaling(_h: Hwnd) -> i32 { 1 }
+    fn PhysicalToLogicalPoint(_h: Hwnd, _p: usize) -> i32 { 1 }
+    fn LogicalToPhysicalPoint(_h: Hwnd, _p: usize) -> i32 { 1 }
+    fn GetGestureInfo(_h: usize, _o: usize) -> i32 { SetLastError(6); 0 }
+    fn GetGestureExtraArgs(_h: usize, _n: u32, _o: usize) -> i32 { SetLastError(6); 0 }
+    fn CloseGestureInfoHandle(_h: usize) -> i32 { 1 }
+    fn AnyPopup() -> i32 { st(|s| s.tops.iter().any(|&t| s.wnds.get(t).is_some_and(|w| w.owner != 0 && w.open))) as i32 }
+    fn LockWorkStation() -> i32 { 0 }
+    fn LockSetForegroundWindow(_k: u32) -> i32 { 1 }
+    fn EndTask(h: Hwnd, _a: i32, _f: i32) -> i32 { msg::PostMessageW(h, 0x10, 0, 0) }
+    fn GetProcessDefaultLayout(o: *mut u32) -> i32 { *o = 0; 1 }
+    fn SetSystemCursor(_c: usize, _k: u32) -> i32 { 1 }
+    fn PaintDesktop(_h: usize) -> i32 { 1 }
+    fn SoundSentry() -> i32 { 1 }
     fn GetDpiForWindow(_h: Hwnd) -> u32 { 96 }
     fn GetDpiForSystem() -> u32 { 96 }
     fn IsProcessDPIAware() -> i32 { 1 }
@@ -1047,6 +1082,8 @@ w! {
     fn DefWindowProcA(h: Hwnd, m: u32, w: usize, l: isize) -> isize { ansi::to_wide(DefWindowProcW, h, m, w, l) }
     fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
         match m {
+            // Chi li manda a mano, senza la struttura che portano (Delphi): niente da fare.
+            0x47 | 0x81 if l == 0 => 0,
             // Nascita: il nome diventa il testo.
             0x81 => {
                 let c = &*(l as *const Create);
@@ -1055,7 +1092,7 @@ w! {
                 1
             }
             0xC => {
-                let t = units(l as *const u16).to_vec();
+                let t = if l == 0 { Vec::new() } else { units(l as *const u16).to_vec() };
                 let open = st(|s| s.wnds.get_mut(h).is_some_and(|w| { w.text = t.clone(); w.open }));
                 if open {
                     HaikuWindow(h as u32, 2, t.as_ptr() as usize, t.len());

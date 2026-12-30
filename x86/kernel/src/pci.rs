@@ -5,12 +5,13 @@ use haiku_profile::hw::pci as pcid;
 
 #[cfg(target_arch = "aarch64")]
 pub use crate::ecam::{read, write};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub use ports::{read, write};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use crate::console;
+use core::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod ports {
     use crate::io::{inl, outl};
 
@@ -80,11 +81,29 @@ pub fn scan(mut f: impl FnMut(Dev)) {
     scan_bus(0, &mut seen, &mut f);
 }
 
+/// Bus dietro le porte hotplug (`pcie.rs`): ciò che arriva lì non è dei driver di avvio, che gli
+/// darebbero memoria di sistema. Chi cerca le sue schede non li vede.
+static EXTERNAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+pub fn set_external(first: u8, last: u8) {
+    for b in first..=last {
+        EXTERNAL[b as usize / 64].fetch_or(1 << (b % 64), Ordering::Relaxed);
+    }
+}
+
+fn external(bus: u8) -> bool {
+    // Nella prova il dock è già attaccato all'avvio: i driver di avvio non devono prenderlo.
+    EXTERNAL[bus as usize / 64].load(Ordering::Relaxed) & 1 << (bus % 64) != 0 || cfg!(feature = "pcie-test") && bus > 0
+}
+
 fn scan_bus(bus: u8, seen: &mut [u64; 4], f: &mut impl FnMut(Dev)) {
     if seen[bus as usize / 64] & 1 << (bus % 64) != 0 {
         return;
     }
     seen[bus as usize / 64] |= 1 << (bus % 64);
+    if external(bus) {
+        return;
+    }
     for dev in 0..32u8 {
         if read(bus, dev, 0, 0) & 0xFFFF == 0xFFFF {
             continue;
@@ -129,7 +148,7 @@ pub fn bar(d: Dev, n: u8) -> (u64, u64) {
 }
 
 /// Nome leggibile della classe, solo per il log di avvio.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn class_name(d: Dev) -> &'static str {
     match (d.class, d.sub, d.prog_if) {
         (0x01, 0x06, _) => "SATA AHCI",
@@ -144,7 +163,7 @@ pub fn class_name(d: Dev) -> &'static str {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn report() -> u32 {
     let mut n = 0;
     scan(|d| {

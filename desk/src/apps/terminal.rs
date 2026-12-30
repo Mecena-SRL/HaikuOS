@@ -284,6 +284,30 @@ impl Shell {
     /// Un passo della risposta dell'IA, che si allunga riga per riga.
     fn rispondi(&mut self) -> bool {
         use crate::ia::Passo;
+        if let (Some(d), Some((stato, _))) = (&mut self.sh.detta, &mut self.sh.ia) {
+            let esito = d.passo().and_then(|fine| {
+                if !fine {
+                    return Ok(false);
+                }
+                if !d.sentito() {
+                    return Err("Non ho sentito niente");
+                }
+                crate::ia::ascolta(&d.suono, crate::ia::HZ as u32).map(|()| true)
+            });
+            *stato = crate::lang::tr("Ti ascolto… finisco quando fai una pausa").into();
+            match esito {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.sh.detta = None;
+                    *stato = "…".into();
+                }
+                Err(e) => {
+                    (self.sh.detta, self.sh.ia) = (None, None);
+                    self.out(crate::lang::tr(e), ERR);
+                }
+            }
+            return true;
+        }
         let mut s = String::new();
         let esito = crate::ia::passo(&mut s);
         let Some((stato, iniziata)) = &mut self.sh.ia else { return false };
@@ -1021,7 +1045,7 @@ impl Terminal {
         }
         if v.sh.ia.is_some() && k == Key::Char('c') && m.ctrl && !m.shift {
             crate::ia::ferma();
-            v.sh.ia = None;
+            (v.sh.ia, v.sh.detta) = (None, None);
             v.out("^C", DIM);
             return true;
         }

@@ -92,6 +92,15 @@ impl Shot {
         }
     }
 
+    /// I piani com'escono dal decoder, se ne ha.
+    pub fn yuv(&self) -> Option<hvideo::color::Yuv<'_>> {
+        match self {
+            Shot::Film(f) => Some(f.yuv()),
+            Shot::Yuv(f) => Some(f.view()),
+            Shot::Rgb(_) => None,
+        }
+    }
+
     /// Portato a `w`×`h` pixel: costa quanto quelli, non quanto il fotogramma.
     pub fn image(&self, w: u32, h: u32) -> Image {
         self.part((w, h), [0, 0, w, h])
@@ -104,6 +113,20 @@ impl Shot {
             Shot::Yuv(f) => paint(&f.view(), size, r),
             Shot::Rgb(i) if (i.w, i.h) == size => image::ops::crop(i, r[0], r[1], r[2], r[3]),
             Shot::Rgb(i) => image::ops::crop(&image::ops::resize(i, size.0, size.1, image::ops::Filter::Bilinear), r[0], r[1], r[2], r[3]),
+        }
+    }
+
+    /// Dipinge il fotogramma portato a `w`×`h` in `out`, righe da `w` pixel: niente memoria in più.
+    pub fn paint(&self, w: u32, h: u32, out: &mut [u32]) {
+        let (size, r) = ((w as usize, h as usize), [0, 0, w as usize, h as usize]);
+        match self {
+            Shot::Film(f) => f.yuv().paint(size, r, out, w as usize, hvideo::team()),
+            Shot::Yuv(f) => f.view().paint(size, r, out, w as usize, hvideo::team()),
+            Shot::Rgb(_) => {
+                let i = self.image(w, h);
+                let n = i.px.len().min(out.len());
+                out[..n].copy_from_slice(&i.px[..n]);
+            }
         }
     }
 

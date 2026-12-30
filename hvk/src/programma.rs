@@ -6,7 +6,7 @@ use crate::traduci::{Giro, Mondo, Studio, Vuoto};
 use crate::U;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{sync::Arc, vec, vec::Vec};
-use h3d::programmi::SALVATE;
+use h3d::programmi::{Forma, Geometria, Salvati, SALVATE};
 use haiku_gpu::typed::{Shader, Writer};
 use haiku_gpu::{cpu, GROUP};
 
@@ -40,6 +40,10 @@ pub struct Numero {
     pub interno: Option<(u32, u32)>,
     /// Se no, il suo posto: quattro numeri per `Location`.
     pub posto: u32,
+    /// Di che vertice, per un programma di geometria: gli entrano quelli di tutta la figura. E di quale delle file che crea; per uno di
+    /// pixel, 1 è il secondo colore, quello che pesa.
+    pub vertice: u32,
+    pub fila: u32,
     pub sfuma: Sfuma,
     pub punto: Punto,
 }
@@ -60,6 +64,8 @@ pub struct Risorsa {
 pub(crate) const OPACO: u32 = !0;
 /// Modo di un programma: ciò che esce va anche in memoria.
 const SALVA: u32 = 11;
+/// Che programma è quello di geometria (`ExecutionModel`).
+const GEOMETRIA: u32 = 3;
 /// Numeri che un programma può tenere fra le sue variabili.
 const VARIABILI: u32 = 1 << 16;
 
@@ -74,9 +80,11 @@ pub struct Programma<'m> {
     escono: Vec<(u32, Numero)>,
     /// I posti di ciò che esce con un valore già dall'inizio.
     valgono: BTreeSet<u32>,
-    /// Ciò che esce e va anche in memoria: il suo posto, in quale memoria, a che parola di ogni vertice. E quante ne ha un vertice.
+    /// Ciò che esce e va anche in memoria: il suo posto, in quale memoria, a che parola di ogni vertice. E di ogni memoria quante ne ha
+    /// un vertice, e di che fila è.
     salvati: Vec<(u32, [u32; 2])>,
     passi: [u32; SALVATE],
+    file: [u32; SALVATE],
     /// Il primo posto delle variabili di tutto il programma, e quanti posti sono.
     pub(crate) posti: BTreeMap<u32, u32>,
     pub(crate) molti: u32,
@@ -100,6 +108,7 @@ impl<'m> Programma<'m> {
             valgono: BTreeSet::new(),
             salvati: Vec::new(),
             passi: [0; SALVATE],
+            file: [0; SALVATE],
             posti: BTreeMap::new(),
             molti: 1,
             divise: BTreeMap::new(),
@@ -149,10 +158,10 @@ impl<'m> Programma<'m> {
     pub(crate) fn usciti(&self) -> impl Iterator<Item = &(u32, Numero)> {
         self.escono.iter().filter(|e| self.valgono.contains(&e.0) || self.studio.scritto(e.0))
     }
-    /// I numeri da salvare in memoria: quale di [`Programma::escono`] (niente, se nessuno gli dà un valore), in quale memoria e a che
-    /// parola di ogni vertice. E quante parole ha un vertice in ogni memoria.
-    pub fn salvati(&self) -> (Vec<(Option<usize>, [u32; 2])>, [u32; SALVATE]) {
-        (self.salvati.iter().map(|s| (self.usciti().position(|e| e.0 == s.0), s.1)).collect(), self.passi)
+    /// I numeri da salvare in memoria: per ognuno, quale di [`Programma::escono`] è (niente, se nessuno gli dà un valore).
+    pub fn salvati(&self) -> (Vec<Option<usize>>, Salvati) {
+        let quali = self.salvati.iter().map(|s| self.usciti().position(|e| e.0 == s.0)).collect();
+        (quali, Salvati { quali: self.salvati.iter().map(|s| s.1).collect(), passi: self.passi, file: self.file })
     }
     /// Il programma può buttare dei pixel?
     pub fn butta(&self) -> bool {
@@ -165,6 +174,23 @@ impl<'m> Programma<'m> {
     /// Il suo ingresso chiede di essere eseguito in quel modo (`ExecutionMode`)?
     pub fn modo(&self, quale: u32) -> bool {
         self.m.modo(self.ingresso.funzione, quale).is_some()
+    }
+    /// Che cosa vuole e che cosa crea un programma di geometria, se si disegna quella fila.
+    pub fn geometria(&self, disegna: u32) -> Option<Geometria> {
+        let trova = |quali: &[(u32, u32)]| quali.iter().find(|q| self.modo(q.0)).map(|q| q.1);
+        let numero = |q| self.m.modo(self.ingresso.funzione, q).and_then(|w| w.first().copied());
+        let forma = match trova(&[(27, 1), (28, 2), (29, 3)])? {
+            1 => Forma::Punti,
+            2 => Forma::Linee,
+            _ => Forma::Triangoli,
+        };
+        let entrano = trova(&[(19, 1), (20, 2), (21, 4), (22, 3), (23, 6)])?;
+        // Chi dà vertici a una fila la nomina con una costante.
+        let usate = self.alberi.values().filter(|a| !a.1.is_empty()).flat_map(|a| &self.m.funzioni[a.0].blocchi).flat_map(|b| &b.istr);
+        let nominate = usate.filter(|i| matches!(i.op, 220 | 221)).filter_map(|i| self.costante(*self.m.di(i).first()?).ok());
+        let file = nominate.fold(disegna, u32::max).checked_add(1)?;
+        let e = Geometria { entrano, giri: numero(0).unwrap_or(1), vertici: numero(26)?, forma, file, disegna };
+        Some(e).filter(|_| self.ingresso.modello == GEOMETRIA && file <= SALVATE as u32)
     }
     /// Fili di un blocco nelle tre direzioni, per un programma di calcolo.
     pub fn blocco(&self) -> [u32; 3] {
@@ -296,7 +322,13 @@ impl<'m> Programma<'m> {
                 self.posti.insert(i.id, da);
                 if c != classe::PRIVATA {
                     let mut numeri = Vec::new();
-                    self.numera(t, i.id, &mut numeri)?;
+                    // A un programma di geometria arriva una fila, con un vertice dopo l'altro.
+                    match *self.m.tipo(t)? {
+                        Tipo::Array(e, n) if c == classe::ENTRA && self.ingresso.modello == GEOMETRIA => {
+                            (0..self.costante(n)?).try_for_each(|vertice| self.numera(e, i.id, vertice, &mut numeri))?;
+                        }
+                        _ => self.numera(t, i.id, 0, &mut numeri)?,
+                    }
                     let numeri = numeri.into_iter().enumerate().map(|(k, v)| (da + k as u32, v));
                     if self.m.di(i).len() > 1 {
                         self.valgono.extend(da..da + n);
@@ -331,6 +363,7 @@ impl<'m> Programma<'m> {
             let (Some(byte), Some(passo)) = (d(deco::DA), d(deco::SALVA_PASSO).filter(|p| *p > 0)) else { return Ok(()) };
             let quale = d(deco::SALVA_IN).unwrap_or(0).saturating_add(fila);
             *self.passi.get_mut(quale as usize).ok_or(Errore::Rotto("una memoria di troppo per i vertici"))? = passo / 4;
+            self.file[quale as usize] = d(deco::FILA).unwrap_or(0);
             self.salvati.extend((0..n).map(|k| (posto + k, [quale, byte / 4 + k])));
             Ok(())
         };
@@ -356,9 +389,9 @@ impl<'m> Programma<'m> {
     }
 
     /// I numeri di una variabile che entra o esce, uno per uno.
-    fn numera(&self, t: u32, id: u32, numeri: &mut Vec<Numero>) -> Esito<()> {
+    fn numera(&self, t: u32, id: u32, vertice: u32, numeri: &mut Vec<Numero>) -> Esito<()> {
         let d = |q| self.m.deco(id, q);
-        let numero = come(d, Numero::default());
+        let numero = come(d, Numero { vertice, ..Default::default() });
         match d(deco::INTERNO) {
             Some(q) => numeri.extend((0..self.larghi(t)?).map(|k| Numero { interno: Some((q, k)), ..numero })),
             None => self.cammina(t, &mut Numero { posto: d(deco::POSTO).unwrap_or(0) * 4 + d(deco::PEZZO).unwrap_or(0), ..numero }, numeri)?,
@@ -384,7 +417,8 @@ impl<'m> Programma<'m> {
                 for (k, &e) in membri.iter().enumerate() {
                     let d = |q| self.m.deco_membro(t, k as u32, q);
                     if let Some(q) = d(deco::INTERNO) {
-                        numeri.extend((0..self.larghi(e)?).map(|k| Numero { interno: Some((q, k)), ..*da }));
+                        let fila = d(deco::FILA).unwrap_or(da.fila);
+                        numeri.extend((0..self.larghi(e)?).map(|k| Numero { interno: Some((q, k)), fila, ..*da }));
                         continue;
                     }
                     let prima = *da;
@@ -394,7 +428,7 @@ impl<'m> Programma<'m> {
                     da.posto += d(deco::PEZZO).unwrap_or(0);
                     *da = come(d, *da);
                     self.cammina(e, da, numeri)?;
-                    (da.sfuma, da.punto) = (prima.sfuma, prima.punto);
+                    (da.sfuma, da.punto, da.fila) = (prima.sfuma, prima.punto, prima.fila);
                 }
             }
             _ => return Err(Errore::Manca("una variabile di questo tipo", t)),
@@ -408,7 +442,7 @@ fn come(d: impl Fn(u32) -> Option<u32>, n: Numero) -> Numero {
     let trova = |q: u32| d(q).is_some();
     let sfuma = if trova(deco::PIATTO) { Sfuma::Piatto } else if trova(deco::SENZA_PROSPETTIVA) { Sfuma::Dritto } else { n.sfuma };
     let punto = if trova(deco::CAMPIONE) { Punto::Campione } else if trova(deco::COPERTO) { Punto::Coperto } else { n.punto };
-    Numero { sfuma, punto, ..n }
+    Numero { sfuma, punto, fila: d(deco::FILA).or_else(|| d(deco::SECONDO)).unwrap_or(n.fila), ..n }
 }
 
 /// Un mondo in cui tutto vale zero: basta per studiare un programma e per contare le sue costanti.

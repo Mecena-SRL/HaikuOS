@@ -10,6 +10,7 @@ mod studiomode;
 mod diskmode;
 mod installmode;
 mod pacco;
+mod dizionario;
 mod grandi;
 mod update;
 mod ata;
@@ -28,11 +29,12 @@ mod e820;
 mod mem;
 mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
 mod pcie;
+mod hotdisk;
 mod agpu;
 mod ahci;
 mod timer;
@@ -42,6 +44,7 @@ mod desk;
 mod scrivania;
 mod driver;
 mod ia;
+mod hv;
 mod processo;
 mod kfs;
 mod idt;
@@ -106,9 +109,11 @@ mod kpti;
 mod spectre;
 mod linux;
 mod linuxnet;
+mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
+mod amdvi;
 mod iommu;
 
 use core::arch::asm;
@@ -253,6 +258,7 @@ pub extern "C" fn kmain() -> ! {
     }
     snd::init();
     let cores = smp::start();
+    misure::parti();
     microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -492,12 +498,15 @@ pub extern "C" fn kmain() -> ! {
     blkdev::selftest();
     #[cfg(feature = "iommu")]
     console::puts(match blkdev::iommu_selftest() {
+        Some(true) if amdvi::on() => "[ok] IOMMU: AMD-Vi attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
         Some(true) => "[ok] IOMMU: VT-d attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
         Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
-        None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
+        None => "[avviso] IOMMU: unità o disco AHCI assente\n",
     });
     // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
     pcie::init();
+    #[cfg(feature = "android-test")]
+    linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
@@ -590,6 +599,8 @@ pub extern "C" fn kmain() -> ! {
                 driver::prova();
                 #[cfg(feature = "wl-prova")]
                 driver::prova_wl();
+                #[cfg(feature = "vm-prova")]
+                hv::prova();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));

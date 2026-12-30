@@ -9,7 +9,7 @@ use crate::dom::{Element, Namespace};
 pub struct Face(pub Def, pub &'static str, pub &'static str, pub &'static str, pub &'static [Def]);
 
 pub fn illegal(it: &mut Interp, _: &Value, _: &[Value]) -> Res {
-    let name = it.callee.map_or("", |c| if let Kind::Native(d) = it.heap[c].kind { d.0 } else { "" });
+    let name = it.called();
     it.fail("TypeError", &brief!("Failed to construct '{name}': Illegal constructor"))
 }
 /// Un'interfaccia che la pagina non può costruire.
@@ -50,7 +50,7 @@ pub static FACES: &[Face] = &[
         ~ariaKeyShortcuts ~ariaLabel ~ariaLevel ~ariaLive ~ariaModal ~ariaMultiLine ~ariaMultiSelectable ~ariaOrientation ~ariaPlaceholder ~ariaPosInSet ~ariaPressed ~ariaReadOnly ~ariaRequired ~ariaRoleDescription ~ariaRowCount \
         ~ariaRowIndex ~ariaRowSpan ~ariaSelected ~ariaSetSize ~ariaSort ~ariaValueMax ~ariaValueMin ~ariaValueNow ~ariaValueText id className=class slot &classList=class &part", node::ELEMENT),
     Face(Def("HTMLElement", 0, node::html_ctor), "Element", "article section nav aside header footer main address figure figcaption b i u s em strong small sub sup code kbd samp var mark abbr cite dfn bdi bdo ruby rt rp rb rtc wbr noscript noembed noframes acronym basefont big center dd dt nobr plaintext \
-        strike tt hgroup search summary", "title lang !dir:,ltr,rtl,auto ?hidden ?inert ?autofocus accessKey nonce !inputMode:,none,text,tel,url,email,numeric,decimal,search !enterKeyHint:,enter,done,go,next,previous,search,send autocapitalize", node::HTML),
+        strike tt hgroup search summary", "title lang !dir:,ltr,rtl,auto ?inert ?autofocus accessKey nonce !inputMode:,none,text,tel,url,email,numeric,decimal,search !enterKeyHint:,enter,done,go,next,previous,search,send autocapitalize", node::HTML),
     e("HTMLAnchorElement", "a", "target download ping rel &relList=rel hreflang type referrerPolicy coords charset name rev shape", url::LINK),
     e("HTMLAreaElement", "area", "alt coords shape target download ping rel &relList=rel referrerPolicy ?noHref", url::LINK),
     e("HTMLMediaElement", "", "@src ~crossOrigin=crossorigin !preload:auto,none,metadata ?autoplay ?loop ?controls ?defaultMuted=muted =HAVE_NOTHING:0 =HAVE_METADATA:1 =HAVE_CURRENT_DATA:2 =HAVE_FUTURE_DATA:3 =HAVE_ENOUGH_DATA:4 =NETWORK_EMPTY:0 \
@@ -62,7 +62,12 @@ pub static FACES: &[Face] = &[
     h("HTMLBRElement", "br", "clear"),
     e("HTMLButtonElement", "button", "?disabled @formAction !formEnctype:,application/x-www-form-urlencoded,multipart/form-data,text/plain !formMethod:,get,post,dialog ?formNoValidate formTarget name !type:submit,reset,button value \
         !popoverTargetAction:toggle,show,hide", form::BUTTON),
-    e("HTMLCanvasElement", "canvas", "#width:300 #height:150", form::CANVAS),
+    e("HTMLCanvasElement", "canvas", "", canvas::ELEMENT),
+    g("CanvasRenderingContext2D", "", "", "", canvas::CONTEXT),
+    g("CanvasGradient", "", "", "", canvas::GRADIENT),
+    g("CanvasPattern", "", "", "", canvas::PATTERN),
+    g("TextMetrics", "", "", "", canvas::METRICS),
+    Face(Def("Path2D", 0, canvas::path_ctor), "", "", "", canvas::PATH2D),
     h("HTMLDataElement", "data", "value"),
     e("HTMLDataListElement", "datalist", "", form::DATALIST),
     h("HTMLDetailsElement", "details", "?open name"),
@@ -168,6 +173,7 @@ pub static FACES: &[Face] = &[
     g("MathMLElement", "Element", "math mi mn mo mrow mfrac msup msub msubsup msqrt mroot mtext munder mover munderover mtable mtr mtd mspace mstyle", "", node::HTML),
     g("NodeList", "", "", "", lists::NODES),
     g("HTMLCollection", "", "", "", lists::ELEMENTS),
+    g("HTMLAllCollection", "", "", "", lists::ALL_NODES),
     g("HTMLOptionsCollection", "HTMLCollection", "", "", form::OPTIONS),
     g("HTMLFormControlsCollection", "HTMLCollection", "", "", &[]),
     g("RadioNodeList", "NodeList", "", "", form::RADIOS),

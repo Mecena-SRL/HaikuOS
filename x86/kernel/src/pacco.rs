@@ -20,7 +20,7 @@ pub fn fine() -> usize {
 #[no_mangle]
 extern "C" fn pacco_sposta() {
     let da = core::ptr::addr_of!(__pak);
-    // SAFETY: identità; `da` e il posto stanno nei primi 76 MB (controllato da build.sh), le aree possono
+    // SAFETY: identità; `da` e il posto stanno nei primi 68 MB (controllato da build.sh), le aree possono
     // sovrapporsi e `copy` lo regge.
     unsafe {
         if intestazione(core::slice::from_raw_parts(da, 16)) {

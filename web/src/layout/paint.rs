@@ -6,6 +6,7 @@ use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
 use super::{byte, direction, units, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
 use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
+use crate::css::color::steps;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
 use crate::math::{floor, sqrt};
@@ -245,13 +246,14 @@ fn stops(g: &crate::css::cascade::Gradient, len: f32) -> Vec<(f32, Color)> {
         }
         last = i;
     }
-    p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect()
+    let all = p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect();
+    match g.how { Some(h) => steps(all, h), None => all }
 }
 
 /// Sfumatura distesa sulla mattonella `t`.
 fn gradient(g: &crate::css::cascade::Gradient, t: Rect) -> Gradient {
     let at = (t.x + g.at.0.resolve(t.w), t.y + g.at.1.resolve(t.h));
-    let make = |kind: Way, m: [f32; 4], o: (f32, f32), len: f32| Gradient { kind, m: [m[0], m[1], m[2], m[3], o.0, o.1], spread: g.repeat as u8, stops: stops(g, len) };
+    let make = |kind: Way, m: [f32; 4], o: (f32, f32), len: f32| Gradient { kind, m: [m[0], m[1], m[2], m[3], o.0, o.1], spread: g.repeat as u8, stops: stops(g, len), raw: false };
     match g.kind {
         0 => {
             let (mut dx, mut dy) = direction(g.angle);
@@ -356,7 +358,7 @@ struct Painter<'l, 'a> {
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let doc = l.i.doc;
     let mut order = alloc::vec![0; doc.nodes.len()];
-    for (i, n) in doc.descendants(Document::ROOT).into_iter().enumerate() {
+    for (i, n) in doc.descendants(Document::ROOT).enumerate() {
         order[n] = i as u32;
     }
     // Lo sfondo di `<html>`, o di `<body>` se manca, copre tutta la tela (CSS 2.1 §14.2).
@@ -401,6 +403,13 @@ impl<'a> Painter<'_, 'a> {
             Kind::Bullet(kind, color) => {
                 if !self.l.style(n).visibility_hidden {
                     cx.fg.push(Item::Bullet { x, y, size: f.w, kind: *kind, color: *color });
+                }
+                return;
+            }
+            Kind::Picture(i) => {
+                let (r, b) = (Rect::new(x, y, f.w, f.h), Layers { image: alloc::vec![(**i).clone()], ..Layers::default() });
+                if let Some(paint) = self.layer(&b, 0, r, false).filter(|_| !self.l.style(n).visibility_hidden) {
+                    cx.fg.push(Item::Fill { rect: r, radius: SHARP, paint });
                 }
                 return;
             }
@@ -536,7 +545,7 @@ impl<'a> Painter<'_, 'a> {
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
-        let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
+        let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r, s.rendering > 1)?, nth(&s.mask.op, i)))).collect();
         let who = if s.moving > 0 { n } else { NodeId::MAX };
         let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([1, 2, 3, 0].map(|i| -more[i])), ..LayerSpec::default() };
         l.pose(s);
@@ -616,7 +625,7 @@ impl<'a> Painter<'_, 'a> {
             bw = [0.0; 4];
         }
         let pb = r.inset(bw);
-        if shown {
+        if shown && !matches!(f.kind, Kind::Cover) {
             if part { self.strip(f, s, r, &mut own) } else {
                 // Il bordo di sopra di un `<fieldset>` passa a metà del titolo, e lì si interrompe.
                 let title = self.l.legend(n).and_then(|t| f.kids.iter().rev().find(|k| k.f.node == t));
@@ -633,7 +642,7 @@ impl<'a> Painter<'_, 'a> {
         env.item = matches!(s.display, Display::Flex | Display::InlineFlex);
         env.top = false;
         if s.bg_clip == 3 {
-            let paint = (0..s.bg.image.len()).find_map(|i| self.layer(&s.bg, i, pb)).unwrap_or(Paint::Color(s.background_color));
+            let paint = (0..s.bg.image.len()).find_map(|i| self.layer(&s.bg, i, pb, s.rendering > 1)).unwrap_or(Paint::Color(s.background_color));
             self.fills.push(Rc::new((r, paint)));
             env.fill = self.fills.len() as u32;
         }
@@ -709,12 +718,12 @@ impl<'a> Painter<'_, 'a> {
     /// Immagini e sfumature di sfondo, dalla più lontana: ritagliate in `clip`, distese su `area`.
     fn images(&self, s: &ComputedStyle, clip: Rect, radius: Radii, area: Rect, out: &mut Vec<Item>) {
         if clip.w > 0.0 && clip.h > 0.0 {
-            out.extend((0..s.bg.image.len()).rev().filter_map(|i| self.layer(&s.bg, i, area)).map(|paint| Item::Fill { rect: clip, radius, paint }));
+            out.extend((0..s.bg.image.len()).rev().filter_map(|i| self.layer(&s.bg, i, area, s.rendering > 1)).map(|paint| Item::Fill { rect: clip, radius, paint }));
         }
     }
 
     /// Strato `i` di uno sfondo o di una maschera, disteso su `a`.
-    fn layer(&self, b: &Layers, i: usize, a: Rect) -> Option<Paint> {
+    fn layer(&self, b: &Layers, i: usize, a: Rect, near: bool) -> Option<Paint> {
         let size = if b.size.is_empty() { BgSize::Wh(None, None) } else { b.size[i % b.size.len()] };
         let pos = if b.pos.is_empty() { (Lp::ZERO, Lp::ZERO) } else { b.pos[i % b.pos.len()] };
         let repeat = if b.repeat.is_empty() { (true, true) } else { b.repeat[i % b.repeat.len()] };
@@ -725,7 +734,7 @@ impl<'a> Painter<'_, 'a> {
                 let k = self.l.resolve(u);
                 let Some(img) = self.l.i.images.find(&k) else {
                     // Non ancora caricata: il browser legge da qui cosa scaricare.
-                    return Some(Paint::Image { src: k, tile: a, repeat });
+                    return Some(Paint::Image { src: k, tile: a, repeat, near });
                 };
                 (k, Some(img.natural(a.w, a.h)))
             }
@@ -754,7 +763,7 @@ impl<'a> Painter<'_, 'a> {
                 let whole = (w - a.w).abs() < 0.01 && (h - a.h).abs() < 0.01;
                 Paint::Gradient(gradient(g, tile), (!whole).then_some((tile, repeat)))
             }
-            _ => Paint::Image { src, tile, repeat },
+            _ => Paint::Image { src, tile, repeat, near },
         })
     }
 
@@ -851,7 +860,9 @@ impl<'a> Painter<'_, 'a> {
                 let alt = e.attr("alt").unwrap_or("").trim();
                 let Some(img) = img else {
                     if matches!(e.name.as_str(), "img" | "input") {
-                        out.push(Item::Image { rect: c, at: c, radius, src: Some(key), alt: alt.into() });
+                        out.push(Item::Image { rect: c, at: c, radius, src: Some(key), alt: alt.into(), near: false });
+                    }
+                    if e.name == "input" {
                         let (at, (a, d), lh) = (out.len(), self.l.metrics(s), self.l.line_h(s));
                         self.label(n, s, alt.into(), c.x, c.y + (lh - a - d) / 2.0, s.color, out);
                         group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
@@ -871,7 +882,7 @@ impl<'a> Painter<'_, 'a> {
                     let (w, h) = (w * k, h * k);
                     Rect::new(c.x + s.object_pos.0.resolve(c.w - w), c.y + s.object_pos.1.resolve(c.h - h), w, h)
                 });
-                out.push(Item::Image { rect: c, at, radius, src: Some(key), alt: alt.into() });
+                out.push(Item::Image { rect: c, at, radius, src: Some(key), alt: alt.into(), near: s.rendering > 1 });
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
@@ -1075,7 +1086,7 @@ impl<'a> Painter<'_, 'a> {
         group(out, at, &clip, &Item::Clip { rect: None });
         if !s.no_appearance {
             let k = (s.font_size * 0.6).min(10.0);
-            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Down, color: s.color });
+            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Arrow, color: s.color });
         }
     }
 

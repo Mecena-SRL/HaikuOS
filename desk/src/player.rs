@@ -386,12 +386,30 @@ impl Velo {
     }
 }
 
+/// Il video da mostrare: pixel già fatti, o il fotogramma com'è uscito dal decoder.
+#[derive(Clone, Copy)]
+pub enum Quadro<'a> {
+    Foto(&'a crate::paint::Bitmap),
+    Film(&'a hdraw::Film),
+}
+
+impl Quadro<'_> {
+    pub fn misura(&self) -> (i32, i32) {
+        match self {
+            Quadro::Foto(b) => (b.w, b.h),
+            Quadro::Film(f) => (f.w, f.h),
+        }
+    }
+}
+
 /// Un video che si guarda: riempie il foglio, al buio, coi tasti sopra e quelli della tastiera. È quello
 /// di `cx.media`; lo usano la Musica della scrivania e le app isolate che lo dichiarano (record 13).
 #[derive(Default)]
 pub struct Visione {
     velo: Velo,
     pieno: bool,
+    /// Quanto si vedevano i tasti all'ultimo disegno.
+    luce: i32,
 }
 
 impl Visione {
@@ -405,9 +423,26 @@ impl Visione {
     pub fn muove(&self, suona: bool, now: u32) -> bool {
         self.velo.muove(suona, now)
     }
-    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+    /// Quanto si vedono i tasti (0..=255), per ciò che va e viene con loro.
+    pub fn luce(&self) -> i32 {
+        self.luce
+    }
+    /// `video`: il fotogramma di chi lo decodifica; se no il video di `cx.media`, dalle miniature.
+    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, video: Option<Quadro>) {
         self.pieno = r.h >= cx.screen.1;
         p.fill(r, if self.pieno { rgb(0) } else { cx.th.window });
+        if let Some(q) = video {
+            let (bw, bh) = q.misura();
+            if bw > 0 && bh > 0 {
+                p.fill(r, rgb(0));
+                let (w, h) = if r.w as i64 * bh as i64 <= r.h as i64 * bw as i64 { (r.w, (r.w as i64 * bh as i64 / bw as i64) as i32) } else { ((r.h as i64 * bw as i64 / bh as i64) as i32, r.h) };
+                match q {
+                    Quadro::Foto(b) => p.image(b, r.centered(w, h), 0),
+                    Quadro::Film(f) => p.film(f, r.centered(w, h)),
+                }
+            }
+            return self.tasti(cx, p, r);
+        }
         let k = (r.w * 1024 / 16).min(r.h * 1024 / 9);
         let vr = r.centered(16 * k / 1024, 9 * k / 1024);
         if let Some(f) = cx.media.track.filter(|&f| cx.fs.exists(f)) {
@@ -415,7 +450,11 @@ impl Visione {
             let b = cx.thumbs.frame(cx.fs, f, d.w.min(960), d.h.min(540), crate::apps::music::fotogramma(&cx.fs.node(f).kind, cx.media.pos)).clone();
             p.image(&b, vr, 0);
         }
+        self.tasti(cx, p, r);
+    }
+    fn tasti(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         self.velo.draw(p, cx.icons, Misura::Sopra(0), (r, 0), cx.media, &mut |_, _, _| {}, cx.mouse, cx.now_ms, &sul_buio(cx.th));
+        self.luce = self.velo.luce(cx.media.playing, cx.now_ms);
     }
     pub fn schermo(&mut self, cx: &mut Ctx) {
         self.pieno = !self.pieno;

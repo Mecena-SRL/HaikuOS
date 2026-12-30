@@ -22,7 +22,7 @@ pub unsafe fn next(v: Va) -> u64 {
 }
 pub unsafe fn real_arg(v: Va, long: bool) -> f64 {
     let l = &mut *v;
-    if long {
+    if long && !arm::on() {
         let p = (l.over as usize + 15 & !15) as *const u8;
         l.over = p.add(16);
         return math::short(p);

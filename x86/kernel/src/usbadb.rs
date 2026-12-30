@@ -87,7 +87,7 @@ pub struct Phone {
 
 /// Prepara il canale di un dispositivo già configurato. Non manda niente.
 pub fn open(hc: &mut Hc, d: &mut Dev, f: AdbInterface, name: &str) -> Option<Phone> {
-    let mut flow = Flow::new((f.bulk_in, f.max_packet_in), (f.bulk_out, f.max_packet_out)).filter(|_| f.alt == 0)?;
+    let mut flow = Flow::new(&hc.pool, (f.bulk_in, f.max_packet_in), (f.bulk_out, f.max_packet_out)).filter(|_| f.alt == 0)?;
     if !flow.open(hc, d) {
         let _ = writeln!(Out, "[adb] il canale non si apre");
         return None;

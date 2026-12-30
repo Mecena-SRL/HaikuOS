@@ -9,7 +9,7 @@ use haiku_usb::setup::{self, Setup};
 use haudio::hal::Mem;
 use haudio::usb::{Done, Host, Pipe, Usb};
 
-use crate::blkdev::Dma;
+use crate::blkdev::{Dma, Mem as Pool};
 use crate::{snd, sndhw};
 use crate::xhci::{Dev, Events, Hc, Ring, CHAIN, EVT_TRANSFER, IOC, ISP, RING, SIA, TRB_ISOCH, TRB_NORMAL};
 
@@ -41,8 +41,16 @@ struct Link {
     lines: Vec<Line>,
     /// Il posto dopo l'ultima richiesta. Se la rifiutano, quella dopo aspetta (`mend`).
     after: u64,
+    /// Da dove viene la memoria che il controller vede; se è una finestra, i pezzi dati alla scheda.
+    pool: Pool,
+    given: Vec<Dma>,
+    /// Eventi che si possono ancora leggere in questo millesimo, e quale millesimo è.
+    left: (usize, usize),
     held: Option<(Setup, [u8; 8])>,
 }
+
+/// Eventi letti al massimo in un millesimo da un controller esterno. Una scheda ne manda poche decine.
+const EVENTS: usize = 512;
 
 fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
@@ -91,7 +99,7 @@ impl Host for Link {
         let mut eps = Vec::new();
         let mut new = Vec::new();
         for p in add {
-            let Some(mem) = Dma::new(0) else { return false };
+            let Some(mem) = self.pool.alloc(0) else { return false };
             let input = p.ep & 0x80 != 0;
             // Isocrono a full speed: 2^(n-1) millesimi; a high speed 2^(n-1) micro-frame.
             let (kind, every) = match p.kind {
@@ -136,6 +144,14 @@ impl Host for Link {
 
     fn done(&mut self) -> Option<Done> {
         loop {
+            if self.pool.external() {
+                // Siamo in un interrupt: un controller che non smette di mandare eventi non ci tiene qui.
+                let now = crate::apic::APIC_TICKS.load(Relaxed);
+                if self.left.1 != now {
+                    self.left = (EVENTS, now);
+                }
+                self.left.0 = self.left.0.checked_sub(1)?;
+            }
             let e = self.events.next()?;
             // 1 finito, 13 più corto del chiesto. 14, 15 coda svuotata e 26-28 endpoint fermato: di nessun pacchetto.
             let ok = matches!(e.code(), 1 | 13);
@@ -156,11 +172,20 @@ impl Host for Link {
     }
 
     fn dma(&mut self, bytes: usize) -> Option<Mem> {
-        sndhw::dma(bytes)
+        if !self.pool.external() {
+            return sndhw::dma(bytes);
+        }
+        let d = self.pool.alloc(bytes.div_ceil(4096).next_power_of_two().trailing_zeros() as usize)?;
+        let m = Mem { at: d.phys as usize, bus: d.phys, len: d.len() };
+        self.given.push(d);
+        Some(m)
     }
 
     fn free(&mut self, m: Mem) {
-        sndhw::free(m);
+        if !self.pool.external() {
+            return sndhw::free(m);
+        }
+        self.given.retain(|d| d.phys != m.bus);
     }
 
     fn alive(&self) -> bool {
@@ -213,12 +238,16 @@ fn name(l: &mut Link) -> String {
 
 /// Dispositivo già configurato sul controller `host`: diventa una scheda del motore.
 pub fn start(host: usize, d: Arc<Dev>, cfg: &[u8], here: Arc<AtomicBool>) {
-    let Some((mem, buf)) = Dma::new(3).zip(Dma::new(0)) else { return };
+    let Some(pool) = crate::usbhid::pool(host) else { return };
+    let Some((mem, buf)) = pool.alloc(3).zip(pool.alloc(0)) else {
+        crate::usbhid::hc(host, |hc| hc.leave(&d, &[]));
+        return kprintln!("[avviso] audio USB: memoria finita");
+    };
     let Some(Some((ir, events, door))) = crate::usbhid::hc(host, |hc: &mut Hc| hc.lane(&mem).map(|(n, e)| (n, e, hc.doorbell(d.slot)))) else {
         crate::usbhid::hc(host, |hc| hc.leave(&d, &[]));
         return kprintln!("[avviso] audio USB: il controller non ha un anello di eventi libero");
     };
-    let mut l = Link { host, here, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), after: 0, held: None };
+    let mut l = Link { host, here, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), after: 0, pool, given: Vec::new(), left: (0, 0), held: None };
     let name = name(&mut l);
     match Usb::new(Box::new(l), cfg, name) {
         Ok(u) => snd::add(Box::new(u)),

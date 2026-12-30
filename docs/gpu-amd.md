@@ -6,7 +6,7 @@
 
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
-| Traduttore dei nostri programmi (`hgpu/src/rdna.rs`) | RDNA 1 e 2, tutte le GCN | fatto, provato in un simulatore |
+| Traduttore dei nostri programmi (`hgpu/src/rdna.rs`) | tutte le RDNA, fino alle Radeon RX 9000, e tutte le GCN | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/amd.rs`) | RDNA 1: Navi 10, 12 e 14 (Radeon RX 5500, 5600, 5700, Radeon Pro del MacBook) | fatto, provato su una scheda finta |
 | Driver | RDNA 2, schede: Navi 21, 22, 23 e 24 (da Radeon RX 6400 a 6950) | come sopra |
 | Driver | RDNA 2, dentro un processore: Steam Deck, anche OLED; Ryzen 6000 e 7020 (portatili), 7000 e 9000 (da scrivania) | come sopra |
@@ -14,6 +14,7 @@
 | Driver | la terza GCN e la quarta: Topaz, Tonga, Fiji (R9 285, 380, Fury, tante Radeon dei portatili), Polaris 10, 11 e 12 (Radeon RX 400 e 500, MacBook Pro 15" 2016 e 2017), Vega M | come sopra |
 | Driver | la seconda GCN: Bonaire e Hawaii (Radeon HD 7790, R7 260 e 360, R9 290 e 390, iMac 2015 con la R9 M380); i processori Kaveri, Kabini e Mullins (A8 e A10 dal 2014, Athlon 5350 e i piccoli A4, A6 ed E) | come sopra |
 | Driver | la prima GCN: Tahiti, Pitcairn, Verde, Oland e Hainan (Radeon HD 7000, R7 240 e 250, R9 270 e 280, Mac Pro 2013, MacBook Pro 15" 2015 con la R9 M370X) | come sopra |
+| Driver | RDNA 3 (Radeon RX 7000, Ryzen 7040, 8040 e AI 300) e RDNA 4 (Radeon RX 9000) | da fare |
 | Driver | due processori, Carrizo e Stoney (gli A e FX dei portatili del 2015 e 2016) | da fare |
 
 **Mai provato su una scheda vera.**
@@ -30,16 +31,17 @@ Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni d
 - **Attese contate.** La memoria risponde dopo, in ordine: si aspetta solo il dato che serve, quando serve.
 - **Divisioni** a 32 bit intere (la scheda non le ha) e in virgola mobile col metodo di AMD.
 - **Difetti di RDNA 1** evitati sempre: costano poco e su RDNA 2 non fanno danno. Sono il salto lungo 63 parole, i buffer mescolati alla memoria del blocco attorno a un salto, la maschera che cambia mentre la memoria la sta leggendo.
-- **Un traduttore solo** per dieci anni di schede: tra una generazione e l'altra cambiano i numeri delle istruzioni, la larghezza delle maschere e poche regole (`Gen`). Le GCN leggono dall'onda un valore solo per istruzione, e fino alle RX 500 una somma sporca il risultato dell'ultimo confronto. Nelle Radeon HD 7000 si fa a mano anche un pezzo delle divisioni: coi numeri a 64 bit la scheda lo sbaglia (LLVM lo evita), coi nostri a 32 non si sa.
+- **Difetti di RDNA 3 e 4** evitati con un'attesa: nella prima un conto può leggere troppo presto il risultato di una funzione lenta (reciproco, radici, esponente, logaritmo); nella seconda i fili possono rileggere un confronto vecchio.
+- **Un traduttore solo** per quattordici anni di schede: tra una generazione e l'altra cambiano i numeri delle istruzioni, la larghezza delle maschere e poche regole (`Gen`). Le GCN leggono dall'onda un valore solo per istruzione, e fino alle RX 500 una somma sporca il risultato dell'ultimo confronto. Nelle Radeon HD 7000 si fa a mano anche un pezzo delle divisioni: coi numeri a 64 bit la scheda lo sbaglia (LLVM lo evita), coi nostri a 32 non si sa.
 - **Risultati dell'interprete** anche nei casi strani: divisione per zero, NaN, numeri troppo grandi, scorrimenti oltre 31.
 
 Che cosa deve trovare un'onda quando parte lo dice la testa del file (`Kernel`, `HEAD`, `buffer`).
 
 ## 3. Prove (`hgpu/tests/rdna.rs`)
 
-1. **Simulatore nostro** (`hgpu/tests/wave`), che legge i bit delle istruzioni e si ferma se il programma usa un dato prima che arrivi o cade in un difetto della scheda. 600 programmi a caso di norma, a turno sulle cinque generazioni (`SEMI=1500` per di più), ogni operazione coi valori più scomodi, i programmi del sistema: stessi risultati dell'interprete.
-2. **LLVM**, il compilatore che anche AMD usa, scrive le stesse istruzioni: circa 18.500 diverse per ognuna di sette schede, dalla prima GCN a RDNA 2, zero differenze. Prova a parte: `cargo test --test rdna -- --ignored` (serve `llvm-18`).
-3. **Guasti messi apposta** nel traduttore, 94, uno per volta: 88 scoperti. Gli altri sei non cambiano i risultati: attese o somme più lunghe del necessario, un giro in meno per affinare una divisione.
+1. **Simulatore nostro** (`hgpu/tests/wave`), che legge i bit delle istruzioni e si ferma se il programma usa un dato prima che arrivi o cade in un difetto della scheda. 600 programmi a caso di norma, a turno sulle sette generazioni (`SEMI=1500` per di più), ogni operazione coi valori più scomodi, i programmi del sistema: stessi risultati dell'interprete.
+2. **LLVM**, il compilatore che anche AMD usa, scrive le stesse istruzioni: con `SEMI=1200` circa 38.000 diverse per ognuna di dodici schede, dalla prima GCN a RDNA 4, zero differenze. Prova a parte: `cargo test --test rdna -- --ignored` (serve `llvm-18`).
+3. **Guasti messi apposta** nel traduttore, 94 fino a RDNA 2 e 93 per RDNA 3 e 4, uno per volta: sfuggono solo quelli che non cambiano i risultati (nove: attese o somme più lunghe del necessario, un giro in meno per affinare una divisione, qualche programma rifiutato in più).
 
 Radice, esponente, logaritmo e reciproco il simulatore li calcola come il processore: la loro precisione la dirà la scheda. Le divisioni intere sono provate anche con un reciproco sbagliato in su e in giù quanto la scheda può sbagliare.
 
@@ -98,7 +100,7 @@ Da verificare sulla scheda: se sul MacBook il processore di sicurezza è ancora 
 QEMU non imita nessuna GPU AMD: il banco è una scheda finta, severa, per 48 modelli: cinque di RDNA 1, otto di RDNA 2, tre Vega, sei Ryzen dal 2000 al 5000 e ventisei prima delle Vega (`tests/amd/early.rs`, e `first.rs` per i sei della prima GCN).
 
 - Il processore di sicurezza vuole ogni firmware al momento giusto e nel posto giusto. Ciò che la CPU scrive nella memoria della scheda arriva solo quando lo si spinge. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. Comandi e registri si leggono dai bit, e i programmi girano nel simulatore del §3.
-- Dodici prove: le dieci uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
+- Quindici prove: le tredici uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
 - 950 guasti messi apposta nel driver, uno per volta: 880 scoperti. Per gli altri o si è tolto codice che non serviva, o si sono rese più severe le prove: ora si vedono tutti, tranne dieci che non cambiano niente.
 - I valori attesi dei registri vengono dai nomi e dai campi di Linux, non dal driver.
 - In QEMU il kernel apre i sei archivi e ne riconosce le impronte: da 0,02 a 0,5 secondi ciascuno, sull'emulatore.

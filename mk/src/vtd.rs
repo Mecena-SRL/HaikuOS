@@ -32,6 +32,52 @@ pub fn context_entry(slpt: u64, levels: u8, did: u16) -> [u64; 2] {
     [slpt & ADDR | 1, (levels as u64 - 2) | (did as u64) << 8]
 }
 
+/// Voce di contesto a passaggio diretto (tipo 2): il dispositivo vede la memoria com'è, senza tabelle.
+/// Solo se l'unità lo dichiara (ECAP bit 6).
+pub fn passthrough_entry(levels: u8, did: u16) -> [u64; 2] {
+    [2 << 2 | 1, (levels as u64 - 2) | (did as u64) << 8]
+}
+
+/// Livelli di tabella comuni a più unità dai registri CAP (campo SAGAW): 4 (48 bit) se tutte lo
+/// hanno, se no 3 (39 bit).
+pub fn levels(caps: impl Iterator<Item = u64>) -> Option<u8> {
+    let common = caps.fold(0x1F, |a, c| a & (c >> 8) & 0x1F);
+    if common & 4 != 0 { Some(4) } else if common & 2 != 0 { Some(3) } else { None }
+}
+
+/// Descrittori della coda di invalidazione (128 bit): cache di contesto e IOTLB, tutto.
+pub const QI_CONTEXT: [u64; 2] = [1 | 1 << 4, 0];
+/// Con lo svuotamento di letture (bit 7) e scritture (bit 6) in volo, se l'unità lo sa fare.
+pub fn qi_iotlb(cap: u64) -> [u64; 2] {
+    [2 | 1 << 4 | (cap >> 54 & 1) << 6 | (cap >> 55 & 1) << 7, 0]
+}
+/// Attesa: finite le precedenti, l'unità scrive `mark` all'indirizzo `at`.
+pub fn qi_wait(at: u64, mark: u32) -> [u64; 2] {
+    [5 | 1 << 5 | (mark as u64) << 32, at & !3]
+}
+
+/// Dimentica tutte le voci di rimappatura degli interrupt.
+pub const QI_INTERRUPTS: [u64; 2] = [4, 0];
+
+/// Voci nella tabella degli interrupt: una pagina.
+pub const IRQS: usize = 256;
+
+/// Registro IRTA per la tabella `table` di `IRQS` voci, con APIC a 8 bit.
+pub fn irq_table(table: u64) -> u64 {
+    table & ADDR | (IRQS.trailing_zeros() as u64 - 1)
+}
+
+/// Voce della tabella degli interrupt: vettore `vector` all'APIC `apic`, consegna fissa, e solo se a
+/// chiederlo è `rid`. Una voce azzerata scarta l'interrupt.
+pub fn irq_entry(rid: u16, apic: u8, vector: u8) -> [u64; 2] {
+    [1 | (vector as u64) << 16 | (apic as u64) << 40, rid as u64 | 1 << 18]
+}
+
+/// Indirizzo e dato MSI che chiedono la voce `n`.
+pub fn irq_message(n: u16) -> (u64, u32) {
+    (0xFEE0_0000 | (n as u64 & 0x7FFF) << 5 | 1 << 4 | 1 << 3 | (n as u64 >> 15) << 2, 0)
+}
+
 /// Mappa `[start, end)` in identità con permessi `perm`, pagine da 2 MB dove allineate (se
 /// `big`), da 4 KB altrove. `None` se mancano pagine di tabella o se `start`/`end` non sono
 /// allineati a 4 KB (arrotondare aprirebbe al DMA i bordi di una zona protetta).
@@ -119,6 +165,28 @@ mod tests {
             // Pagine grandi dove si può: poche tabelle.
             assert!(a.0.len() < 8, "{} tabelle", a.0.len());
         }
+    }
+
+    #[test]
+    fn passaggio_livelli_e_coda() {
+        assert_eq!(passthrough_entry(4, 1), [9, 2 | 1 << 8]);
+        // SAGAW: 39 e 48 bit insieme a solo 39 bit = 39; niente in comune = nessuna tabella.
+        assert_eq!(levels([6 << 8, 6 << 8].into_iter()), Some(4));
+        assert_eq!(levels([6 << 8, 2 << 8].into_iter()), Some(3));
+        assert_eq!(levels([4 << 8, 2 << 8].into_iter()), None);
+        assert_eq!(QI_CONTEXT, [0x11, 0]);
+        assert_eq!((qi_iotlb(0)[0], qi_iotlb(3 << 54)[0]), (0x12, 0xD2));
+        assert_eq!(qi_wait(0x5000, 7), [7 << 32 | 0x25, 0x5000]);
+    }
+
+    #[test]
+    fn interrupt_rimappati() {
+        assert_eq!(irq_table(0x7000), 0x7007); // 2^(7+1) voci
+        // Presente, vettore 51 all'APIC 3, verificato sul mittente 00:03.0.
+        assert_eq!(irq_entry(0x18, 3, 51), [1 | 51 << 16 | 3 << 40, 0x18 | 1 << 18]);
+        assert_eq!(irq_message(5), (0xFEE0_00B8, 0));
+        assert_eq!(irq_message(0x8001).0, 0xFEE0_003C);
+        assert_eq!(QI_INTERRUPTS, [4, 0]);
     }
 
     #[test]

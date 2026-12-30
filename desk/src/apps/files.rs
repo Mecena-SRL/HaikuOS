@@ -22,6 +22,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+mod copie;
 mod scelta;
 pub use scelta::{Filo, Scelto};
 
@@ -32,6 +33,8 @@ const VIRT: Id = usize::MAX - 64;
 const RECENTS: Id = VIRT;
 const RECENT_DIRS: Id = VIRT + 1;
 const FIND0: Id = VIRT + 2;
+/// I file cancellati che le copie automatiche hanno ancora.
+const COPIE: Id = VIRT + 6;
 const TAG0: Id = VIRT + 8;
 /// `hot` sui Luoghi, non su un riquadro.
 const SIDE: usize = usize::MAX;
@@ -254,6 +257,9 @@ pub struct Files {
     now: u32,
     /// Aperta da un programma che vuole un file.
     scelta: Option<scelta::Scelta>,
+    /// La ricerca fra i cancellati, e il tasto che la offre quando nel Cestino non c'è altro.
+    copie: copie::Copie,
+    copie_r: Rect,
 }
 
 impl Files {
@@ -329,6 +335,8 @@ impl Files {
             hot: None,
             mark_r: None,
             dirty: false,
+            copie: Default::default(),
+            copie_r: Rect::default(),
             views: Vec::new(),
             visited: Vec::new(),
             user_places: Vec::new(),
@@ -438,6 +446,14 @@ impl Files {
         self.arrive(d);
     }
 
+    /// I file cancellati, con ciò che si stava cercando nel Cestino.
+    pub fn vai_copie(&mut self) {
+        let testo = core::mem::take(&mut self.search.text);
+        self.go(COPIE);
+        self.search.set(&testo);
+        self.searching = !testo.is_empty();
+    }
+
     fn go_up(&mut self, fs: &Fs) {
         let d = self.pane().dir;
         if d < VIRT && d != ROOT && fs.exists(d) {
@@ -513,7 +529,9 @@ impl Files {
     fn elenca(&self, fs: &Fs, p: &Pane) -> (Vec<Id>, Vec<(usize, String, usize)>, Vec<Id>) {
         let (filtri, q) = haiku_testo::filtri(&self.search.text);
         let q = q.trim();
-        let mut v = if self.searching && (!q.is_empty() || !filtri.is_empty()) {
+        let mut v = if p.dir == COPIE {
+            Vec::new()
+        } else if self.searching && (!q.is_empty() || !filtri.is_empty()) {
             let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
@@ -651,6 +669,7 @@ impl Files {
         match d {
             RECENTS => "File recenti".into(),
             RECENT_DIRS => "Posizioni recenti".into(),
+            COPIE => "File cancellati".into(),
             _ if (FIND0..FIND0 + 4).contains(&d) => KINDS[d - FIND0].0.into(),
             _ if d >= TAG0 => TAGS[(d - TAG0).min(TAGS.len() - 1)].1.into(),
             _ if d == fs.home => "Casa".into(),
@@ -1168,7 +1187,7 @@ impl Files {
             p.circle(r.cx(), r.cy(), r.w / 4 + 1, rgb(TAGS[(id - TAG0).min(TAGS.len() - 1)].0));
         } else if id >= VIRT {
             let s = match id {
-                RECENTS => Sym::Clock,
+                RECENTS | COPIE => Sym::Clock,
                 RECENT_DIRS => Sym::Folder,
                 _ => KINDS[(id - FIND0).min(3)].1,
             };
@@ -1319,6 +1338,9 @@ impl Files {
     }
 
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, pi: usize, active: bool) {
+        if self.tab.panes[pi].dir == COPIE {
+            return self.draw_copie(cx, p, r, pi);
+        }
         let th = *cx.th;
         let pane = self.tab.panes[pi].clone();
         let (items, gruppi, fuori) = self.elenca(cx.fs, &pane);
@@ -1532,7 +1554,8 @@ impl Files {
                 _ if pane.dir == cx.fs.trash => (Sym::Trash, "Il Cestino è vuoto", "Quello che butti resta qui finché non lo svuoti."),
                 _ => (Sym::Folder, "Cartella vuota", "Trascina qui un file, o creane uno col tasto destro."),
             };
-            ui::vuoto(p, cx.icons, area, s, t, f, None, &th);
+            let copie = pane.dir == cx.fs.trash && self.scelta.is_none();
+            self.copie_r = ui::vuoto(p, cx.icons, area, s, t, f, copie.then_some("Cerca nelle copie"), &th);
         }
         if let Some(b) = self.band.filter(|_| active) {
             p.rrect(b, 2, fade(th.accent, 50));
@@ -1812,7 +1835,7 @@ impl App for Files {
         Some(match self.pane().dir {
             d if d == fs.home => Sym::Home,
             d if d == fs.trash => Sym::Trash,
-            RECENTS => Sym::Clock,
+            RECENTS | COPIE => Sym::Clock,
             _ => Sym::Folder,
         })
     }
@@ -1845,7 +1868,8 @@ impl App for Files {
             self.doppi.clear();
             self.toast = None;
         }
-        core::mem::take(&mut self.dirty) | gone | vano
+        let copie = self.passo_copie(cx);
+        core::mem::take(&mut self.dirty) | gone | vano | copie
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
@@ -1886,7 +1910,7 @@ impl App for Files {
             self.searching = true;
             self.search.key(k, m);
             // Il titolo si disegna prima della vista: il conto si fa subito.
-            self.trovati = self.items(cx.fs).len();
+            self.trovati = if self.pane().dir == COPIE { self.conta_copie() } else { self.items(cx.fs).len() };
         }
     }
     fn cerca_su(&mut self, su: bool) {
@@ -1995,6 +2019,15 @@ impl App for Files {
     fn fascia(&self, fs: &Fs) -> Option<Fascia> {
         if self.scelta.is_some() {
             return self.fascia_scelta(fs);
+        }
+        if self.pane().dir == COPIE {
+            return Some(Fascia {
+                sym: Sym::Clock,
+                testo: "Non sono più nel Cestino, ma le copie automatiche li hanno ancora.".into(),
+                avviso: false,
+                verbo: Some(("Torna al Cestino".into(), 137, ui::Peso::Normale)),
+                chiudi: None,
+            });
         }
         (self.pane().dir == fs.trash && !fs.trash_items().is_empty()).then(|| Fascia {
             sym: Sym::Trash,
@@ -2108,7 +2141,8 @@ impl App for Files {
         }
         let mut body = Rect::new(r.x + sb, r.y + 1, r.w - sb, r.h - 1);
         self.sbar.clear();
-        if self.searching {
+        self.copie_r = Rect::default();
+        if self.searching && self.pane().dir != COPIE {
             let (sbr, rest) = body.split_top(th.row_h + 14);
             body = rest;
             self.draw_search(cx, p, sbr);
@@ -2176,9 +2210,10 @@ impl App for Files {
         }
         // Stato: conteggio e dimensione (Dolphin).
         items.extend(fuori);
-        self.trovati = items.len();
+        let copie = self.pane().dir == COPIE;
+        self.trovati = if copie { self.conta_copie() } else { items.len() };
         let (conto, peso) = self.totale(cx.fs, self.pane(), &items);
-        self.status = if self.pane().sel.is_empty() { conto } else { format!("{conto} ({peso})") };
+        self.status = if self.pane().sel.is_empty() { if copie { self.stato_copie() } else { conto } } else { format!("{conto} ({peso})") };
         // Spazio libero (Dolphin); su una chiavetta in sola lettura si dice quello.
         let d = self.pane().dir;
         let su_volume = d < VIRT && cx.fs.read_only(d);
@@ -2291,7 +2326,7 @@ impl App for Files {
                 1 | 2 => self.s_body = k == 2,
                 _ => self.s_all = k == 4,
             }
-            self.trovati = self.items(cx.fs).len();
+            self.trovati = if self.pane().dir == COPIE { self.conta_copie() } else { self.items(cx.fs).len() };
             return;
         }
         self.ctx_id = None;
@@ -2323,6 +2358,12 @@ impl App for Files {
         }
         if let Some(pi) = self.pane_at(x, y) {
             self.focus_pane(pi);
+        }
+        if self.copie_r.contains(x, y) {
+            return self.vai_copie();
+        }
+        if self.giu_copie(cx, x, y, clicks) {
+            return;
         }
         match self.colonne.premi(x, y, clicks) {
             Some(Testa::Ordina(k)) => {
@@ -2562,6 +2603,9 @@ impl App for Files {
                 }
                 _ => {}
             }
+        }
+        if self.tasto_copie(cx, k, m) {
+            return true;
         }
         // Scorciatoie di Dolphin (e alcune del Finder), non mentre si scrive.
         let cmd = m.cmd();
@@ -2967,6 +3011,7 @@ impl App for Files {
                 self.user_places.retain(|&p| Some(p) != d);
             }
             157 => cx.reqs.push(Req::Svuota),
+            219 => self.vai_copie(),
             167 => {
                 cx.reqs.push(Req::Riapri);
             }
@@ -3058,6 +3103,7 @@ impl App for Files {
             let mut v = vec![MenuItem::new("Apri", "", 170).sym(Sym::Folder), MenuItem::new("Apri in una nuova scheda", "", 171).sym(Sym::Tabs)];
             if id == cx.fs.trash {
                 v.push(MenuItem::new("Svuota il Cestino", "", 157).sym(Sym::Trash));
+                v.push(MenuItem::new("File cancellati", "", 219).sym(Sym::Clock));
             }
             if cx.fs.mounted().contains(&id) {
                 v.push(MenuItem::new("Espelli", "", 221).sym(Sym::Minus));
@@ -3138,6 +3184,9 @@ impl App for Files {
             None => {
                 let view = self.pane().view;
                 let dir = self.pane().dir;
+                if dir == COPIE {
+                    return None;
+                }
                 self.ctx_id = Some(dir).filter(|&d| d < VIRT);
                 let mut v = vec![
                     MenuItem::new("Nuova cartella…", "F10", 200).sym(Sym::Folder),
@@ -3153,6 +3202,9 @@ impl App for Files {
                     MenuItem::new("Mostra i file nascosti", "Ctrl H", 143).sym(Sym::Eye).on(self.hidden),
                     MenuItem::sep(),
                 ];
+                if in_trash {
+                    v.push(MenuItem::new("File cancellati", "", 219).sym(Sym::Clock));
+                }
                 if dir < VIRT && !self.place_list(cx.fs).iter().any(|p| p.1 == dir) {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
                 }

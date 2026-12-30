@@ -13,6 +13,7 @@ pub const MSIX: u8 = 0x11;
 pub const EXT_AER: u16 = 0x0001;
 pub const EXT_VC: u16 = 0x0002;
 pub const EXT_SERIAL: u16 = 0x0003;
+pub const EXT_VENDOR: u16 = 0x000B;
 pub const EXT_ACS: u16 = 0x000D;
 pub const EXT_ARI: u16 = 0x000E;
 pub const EXT_ATS: u16 = 0x000F;
@@ -105,6 +106,8 @@ pub struct Caps {
     pub pl32: bool,
     pub pl64: bool,
     pub ide: bool,
+    /// Ponte di un controller Thunderbolt (capability del produttore 0x1234, solo Intel).
+    pub thunderbolt: bool,
 }
 
 impl Caps {
@@ -120,7 +123,9 @@ impl Caps {
             };
             slot.get_or_insert(p);
         });
+        let mut own = None;
         each_ext(c, d, |id, _, p| match id {
+            EXT_VENDOR => drop(own.get_or_insert(p)),
             EXT_AER => drop(k.aer.get_or_insert(p)),
             EXT_ACS => drop(k.acs.get_or_insert(p)),
             EXT_ATS => drop(k.ats.get_or_insert(p)),
@@ -132,6 +137,7 @@ impl Caps {
             EXT_IDE => k.ide = true,
             _ => {}
         });
+        k.thunderbolt = c.read16(d, reg::VENDOR) == 0x8086 && own.is_some_and(|p| c.read16(d, p + 4) == 0x1234);
         k
     }
 

@@ -1,6 +1,7 @@
 //! Riordinare, ruotare, togliere e unire pagine: un file nuovo con dentro solo quello che le pagine scelte
 //! usano, così una pagina tolta non resta nascosta nel file. Si perdono il sommario e i segnalibri.
 
+use crate::crypt::Lock;
 use crate::obj::{get, Dict, Obj};
 use crate::{write, Doc};
 use alloc::collections::BTreeMap;
@@ -101,12 +102,13 @@ fn refs(o: &Obj, to: &mut Vec<u32>, depth: u8) {
 
 /// Lo stesso documento riscritto da capo, con dentro solo quel che si raggiunge: le versioni di prima e
 /// quel che si è tolto non restano nel file. Numeri, sommario e segnalibri restano quelli.
-pub(crate) fn clean(doc: &Doc) -> Option<Vec<u8>> {
+pub(crate) fn clean(doc: &Doc, shrink: bool, lock: Option<(&[u8], [u8; 32])>) -> Option<Vec<u8>> {
     let f = &doc.file;
     if f.crypt.is_some() {
         return None;
     }
-    let root: Dict = f.trailer.iter().filter(|e| matches!(e.0.as_slice(), b"Root" | b"Info" | b"ID")).cloned().collect();
+    let mut root: Dict = f.trailer.iter().filter(|e| matches!(e.0.as_slice(), b"Root" | b"Info" | b"ID")).cloned().collect();
+    let mut lock = lock.map(|(pw, seed)| Lock::new(pw, seed));
     let mut todo = Vec::new();
     root.iter().for_each(|e| refs(&e.1, &mut todo, 0));
     let (mut out, mut at) = (Vec::from(HEADER), BTreeMap::new());
@@ -122,17 +124,40 @@ pub(crate) fn clean(doc: &Doc) -> Option<Vec<u8>> {
                 let raw = f.data.get(start..start + len).unwrap_or_default();
                 let mut x = (*x).clone();
                 x.retain(|e| e.0 != b"Length");
-                x.push(entry("Length", Obj::Num(raw.len() as f64)));
+                let small = shrink.then(|| smaller(doc, &mut x, raw)).flatten();
+                let raw = small.as_deref().unwrap_or(raw);
                 x.iter().for_each(|e| refs(&e.1, &mut todo, 0));
-                object(&mut out, &mut at, n, &Obj::Dict(Rc::new(x)), Some(raw));
+                let mut x = Obj::Dict(Rc::new(x));
+                let sealed = lock.as_mut().map(|(l, _)| {
+                    l.strings(&mut x);
+                    l.encrypt(raw)
+                });
+                let raw = sealed.as_deref().unwrap_or(raw);
+                if let Obj::Dict(d) = &mut x {
+                    Rc::make_mut(d).push(entry("Length", Obj::Num(raw.len() as f64)));
+                }
+                object(&mut out, &mut at, n, &x, Some(raw));
             }
-            o => {
+            mut o => {
                 refs(&o, &mut todo, 0);
+                if let Some((l, _)) = &mut lock {
+                    l.strings(&mut o);
+                }
                 object(&mut out, &mut at, n, &o, None);
             }
         }
     }
-    let size = at.keys().next_back()? + 1;
+    let mut size = at.keys().next_back()? + 1;
+    if let Some((_, dict)) = lock {
+        // Il dizionario della serratura resta in chiaro; l'identificatore del file ci vuole.
+        object(&mut out, &mut at, size, &Obj::Dict(Rc::new(dict)), None);
+        root.push(entry("Encrypt", Obj::Ref(size)));
+        size += 1;
+        if !root.iter().any(|e| e.0 == b"ID") {
+            let id = Obj::Str(Rc::new(b"HaikuOS-protetto".to_vec()));
+            root.push(entry("ID", Obj::Arr(Rc::new(alloc::vec![id.clone(), id]))));
+        }
+    }
     Some(finish(out, &at, size, root))
 }
 
@@ -220,4 +245,41 @@ pub fn compose(docs: &[&Doc], pages: &[(usize, usize, i64)]) -> Option<Vec<u8>> 
         }
     }
     Some(finish(out, &at, c.next, alloc::vec![entry("Root", Obj::Ref(1))]))
+}
+
+/// Una foto JPEG (grigi o RGB) ricompressa, col lato lungo al più 1600 pixel, se viene più piccola;
+/// `x` prende le misure nuove.
+fn smaller(doc: &Doc, x: &mut Dict, raw: &[u8]) -> Option<Vec<u8>> {
+    let f = &doc.file;
+    let filter = f.key(x, "Filter");
+    let filter = filter.arr().first().map_or(filter.name(), |o| o.name());
+    if f.key(x, "Subtype").name() != b"Image" || filter != b"DCTDecode" || f.key(x, "Filter").arr().len() > 1 || !matches!(get(x, "Decode"), Obj::Null) {
+        return None;
+    }
+    let cs = f.key(x, "ColorSpace");
+    let n = match cs.arr().get(1) {
+        Some(p) => f.resolve(p).dict().map_or(0.0, |d| f.key(d, "N").num()),
+        None if matches!(cs.name(), b"DeviceRGB" | b"DeviceGray") => 3.0,
+        None => 0.0,
+    };
+    if n != 1.0 && n != 3.0 {
+        return None;
+    }
+    let mut img = prisma::image::decode(raw).ok()?;
+    let l = img.w.max(img.h);
+    if l > 1600 {
+        let k = |v: u32| (v as u64 * 1600 / l as u64).max(1) as u32;
+        img = prisma::image::ops::resize(&img, k(img.w), k(img.h), prisma::image::ops::Filter::Bilinear);
+    }
+    let out = prisma::image::jpeg::encode(&img, 65).ok()?;
+    if out.len() >= raw.len() * 9 / 10 {
+        return None;
+    }
+    x.retain(|e| !matches!(e.0.as_slice(), b"Width" | b"Height" | b"ColorSpace" | b"BitsPerComponent" | b"Filter" | b"DecodeParms"));
+    for (k, v) in [("Width", img.w), ("Height", img.h), ("BitsPerComponent", 8)] {
+        x.push(entry(k, Obj::Num(v as f64)));
+    }
+    x.push(entry("ColorSpace", Obj::Name(Rc::new(b"DeviceRGB".to_vec()))));
+    x.push(entry("Filter", Obj::Name(Rc::new(b"DCTDecode".to_vec()))));
+    Some(out)
 }

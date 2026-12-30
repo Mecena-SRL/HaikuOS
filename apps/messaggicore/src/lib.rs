@@ -33,6 +33,8 @@ use haiku_testo::{canc, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
+mod profilo;
+pub mod chiamata;
 const GTAG: char = '\u{2}';
 /// Separatore dei campi di un pezzo di allegato (`fid␃indice␃totale␃nome␃byte in esadecimale`).
 const ATAG: char = '\u{3}';
@@ -156,6 +158,8 @@ enum Hit {
     /// Un comando della testata: la voce di menu.
     Voce(u16),
     Allega,
+    Micro,
+    Annulla,
     /// Invito Trama arrivato in un messaggio: l'indice del messaggio.
     Invito(usize),
     /// «Crea il gruppo» mentre si scelgono le persone.
@@ -228,8 +232,28 @@ pub struct Messaggi {
     pub vault: Option<cifra::Cassaforte>,
     /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
     pub requests: Vec<(String, String)>,
+    /// Il nome dell'utente del sistema, e quello scelto con `/profilo`.
+    pub account: String,
+    pub profile: Option<String>,
+    /// Chiesto dall'utente: (ripristina?, frase).
+    pub backup: Option<(bool, String)>,
+    /// L'ora in secondi (la dà chi ospita il cuore), la chiamata viva, gli ordini per il
+    /// Telefono e i messaggi di servizio che non aspettano la finestra.
+    pub now_s: u64,
+    pub call: Option<chiamata::Call>,
+    pub voce: Vec<chiamata::Voce>,
+    pub ring: Vec<(String, String)>,
+    /// Nomi che gli altri dicono di sé (indirizzo, nome); e a chi ho già detto il mio.
+    names: Vec<(String, String)>,
+    told: Vec<String>,
     /// Allegati arrivati interi (nome, byte): li prende chi ospita il cuore (la scrivania li mette in Foto).
     pub inbox: Vec<(String, Vec<u8>)>,
+    /// Vocale in registrazione: i secondi passati. Il microfono è di chi ospita il cuore, che poi chiama `attach`.
+    pub voice: Option<u32>,
+    /// Si è toccato «Invia» mentre si registrava.
+    pub voice_done: bool,
+    /// Vocale toccato: la sua chiave (`att_key`), da far sentire (o fermare).
+    pub play: Option<u32>,
     /// Password (docs/password.md): voci arrivate da un mio dispositivo da fondere, e la richiesta di
     /// mandare tutte le mie (un dispositivo si è appena collegato).
     pub vault_in: Vec<Vec<u8>>,
@@ -327,6 +351,15 @@ impl Messaggi {
             foto: false,
             picking: None,
             receipts: true,
+            account: String::new(),
+            profile: None,
+            backup: None,
+            now_s: 0,
+            call: None,
+            voce: Vec::new(),
+            ring: Vec::new(),
+            names: Vec::new(),
+            told: Vec::new(),
             picked: None,
             replying: None,
             editing: None,
@@ -343,6 +376,9 @@ impl Messaggi {
             vault: None,
             requests: Vec::new(),
             inbox: Vec::new(),
+            voice: None,
+            voice_done: false,
+            play: None,
             have: Vec::new(),
             slots: Vec::new(),
             parts: Vec::new(),
@@ -397,6 +433,7 @@ impl Messaggi {
             c.unread = 0;
         }
         self.finding = false;
+        self.voice = None;
         (self.picked, self.replying, self.editing) = (None, None, None);
         if let Some(t) = self.carry.take() {
             (self.compose, self.punto) = (t, usize::MAX);
@@ -453,6 +490,22 @@ impl Messaggi {
         if let Some(n) = self.compose.trim().strip_prefix("/nome ") {
             let n = n.trim().to_string_();
             self.rename(&n);
+            self.compose.clear();
+            return;
+        }
+        let typed = self.compose.trim();
+        if let Some((restore, p)) = typed.strip_prefix("/copia ").map(|p| (false, p)).or_else(|| typed.strip_prefix("/ripristina ").map(|p| (true, p))) {
+            if p.trim().chars().count() < 8 {
+                self.note = "La frase della copia: almeno 8 caratteri".into();
+            } else {
+                self.backup = Some((restore, p.trim().into()));
+                self.compose.clear();
+            }
+            return;
+        }
+        if let Some(n) = self.compose.trim().strip_prefix("/profilo ") {
+            let n = n.trim().to_string_();
+            self.set_profile(&n);
             self.compose.clear();
             return;
         }
@@ -517,6 +570,11 @@ impl Messaggi {
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: true, text, t: now, id: mid, reply, wait, next: now + 1, ..Msg::default() });
         }
+        let told: Vec<String> = wires.iter().map(|w| w.0.clone()).filter(|_| chan == Chan::Trama).collect();
+        // Il nome parte prima del messaggio.
+        for to in told {
+            self.tell_name(&to);
+        }
         for (to, w) in wires {
             self.out.push((chan, to, w));
         }
@@ -554,6 +612,14 @@ impl Messaggi {
         if self.blocked(&addr) {
             return true;
         }
+        if let Some(rest) = text.strip_prefix("\u{7}v\u{8}") {
+            self.call_wire(&addr, rest, self.now_s);
+            return true;
+        }
+        if let Some(n) = text.strip_prefix(profilo::NTAG) {
+            self.learn_name(&addr, n);
+            return true;
+        }
         if let Some(rest) = text.strip_prefix(ATAG) {
             // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
             let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()).or_else(|| self.fellow(&addr));
@@ -588,7 +654,7 @@ impl Messaggi {
 
     /// Il nome di chi sta con me in un gruppo anche se non ci scriviamo a tu per tu.
     fn fellow(&self, addr: &str) -> Option<String> {
-        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| format!("Trama {}", &addr[..8.min(addr.len())]))
+        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| self.name_of(addr))
     }
 
     /// Spedisce un file nella conversazione aperta (solo Trama, da persona a persona): parte a pezzi,
@@ -794,7 +860,7 @@ impl Messaggi {
             return;
         }
         let (addr, text) = self.requests.remove(0);
-        let name = alloc::format!("Trama {}", &addr[..8.min(addr.len())]);
+        let name = self.name_of(&addr);
         if let Some(rest) = text.strip_prefix(GTAG) {
             self.add(Chan::Trama, &name, &addr);
             self.receive_group(&addr, &name, rest);
@@ -805,6 +871,7 @@ impl Messaggi {
         if let Some(id) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.id) {
             self.safety_of(id);
             self.open(id);
+            self.tell_name(&addr);
         }
         self.req_open = !self.requests.is_empty();
     }
@@ -985,7 +1052,11 @@ impl Messaggi {
                 }
             }
             Hit::Gruppo => self.pick_done(),
-            Hit::Bolla(i) => self.picked = (self.picked != Some(i)).then_some(i),
+            Hit::Bolla(i) => {
+                self.picked = (self.picked != Some(i)).then_some(i);
+                // Un tocco su un vocale lo fa anche sentire.
+                self.play = self.cur().and_then(|c| c.msgs.get(i)).filter(|m| m.att != 0 && m.text.contains(VOICE_LABEL)).map(|m| m.att);
+            }
             Hit::Lascia => {
                 if self.editing.is_some() {
                     self.compose.clear();
@@ -1005,7 +1076,10 @@ impl Messaggi {
             }
             Hit::Folder(i) => (self.folder, self.top) = (i, 0),
             Hit::Head => self.head_open = !self.head_open,
+            Hit::Send if self.voice.is_some() => self.voice_done = true,
             Hit::Send => self.send(),
+            Hit::Micro => (self.voice, self.voice_done) = (Some(0), false),
+            Hit::Annulla => self.voice = None,
             Hit::New => self.new_chat(),
             Hit::Requests => self.req_open = !self.req_open,
             Hit::Accept => self.accept(),
@@ -1217,6 +1291,12 @@ impl Messaggi {
                 self.compose = "/nome ".into();
                 (self.finding, self.punto) = (false, usize::MAX);
             }
+            20 => self.start_call(),
+            18 | 19 if self.sel.is_some() => {
+                self.compose = if id == 18 { "/copia " } else { "/ripristina " }.into();
+                (self.finding, self.punto) = (false, usize::MAX);
+                self.note = "Scrivi una frase di almeno 8 caratteri e invia".into();
+            }
             13 => (self.picking, self.page, self.folder) = (Some(Vec::new()), false, 0),
             14 => self.leave(),
             15 => self.receipts ^= true,
@@ -1277,6 +1357,12 @@ impl Messaggi {
             let chains: Vec<String> = b.chains.iter().map(|c| format!("{}:{}:{}", c.0, cifra::hex(&c.1), cifra::hex(&c.2))).collect();
             o += &format!("B\t{}\t{}\t{}\t{}\t{}\n", b.id, cifra::hex(&b.secret), b.since, b.mine.map_or("-".into(), |m| cifra::hex(&m)), chains.join(","));
         }
+        if let Some(p) = &self.profile {
+            o += &format!("P\t{}\n", esc(p));
+        }
+        for (a, n) in &self.names {
+            o += &format!("N\t{a}\t{}\n", esc(n));
+        }
         for (a, t) in &self.requests {
             o += &format!("Q\t{a}\t{}\n", esc(t));
         }
@@ -1295,6 +1381,11 @@ impl Messaggi {
                 if m.id != 0 {
                     let reacts: Vec<String> = m.reacts.iter().map(|r| format!("{}={}", r.0, r.1)).collect();
                     o += &format!("X\t{:x}\t{:x}\t{}\t{}\t{}\t{}\n", m.id, m.reply, m.edited as u8, m.by, m.wait.join(","), reacts.join(";"));
+                    // La chiave dell'allegato: senza, dopo il riavvio un vocale non si riascolta.
+                    if m.att != 0 {
+                        o.truncate(o.len() - 1);
+                        o += &format!("\t{}\n", m.att);
+                    }
                 }
             }
         }
@@ -1322,6 +1413,8 @@ impl Messaggi {
             Some(Style { kind: KINDS.get(n(0)? as usize)?.0, radius: n(1)?.min(24), tail: n(2)? != 0, time: [TimePos::Inside, TimePos::Below, TimePos::Never][n(3)?.min(2) as usize] })
         };
         (self.chats.clear(), self.folders.clear(), self.requests.clear());
+        self.names.clear();
+        self.profile = None;
         (self.devices.clear(), self.alts.clear(), self.main.clear(), self.cert.clear());
         self.big.clear();
         for l in s.lines() {
@@ -1335,6 +1428,8 @@ impl Messaggi {
                     self.receipts = f.get(9) != Some(&"0");
                 }
                 ["F", n] => self.folders.push(unesc(n)),
+                ["P", n] => self.profile = Some(unesc(n)),
+                ["N", a, n] => self.names.push(((*a).into(), unesc(n))),
                 ["D", d] => self.devices.push(d.into()),
                 ["R", m, c] => (self.main, self.cert) = (m.into(), c.into()),
                 ["A", p, a] => self.alts.push((p.into(), a.into())),
@@ -1362,10 +1457,11 @@ impl Messaggi {
                         c.msgs.push(Msg { mine: mine == "1", text, t: t.parse().unwrap_or(0), seen: seen == "1", ..Msg::default() });
                     }
                 }
-                ["X", id, reply, edited, by, wait, reacts] => {
+                ["X", id, reply, edited, by, wait, reacts, ref rest @ ..] => {
                     let hex = |x: &str| u64::from_str_radix(x, 16).unwrap_or(0);
                     if let Some(m) = self.chats.last_mut().and_then(|c| c.msgs.last_mut()) {
                         (m.id, m.reply, m.edited, m.by) = (hex(id), hex(reply), edited == "1", by.into());
+                        m.att = rest.first().and_then(|a| a.parse().ok()).unwrap_or(0);
                         m.wait = wait.split(',').filter(|w| !w.is_empty()).map(String::from).collect();
                         m.reacts = reacts.split(';').filter_map(|r| r.split_once('=')).map(|r| (r.0.into(), r.1.into())).collect();
                     }
@@ -1433,7 +1529,19 @@ pub fn card_from_command_for_test(t: &str) -> String {
 }
 
 /// La riga che sta nella chat al posto del file: «Allegato: nome · 12 KB».
+const VOICE_LABEL: &str = "Vocale ";
+
+/// Il nome di un vocale (`Vocale-….wav`, solo lettere, cifre e trattini: viene da fuori).
+pub fn is_voice(name: &str) -> bool {
+    name.strip_prefix("Vocale-").and_then(|n| n.strip_suffix(".wav")).is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 fn att_label(name: &str, n: usize) -> String {
+    // Un vocale è WAV μ-law a 8 kHz: un byte per campione dopo 44 di testata.
+    if is_voice(name) {
+        let s = n.saturating_sub(44) / 8000;
+        return format!("{VOICE_LABEL}{}:{:02}", s / 60, s % 60);
+    }
     format!("Allegato: {name} · {}", if n >= 1024 { format!("{} KB", n / 1024) } else { format!("{n} byte") })
 }
 

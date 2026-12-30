@@ -15,7 +15,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
 use crate::classic::{self, Classic};
-pub use crate::classic::{Key, Sound};
+pub use crate::classic::{Codec, Key, Sound};
 use crate::input::{Input, Inputs, Map};
 pub use crate::voice::Voice;
 use crate::smp::{self, rev, Pair};

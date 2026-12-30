@@ -17,6 +17,8 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
   (entrano solo i brani che sono nella raccolta).
 - Tastiera: Spazio, N e P o Ctrl ← →, Ctrl ↑ ↓ volume, M muto, Invio, Esc. Rotella.
 - Tasti multimediali (play, brano, volume, muto), PS/2 e USB: valgono da qualunque app, anche a schermo bloccato.
+- Brani uno dietro l'altro senza pausa, al campione esatto, se hanno la stessa frequenza e gli stessi canali (come in un album);
+  se no un respiro. Volume pari fra i brani, dentro un album restano le differenze; si spegne in Impostazioni › Suono.
 - Riprende da vista, brano e punto in cui si era (in pausa). Ridotta, continua a passare i brani (permesso).
 - Fino a 4096 brani. Si aprono anche i file fuori dalla cartella Musica.
 
@@ -27,7 +29,6 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
 | Tasti multimediali dei ricevitori USB senza fili con tastiera e mouse insieme | servono tre canali, il driver ne tiene due |
 | Barra di scorrimento | l'elenco scorre ma non dice dove si è |
 | Accenti nella ricerca («citta» non trova «Città») | solo maiuscole e minuscole |
-| Volume pari tra brani, brani senza pausa | motore audio (thread suo) |
 | Cambiare titoli e copertine | raro |
 
 ## Scelto di no

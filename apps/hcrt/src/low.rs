@@ -96,22 +96,26 @@ unsafe fn stat_path(p: *const u16, o: *mut u8, size: usize, time: usize) -> i32 
     CloseHandle(h);
     r
 }
-macro_rules! stats { ($($f:ident $n:ident $w:ident $size:literal $time:literal;)*) => { c! { $(
+/// Le date delle funzioni senza numero nel nome.
+const T0: usize = size_of::<time::Time>();
+macro_rules! stats { ($($f:ident $n:ident $w:ident $size:literal $time:expr;)*) => { c! { $(
     fn $f(i: i32, o: *mut u8) -> i32 { match fd(i) { Some(f) => stat(f.0, false, o, $size, $time), None => -1 } }
     fn $n(p: *const u8, o: *mut u8) -> i32 { stat_path(wide(bytes(p)).as_ptr(), o, $size, $time) }
     fn $w(p: *const u16, o: *mut u8) -> i32 { stat_path(p, o, $size, $time) }
 )* } } }
-stats! { _fstat64 _stat64 _wstat64 8 8; _fstat64i32 _stat64i32 _wstat64i32 4 8; _fstat _stat _wstat 4 8; _fstat32 _stat32 _wstat32 4 4; _fstat32i64 _stat32i64 _wstat32i64 8 4; }
+stats! { _fstat64 _stat64 _wstat64 8 8; _fstat64i32 _stat64i32 _wstat64i32 4 8; _fstat _stat _wstat 4 T0; _fstati64 _stati64 _wstati64 8 T0; _fstat32 _stat32 _wstat32 4 4; _fstat32i64 _stat32i64 _wstat32i64 8 4; }
 
 /// Una voce di cartella nella forma di `_finddata_t`: attributi, date, grandezza, nome.
-unsafe fn found(d: &[u8; 592], o: *mut u8, big: bool, large: bool) {
+unsafe fn found(d: &[u8; 592], o: *mut u8, big: bool, large: bool, time: usize) {
     let g = |at: usize| u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as u64;
     *(o as *mut u32) = (g(0) & !0x80) as u32;
     for (k, at) in [4, 12, 20].into_iter().enumerate() {
-        *(o.add(8 + 8 * k) as *mut i64) = time::unix(g(at + 4) << 32 | g(at)).max(0);
+        let t = time::unix(g(at + 4) << 32 | g(at)).max(0);
+        core::ptr::copy_nonoverlapping(t.to_le_bytes().as_ptr(), o.add(time + time * k), time);
     }
     let size = g(28) << 32 | g(32);
-    let name = if big { *(o.add(32) as *mut u64) = size; o.add(40) } else { *(o.add(32) as *mut u32) = size as u32; o.add(36) };
+    let o = o.add(4 * time);
+    let name = if big { *(o as *mut u64) = size; o.add(8) } else { *(o as *mut u32) = size as u32; o.add(4) };
     let from = d.as_ptr().add(44) as *const u16;
     if large { string::wcscpy(name.cast(), from); } else {
         let mut n = narrow(units(from));
@@ -120,17 +124,28 @@ unsafe fn found(d: &[u8; 592], o: *mut u8, big: bool, large: bool) {
         core::ptr::copy_nonoverlapping(n.as_ptr(), name, n.len());
     }
 }
-unsafe fn first(p: *const u16, o: *mut u8, big: bool, large: bool) -> Handle {
+unsafe fn first(p: *const u16, o: *mut u8, big: bool, large: bool, time: usize) -> Handle {
     let mut d = [0u8; 592];
     let h = FindFirstFileW(p, d.as_mut_ptr());
-    if h == BAD { fail_os(); } else { found(&d, o, big, large); }
+    if h == BAD { fail_os(); } else { found(&d, o, big, large, time); }
     h
 }
-unsafe fn next(h: Handle, o: *mut u8, big: bool, large: bool) -> i32 {
+unsafe fn next(h: Handle, o: *mut u8, big: bool, large: bool, time: usize) -> i32 {
     let mut d = [0u8; 592];
     if FindNextFileW(h, d.as_mut_ptr()) == 0 { return fail(2); }
-    found(&d, o, big, large);
+    found(&d, o, big, large, time);
     0
+}
+macro_rules! finds { ($($f:ident $n:ident $wf:ident $wn:ident $big:literal $time:expr;)*) => { c! { $(
+    fn $f(p: *const u8, o: *mut u8) -> Handle { first(wide(bytes(p)).as_ptr(), o, $big, false, $time) }
+    fn $n(h: Handle, o: *mut u8) -> i32 { next(h, o, $big, false, $time) }
+    fn $wf(p: *const u16, o: *mut u8) -> Handle { first(p, o, $big, true, $time) }
+    fn $wn(h: Handle, o: *mut u8) -> i32 { next(h, o, $big, true, $time) }
+)* } } }
+finds! {
+    _findfirst64 _findnext64 _wfindfirst64 _wfindnext64 true 8; _findfirst64i32 _findnext64i32 _wfindfirst64i32 _wfindnext64i32 false 8;
+    _findfirst32 _findnext32 _wfindfirst32 _wfindnext32 false 4; _findfirst32i64 _findnext32i64 _wfindfirst32i64 _wfindnext32i64 true 4;
+    _findfirst _findnext _wfindfirst _wfindnext false T0; _findfirsti64 _findnexti64 _wfindfirsti64 _wfindnexti64 true T0;
 }
 
 c! {
@@ -257,28 +272,7 @@ c! {
         GetFullPathNameW(wide(bytes(p)).as_ptr(), 4096, v.as_mut_ptr(), core::ptr::null_mut());
         back(b, n, narrow(units(v.as_ptr())))
     }
-    fn _findfirst64(p: *const u8, o: *mut u8) -> Handle { first(wide(bytes(p)).as_ptr(), o, true, false) }
-    fn _findnext64(h: Handle, o: *mut u8) -> i32 { next(h, o, true, false) }
-    fn _findfirst64i32(p: *const u8, o: *mut u8) -> Handle { first(wide(bytes(p)).as_ptr(), o, false, false) }
-    fn _findnext64i32(h: Handle, o: *mut u8) -> i32 { next(h, o, false, false) }
-    fn _wfindfirst64(p: *const u16, o: *mut u8) -> Handle { first(p, o, true, true) }
-    fn _wfindnext64(h: Handle, o: *mut u8) -> i32 { next(h, o, true, true) }
-    fn _wfindfirst64i32(p: *const u16, o: *mut u8) -> Handle { first(p, o, false, true) }
-    fn _wfindnext64i32(h: Handle, o: *mut u8) -> i32 { next(h, o, false, true) }
-    fn _findfirst(p: *const u8, o: *mut u8) -> Handle { _findfirst64i32(p, o) }
-    fn _findnext(h: Handle, o: *mut u8) -> i32 { _findnext64i32(h, o) }
-    fn _wfindfirst(p: *const u16, o: *mut u8) -> Handle { _wfindfirst64i32(p, o) }
-    fn _wfindnext(h: Handle, o: *mut u8) -> i32 { _wfindnext64i32(h, o) }
     fn _findclose(h: Handle) -> i32 { ok(CloseHandle(h)) }
-    fn _splitpath(p: *const u8, drive: *mut u8, dir: *mut u8, name: *mut u8, ext: *mut u8) {
-        let p = bytes(p);
-        let d = if p.get(1) == Some(&b':') { 2 } else { 0 };
-        let f = p.iter().rposition(|c| matches!(c, b'\\' | b'/')).map_or(d, |i| i + 1);
-        let e = p[f..].iter().rposition(|&c| c == b'.').map_or(p.len(), |i| f + i);
-        for (o, s) in [(drive, &p[..d]), (dir, &p[d..f]), (name, &p[f..e]), (ext, &p[e..])] {
-            if !o.is_null() { core::ptr::copy_nonoverlapping(s.as_ptr(), o, s.len()); *o.add(s.len()) = 0; }
-        }
-    }
 }
 
 /// Copia un testo dove vuole il programma, o in memoria nuova se non lo dice.

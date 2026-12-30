@@ -39,7 +39,7 @@ extern "system" {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Poll { h: Handle, want: u32, got: u32 }
+struct Poll { h: u64, want: u32, got: u32 }
 /// C'è da leggere, si può scrivere, caduta, l'altro ha finito (i bit di `poll`).
 const IN: u32 = 1;
 const OUT: u32 = 4;
@@ -53,6 +53,10 @@ const WRITE: u32 = 2;
 const CONNECT: u32 = 16;
 const CLOSE: u32 = 32;
 const LATER: i32 = 10035;
+
+/// `WSAQUERYSET`: quanto è lungo, e dove dice che elenco si cerca.
+const QUERY: u32 = if SMALL { 60 } else { 120 };
+const SPACE: usize = if SMALL { 5 } else { 10 };
 
 fn pick(a: u32, b: u32) -> u32 { if a != 0 { b } else { 0 } }
 
@@ -76,7 +80,7 @@ struct Sock {
 }
 /// `OVERLAPPED`: com'è andata (`PENDING`: ancora no), quanti byte, il posto nel file, un evento.
 #[repr(C)]
-pub struct Over { how: usize, n: usize, at: usize, event: Handle }
+pub struct Over { how: usize, n: usize, at: [u32; 2], event: Handle }
 const PENDING: usize = 0x103;
 /// Un'operazione che aspetta: cosa, i pezzi di memoria, quanto è già andato.
 struct Wait { h: Handle, over: *mut Over, what: Op, v: Vec<(u32, *mut u8)>, done: usize }
@@ -171,7 +175,9 @@ unsafe fn open(af: i32, kind: i32) -> Handle {
             let lock = &mut *&raw mut LOCK;
             lock.take();
             (*&raw mut SOCKS).retain(|s| s.h != h);
-            (*&raw mut SOCKS).push(Sock { h, slow: true, at: At::New, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0 });
+            // Chi manda messaggi sciolti (UDP) non ha un collegamento da aspettare.
+            let at = if kind == 2 { At::Up } else { At::New };
+            (*&raw mut SOCKS).push(Sock { h, slow: true, at, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0 });
             lock.leave();
             h
         }
@@ -345,7 +351,7 @@ unsafe fn tell(s: &mut Sock, what: u32, e: i32) {
         SetEvent(s.event);
     }
 }
-unsafe extern "system" fn watch(_: usize) -> u32 {
+unsafe extern "system" fn watch(_a: usize) -> u32 {
     loop {
         ResetEvent(WAKE);
         let lock = &mut *&raw mut LOCK;
@@ -356,18 +362,18 @@ unsafe extern "system" fn watch(_: usize) -> u32 {
                 At::Up => pick(s.armed & READ, IN | FIN) | pick(s.armed & WRITE, OUT),
                 _ => 0,
             };
-            (want != 0).then_some(Poll { h: s.h, want, got: 0 })
+            (want != 0).then_some(Poll { h: s.h as u64, want, got: 0 })
         }).collect();
         let waits = v.len();
-        v.extend((*&raw const WAITS).iter().map(|w| Poll { h: w.h, want: match w.what { Op::Join | Op::Listen => OUT | DOWN, Op::Read => IN | FIN, Op::Write => OUT }, got: 0 }));
+        v.extend((*&raw const WAITS).iter().map(|w| Poll { h: w.h as u64, want: match w.what { Op::Join | Op::Listen => OUT | DOWN, Op::Read => IN | FIN, Op::Write => OUT }, got: 0 }));
         lock.leave();
-        v.push(Poll { h: WAKE, want: 1, got: 0 });
+        v.push(Poll { h: WAKE as u64, want: 1, got: 0 });
         HaikuPoll(v.as_mut_ptr(), v.len(), u32::MAX);
         lock.take();
-        for p in v[waits..].iter().filter(|p| p.got != 0 && p.h != WAKE) { advance(p.h, p.got); }
+        for p in v[waits..].iter().filter(|p| p.got != 0 && p.h != WAKE as u64) { advance(p.h as Handle, p.got); }
         lock.leave();
         for p in v[..waits].iter().filter(|p| p.got != 0) {
-            with(p.h, |s| {
+            with(p.h as Handle, |s| {
                 if s.at == At::Going && p.got & (OUT | DOWN) != 0 {
                     let up = p.got & DOWN == 0;
                     (s.at, s.armed) = if up { (At::Up, READ | WRITE) } else { (At::Gone, 0) };
@@ -515,7 +521,7 @@ unsafe fn text(p: *const u8, n: i32) -> Option<Vec<u8>> {
 #[repr(C)]
 pub struct Host { name: *const u8, alias: *const usize, kind: i16, len: i16, list: *const *const u8 }
 #[repr(C)]
-pub struct Serv { name: *const u8, alias: *const usize, proto: *const u8, port: u16 }
+pub struct Serv { name: *const u8, alias: *const usize, #[cfg(target_arch = "x86")] port: u16, proto: *const u8, #[cfg(not(target_arch = "x86"))] port: u16 }
 static NONE: usize = 0;
 unsafe fn host(name: &[u8], ips: &[IpAddr]) -> *const Host {
     static mut H: (Host, Vec<u8>, Vec<[u8; 4]>, Vec<*const u8>) = (Host { name: null(), alias: null(), kind: 2, len: 4, list: null() }, Vec::new(), Vec::new(), Vec::new());
@@ -532,7 +538,7 @@ unsafe fn set<'a>(p: *const usize) -> &'a [usize] {
 }
 unsafe fn keep(p: *mut usize, v: &[Poll], bit: impl Fn(u32) -> bool) -> i32 {
     if p.is_null() { return 0; }
-    let had: Vec<usize> = set(p).iter().copied().filter(|&h| v.iter().any(|x| x.h == h && bit(x.got))).collect();
+    let had: Vec<usize> = set(p).iter().copied().filter(|&h| v.iter().any(|x| x.h == h as u64 && bit(x.got))).collect();
     *(p as *mut u32) = had.len() as u32;
     core::ptr::copy_nonoverlapping(had.as_ptr(), p.add(1), had.len());
     had.len() as i32
@@ -540,11 +546,13 @@ unsafe fn keep(p: *mut usize, v: &[Poll], bit: impl Fn(u32) -> bool) -> i32 {
 
 k! {
     fn WSAStartup(v: u16, d: *mut u8) -> i32 {
-        core::ptr::write_bytes(d, 0, 408);
+        // I due testi a 64 bit vengono dopo i numeri, a 32 prima.
+        let (n, text) = if SMALL { (390, 4) } else { (4, 16) };
+        core::ptr::write_bytes(d, 0, if SMALL { 400 } else { 408 });
         *(d as *mut [u16; 2]) = [if v & 0xFF < 2 { v } else { 0x202 }, 0x202];
-        fits(b"WinSock 2.0", d.add(16), 257);
-        fits(b"Running", d.add(273), 129);
-        *(d.add(4) as *mut [u16; 2]) = [1024, 65507];
+        fits(b"WinSock 2.0", d.add(text), 257);
+        fits(b"Running", d.add(text + 257), 129);
+        *(d.add(n) as *mut [u16; 2]) = [1024, 65507];
         0
     }
     fn WSACleanup() -> i32 { 0 }
@@ -636,12 +644,12 @@ k! {
     fn WSANtohs(_h: Handle, v: u16, o: *mut u16) -> i32 { *o = v.to_be(); 0 }
     fn getservbyport(_p: i32, _k: *const u8) -> *const Serv { bad(11004); null() }
     // Le schede di rete le conosce solo il sistema.
-    fn GetAdaptersAddresses() -> u32 { 232 }
-    fn GetNetworkParams() -> u32 { 232 }
-    fn ConvertInterfaceIndexToLuid() -> u32 { 2 }
-    fn ConvertInterfaceLuidToIndex() -> u32 { 2 }
-    fn ConvertInterfaceLuidToNameW() -> u32 { 2 }
-    fn ConvertInterfaceNameToLuidW() -> u32 { 2 }
+    fn GetAdaptersAddresses(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> u32 { 232 }
+    fn GetNetworkParams(_a: usize, _b: usize) -> u32 { 232 }
+    fn ConvertInterfaceIndexToLuid(_a: usize, _b: usize) -> u32 { 2 }
+    fn ConvertInterfaceLuidToIndex(_a: usize, _b: usize) -> u32 { 2 }
+    fn ConvertInterfaceLuidToNameW(_a: usize, _b: usize, _c: usize) -> u32 { 2 }
+    fn ConvertInterfaceNameToLuidW(_a: usize, _b: usize) -> u32 { 2 }
     fn ioctlsocket(h: Handle, c: u32, p: *mut u32) -> i32 {
         match c {
             0x8004_667E => {
@@ -693,7 +701,7 @@ k! {
             1 => { SetLastError(535); 0 }
             2 => { SetLastError(1); 0 }
             _ if !o.is_null() => late(h, Op::Listen, null_mut(), 0, null_mut(), o),
-            _ => { while HaikuPoll(&mut Poll { h, want: OUT, got: 0 }, 1, u32::MAX) == 0 {} 1 }
+            _ => { while HaikuPoll(&mut Poll { h: h as u64, want: OUT, got: 0 }, 1, u32::MAX) == 0 {} 1 }
         }
     }
     fn DisconnectNamedPipe(h: Handle) -> i32 { HaikuPipe(3, h as usize, 0, 0) as i32 }
@@ -712,12 +720,12 @@ k! {
     fn TransactNamedPipe(h: Handle, b: *mut u8, n: u32, to: *mut u8, m: u32, got: *mut u32, o: *mut Over) -> i32 {
         let mut k = 0;
         let e = CreateEventW(0, 1, 0, 0);
-        let mut mine = Over { how: 0, n: 0, at: 0, event: e };
+        let mut mine = Over { how: 0, n: 0, at: [0; 2], event: e };
         let ok = (WriteFile(h, b, n, &mut k, &mut mine) != 0 || GetLastError() == 997) && result(&mine, &mut k, true) != 0;
         CloseHandle(e);
         if !ok { return 0; }
         if !o.is_null() { return ReadFile(h, to, m, got, o); }
-        let mut mine = Over { how: 0, n: 0, at: 0, event: 0 };
+        let mut mine = Over { how: 0, n: 0, at: [0; 2], event: 0 };
         ((ReadFile(h, to, m, got, &mut mine) != 0 || GetLastError() == 997) && result(&mine, got, true) != 0) as i32
     }
     fn GetQueuedCompletionStatus(port: Handle, n: *mut u32, key: *mut usize, o: *mut *mut Over, ms: u32) -> i32 {
@@ -749,7 +757,7 @@ k! {
     fn select(_n: i32, r: *mut usize, w: *mut usize, e: *mut usize, t: *const i32) -> i32 {
         let mut v: Vec<Poll> = Vec::new();
         for (p, want) in [(r, IN | FIN), (w, OUT), (e, DOWN)] {
-            for &h in set(p) { match v.iter_mut().find(|x| x.h == h) { Some(x) => x.want |= want, None => v.push(Poll { h, want, got: 0 }) } }
+            for &h in set(p) { match v.iter_mut().find(|x| x.h == h as u64) { Some(x) => x.want |= want, None => v.push(Poll { h: h as u64, want, got: 0 }) } }
         }
         let ms = if t.is_null() { u32::MAX } else { (*t as u32).saturating_mul(1000).saturating_add((*t.add(1) as u32).div_ceil(1000)).min(u32::MAX - 1) };
         HaikuPoll(v.as_mut_ptr(), v.len(), ms);
@@ -759,7 +767,7 @@ k! {
     fn __WSAFDIsSet(h: Handle, p: *const usize) -> i32 { set(p).contains(&h) as i32 }
     fn WSAPoll(p: *mut (Handle, u16, u16), n: u32, ms: i32) -> i32 {
         let f = core::slice::from_raw_parts_mut(p, n as usize);
-        let mut v: Vec<Poll> = f.iter().map(|f| Poll { h: f.0, want: pick(f.1 as u32 & 0x300, IN | FIN) | pick(f.1 as u32 & 0x10, OUT), got: 0 }).collect();
+        let mut v: Vec<Poll> = f.iter().map(|f| Poll { h: f.0 as u64, want: pick(f.1 as u32 & 0x300, IN | FIN) | pick(f.1 as u32 & 0x10, OUT), got: 0 }).collect();
         HaikuPoll(v.as_mut_ptr(), v.len(), ms as u32);
         for (f, v) in f.iter_mut().zip(&v) {
             let g = v.got;
@@ -782,18 +790,18 @@ k! {
     }
     // Le reti a cui si è collegati (`NS_NLA`): una, senza dettagli; di chi risponda ad altro non c'è niente.
     fn WSALookupServiceBeginW(q: *const u32, _f: u32, h: *mut Handle) -> i32 {
-        if *q.add(10) != 15 { return bad(10108); }
+        if *q.add(SPACE) != 15 { return bad(10108); }
         *h = Box::into_raw(Box::new(0u32)) as Handle;
         0
     }
     fn WSALookupServiceNextW(h: Handle, _f: u32, n: *mut u32, q: *mut u8) -> i32 {
         let seen = &mut *(h as *mut u32);
         if *seen != 0 { return bad(10110); }
-        if core::mem::replace(&mut *n, 120) < 120 { return bad(10014); }
+        if core::mem::replace(&mut *n, QUERY) < QUERY { return bad(10014); }
         *seen = 1;
-        core::ptr::write_bytes(q, 0, 120);
-        *(q as *mut u32) = 120;
-        *(q as *mut u32).add(10) = 15;
+        core::ptr::write_bytes(q, 0, QUERY as usize);
+        *(q as *mut u32) = QUERY;
+        *(q as *mut u32).add(SPACE) = 15;
         0
     }
     fn WSALookupServiceEnd(h: Handle) -> i32 { drop(Box::from_raw(h as *mut u32)); 0 }

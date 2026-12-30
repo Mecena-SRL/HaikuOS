@@ -15,7 +15,8 @@ use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, V
 use crate::crypto::{self, Keys, Rng};
 use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
-use crate::io::{Bitmap, Io, Red, Stats, Tier, LABEL};
+use crate::compact::Compact;
+use crate::io::{Bitmap, Io, PROMOTE_HITS, Red, Stats, Tier, LABEL};
 use crate::seal;
 use crate::ptr::{BlockPtr, Dva, KIND_DATA, MAX_COPIES, MAX_DVAS, MAX_PARITY};
 use crate::Error;
@@ -61,6 +62,16 @@ const MODE_ACL: u16 = 0x8000;
 /// Sigillo del volume (`seal`), in `(0, K_SEAL, n)`: 0 la firma, poi l'elenco a pezzi.
 pub const K_SEAL: u8 = 16;
 const SEAL_PIECE: usize = 3000;
+/// Limiti di cartelle e utenti (`Limit`), in `(0, K_LIMIT, id)`: vedi [`lim_dir`] e [`lim_user`].
+pub const K_LIMIT: u8 = 17;
+/// Cartelle con un limite una dentro l'altra, al massimo.
+const LIMIT_DEPTH: usize = 16;
+fn lim_dir(ino: Ino) -> u64 {
+    ino << 1
+}
+fn lim_user(uid: u32) -> u64 {
+    (uid as u64) << 1 | 1
+}
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -73,8 +84,6 @@ const M_RESHAPE: u8 = 4;
 const REMAP_OBJ: u64 = 1 << 63;
 /// Record fino a questa taglia sono "caldi": sempre sul livello veloce (file piccoli).
 pub const SMALL_HOT: usize = 32 * 1024;
-/// Letture tra due manutenzioni oltre le quali un blocco lento sale sul livello veloce.
-pub const PROMOTE_HITS: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileType {
@@ -112,6 +121,40 @@ pub struct Stat {
     pub gen: u64,
     /// Cartella genitore (per le cartelle: `..` e controllo dei cicli nel rename).
     pub parent: Ino,
+    /// Cartella con un limite che conta questo file (0: nessuna); per lei è sé stessa.
+    pub zone: Ino,
+}
+
+/// Di chi è un limite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitOf {
+    /// Una cartella, con tutto ciò che contiene.
+    Dir(Ino),
+    User(u32),
+}
+
+/// Limite di una cartella o di un utente, in byte di file come li vede chi li usa: compressione, copie
+/// condivise e buchi non contano.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub of: LimitOf,
+    pub max: u64,
+    pub used: u64,
+    /// La cartella con un limite che contiene questa (0: nessuna): conta anche i suoi file.
+    pub up: Ino,
+}
+
+impl Limit {
+    fn enc(&self) -> Vec<u8> {
+        let mut w = W::new();
+        w.u8(VAL_RAW).u64(self.max).u64(self.used).u64(self.up);
+        w.0
+    }
+    fn dec(id: u64, v: &[u8]) -> Result<Limit, Error> {
+        let mut r = R::new(v.get(1..).ok_or(Error::Corrupt)?);
+        let of = if id & 1 == 0 { LimitOf::Dir(id >> 1) } else { LimitOf::User((id >> 1) as u32) };
+        Ok(Limit { of, max: r.u64()?, used: r.u64()?, up: r.u64()? })
+    }
 }
 
 impl Stat {
@@ -119,6 +162,9 @@ impl Stat {
         let mut w = W::new();
         w.u8(VAL_RAW).u8(self.ftype as u8).u16(self.mode | if self.acl { MODE_ACL } else { 0 }).u32(self.uid).u32(self.gid).u32(self.nlink);
         w.u64(self.size).i64(self.mtime).i64(self.ctime).i64(self.crtime).u64(self.gen).u64(self.parent);
+        if self.zone != 0 {
+            w.u64(self.zone);
+        }
         w.0
     }
     fn dec(ino: Ino, v: &[u8]) -> Result<Stat, Error> {
@@ -138,6 +184,7 @@ impl Stat {
             crtime: r.i64()?,
             gen: r.u64()?,
             parent: r.u64()?,
+            zone: r.u64().unwrap_or(0),
         })
     }
 }
@@ -224,9 +271,35 @@ pub struct DsInfo {
     pub hold: i64,
     /// Snapshot automatici del volume.
     pub plan: Option<Plan>,
-    /// Txg dell'ultimo ritorno a uno snapshot (0: mai). Da lì in poi ogni snapshot viene da quello prima, e
-    /// cancellarne uno non chiede di guardare tutto il pool. `None`: volume di un kernel che non lo segnava.
+    /// Txg dell'ultima volta che il volume ha ripreso blocchi da uno snapshot ([`Pool::rollback`],
+    /// [`Pool::bring_back`]; 0: mai). Da lì in poi ogni snapshot viene da quello prima, e per cancellarne uno
+    /// basta guardare quello dopo. `None`: volume di un kernel che non lo segnava.
     linear: Option<u64>,
+}
+
+/// Un file cancellato che uno snapshot ha ancora ([`Pool::deleted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deleted {
+    pub path: String,
+    /// Lo snapshot più recente che lo ha.
+    pub snap: DsId,
+    pub ftype: FileType,
+    pub mtime: i64,
+    pub size: u64,
+    /// Lo stesso file in un altro posto (spostato e poi cancellato) ha lo stesso valore.
+    pub file: (Ino, u64),
+}
+
+/// Una ricerca fra i cancellati, uno snapshot alla volta ([`Pool::hunt`]).
+pub struct Hunt {
+    ds: DsId,
+    dir: String,
+    text: String,
+    /// Gli snapshot da guardare; l'ultimo è il più recente.
+    left: Vec<DsId>,
+    /// Quello guardato per ultimo, o il volume.
+    next: DsId,
+    seen: BTreeSet<String>,
 }
 
 /// Un file com'era in uno snapshot ([`Pool::versions`]).
@@ -459,6 +532,8 @@ struct Head {
 struct Vaults {
     open: BTreeMap<Ino, [u8; 32]>,
     any: Option<bool>,
+    /// Il volume ha limiti di cartelle o utenti (`None`: da leggere).
+    limits: Option<bool>,
 }
 
 impl Head {
@@ -534,7 +609,7 @@ pub struct VerifyReport {
 }
 
 pub struct Pool {
-    io: Io,
+    pub(crate) io: Io,
     meta: Tree,
     heads: BTreeMap<DsId, Head>,
     infos: BTreeMap<DsId, DsInfo>,
@@ -546,6 +621,15 @@ pub struct Pool {
     exec: Box<dyn crate::par::Executor>,
     /// I salvataggi vanno nel registro ([`Pool::set_log`]).
     logging: bool,
+    /// Di chi sono i file nuovi ([`Pool::set_owner`]).
+    owner: u32,
+    queue_max: usize,
+    /// Blocchi spostati dall'ultima compattazione, e quando se n'è fatta una perché non c'era posto.
+    pub(crate) compacted: u64,
+    squeezed: Option<u64>,
+    tiered: TierReport,
+    /// Può esserci spazio che ritrova solo `gc` ([`Pool::may_leak`]): si guarda prima di dire che è pieno.
+    orphans: bool,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -560,8 +644,8 @@ pub struct Pool {
     ahead: crate::cache::Ahead,
 }
 
-/// Un giro su tutti i blocchi del pool, a piccoli passi. Prima si visitano gli alberi e si fa
-/// l'elenco, poi si lavora sui blocchi: quelli nati dopo sono già scritti su tutti i loro dischi, quelli liberati si saltano (`Io::dropped`).
+/// Un giro su tutti i blocchi del pool, a piccoli passi. Si visitano gli alberi e si mettono in coda i blocchi;
+/// a coda piena ci si lavora, poi si riprende la visita. Così la memoria non dipende dalla taglia dei dischi: quelli nati dopo sono già scritti su tutti i loro dischi, quelli liberati si saltano (`Visit::dropped`).
 struct Pass {
     /// Gli alberi ancora da visitare; vuoto quando la coda è completa.
     scan: Option<Scan>,
@@ -569,11 +653,26 @@ struct Pass {
     data: bool,
     queue: Vec<Item>,
     pos: usize,
+    /// La coda è piena: prima si svuota, poi si continua la visita.
+    full: bool,
+    /// Con la mappa di un disco da rifare i blocchi non si possono separare ancora: se la coda si riempie, questa
+    /// visita serve solo alla mappa, e i blocchi si guardano nella prossima.
+    map_only: bool,
+    /// I nodi degli alberi sono già controllati.
+    noded: bool,
+    /// Blocchi messi in coda nella visita in corso, in tutto e già fatti.
+    found: u64,
+    total: u64,
+    done: u64,
+    /// Spazio (blocchi del disco) dei blocchi già visitati, per stimare quanto manca.
+    passed: u64,
     rep: ScrubReport,
     /// C'è un disco da rimettere in pari: si separano anche le copie nate sullo stesso disco.
     rebuild: bool,
     /// Disco che esce dal pool: i suoi blocchi passano sugli altri.
     drain: Option<usize>,
+    /// Blocchi scelti da spostare, invece degli altri lavori.
+    task: Option<Task>,
     /// Si controlla ogni blocco (altrimenti solo quelli da spostare).
     verify: bool,
     /// Visite degli alberi già finite.
@@ -582,6 +681,54 @@ struct Pass {
     map: usize,
     /// Blocchi spostati dall'ultima transazione chiusa.
     moved: u64,
+}
+
+enum Task {
+    Compact(Compact),
+    /// Dati freddi dal livello veloce a quello lento.
+    Demote(Demote),
+}
+
+/// I dati meno letti e più vecchi che stanno solo sul livello veloce, fino a `need` blocchi.
+struct Demote {
+    /// Per letture, nascita e posto.
+    cold: BTreeMap<(u32, u64, u64), BlockPtr>,
+    sum: u64,
+    need: u64,
+    heat: BTreeMap<u64, u32>,
+}
+
+impl Demote {
+    fn offer(&mut self, io: &Io, p: &BlockPtr, e: &BlockPtr) {
+        let heat = self.heat.get(&p.id()).copied().unwrap_or(0);
+        let fast = |d: &Dva| io.devs.get(d.dev as usize).is_some_and(|s| s.tier == Tier::Fast);
+        if p.kind != KIND_DATA || heat >= PROMOTE_HITS || !e.dvas().iter().all(fast) {
+            return;
+        }
+        let size = |p: &BlockPtr| p.dva_blocks() * p.copies as u64;
+        self.sum += size(p);
+        self.cold.insert((heat, p.birth, p.id()), *p);
+        while let Some((_, last)) = self.cold.last_key_value() {
+            if self.sum - size(last) < self.need && self.cold.len() <= QUEUE_MAX {
+                break;
+            }
+            self.sum -= size(last);
+            self.cold.pop_last();
+        }
+    }
+}
+
+/// Blocchi in coda in un giro: circa 3 MB, che valgono 1 GB di dati letti in fila.
+const QUEUE_MAX: usize = 16_384;
+
+impl Pass {
+    fn push(&mut self, i: Item) {
+        if !self.map_only {
+            self.queue.push(i);
+            self.found += 1;
+            self.total += 1;
+        }
+    }
 }
 
 /// Un blocco in coda in un giro.
@@ -601,8 +748,6 @@ struct Item {
 struct Scan {
     /// Blocco, se è dell'albero meta, se è del volume che cambia protezione.
     stack: Vec<(BlockPtr, bool, bool)>,
-    /// Blocchi già visti; vero se come parte del volume che cambia protezione.
-    seen: BTreeMap<(u64, u64), bool>,
     /// Nodi letti in questa ripartenza.
     nodes: usize,
     /// Qualche nodo è perso: sotto non si sa cosa c'è.
@@ -627,6 +772,9 @@ pub struct Progress {
     pub protecting: Option<DsId>,
     /// Si controllano solo gli alberi ([`Pool::start_trees`]).
     pub trees: bool,
+    /// Si mettono solo in ordine i blocchi ([`Pool::start_compact`], [`Pool::start_maintain`]): ogni altro lavoro
+    /// può prendere il suo posto.
+    pub tidy: bool,
 }
 
 /// Da dove viene il disco che ne sostituisce uno rotto.
@@ -639,6 +787,9 @@ enum NewDisk {
 fn margin(total: u64) -> u64 {
     (total / 64).clamp(64, 16_384)
 }
+
+/// Fin qui (blocchi occupati, 64 GB) chi non trova posto aspetta che si compatti.
+const SQUEEZE_MAX: u64 = 1 << 24;
 
 /// Record di un file di `size` byte.
 fn blocks_of(size: u64) -> u64 {
@@ -829,7 +980,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial), logging: true,
+            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(),
             damaged: Vec::new(),
             pass: None,
             replayed: 0,
@@ -1037,7 +1188,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(), damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -1081,6 +1232,11 @@ impl Pool {
     /// del sistema che può avviarsi sa leggerli. Quelli già scritti si leggono sempre.
     pub fn set_zstd(&mut self, on: bool) {
         self.io.zstd = on;
+    }
+
+    /// Quante scritture raccogliere, in byte, prima di mandarle insieme ai dischi (4 MB di serie, 0: nessuna).
+    pub fn set_pile(&mut self, bytes: usize) {
+        self.io.pile_max = bytes;
     }
 
     /// Salvataggi nel registro (acceso di serie). Chi ospita il pool lo spegne se può avviarsi una copia del
@@ -1169,7 +1325,7 @@ impl Pool {
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
         t.insert(&mut self.io, Key::new(0, K_SUPER, 0), u64_val(ROOT_INO + 1))?;
-        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, acl: false, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO };
+        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, acl: false, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO, zone: 0 };
         t.insert(&mut self.io, Key::new(ROOT_INO, K_INODE, 0), root.enc())?;
         self.infos.insert(id, head.info.clone());
         self.heads.insert(id, head);
@@ -1344,7 +1500,15 @@ impl Pool {
         for p in core::mem::take(&mut self.meta.drops) {
             self.io.free(&p);
         }
-        crate::btree::commit_all(&mut self.io, &mut [&mut self.meta], &mut [0], &*self.exec)?;
+        // Un blocco spostato da `Io::rescue` si ritrova grazie a questo albero, che quindi non può contenerne: con
+        // più dischi ogni nodo si scrive subito, e chi non riesce sceglie un altro disco.
+        let pile = self.io.pile_max;
+        if self.io.devs.iter().filter(|s| s.active()).count() > 1 {
+            self.io.pile_max = 0;
+        }
+        let r = crate::btree::commit_all(&mut self.io, &mut [&mut self.meta], &mut [0], &*self.exec);
+        self.io.pile_max = pile;
+        r?;
         let root = self.meta.root_ptr().ok_or(Error::Corrupt)?;
         self.io.commit(&root)?;
         Ok(())
@@ -1568,7 +1732,7 @@ impl Pool {
             h.dirty_bytes += b.len();
             h.dirty.insert((ino, rec), b);
         }
-        res
+        res.and(self.io.settle())
     }
 
     /// Scrive gli alberi di questi volumi, tutti insieme, quando i loro record sono già al loro posto.
@@ -1654,6 +1818,8 @@ impl Pool {
                 }
                 if p.birth > prev {
                     self.io.free(&p);
+                } else if h.info.linear != Some(0) {
+                    self.orphans = true;
                 }
                 // Altrimenti il blocco appartiene anche a uno snapshot: lo recupera il GC.
             }
@@ -1834,7 +2000,7 @@ impl Pool {
     /// pool pieno fino in fondo non riuscirebbe più nemmeno a cancellare. `cost` dà i byte di cui
     /// cresce il volume, quelli da scrivere e i record grandi; cambia dopo un `sync`.
     fn admit(&mut self, ds: DsId, cost: &dyn Fn(&mut Io, &mut Head) -> Result<(u64, u64, u64), Error>) -> Result<(), Error> {
-        let mut tries = 0;
+        let (mut tries, mut squeezes) = (0, 0);
         loop {
             self.head(ds)?;
             let Pool { io, heads, .. } = self;
@@ -1856,6 +2022,23 @@ impl Pool {
             // Lo spazio appena lasciato torna libero dopo la quarantena.
             let coming = self.io.in_flight() + self.left() + self.waiting();
             if tries == 3 || (!over && coming == 0) || (!over && room + coming < need) {
+                // Prima di dire che è pieno: può esserci spazio che nessuno tiene più.
+                if core::mem::take(&mut self.orphans) && self.may_leak() {
+                    self.gc()?;
+                    tries = 0;
+                    continue;
+                }
+                // I liberi bastano ma sono a pezzetti: se il giro è breve si compatta subito.
+                let (free, total) = self.io.space();
+                let txg = self.io.txg;
+                if !over && room >= need && total - free < SQUEEZE_MAX && self.squeezed.is_none_or(|t| txg > t + 64) {
+                    squeezes += 1;
+                    if squeezes <= 8 && self.compact()? > 0 {
+                        tries = 0;
+                        continue;
+                    }
+                    self.squeezed = Some(self.io.txg);
+                }
                 return Err(Error::NoSpace);
             }
             self.sync()?;
@@ -1915,8 +2098,358 @@ impl Pool {
     }
 
     fn put_stat(io: &mut Io, h: &mut Head, st: &Stat) -> Result<(), Error> {
+        if Self::has_limits(io, h)? {
+            let old = h.t()?.get(io, &Key::new(st.ino, K_INODE, 0))?.map(|v| Stat::dec(st.ino, &v)).transpose()?;
+            Self::count(io, h, old.as_ref(), Some(st))?;
+        }
         h.rw()?.insert(io, Key::new(st.ino, K_INODE, 0), st.enc())?;
         Ok(())
+    }
+
+    // ================= limiti di cartelle e utenti =================
+
+    fn has_limits(io: &mut Io, h: &mut Head) -> Result<bool, Error> {
+        if h.v.limits.is_none() {
+            h.v.limits = Some(!h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))?.is_empty());
+        }
+        Ok(h.v.limits == Some(true))
+    }
+
+    fn limit_in(io: &mut Io, h: &mut Head, id: u64) -> Result<Option<Limit>, Error> {
+        h.t()?.get(io, &Key::new(0, K_LIMIT, id))?.map(|v| Limit::dec(id, &v)).transpose()
+    }
+
+    /// Le cartelle con un limite che contano i file di `zone`, lei per prima.
+    fn chain(io: &mut Io, h: &mut Head, mut zone: Ino) -> Result<Vec<Limit>, Error> {
+        let mut out = Vec::new();
+        // Spostandole, le cartelle annidate possono superare `LIMIT_DEPTH`; un anello c'è solo su un disco falso.
+        while zone != 0 && out.len() < 256 {
+            let Some(l) = Self::limit_in(io, h, lim_dir(zone))? else { break };
+            out.push(l);
+            zone = l.up;
+        }
+        Ok(out)
+    }
+
+    /// Mette in conto `d` byte alla cartella `zone` e a quelle che la contengono.
+    fn count_zone(io: &mut Io, h: &mut Head, zone: Ino, d: i64) -> Result<(), Error> {
+        if d == 0 {
+            return Ok(());
+        }
+        for l in Self::chain(io, h, zone)? {
+            Self::count_one(io, h, l, d)?;
+        }
+        Ok(())
+    }
+
+    fn count_one(io: &mut Io, h: &mut Head, mut l: Limit, d: i64) -> Result<(), Error> {
+        l.used = l.used.saturating_add_signed(d);
+        let id = match l.of {
+            LimitOf::Dir(i) => lim_dir(i),
+            LimitOf::User(u) => lim_user(u),
+        };
+        h.rw()?.insert(io, Key::new(0, K_LIMIT, id), l.enc())?;
+        Ok(())
+    }
+
+    /// Un file passa da `old` a `new` (`None`: non c'è).
+    fn count(io: &mut Io, h: &mut Head, old: Option<&Stat>, new: Option<&Stat>) -> Result<(), Error> {
+        let of = |s: Option<&Stat>| s.map_or((0, None, 0), |s| (s.zone, Some(s.uid), s.size as i64));
+        let ((z0, u0, n0), (z1, u1, n1)) = (of(old), of(new));
+        if z0 == z1 {
+            Self::count_zone(io, h, z0, n1 - n0)?;
+        } else {
+            Self::count_zone(io, h, z1, n1)?;
+            Self::count_zone(io, h, z0, -n0)?;
+        }
+        let user = if u0 == u1 { [(u0, n1 - n0), (None, 0)] } else { [(u1, n1), (u0, -n0)] };
+        for (u, d) in user {
+            if let (Some(u), true) = (u, d != 0) {
+                if let Some(l) = Self::limit_in(io, h, lim_user(u))? {
+                    Self::count_one(io, h, l, d)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Il file può diventare di `size` byte? Chi è già oltre il limite può solo calare.
+    fn may_grow(io: &mut Io, h: &mut Head, st: &Stat, size: u64) -> Result<(), Error> {
+        if size > i64::MAX as u64 {
+            return Err(Error::TooBig);
+        }
+        if size <= st.size || !Self::has_limits(io, h)? {
+            return Ok(());
+        }
+        let mut all = Self::chain(io, h, st.zone)?;
+        all.extend(Self::limit_in(io, h, lim_user(st.uid))?);
+        let more = size - st.size;
+        if all.iter().any(|l| l.used.saturating_add(more) > l.max) { Err(Error::Quota) } else { Ok(()) }
+    }
+
+    /// `may_grow` per un inode.
+    fn grows(&mut self, ds: DsId, ino: Ino, size: u64) -> Result<(), Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        if !Self::has_limits(io, h)? {
+            return Ok(());
+        }
+        let st = Self::stat_in(io, h, ino)?;
+        Self::may_grow(io, h, &st, size)
+    }
+
+    /// Gli inode da `ino` in giù, ognuno una volta. Non entra nelle cartelle con un limite loro, che dà a
+    /// parte, a meno che sia `all`. `Invalid` se un file ha un altro nome fuori di qui: non si saprebbe di
+    /// chi è.
+    fn below(io: &mut Io, h: &mut Head, ino: Ino, all: bool) -> Result<(Vec<Ino>, Vec<Ino>), Error> {
+        let (mut out, mut own, mut linked, mut dirs) = (Vec::new(), Vec::new(), BTreeMap::new(), BTreeSet::new());
+        let mut todo = alloc::vec![ino];
+        while let Some(i) = todo.pop() {
+            let st = Self::stat_in(io, h, i)?;
+            if !all && i != ino && Self::limit_in(io, h, lim_dir(i))?.is_some() {
+                own.push(i);
+                continue;
+            }
+            if st.ftype != FileType::Dir && st.nlink > 1 {
+                let left = linked.entry(i).or_insert(st.nlink);
+                *left = left.saturating_sub(1);
+                if *left + 1 != st.nlink {
+                    continue;
+                }
+            }
+            out.push(i);
+            if st.ftype == FileType::Dir {
+                if !dirs.insert(i) {
+                    return Err(Error::Corrupt);
+                }
+                for (_, v) in h.t()?.range(io, Key::new(i, K_DIRENT, 0), Key::new(i, K_DIRENT + 1, 0))? {
+                    todo.extend(dirents_dec(&v)?.into_iter().map(|(_, i, _)| i));
+                }
+            }
+        }
+        if !all && linked.values().any(|n| *n > 0) {
+            return Err(Error::Invalid);
+        }
+        Ok((out, own))
+    }
+
+    /// Lo spazio per riscrivere `n` inode.
+    fn admit_inodes(&mut self, ds: DsId, n: usize) -> Result<(), Error> {
+        let bytes = n as u64 * INODE_COST;
+        self.admit(ds, &|_, _| Ok((0, bytes, 0)))?;
+        self.heads.get_mut(&ds).unwrap().names += bytes;
+        Ok(())
+    }
+
+    /// `ino` e ciò che contiene passano sotto la cartella con un limite `to` (0: nessuna).
+    fn move_zone(io: &mut Io, h: &mut Head, (all, own): &(Vec<Ino>, Vec<Ino>), to: Ino) -> Result<(), Error> {
+        for i in all {
+            let mut st = Self::stat_in(io, h, *i)?;
+            if st.zone != to {
+                st.zone = to;
+                Self::put_stat(io, h, &st)?;
+            }
+        }
+        for i in own {
+            let l = Self::limit_in(io, h, lim_dir(*i))?.ok_or(Error::Corrupt)?;
+            if l.up != to {
+                Self::count_zone(io, h, to, l.used as i64)?;
+                Self::count_zone(io, h, l.up, -(l.used as i64))?;
+                Self::count_one(io, h, Limit { up: to, ..l }, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// I limiti di cartelle e utenti del volume, con quanto occupano.
+    pub fn limits(&mut self, ds: DsId) -> Result<Vec<Limit>, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))?.iter().map(|(k, v)| Limit::dec(k.off, v)).collect()
+    }
+
+    /// Limite della cartella `path`, in byte dei file che contiene a ogni livello; 0 lo toglie. Uno più
+    /// basso di ciò che c'è già non toglie niente: si può solo cancellare. Una cartella con un limite può
+    /// stare dentro un'altra: valgono tutti e due.
+    pub fn set_dir_limit(&mut self, ds: DsId, path: &str, max: u64) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        if max > i64::MAX as u64 {
+            return Err(Error::Invalid);
+        }
+        let list = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            h.rw()?;
+            let st = Self::stat_in(io, h, ino)?;
+            // Per la radice c'è il limite del volume.
+            if st.ftype != FileType::Dir || ino == ROOT_INO {
+                return Err(Error::Invalid);
+            }
+            match Self::limit_in(io, h, lim_dir(ino))? {
+                Some(l) if max > 0 => return Self::count_one(io, h, Limit { max, ..l }, 0),
+                None if max == 0 => return Ok(()),
+                None if Self::chain(io, h, st.zone)?.len() >= LIMIT_DEPTH => return Err(Error::TooBig),
+                _ => {}
+            }
+            Self::below(io, h, ino, false)?
+        };
+        self.admit_inodes(ds, list.0.len() + list.1.len())?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        if max > 0 {
+            let up = Self::stat_in(io, h, ino)?.zone;
+            h.v.limits = Some(true);
+            Self::count_one(io, h, Limit { of: LimitOf::Dir(ino), max, used: 0, up }, 0)?;
+            return Self::move_zone(io, h, &list, ino);
+        }
+        let up = Self::limit_in(io, h, lim_dir(ino))?.ok_or(Error::Corrupt)?.up;
+        Self::move_zone(io, h, &list, up)?;
+        h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_dir(ino)))?;
+        h.v.limits = None;
+        Ok(())
+    }
+
+    /// Limite dei file di un utente nel volume (`Pool::set_owner`); 0 lo toglie.
+    pub fn set_user_limit(&mut self, ds: DsId, uid: u32, max: u64) -> Result<(), Error> {
+        if max > i64::MAX as u64 {
+            return Err(Error::Invalid);
+        }
+        self.admit_names(ds, 64)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        h.rw()?;
+        let used = match Self::limit_in(io, h, lim_user(uid))? {
+            Some(l) => l.used,
+            None => {
+                let mut n = 0u64;
+                for i in Self::below(io, h, ROOT_INO, true)?.0 {
+                    let st = Self::stat_in(io, h, i)?;
+                    n = n.saturating_add(if st.uid == uid { st.size } else { 0 });
+                }
+                n
+            }
+        };
+        if max == 0 {
+            h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_user(uid)))?;
+            h.v.limits = None;
+            return Ok(());
+        }
+        h.v.limits = Some(true);
+        Self::count_one(io, h, Limit { of: LimitOf::User(uid), max, used, up: 0 }, 0)
+    }
+
+    /// Di chi sono i file che nascono da ora in poi. 0: di chi è la cartella dove nascono.
+    pub fn set_owner(&mut self, uid: u32) {
+        self.owner = uid;
+    }
+
+    /// Dà a `uid` una cartella e ciò che contiene, tranne quello che è già di qualcuno. Se la cartella è già sua
+    /// non guarda altro.
+    pub fn give(&mut self, ds: DsId, path: &str, uid: u32) -> Result<(), Error> {
+        let ino = self.lookup(ds, path)?;
+        if self.stat(ds, ino)?.uid == uid {
+            return Ok(());
+        }
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let (all, zones) = Self::below(io, h, ino, true)?;
+        // La cartella per ultima: se ci si ferma a metà, la volta dopo si riprende.
+        for i in all.into_iter().chain(zones).filter(|i| *i != ino).chain([ino]) {
+            let st = Self::stat_in(io, h, i)?;
+            if st.uid == 0 || i == ino {
+                Self::put_stat(io, h, &Stat { uid, ..st })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Le zone e i conti che i file dicono davvero, per ogni inode e per ogni limite.
+    fn true_limits(io: &mut Io, h: &mut Head) -> Result<(Vec<(Ino, Ino)>, BTreeMap<u64, Limit>), Error> {
+        let mut lims: BTreeMap<u64, Limit> = BTreeMap::new();
+        for (k, v) in h.t()?.range(io, Key::new(0, K_LIMIT, 0), Key::new(0, K_LIMIT + 1, 0))? {
+            lims.insert(k.off, Limit { used: 0, up: 0, ..Limit::dec(k.off, &v)? });
+        }
+        let (mut zones, mut linked, mut dirs) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+        let mut todo = alloc::vec![(ROOT_INO, 0)];
+        while let Some((i, up)) = todo.pop() {
+            let st = Self::stat_in(io, h, i)?;
+            let mut zone = up;
+            if st.ftype != FileType::Dir {
+                if st.nlink > 1 && !linked.insert(i) {
+                    continue;
+                }
+            } else if !dirs.insert(i) {
+                return Err(Error::Corrupt);
+            } else if let Some(l) = lims.get_mut(&lim_dir(i)) {
+                (l.up, zone) = (up, i);
+            }
+            if st.zone != zone {
+                zones.push((i, zone));
+            }
+            if let Some(l) = lims.get_mut(&lim_user(st.uid)) {
+                l.used = l.used.saturating_add(st.size);
+            }
+            if let Some(l) = lims.get_mut(&lim_dir(zone)).filter(|_| zone != 0) {
+                l.used = l.used.saturating_add(st.size);
+            }
+            if st.ftype == FileType::Dir {
+                for (_, v) in h.t()?.range(io, Key::new(i, K_DIRENT, 0), Key::new(i, K_DIRENT + 1, 0))? {
+                    todo.extend(dirents_dec(&v)?.into_iter().map(|(_, i, _)| (i, zone)));
+                }
+            }
+        }
+        // Ogni cartella ha contato i suoi: si sommano a quelle sopra.
+        let own: Vec<Limit> = lims.values().filter(|l| matches!(l.of, LimitOf::Dir(_))).copied().collect();
+        for l in own {
+            let (mut up, mut n) = (l.up, 0);
+            while up != 0 && n < 256 {
+                let Some(o) = lims.get_mut(&lim_dir(up)) else { break };
+                o.used = o.used.saturating_add(l.used);
+                (up, n) = (o.up, n + 1);
+            }
+        }
+        Ok((zones, lims))
+    }
+
+    /// Rifà i conti dei limiti dai file che ci sono. Serve dopo che un sistema più vecchio, che non li
+    /// conosce, ha scritto nel volume. Dice se qualcosa era sbagliato.
+    pub fn recount_limits(&mut self, ds: DsId) -> Result<bool, Error> {
+        let (zones, lims) = {
+            self.head(ds)?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            if h.rw().is_err() || !Self::has_limits(io, h)? {
+                return Ok(false);
+            }
+            Self::true_limits(io, h)?
+        };
+        self.admit_inodes(ds, zones.len() + lims.len())?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        for (i, zone) in &zones {
+            let mut st = Self::stat_in(io, h, *i)?;
+            st.zone = *zone;
+            h.rw()?.insert(io, Key::new(*i, K_INODE, 0), st.enc())?;
+        }
+        let mut wrong = !zones.is_empty();
+        for (id, mut l) in lims {
+            // La cartella non c'è più: con lei se ne va il limite.
+            if let LimitOf::Dir(i) = l.of {
+                if h.t()?.get(io, &Key::new(i, K_INODE, 0))?.is_none() {
+                    h.rw()?.remove(io, &Key::new(0, K_LIMIT, id))?;
+                    (h.v.limits, wrong) = (None, true);
+                    continue;
+                }
+            }
+            l.used = l.used.min(i64::MAX as u64);
+            if Self::limit_in(io, h, id)? != Some(l) {
+                wrong = true;
+                Self::count_one(io, h, l, 0)?;
+            }
+        }
+        Ok(wrong)
     }
 
     /// Record di cassaforte dell'inode (lettura evitata se il dataset non ne ha).
@@ -2061,7 +2594,7 @@ impl Pool {
             (dir, dst, acl)
         };
         self.admit_names(ds, INODE_COST + (name.len() + acl.len() * 10) as u64)?;
-        let Pool { io, heads, rng, .. } = self;
+        let Pool { io, heads, rng, owner, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         if dst.ftype != FileType::Dir {
             return Err(Error::NotDir);
@@ -2073,7 +2606,7 @@ impl Pool {
         let ino = val_u64(&h.t()?.get(io, &sk)?.ok_or(Error::Corrupt)?)?;
         h.rw()?.insert(io, sk, u64_val(ino + 1))?;
         let nlink = if t == FileType::Dir { 2 } else { 1 };
-        let st = Stat { ino, ftype: t, mode, acl: false, uid: 0, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir };
+        let st = Stat { ino, ftype: t, mode, acl: false, uid: if *owner > 0 { *owner } else { dst.uid }, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir, zone: dst.zone };
         Self::put_acl(io, h, st, &acl)?;
         // Dentro una cassaforte il figlio ne fa parte, con un nonce (quindi una chiave) suo.
         let vault = Self::vault_of(io, h, dir)?;
@@ -2122,7 +2655,10 @@ impl Pool {
             return Err(Error::TooBig);
         }
         let ino = self.make(ds, path, FileType::Symlink, 0o777)?;
-        self.write(ds, ino, 0, target.as_bytes())?;
+        if let Err(e) = self.write(ds, ino, 0, target.as_bytes()) {
+            self.unlink(ds, path)?;
+            return Err(e);
+        }
         Ok(ino)
     }
 
@@ -2148,6 +2684,10 @@ impl Pool {
         }
         let dir = Self::resolve(io, h, &parts)?;
         Self::same_vault(io, h, ino, dir)?;
+        // Tutti i nomi di un file stanno sotto lo stesso limite: se no non si saprebbe chi lo conta.
+        if Self::has_limits(io, h)? && Self::stat_in(io, h, dir)?.zone != st.zone {
+            return Err(Error::Invalid);
+        }
         Self::dir_add(io, h, dir, name, ino, st.ftype)?;
         st.nlink += 1;
         st.ctime = *now;
@@ -2174,6 +2714,13 @@ impl Pool {
 
     /// Elimina l'inode e tutto ciò che gli appartiene (record, attributi).
     fn destroy_inode(io: &mut Io, h: &mut Head, ino: Ino, acl: bool) -> Result<(), Error> {
+        if Self::has_limits(io, h)? {
+            let st = Self::stat_in(io, h, ino)?;
+            Self::count(io, h, Some(&st), None)?;
+            if h.rw()?.remove(io, &Key::new(0, K_LIMIT, lim_dir(ino)))?.is_some() {
+                h.v.limits = None;
+            }
+        }
         let t = h.rw()?;
         if acl {
             t.remove(io, &Key::new(ino, K_ACL, 0))?;
@@ -2244,12 +2791,47 @@ impl Pool {
         Self::unlink_at(io, h, dir, name, *now, true)
     }
 
+    /// Se spostando il file (o la cartella) cambia chi ne conta lo spazio: ciò che si sposta e la cartella con
+    /// un limite dove va. Controlla che ci stia, e che ci sia lo spazio per riscrivere gli inode.
+    #[allow(clippy::type_complexity)]
+    fn other_zone(&mut self, ds: DsId, fp: &[&str], name: &str, tp: &[&str]) -> Result<Option<((Vec<Ino>, Vec<Ino>), Ino)>, Error> {
+        let (list, zone) = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            if !Self::has_limits(io, h)? {
+                return Ok(None);
+            }
+            let (fdir, tdir) = (Self::resolve(io, h, fp)?, Self::resolve(io, h, tp)?);
+            let (from, to) = (Self::stat_in(io, h, fdir)?.zone, Self::stat_in(io, h, tdir)?.zone);
+            let Some((ino, _)) = Self::dir_lookup(io, h, fdir, name)? else { return Ok(None) };
+            if from == to {
+                return Ok(None);
+            }
+            let list = if Self::limit_in(io, h, lim_dir(ino))?.is_some() { (Vec::new(), alloc::vec![ino]) } else { Self::below(io, h, ino, false)? };
+            let mut size = 0u64;
+            for i in &list.0 {
+                size = size.saturating_add(Self::stat_in(io, h, *i)?.size);
+            }
+            for i in &list.1 {
+                size = size.saturating_add(Self::limit_in(io, h, lim_dir(*i))?.map_or(0, |l| l.used));
+            }
+            let had: Vec<LimitOf> = Self::chain(io, h, from)?.iter().map(|l| l.of).collect();
+            if size > 0 && Self::chain(io, h, to)?.iter().any(|l| !had.contains(&l.of) && l.used.saturating_add(size) > l.max) {
+                return Err(Error::Quota);
+            }
+            (list, to)
+        };
+        self.admit_inodes(ds, list.0.len() + list.1.len())?;
+        Ok(Some((list, zone)))
+    }
+
     /// Rinomina atomica (anche tra cartelle). Se la destinazione esiste viene sostituita
     /// (una cartella solo se vuota). Una cartella non può finire dentro sé stessa.
     pub fn rename(&mut self, ds: DsId, from: &str, to: &str) -> Result<(), Error> {
         let (fp, fname) = parent_and_name(from)?;
         let (tp, tname) = parent_and_name(to)?;
         self.head(ds)?;
+        let moved = self.other_zone(ds, &fp, fname, &tp)?;
         let Pool { io, heads, now, .. } = self;
         let now = *now;
         let h = heads.get_mut(&ds).unwrap();
@@ -2309,6 +2891,9 @@ impl Pool {
             s.mtime = now;
             s.ctime = now;
             Self::put_stat(io, h, &s)?;
+        }
+        if let Some((list, zone)) = moved {
+            Self::move_zone(io, h, &list, zone)?;
         }
         // In un'altra cartella valgono le regole di quella, anche per tutto ciò che c'è dentro.
         if fdir != tdir {
@@ -2551,6 +3136,7 @@ impl Pool {
         if data.is_empty() {
             return Ok(0); // oltre la fine non allunga il file
         }
+        self.grows(ds, ino, off.checked_add(data.len() as u64).ok_or(Error::TooBig)?)?;
         self.admit(ds, &|io, h| Self::write_cost(io, h, ino, off, data.len()))?;
         self.write_in(ds, ino, off, data)
     }
@@ -2724,6 +3310,7 @@ impl Pool {
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
         }
+        Self::may_grow(io, h, &st, size)?;
         let fk = Self::fkeys(io, h, ino)?;
         if size < st.size {
             let keep = (size + REC as u64 - 1) / REC as u64;
@@ -2874,6 +3461,19 @@ impl Pool {
             }
             sv
         };
+        let size = self.stat(ds, sino)?.size;
+        let new = match self.lookup(ds, dst) {
+            Ok(i) => self.stat(ds, i)?,
+            Err(Error::NotFound) => {
+                let dir = self.stat(ds, ddir)?;
+                Stat { size: 0, uid: if self.owner > 0 { self.owner } else { dir.uid }, ..dir }
+            }
+            Err(e) => return Err(e),
+        };
+        {
+            let Pool { io, heads, .. } = self;
+            Self::may_grow(io, heads.get_mut(&ds).unwrap(), &new, size)?;
+        }
         self.flush_head(ds)?;
         let dino = match self.lookup(ds, dst) {
             Ok(i) => i,
@@ -2916,7 +3516,7 @@ impl Pool {
             Err(Error::NotFound) => (self.create(ds, path)?, true),
             Err(e) => return Err(e),
         };
-        if let Err(e) = self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, data.len())) {
+        if let Err(e) = self.grows(ds, ino, data.len() as u64).and_then(|_| self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, data.len()))) {
             if new {
                 self.unlink(ds, path)?;
             }
@@ -3122,7 +3722,8 @@ impl Pool {
     }
 
     /// I blocchi che solo lo snapshot `s` tiene in vita: nati dopo quello prima e assenti da quello dopo (o dal
-    /// volume). Si leggono solo i nodi cambiati fra i due. `None` se non basta e serve il giro completo.
+    /// volume); da tutti quelli dopo, se nel frattempo il volume ha ripreso qualcosa da uno snapshot. Si leggono
+    /// solo i nodi cambiati. `None` se non basta e serve il giro completo.
     fn only_in(&mut self, s: &DsInfo) -> Result<Option<Vec<BlockPtr>>, Error> {
         let Some(fs) = self.infos.get(&s.origin).cloned() else { return Ok(None) };
         if !self.damaged.is_empty() {
@@ -3131,11 +3732,18 @@ impl Pool {
         let others = || self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == s.origin && i.id != s.id);
         let base = self.infos.get(&fs.origin).map_or(0, |o| o.created_txg);
         let prev = others().map(|i| i.created_txg).filter(|&t| t <= s.created_txg).max().unwrap_or(0).max(base);
-        if !fs.linear.is_some_and(|l| l == 0 || prev >= l) {
+        let linear = fs.linear;
+        if linear.is_none() {
             return Ok(None);
         }
-        let next = others().filter(|i| i.created_txg > s.created_txg).min_by_key(|i| i.created_txg).map_or(fs.root, |i| i.root);
-        let (Some(root), Some(next)) = (s.root, next) else { return Ok(None) };
+        let mut after: Vec<(u64, BlockPtr)> = others().filter(|i| i.created_txg > s.created_txg).filter_map(|i| Some((i.created_txg, i.root?))).collect();
+        after.sort_unstable_by_key(|x| x.0);
+        after.extend(fs.root.map(|r| (u64::MAX, r)));
+        if linear.is_some_and(|l| l == 0 || prev >= l) {
+            // Ciò che manca a quello dopo manca anche ai seguenti.
+            after.truncate(1);
+        }
+        let (Some(root), false) = (s.root, after.is_empty()) else { return Ok(None) };
         // Nel volume cifrato e chiuso la tabella della deduplica non si può ripulire.
         let locked = self.heads.get(&s.origin).map_or(fs.crypt.is_some(), |h| h.tree.is_none());
         if locked && fs.props.dedup {
@@ -3151,14 +3759,16 @@ impl Pool {
             return Ok(None);
         }
         let mut seen = BTreeSet::new();
-        btree::walk(&mut self.io, &next, &mut |p| {
-            full |= seen.len() >= OWN_MAX;
-            if full || p.birth <= prev {
-                return false;
-            }
-            mine.remove(&p.key());
-            seen.insert(p.key())
-        })?;
+        for (_, next) in after {
+            btree::walk(&mut self.io, &next, &mut |p| {
+                full |= seen.len() >= OWN_MAX;
+                if full || p.birth <= prev {
+                    return false;
+                }
+                mine.remove(&p.key());
+                seen.insert(p.key())
+            })?;
+        }
         if full {
             return Ok(None);
         }
@@ -3197,15 +3807,27 @@ impl Pool {
         self.sync()
     }
 
-    /// Usa lo snapshot `snap` di `ds` con le cassaforti che in `ds` sono aperte, e poi le richiude.
+    /// Usa lo snapshot `snap` di `ds` con la chiave e le cassaforti che in `ds` sono aperte, e poi li richiude.
     fn in_snapshot<T>(&mut self, ds: DsId, snap: DsId, f: impl FnOnce(&mut Pool) -> Result<T, Error>) -> Result<T, Error> {
         if !self.infos.get(&snap).is_some_and(|i| i.kind == DsKind::Snapshot && i.origin == ds) {
             return Err(Error::NotFound);
         }
-        let open = self.head(ds)?.v.open.clone();
-        let had = core::mem::replace(&mut self.head(snap)?.v.open, open);
+        let live = self.head(ds)?;
+        let (open, keys, nk, salt) = (live.v.open.clone(), live.keys.clone(), live.name_key, live.salt);
+        let disks = self.io.ndevs();
+        let h = self.head(snap)?;
+        let had = core::mem::replace(&mut h.v.open, open);
+        let shut = h.tree.is_none();
+        if shut {
+            h.tree = Some(Tree::open(h.info.root.ok_or(Error::Corrupt)?, ds_cfg(&h.info.goal(), Some(keys.clone().ok_or(Error::Locked)?), disks)));
+            (h.keys, h.name_key, h.salt) = (keys, nk, salt);
+        }
         let r = f(self);
-        self.head(snap)?.v.open = had;
+        if shut {
+            self.heads.remove(&snap);
+        } else {
+            self.head(snap)?.v.open = had;
+        }
         r
     }
 
@@ -3236,6 +3858,299 @@ impl Pool {
             }
         }
         Ok(out)
+    }
+
+    /// I file (e le cartelle) cancellati che gli snapshot di `ds` hanno ancora, dal più recente: al massimo
+    /// `max`, quelli sotto `dir` con `text` nel nome, maiuscole o no. Con `text` vuoto di una cartella
+    /// cancellata si dà solo lei, non ciò che conteneva. Si leggono solo le parti cambiate fra uno snapshot e
+    /// l'altro. Ciò che sta in una cassaforte chiusa non c'è.
+    pub fn deleted(&mut self, ds: DsId, dir: &str, text: &str, max: usize) -> Result<Vec<Deleted>, Error> {
+        let mut h = self.hunt(ds, dir, text)?;
+        let mut out = Vec::new();
+        while let Some(l) = self.hunt_step(&mut h).filter(|_| out.len() < max) {
+            out.extend(l);
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+
+    /// [`Pool::deleted`] uno snapshot alla volta, con [`Pool::hunt_step`].
+    pub fn hunt(&mut self, ds: DsId, dir: &str, text: &str) -> Result<Hunt, Error> {
+        self.info(ds)?;
+        let dir = alloc::format!("/{}", split_path(dir).join("/"));
+        let mut left: Vec<(u64, DsId)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).map(|i| (i.created_txg, i.id)).collect();
+        left.sort_unstable();
+        Ok(Hunt { ds, dir, text: fold(text), left: left.into_iter().map(|x| x.1).collect(), next: ds, seen: BTreeSet::new() })
+    }
+
+    /// I cancellati che ha lo snapshot dopo, andando indietro nel tempo; `None` quando sono finiti. Fra un passo
+    /// e l'altro il volume può cambiare, e gli snapshot andarsene.
+    pub fn hunt_step(&mut self, h: &mut Hunt) -> Option<Vec<Deleted>> {
+        let snap = h.left.pop()?;
+        // Una copia che non si legge non nasconde le altre: la prossima si confronta con quella di prima.
+        let Ok(mut l) = self.hunt_in(h, snap) else { return Some(Vec::new()) };
+        l.sort_by(|a, b| a.path.cmp(&b.path));
+        h.next = snap;
+        Some(l)
+    }
+
+    fn hunt_in(&mut self, h: &mut Hunt, snap: DsId) -> Result<Vec<Deleted>, Error> {
+        if !self.infos.contains_key(&h.next) {
+            h.next = h.ds;
+        }
+        if h.next == h.ds {
+            self.sync()?;
+        }
+        let next = self.info(h.next)?.root.ok_or(Error::Corrupt)?;
+        let root = self.info(snap)?.root.ok_or(Error::Corrupt)?;
+        self.in_snapshot(h.ds, snap, |p| p.gone_between(h.ds, snap, &root, &next, &h.dir, &h.text, &mut h.seen))
+    }
+
+    /// `deleted` per uno snapshot: i nomi che ha e che in `next`, quello dopo, non ci sono più.
+    #[allow(clippy::too_many_arguments)]
+    fn gone_between(&mut self, ds: DsId, snap: DsId, root: &BlockPtr, next: &BlockPtr, under: &str, text: &str, seen: &mut BTreeSet<String>) -> Result<Vec<Deleted>, Error> {
+        let keys = self.head(snap)?.keys.clone();
+        // Cambiato troppo per tenerlo in memoria: si dà ciò che si trova negli altri.
+        let Some([mine, theirs]) = btree::differ(&mut self.io, root, next, OWN_MAX)? else { return Ok(Vec::new()) };
+        let mut after: BTreeSet<(Ino, Ino)> = BTreeSet::new();
+        for l in theirs {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_DIRENT {
+                    after.extend(dirents_dec(&v)?.into_iter().map(|e| (k.obj, e.1)));
+                }
+            }
+        }
+        let mut gone: Vec<(Ino, String, Ino, FileType)> = Vec::new();
+        for l in mine {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_DIRENT {
+                    gone.extend(dirents_dec(&v)?.into_iter().filter(|e| !after.contains(&(k.obj, e.1))).map(|(n, i, t)| (k.obj, n, i, t)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut paths: BTreeMap<Ino, Option<String>> = BTreeMap::new();
+        for (dir, disk, ino, ftype) in gone {
+            let st = self.stat(snap, ino)?;
+            // C'è ancora: ha solo cambiato nome o posto.
+            if self.stat(ds, ino).is_ok_and(|n| n.gen == st.gen) {
+                continue;
+            }
+            let name = {
+                let Pool { io, heads, .. } = self;
+                let h = heads.get_mut(&snap).unwrap();
+                let Ok(name) = Self::fkeys(io, h, dir).and_then(|k| open_name(k.as_ref(), disk)) else { continue };
+                name
+            };
+            if !fold(&name).contains(text) {
+                continue;
+            }
+            let Some(at) = self.dir_path(snap, dir, &mut paths)? else { continue };
+            // Dentro una cartella che non c'è più: si dà lei, a meno che si cerchi un nome.
+            if text.is_empty() && self.lookup(ds, &at).is_err() {
+                continue;
+            }
+            let inside = under == "/" || at == *under || at.strip_prefix(under).is_some_and(|r| r.starts_with('/'));
+            let path = alloc::format!("{}/{}", at.trim_end_matches('/'), name);
+            // Un altro file ha preso il suo nome (chi salva scrive un file nuovo): è una versione, non un cancellato.
+            if inside && self.lookup(ds, &path).is_err() && seen.insert(path.clone()) {
+                out.push(Deleted { path, snap, ftype, mtime: st.mtime, size: st.size, file: (ino, st.gen) });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Percorso di una cartella, risalendo; `None` se passa da una cassaforte chiusa. `known`: quelli già visti.
+    fn dir_path(&mut self, ds: DsId, dir: Ino, known: &mut BTreeMap<Ino, Option<String>>) -> Result<Option<String>, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        known.insert(ROOT_INO, Some("/".into()));
+        let (mut up, mut cur) = (Vec::new(), dir);
+        while !known.contains_key(&cur) {
+            // Un anello c'è solo su un disco falso.
+            if up.len() > 4096 {
+                return Err(Error::Corrupt);
+            }
+            up.push(cur);
+            cur = Self::stat_in(io, h, cur)?.parent;
+        }
+        let mut path = known[&cur].clone();
+        for i in up.into_iter().rev() {
+            let mut name = None;
+            if path.is_some() {
+                if let Ok(k) = Self::fkeys(io, h, cur) {
+                    for (_, v) in h.t()?.range(io, Key::new(cur, K_DIRENT, 0), Key::new(cur, K_DIRENT + 1, 0))? {
+                        if let Some(e) = dirents_dec(&v)?.into_iter().find(|e| e.1 == i) {
+                            name = open_name(k.as_ref(), e.0).ok();
+                            break;
+                        }
+                    }
+                }
+            }
+            path = path.zip(name).map(|(p, n)| alloc::format!("{}/{}", p.trim_end_matches('/'), n));
+            known.insert(i, path.clone());
+            cur = i;
+        }
+        Ok(path)
+    }
+
+    /// Rimette in `ds` un file o una cartella cancellati, com'erano nello snapshot `snap`, con le cartelle che
+    /// li contenevano. Se il nome è stato ripreso non tocca niente (`Exists`); una cassaforte cancellata non si
+    /// rimette (`Invalid`). Dà quanti file ha rimesso.
+    pub fn bring_back(&mut self, ds: DsId, snap: DsId, path: &str) -> Result<u32, Error> {
+        match self.lookup(ds, path) {
+            Err(Error::NotFound) => {}
+            Ok(_) => return Err(Error::Exists),
+            Err(e) => return Err(e),
+        }
+        self.mkdir_all(ds, &parent_and_name(path)?.0.join("/"))?;
+        let r = self.in_snapshot(ds, snap, |p| {
+            let taken = p.taken(ds, snap)?;
+            let mut todo = alloc::vec![String::from(path)];
+            let mut n = 0;
+            while let Some(f) = todo.pop() {
+                let i = p.lookup(snap, &f)?;
+                let st = p.stat(snap, i)?;
+                // Ciò che era in una cassaforte non torna in chiaro: la cassaforte cancellata non si rifà.
+                let up = p.lookup(ds, &parent_and_name(&f)?.0.join("/"))?;
+                let vault = |p: &mut Pool, d: DsId, i: Ino| {
+                    let Pool { io, heads, .. } = p;
+                    Self::vault_of(io, heads.get_mut(&d).unwrap(), i)
+                };
+                if vault(p, snap, i)? != vault(p, ds, up)? {
+                    return Err(Error::Invalid);
+                }
+                match st.ftype {
+                    FileType::Dir => {
+                        p.mkdir(ds, &f)?;
+                        todo.extend(p.readdir(snap, &f)?.into_iter().map(|e| alloc::format!("{}/{}", f.trim_end_matches('/'), e.name)));
+                    }
+                    FileType::Symlink => {
+                        let to = p.readlink(snap, &f)?;
+                        p.symlink(ds, &f, &to)?;
+                    }
+                    FileType::File => {
+                        let new = p.create(ds, &f)?;
+                        let mut at = if p.share_back(ds, snap, i, new, taken.as_ref())? { st.size } else { 0 };
+                        while at < st.size {
+                            let b = p.read(snap, i, at, 1 << 20)?;
+                            if b.is_empty() {
+                                return Err(Error::Corrupt);
+                            }
+                            p.write(ds, new, at, &b)?;
+                            at += b.len() as u64;
+                        }
+                        n += 1;
+                    }
+                }
+                // Con la data e i permessi di allora; le regole di accesso sono quelle della cartella dove torna.
+                let j = p.lookup(ds, &f)?;
+                let Pool { io, heads, .. } = p;
+                let h = heads.get_mut(&ds).unwrap();
+                let mut new = Self::stat_in(io, h, j)?;
+                (new.mode, new.uid, new.gid) = (st.mode, st.uid, st.gid);
+                if st.ftype != FileType::Dir {
+                    new.mtime = st.mtime;
+                }
+                Self::put_stat(io, h, &new)?;
+            }
+            Ok(n)
+        });
+        if r.is_err() {
+            self.remove_all(ds, path)?;
+        }
+        r
+    }
+
+    /// I blocchi dello snapshot `snap` che il volume ha in foglie nate dopo; `None` se è cambiato troppo.
+    fn taken(&mut self, ds: DsId, snap: DsId) -> Result<Option<BTreeSet<(u64, u64)>>, Error> {
+        self.sync()?;
+        let s = self.info(snap)?;
+        let (made, root) = (s.created_txg, s.root.ok_or(Error::Corrupt)?);
+        let live = self.info(ds)?.root.ok_or(Error::Corrupt)?;
+        let keys = self.head(snap)?.keys.clone();
+        let Some([_, theirs]) = btree::differ(&mut self.io, &root, &live, OWN_MAX)? else { return Ok(None) };
+        let mut out = BTreeSet::new();
+        for l in theirs {
+            for (k, v) in btree::leaf_items(&mut self.io, &l, keys.as_ref())? {
+                if k.kind == K_EXTENT {
+                    out.extend(val_ptr(&v).filter(|p| p.birth <= made).map(|p| p.key()));
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Il contenuto del file `sino` dello snapshot in `dino`, nuovo e vuoto, senza copiare niente: i blocchi
+    /// tornano anche del volume. Falso, e niente di fatto, se qualcuno potrebbe averlo già un altro file: il
+    /// volume tiene il conto solo di quelli di più file (`K_REFCNT`).
+    fn share_back(&mut self, ds: DsId, snap: DsId, sino: Ino, dino: Ino, taken: Option<&BTreeSet<(u64, u64)>>) -> Result<bool, Error> {
+        /// Record per volta (256 MB).
+        const STEP: u64 = 4096;
+        let Some(taken) = taken else { return Ok(false) };
+        let size = self.stat(snap, sino)?.size;
+        let part = |p: &mut Pool, at: u64| -> Result<Vec<(Key, Vec<u8>)>, Error> {
+            let Pool { io, heads, .. } = p;
+            heads.get_mut(&snap).unwrap().t()?.range(io, Key::new(sino, K_EXTENT, at), Key::new(sino, K_EXTENT, at + STEP))
+        };
+        let steps = || (0..blocks_of(size)).step_by(STEP as usize);
+        for at in steps() {
+            for (_, v) in part(self, at)? {
+                let Some(q) = val_ptr(&v) else { continue };
+                let Pool { io, heads, .. } = self;
+                if taken.contains(&q.key()) || heads.get_mut(&snap).unwrap().t()?.get(io, &Key::new(0, K_REFCNT, q.id()))?.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        self.grows(ds, dino, size)?;
+        let vault = {
+            let Pool { io, heads, .. } = self;
+            Self::vinfo(io, heads.get_mut(&snap).unwrap(), sino)?
+        };
+        for at in steps() {
+            let l = part(self, at)?;
+            let data: u64 = l.iter().filter_map(|(_, v)| val_ptr(v)).map(|p| p.psize as u64 * BS as u64).sum();
+            let names = l.len() as u64 * 128;
+            self.admit(ds, &|_, _| Ok((data + names, names, 0)))?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            h.names += names;
+            h.info.linear = Some(io.txg);
+            h.info_dirty = true;
+            if let Some(v) = &vault {
+                h.rw()?.insert(io, Key::new(dino, K_VAULT, 0), v.clone())?;
+            }
+            for (k, v) in l {
+                h.charge(val_ptr(&v).map_or(0, |p| p.psize as u64));
+                h.rw()?.insert(io, Key::new(dino, K_EXTENT, k.off), v)?;
+            }
+        }
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let mut st = Self::stat_in(io, h, dino)?;
+        st.size = size;
+        Self::put_stat(io, h, &st)?;
+        Ok(true)
+    }
+
+    /// Toglie un file, o una cartella con tutto ciò che contiene.
+    fn remove_all(&mut self, ds: DsId, path: &str) -> Result<(), Error> {
+        let Ok(i) = self.lookup(ds, path) else { return Ok(()) };
+        if self.stat(ds, i)?.ftype != FileType::Dir {
+            return self.unlink(ds, path);
+        }
+        let mut dirs = alloc::vec![String::from(path)];
+        let mut i = 0;
+        while let Some(d) = dirs.get(i).cloned() {
+            for e in self.readdir(ds, &d)? {
+                let f = alloc::format!("{d}/{}", e.name);
+                if e.ftype == FileType::Dir { dirs.push(f) } else { self.unlink(ds, &f)? }
+            }
+            i += 1;
+        }
+        dirs.iter().rev().try_for_each(|d| self.rmdir(ds, d))
     }
 
     /// Il contenuto di `path` com'era nello snapshot `snap` di `ds`.
@@ -3603,10 +4518,10 @@ impl Pool {
         self.meta.commit(&mut self.io).ok()
     }
 
-    /// Dopo un ritorno a uno snapshot, con altri snapshot del ramo abbandonato, ciò che il volume lascia può
-    /// restare occupato anche se non lo tiene più nessuno: lo ritrova `gc`.
+    /// Dopo che il volume ha ripreso blocchi da uno snapshot, ciò che lascia può restare occupato anche se non lo
+    /// tiene più nessuno: lo ritrova `gc`.
     pub fn may_leak(&self) -> bool {
-        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0 && f.prev_snap > 0))
+        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0))
     }
 
     /// Raccolta dello spazio: libera i blocchi che nessuna radice raggiunge più (dopo la
@@ -3614,17 +4529,11 @@ impl Pool {
     pub fn gc(&mut self) -> Result<(), Error> {
         self.sync()?;
         let marks = self.mark()?;
-        let mut freed = 0u64;
         for d in 0..self.io.ndevs() {
             if !self.io.devs[d].alive() {
                 continue;
             }
-            for a in self.io.used_blocks(d) {
-                if !marks[d].get(a) {
-                    self.io.free_raw(d as u8, a, 1, 0);
-                    freed += 1;
-                }
-            }
+            self.io.free_unmarked(d, &marks[d]);
         }
         // I blocchi appena raccolti non passano da `Io::free`: fuori anche dal giro in corso.
         if let Some(ps) = self.pass.as_mut() {
@@ -3674,10 +4583,13 @@ impl Pool {
                     }
                 }
             }
+            if h.info.prev_snap == 0 {
+                // Senza snapshot non resta niente da ricordare.
+                h.info.linear = Some(0);
+            }
             h.info.dedup_gen = gen;
             h.info_dirty = true;
         }
-        let _ = freed;
         self.sync()
     }
 
@@ -3690,7 +4602,7 @@ impl Pool {
     }
 
     /// Il giro in corso, fino in fondo.
-    fn finish_pass(&mut self) -> Result<ScrubReport, Error> {
+    pub(crate) fn finish_pass(&mut self) -> Result<ScrubReport, Error> {
         loop {
             let ds = self.protecting();
             match self.pass_step(usize::MAX) {
@@ -3722,10 +4634,24 @@ impl Pool {
     }
 
     fn begin_pass(&mut self, data: bool, verify: bool) -> Result<(), Error> {
+        self.begin_with(data, verify, None)
+    }
+
+    pub(crate) fn begin_compact(&mut self, c: Compact) -> Result<(), Error> {
+        self.compacted = 0;
+        self.begin_with(true, false, Some(Task::Compact(c)))
+    }
+
+    /// Un altro lavoro sposta blocchi, o ne ha più bisogno.
+    pub(crate) fn busy_moving(&self) -> bool {
+        self.pass.is_some() || self.behind() || self.leaving().is_some() || self.protecting().is_some() || !self.damaged.is_empty() || !self.missing().is_empty()
+    }
+
+    fn begin_with(&mut self, data: bool, verify: bool, task: Option<Task>) -> Result<(), Error> {
         self.pass = None;
-        self.io.dropped = None;
+        self.io.visit = None;
         self.sync()?;
-        let mut ps = Pass { scan: None, data, queue: Vec::new(), pos: 0, rep: ScrubReport::default(), rebuild: data && self.behind(), drain: self.leaving().filter(|_| data), verify, scans: 0, map: 0, moved: 0 };
+        let mut ps = Pass { task, scan: None, data, queue: Vec::new(), pos: 0, full: false, map_only: false, noded: false, found: 0, total: 0, done: 0, passed: 0, rep: ScrubReport::default(), rebuild: data && self.behind(), drain: self.leaving().filter(|_| data), verify, scans: 0, map: 0, moved: 0 };
         self.begin_scan(&mut ps)?;
         self.pass = Some(ps);
         Ok(())
@@ -3736,18 +4662,19 @@ impl Pool {
         self.start_trees()?;
         let mut ps = self.pass.take().ok_or(Error::Corrupt)?;
         while !self.scan_step(&mut ps, usize::MAX)? {}
-        self.io.dropped = None;
+        self.io.visit = None;
         Ok(ps.rep)
     }
 
     fn begin_scan(&mut self, ps: &mut Pass) -> Result<(), Error> {
-        self.io.dropped = Some(BTreeSet::new());
+        self.io.visit = Some(Default::default());
         for d in 0..self.io.ndevs() {
             if self.io.devs[d].mapping {
                 self.io.start_map(d);
             }
         }
-        ps.scan = Some(Scan { stack: self.scan_roots(ps.data)?, seen: BTreeMap::new(), nodes: 0, hole: false, rounds: 1, last: false });
+        ps.found = 0;
+        ps.scan = Some(Scan { stack: self.scan_roots(ps.data)?, nodes: 0, hole: false, rounds: 1, last: false });
         Ok(())
     }
 
@@ -3773,27 +4700,51 @@ impl Pool {
         let mut left = max;
         loop {
             while let Some((p, meta, family)) = sc.stack.pop() {
-                if self.io.dropped.as_ref().is_some_and(|l| l.contains(&p.key())) {
+                if self.io.visit.as_ref().is_some_and(|v| v.dropped.contains(&p.key())) {
                     continue;
                 }
+                let e = self.io.eff(&p);
+                let v = self.io.visit.get_or_insert_default();
                 // Visto da un altro volume, non basta a chi si converte.
-                let old = sc.seen.get(&p.key()).copied();
-                if old.is_some_and(|f| f >= family) {
+                if v.seen(e.dvas[0], family) {
                     continue;
                 }
-                sc.seen.insert(p.key(), family);
-                let new = old.is_none();
+                let new = !v.seen(e.dvas[0], false);
+                v.see(e.dvas[0], family);
                 self.io.map(&p);
-                let out = new && ps.drain.is_some_and(|d| self.io.eff(&p).dvas().iter().any(|v| v.dev as usize == d));
+                if first && new && !ps.map_only {
+                    ps.passed += e.dva_blocks() * e.copies as u64;
+                }
+                let out = new && ps.drain.is_some_and(|d| e.dvas().iter().any(|v| v.dev as usize == d));
                 let conv = first && family && goal.is_some_and(|g| !self.io.has_red(&p, red_for(&g, &p, disks)));
+                let mut pick = false;
+                if new && !meta {
+                    match ps.task.as_mut() {
+                        Some(Task::Compact(c)) => pick = c.hits(&e),
+                        Some(Task::Demote(d)) => d.offer(&self.io, &p, &e),
+                        None => {}
+                    }
+                }
+                let out = out || pick;
                 if p.kind != crate::ptr::KIND_NODE {
                     let check = ps.verify && first && new;
                     if ps.data && (check || out || conv) {
-                        ps.queue.push(Item { p, conv, check });
+                        ps.push(Item { p, conv, check });
+                        if ps.queue.len() >= self.queue_max && !sc.last {
+                            if ps.rebuild && !ps.noded && self.io.devs.iter().any(|s| s.mapping) {
+                                ps.map_only = true;
+                                ps.queue = Vec::new();
+                                (ps.found, ps.total) = (0, 0);
+                            } else {
+                                ps.full = true;
+                                ps.scan = Some(sc);
+                                return Ok(false);
+                            }
+                        }
                     }
                     continue;
                 }
-                if first && new && !ps.rep.check(&mut self.io, &p) {
+                if first && new && !ps.noded && ps.task.is_none() && !ps.rep.check(&mut self.io, &p) {
                     if family {
                         return Err(Error::Corrupt);
                     }
@@ -3803,12 +4754,12 @@ impl Pool {
                 match btree::children(&mut self.io, &p) {
                     Ok(c) => sc.stack.extend(c.into_iter().map(|c| (c, meta, family))),
                     // Perso, e già nel rapporto: conta solo per chi ne ha bisogno.
-                    Err(_) if first && !new && !family => {}
+                    Err(_) if first && (!new || ps.noded) && !family => sc.hole = true,
                     Err(e) => return Err(e),
                 }
                 // I nodi dell'albero meta si riscrivono alla fine, gli altri si separano a passi.
                 if (ps.rebuild && first && new || out || conv) && !meta {
-                    ps.queue.push(Item { p, conv, check: false });
+                    ps.push(Item { p, conv, check: false });
                 }
                 sc.nodes += 1;
                 left = left.saturating_sub(1);
@@ -3818,11 +4769,16 @@ impl Pool {
                 }
             }
             if sc.last {
-                ps.scans += 1;
+                ps.scans += !ps.map_only as u32;
                 // Con nodi persi la mappa darebbe per liberi i loro blocchi: su quel disco ancora non si
                 // scrive, e si riprova al prossimo giro.
                 if !sc.hole {
                     self.io.finish_maps();
+                }
+                if core::mem::take(&mut ps.map_only) {
+                    ps.noded = true;
+                    self.begin_scan(ps)?;
+                    return Ok(false);
                 }
                 return Ok(true);
             }
@@ -3836,7 +4792,14 @@ impl Pool {
 
     /// Il giro in corso, se c'è.
     pub fn progress(&self) -> Option<Progress> {
-        self.pass.as_ref().map(|p| Progress { done: p.pos as u64, total: p.queue.len() as u64, rebuild: p.rebuild, leaving: p.drain, protecting: self.protecting().filter(|_| p.data), trees: !p.data })
+        let p = self.pass.as_ref()?;
+        let mut total = p.total;
+        if p.scan.is_some() && p.scans == 0 {
+            // Quanti ne verranno: come finora, per lo spazio occupato ancora da visitare.
+            let used: u64 = self.io.devs.iter().filter(|s| s.active()).map(|s| s.blocks - s.free).sum();
+            total = total.max((total as u128 * used as u128 / p.passed.max(1) as u128) as u64);
+        }
+        Some(Progress { done: p.done, total, rebuild: p.rebuild, leaving: p.drain, protecting: self.protecting().filter(|_| p.data), trees: !p.data, tidy: p.task.is_some() })
     }
 
     /// Un passo del giro: al massimo `max` blocchi. Alla fine ritorna il rapporto; `None` se resta
@@ -3846,9 +4809,23 @@ impl Pool {
     /// normalmente.
     pub fn pass_step(&mut self, max: usize) -> Result<Option<ScrubReport>, Error> {
         let Some(mut ps) = self.pass.take() else { return Ok(None) };
-        if ps.scan.is_some() {
+        self.forget_dropped(&ps);
+        if ps.scan.is_some() && !ps.full {
             match self.scan_step(&mut ps, max) {
-                Ok(_) => self.pass = Some(ps),
+                Ok(_) => {
+                    if let (true, Some(Task::Demote(d))) = (ps.scan.is_none(), ps.task.as_mut()) {
+                        core::mem::take(&mut d.cold).into_values().for_each(|p| ps.push(Item { p, conv: false, check: false }));
+                    }
+                    if ps.full || ps.scan.is_none() {
+                        // In ordine di posto: un disco rigido li legge quasi in fila.
+                        let io = &self.io;
+                        ps.queue.sort_by_cached_key(|i| {
+                            let d = io.eff(&i.p).dvas[0];
+                            (d.dev, d.addr)
+                        });
+                    }
+                    self.pass = Some(ps);
+                }
                 Err(e) => return self.give_up(&ps).and(Err(e)),
             }
             return Ok(None);
@@ -3858,8 +4835,17 @@ impl Pool {
         while ps.pos < end {
             let Item { p, conv, check } = ps.queue[ps.pos];
             ps.pos += 1;
-            if self.io.dropped.as_ref().is_some_and(|l| l.contains(&p.key())) {
+            ps.done += 1;
+            if self.io.visit.as_ref().is_some_and(|v| v.dropped.contains(&p.key())) {
                 continue;
+            }
+            match ps.task.as_mut() {
+                Some(Task::Compact(c)) => {
+                    ps.moved += c.vacate(&mut self.io, &p)?;
+                    self.compacted = c.moved;
+                }
+                Some(Task::Demote(_)) => ps.moved += self.demote(&p)?,
+                None => {}
             }
             let ok = !check || ps.rep.check(&mut self.io, &p);
             if let Some(d) = ps.drain {
@@ -3898,19 +4884,23 @@ impl Pool {
             }
             return Ok(None);
         }
-        if ps.drain.is_some() && (ps.scans == 1 || !ps.queue.is_empty()) {
+        (ps.queue, ps.pos) = (Vec::new(), 0);
+        if core::mem::take(&mut ps.full) {
+            self.pass = Some(ps);
+            return Ok(None);
+        }
+        if ps.drain.is_some() && (ps.scans == 1 || ps.found > 0) {
             // Niente di raggiungibile deve restare sul disco che esce: si riguarda finché non è vero.
             if ps.scans > 4 {
                 return self.give_up(&ps).and(Err(Error::Busy));
             }
-            (ps.queue, ps.pos) = (Vec::new(), 0);
             self.begin_scan(&mut ps)?;
             self.pass = Some(ps);
             return Ok(None);
         }
         // Le space map hanno una copia sola ma sono derivabili: se rotte si ricostruiscono.
         self.sync()?;
-        while ps.data && ps.map < self.io.ndevs() {
+        while ps.data && ps.task.is_none() && ps.map < self.io.ndevs() {
             let d = ps.map;
             ps.map += 1;
             let top = self.io.devs[d].top;
@@ -3926,7 +4916,7 @@ impl Pool {
                 }
             }
         }
-        self.io.dropped = None;
+        self.io.visit = None;
         if ps.rebuild {
             // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
             self.meta.rewrite_all(&mut self.io)?;
@@ -3950,9 +4940,28 @@ impl Pool {
         Ok(Some(ps.rep))
     }
 
+    /// Dei blocchi liberati durante la visita interessano solo quelli che qualcuno aspetta ancora.
+    fn forget_dropped(&mut self, ps: &Pass) {
+        let Some(v) = self.io.visit.as_mut().filter(|v| v.dropped.len() > 4 * QUEUE_MAX) else { return };
+        let mut keep = BTreeSet::new();
+        let waiting = ps.queue[ps.pos..].iter().map(|i| &i.p).chain(ps.scan.iter().flat_map(|s| s.stack.iter().map(|x| &x.0)));
+        for p in waiting {
+            if v.dropped.contains(&p.key()) {
+                keep.insert(p.key());
+            }
+        }
+        v.dropped = keep;
+    }
+
+    /// Blocchi in coda al massimo in un giro (solo per le prove).
+    #[doc(hidden)]
+    pub fn set_queue(&mut self, max: usize) {
+        self.queue_max = max.max(1);
+    }
+
     /// Il giro si ferma per un errore: chi lo aspettava resta com'era.
     fn give_up(&mut self, ps: &Pass) -> Result<(), Error> {
-        self.io.dropped = None;
+        self.io.visit = None;
         match ps.drain {
             Some(d) => self.stay(d),
             None if ps.data => self.stop_protection(),
@@ -4050,6 +5059,21 @@ impl Pool {
                 let ok = Self::seal_text(io, h).and_then(|(_, b)| seal::dec(&b)).and_then(|(_, l)| Self::seal_index(io, h, l));
                 if let Err(e) = ok {
                     rep.errors.push(alloc::format!("{}: contenuto diverso dal sigillo ({:?})", name, e));
+                }
+            }
+            if Self::has_limits(io, h)? {
+                let (zones, lims) = Self::true_limits(io, h).unwrap_or_else(|e| {
+                    rep.errors.push(alloc::format!("{}: limiti non controllati ({:?})", name, e));
+                    Default::default()
+                });
+                for (i, z) in zones {
+                    rep.errors.push(alloc::format!("{}: inode {} contato nella cartella sbagliata, non in {}", name, i, z));
+                }
+                for (id, l) in lims {
+                    let is = Self::limit_in(io, h, id)?;
+                    if is != Some(l) {
+                        rep.errors.push(alloc::format!("{}: limite {:?} invece di {:?}", name, is, l));
+                    }
                 }
             }
             for (ino, s) in &inodes {
@@ -4205,7 +5229,7 @@ impl Pool {
     /// Il cambio di protezione si ferma: resta quella dichiarata.
     fn stop_protection(&mut self) -> Result<(), Error> {
         self.pass = None;
-        self.io.dropped = None;
+        self.io.visit = None;
         self.sync()?;
         if let Some(d) = self.protecting() {
             self.set_props(d, self.infos[&d].props, None)?;
@@ -4265,9 +5289,10 @@ impl Pool {
     pub fn respread(&mut self) -> Result<u64, Error> {
         self.sync()?;
         let mut moved = 0;
-        for p in self.all_ptrs()? {
-            moved += self.spread(&p)?;
-        }
+        self.each(&mut |s, p| {
+            moved += s.spread(p)?;
+            Ok(true)
+        })?;
         // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
         self.meta.rewrite_all(&mut self.io)?;
         self.sync()?;
@@ -4367,6 +5392,14 @@ impl Pool {
         self.sync()
     }
 
+    /// Quanto è consumato un SSD, in percentuale (lo dice lui). Con tre SSD o più il più consumato riceve più
+    /// scritture degli altri, così non si rompono tutti insieme.
+    pub fn set_wear(&mut self, idx: usize, percent: u8) {
+        if let Some(s) = self.io.devs.get_mut(idx) {
+            s.wear = percent;
+        }
+    }
+
     pub fn tier(&self, idx: usize) -> Option<Tier> {
         self.io.devs.get(idx).map(|s| s.tier)
     }
@@ -4388,21 +5421,24 @@ impl Pool {
     }
 
     /// Ogni puntatore raggiungibile dai dataset (non dall'albero meta), una volta sola.
-    fn all_ptrs(&mut self) -> Result<Vec<BlockPtr>, Error> {
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        let roots: Vec<BlockPtr> = self.infos.values().filter_map(|i| i.root).collect();
-        for r in roots {
-            let mut f = |p: &BlockPtr| {
-                if !seen.insert(p.key()) {
-                    return false;
-                }
-                out.push(*p);
-                true
-            };
-            btree::walk(&mut self.io, &r, &mut f)?;
+    fn each(&mut self, f: &mut dyn FnMut(&mut Pool, &BlockPtr) -> Result<bool, Error>) -> Result<(), Error> {
+        let mut seen = crate::mappa::Places::default();
+        let mut stack: Vec<BlockPtr> = self.infos.values().filter_map(|i| i.root).collect();
+        while let Some(p) = stack.pop() {
+            let at = self.io.eff(&p).dvas[0];
+            if seen.get(at.dev, at.addr) {
+                continue;
+            }
+            if p.kind == crate::ptr::KIND_NODE {
+                stack.extend(btree::children(&mut self.io, &p)?);
+            }
+            if !f(self, &p)? {
+                break;
+            }
+            let at = self.io.eff(&p).dvas[0];
+            seen.insert(at.dev, at.addr);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Sposta i DVA scelti da `pick` (che riceve il puntatore effettivo, con gli indirizzi fisici,
@@ -4412,32 +5448,30 @@ impl Pool {
     fn relocate(&mut self, pick: &dyn Fn(&Io, &BlockPtr, usize) -> Option<Option<Tier>>, exclude: usize, budget: u64) -> Result<u64, Error> {
         self.sync()?;
         let mut moved = 0u64;
-        for p in self.all_ptrs()? {
-            let e = self.io.eff(&p);
-            let want: Vec<(usize, Option<Tier>)> = (0..e.copies as usize).filter_map(|i| pick(&self.io, &e, i).map(|t| (i, t))).collect();
+        self.each(&mut |s, p| {
+            let e = s.io.eff(p);
+            let want: Vec<(usize, Option<Tier>)> = (0..e.copies as usize).filter_map(|i| pick(&s.io, &e, i).map(|t| (i, t))).collect();
             if want.is_empty() {
-                continue;
+                return Ok(true);
             }
-            let cols = self.io.read_columns(&p)?;
+            let cols = s.io.read_columns(p)?;
             for (i, t) in want {
-                let to = self.io.pick_target(&p, i, t, exclude).or_else(|| if t.is_some() { None } else { self.io.pick_target(&p, i, None, exclude) });
+                let to = s.io.pick_target(p, i, t, exclude).or_else(|| if t.is_some() { None } else { s.io.pick_target(p, i, None, exclude) });
                 let Some(to) = to else {
                     if t.is_some() {
                         continue; // classe piena: il tiering riproverà
                     }
                     // Nessun disco libero per la colonna (stripe larga quanto il pool): il
                     // blocco si riscrive più stretto, con la stessa tolleranza ai guasti.
-                    self.io.reshape_block(&p)?;
-                    moved += self.io.eff(&p).dva_blocks();
+                    s.io.reshape_block(p)?;
+                    moved += s.io.eff(p).dva_blocks();
                     break;
                 };
-                self.io.move_dva(&p, i, &cols[i], to)?;
+                s.io.move_dva(p, i, &cols[i], to)?;
                 moved += e.dva_blocks();
             }
-            if moved >= budget {
-                break;
-            }
-        }
+            Ok(moved < budget)
+        })?;
         self.sync()?;
         Ok(moved)
     }
@@ -4510,7 +5544,7 @@ impl Pool {
     /// Il disco `d` non esce più.
     fn stay(&mut self, d: usize) -> Result<(), Error> {
         self.pass = None;
-        self.io.dropped = None;
+        self.io.visit = None;
         let s = &mut self.io.devs[d];
         s.leaving = false;
         s.rebuilding |= s.alive();
@@ -4596,73 +5630,80 @@ impl Pool {
         self.sync()
     }
 
-    /// Manutenzione del tiering (da chiamare in background, per esempio ogni minuto):
-    /// - il livello veloce sopra `FAST_LOW`: i dati freddi (poco letti, più vecchi) scendono sul
-    ///   livello lento;
-    /// - i dati letti spesso che stanno solo sul lento salgono sul veloce se c'è posto.
-    /// `budget`: blocchi massimi da spostare per chiamata.
-    pub fn maintain(&mut self, budget: u64) -> Result<TierReport, Error> {
-        let mut rep = TierReport::default();
-        if !self.io.has_tiers() {
-            return Ok(rep);
+    /// Manutenzione dei livelli (da chiamare in sottofondo, per esempio ogni minuto):
+    /// - i dati letti spesso che stanno solo sul lento salgono sul veloce se c'è posto;
+    /// - con il veloce sopra `FAST_LOW` comincia un giro ([`Pool::pass_step`]) che porta sul lento i dati freddi
+    ///   (poco letti, più vecchi).
+    ///
+    /// `budget`: blocchi da spostare al massimo. Con un altro giro in corso non fa niente.
+    pub fn start_maintain(&mut self, budget: u64) -> Result<TierReport, Error> {
+        self.tiered = TierReport::default();
+        if !self.io.has_tiers() || self.pass.is_some() {
+            return Ok(self.tiered);
         }
-        self.sync()?;
+        let hot = core::mem::take(&mut self.io.hot);
         let heat = core::mem::take(&mut self.io.heat);
-        let ptrs = self.all_ptrs()?;
-        let fast = |io: &Io, d: &Dva| io.devs.get(d.dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
-        // Discesa: blocchi dati con una copia sul veloce e nessuna sul lento.
-        if self.io.fast_used_pct() > crate::io::FAST_LOW {
-            let mut cold: Vec<(u32, u64, BlockPtr)> = ptrs
-                .iter()
-                .filter(|p| p.kind == KIND_DATA && self.io.eff(p).dvas().iter().all(|d| fast(&self.io, d)))
-                .map(|p| (heat.get(&p.id()).copied().unwrap_or(0), p.birth, *p))
-                .filter(|(h, _, _)| *h < PROMOTE_HITS)
-                .collect();
-            cold.sort_by_key(|(h, b, _)| (*h, *b));
-            // Quanto spostare per scendere a FAST_LOW (lo spazio liberato resta in quarantena per
-            // qualche transazione, quindi non si può guardare l'occupazione mentre si sposta).
-            let (used, total) = self.io.devs.iter().filter(|s| s.active() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
-            let need = used.saturating_sub(total * crate::io::FAST_LOW / 100).min(budget);
-            for (_, _, p) in cold {
-                if rep.demoted >= need {
-                    break;
-                }
-                let cols = self.io.read_columns(&p)?;
-                for i in 0..cols.len() {
-                    let Some(to) = self.io.pick_target(&p, i, Some(Tier::Slow), usize::MAX) else { continue };
-                    // Mai due copie sullo stesso disco: la ridondanza non deve scendere.
-                    let e = self.io.eff(&p);
-                    if e.dvas().iter().enumerate().any(|(j, d)| j != i && d.dev as usize == to) {
-                        continue;
-                    }
-                    self.io.move_dva(&p, i, &cols[i], to)?;
-                    rep.demoted += e.dva_blocks();
-                }
-            }
+        // Quanto spostare per scendere a FAST_LOW (lo spazio liberato resta in quarantena per
+        // qualche transazione, quindi non si può guardare l'occupazione mentre si sposta).
+        let (used, total) = self.io.devs.iter().filter(|s| s.active() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+        let need = used.saturating_sub(total * crate::io::FAST_LOW / 100).min(budget);
+        if !hot.is_empty() {
+            self.sync()?;
         }
-        // Salita: blocchi caldi interamente sul lento (mirror), se il veloce ha posto.
-        let mut hot: Vec<(u32, BlockPtr)> = ptrs
-            .iter()
-            .filter(|p| {
-                let e = self.io.eff(p);
-                p.kind == KIND_DATA && e.parity == 0 && !e.dvas().iter().any(|d| fast(&self.io, d))
-            })
-            .filter_map(|p| heat.get(&p.id()).map(|h| (*h, *p)))
-            .filter(|(h, _)| *h >= PROMOTE_HITS)
-            .collect();
-        hot.sort_by_key(|(h, _)| u32::MAX - *h);
-        for (_, p) in hot {
-            if self.io.fast_used_pct() >= crate::io::FAST_HIGH || rep.promoted >= budget {
+        for p in hot.into_values() {
+            if self.io.fast_used_pct() >= crate::io::FAST_HIGH || self.tiered.promoted >= budget {
                 break;
             }
-            let cols = self.io.read_columns(&p)?;
+            // Solo copie intere, tutte sul lento.
+            let e = self.io.eff(&p);
+            if e.parity > 0 || e.dvas().iter().any(|d| self.io.devs.get(d.dev as usize).is_none_or(|s| s.tier == Tier::Fast)) {
+                continue;
+            }
             if let Some(to) = self.io.pick_target(&p, 0, Some(Tier::Fast), usize::MAX) {
+                let cols = self.io.read_columns(&p)?;
                 self.io.move_dva(&p, 0, &cols[0], to)?;
-                rep.promoted += self.io.eff(&p).dva_blocks();
+                self.tiered.promoted += e.dva_blocks();
             }
         }
-        self.sync()?;
-        Ok(rep)
+        if need > 0 && !self.busy_moving() {
+            self.begin_with(true, false, Some(Task::Demote(Demote { cold: BTreeMap::new(), sum: 0, need, heat })))?;
+        } else if self.tiered.promoted > 0 {
+            self.sync()?;
+        }
+        Ok(self.tiered)
+    }
+
+    /// Come [`Pool::start_maintain`], fino in fondo.
+    pub fn maintain(&mut self, budget: u64) -> Result<TierReport, Error> {
+        let free = self.pass.is_none();
+        self.start_maintain(budget)?;
+        if free && self.pass.is_some() {
+            self.finish_pass()?;
+        }
+        Ok(self.tiered)
+    }
+
+    /// Che cosa ha spostato l'ultima manutenzione.
+    pub fn tiered(&self) -> TierReport {
+        self.tiered
+    }
+
+    /// Porta un blocco sul livello lento. Ritorna i blocchi spostati.
+    fn demote(&mut self, p: &BlockPtr) -> Result<u64, Error> {
+        let cols = self.io.read_columns(p)?;
+        let mut n = 0;
+        for i in 0..cols.len() {
+            let Some(to) = self.io.pick_target(p, i, Some(Tier::Slow), usize::MAX) else { continue };
+            // Mai due copie sullo stesso disco: la ridondanza non deve scendere.
+            let e = self.io.eff(p);
+            if e.dvas().iter().enumerate().any(|(j, d)| j != i && d.dev as usize == to) {
+                continue;
+            }
+            self.io.move_dva(p, i, &cols[i], to)?;
+            n += e.dva_blocks();
+        }
+        self.tiered.demoted += n;
+        Ok(n)
     }
 
     #[doc(hidden)]
@@ -4681,7 +5722,7 @@ impl Pool {
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = h.keys.clone();
-        h.v.any = None; // l'albero può cambiare da fuori (ricezione)
+        (h.v.any, h.v.limits) = (None, None); // l'albero può cambiare da fuori (ricezione)
         Ok((io, h.t()?, k))
     }
 

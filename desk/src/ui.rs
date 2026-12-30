@@ -546,6 +546,40 @@ pub fn anello(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
     p.stroke(r.inset(-4), rad + 4, 2, th.accent);
 }
 
+/// L'andamento di un numero nel tempo: una linea di 2 punti col velo sotto e il punto di adesso. I valori da 0 a 254
+/// vanno da sinistra a destra, 255 = lì non si sa; con `griglia` un filo a ogni quarto.
+pub fn andamento(p: &mut Painter, r: Rect, v: &[u8], griglia: bool, c: Color, th: &Theme) {
+    use crate::raster::Seg;
+    if griglia {
+        (0..=4).for_each(|k| p.fill(Rect::new(r.x, r.y + (r.h - 1) * k / 4, r.w, 1), th.sep));
+    }
+    let passi = v.len().max(2) as i32 - 1;
+    // In sedicesimi di punto: con 120 valori in 100 punti gli interi farebbero i gradini.
+    let at = |i: usize| (r.x * 16 + r.w * 16 * i as i32 / passi, r.y * 16 + 16 + (r.h - 2) * 16 * (254 - v[i].min(254) as i32) / 254);
+    let f = |(x, y): (i32, i32)| (x as f32 / 16.0, y as f32 / 16.0);
+    let mut i = 0;
+    while i < v.len() {
+        let n = v[i..].iter().take_while(|&&x| x != 255).count();
+        if n > 0 {
+            let (a, b, fondo) = (f(at(i)).0, f(at(i + n - 1)).0, r.b() as f32);
+            let mut segs = alloc::vec![Seg::M(a, fondo)];
+            segs.extend((i..i + n).map(|k| f(at(k))).map(|(x, y)| Seg::L(x, y)));
+            segs.extend([Seg::L(b, fondo), Seg::Z]);
+            p.path(Rect::new(0, 0, 1024, 1024), 1024.0, &segs, fade(c, 32));
+            for k in i + 1..i + n {
+                let (a, b) = (at(k - 1), at(k));
+                p.seg(a.0, a.1, b.0, b.1, 28, c);
+            }
+        }
+        i += n + 1;
+    }
+    if v.last().is_some_and(|&x| x != 255) {
+        let (x, y) = at(v.len() - 1);
+        p.circle(x / 16, y / 16, 5, th.window);
+        p.circle(x / 16, y / 16, 3, c);
+    }
+}
+
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
@@ -763,6 +797,29 @@ impl TextField {
         self.righe && core::mem::replace(&mut v.su, su) != su
     }
     /// Incolla `t` al posto di quel che è scelto, in un passo solo di Annulla.
+    /// Gli sbagli del testo a più righe (in caratteri dall'inizio), non nelle righe citate.
+    fn sbagli(&self) -> alloc::vec::Vec<(usize, usize, Option<String>)> {
+        let (mut v, mut da) = (alloc::vec::Vec::new(), 0);
+        for par in self.text.split('\n') {
+            if !par.starts_with('>') {
+                v.extend(haiku_testo::rivedi::prosa(par).into_iter().map(|n| (da + n.da, da + n.a, n.giusto)));
+            }
+            da += par.chars().count() + 1;
+        }
+        v
+    }
+    /// Alt+Invio: corregge l'ultimo sbaglio prima del cursore, se no il primo dopo.
+    pub fn correggi(&mut self) {
+        let mut v: alloc::vec::Vec<_> = self.sbagli().into_iter().filter(|s| s.2.is_some()).collect();
+        v.sort_by_key(|s| s.0);
+        let k = v.iter().rposition(|s| s.0 <= self.cur).unwrap_or(0);
+        let Some((a, b, Some(g))) = v.into_iter().nth(k) else { return };
+        let (cur, nuove) = (self.cur, g.chars().count());
+        (self.anc, self.cur) = (Some(a), b);
+        self.incolla(&g);
+        // Il cursore resta dov'era nel testo.
+        self.cur = if cur < a { cur } else { (cur.max(b) + nuove).saturating_sub(b - a) };
+    }
     pub fn incolla(&mut self, t: &str) {
         let prima = (self.text.clone(), self.cur);
         self.taglia();
@@ -1009,6 +1066,8 @@ impl TextField {
         }
         let old = p.clip_to(Rect::new(x - 1, y, w + 3, h));
         let scelta = self.scelta().unwrap_or((0, 0));
+        // La parola che si sta scrivendo non si segna.
+        let sbagli: alloc::vec::Vec<_> = self.sbagli().into_iter().filter(|s| !focus || s.1 != self.cur).collect();
         let prima = vista.su / lh;
         for (j, (da, b)) in vista.righe.iter().enumerate().skip(prima as usize).take((h / lh + 2) as usize) {
             let (ry, n) = (y + j as i32 * lh - vista.su, b.len() - 1);
@@ -1020,6 +1079,12 @@ impl TextField {
             }
             let c = if tenui[j] { fade(th.text, 150) } else { th.text };
             p.text_raw(x, ry + (lh - th.fs * 5 / 4) / 2, th.fs, &v[*da..da + n].iter().collect::<String>(), c, Face::Ui, Weight::Regular);
+            for s in &sbagli {
+                let (a, z) = (s.0.max(*da), s.1.min(da + n));
+                if a < z {
+                    onda(p, x + b[a - da], ry + lh - 2, b[z - da] - b[a - da], th.red);
+                }
+            }
             if focus && j as i32 == k {
                 p.fill(Rect::new(x + b[(self.cur - da).min(n)], ry, 1, lh), th.accent);
             }

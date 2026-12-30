@@ -18,6 +18,15 @@ pub trait BlockDevice {
     /// Legge `buf.len() / BS` blocchi da `lba`.
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError>;
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError>;
+    /// Più letture insieme, ognuna dal suo blocco: chi ha una coda le tiene in volo tutte. Dice quali sono
+    /// riuscite.
+    fn read_many(&mut self, r: &mut [(u64, Vec<u8>)]) -> Vec<bool> {
+        r.iter_mut().map(|(lba, b)| self.read(*lba, b).is_ok()).collect()
+    }
+    /// Come `read_many`, in scrittura. I tratti non si sovrappongono e l'ordine non conta.
+    fn write_many(&mut self, w: &[(u64, &[u8])]) -> Vec<bool> {
+        w.iter().map(|(lba, b)| self.write(*lba, b).is_ok()).collect()
+    }
     /// Barriera: tutto ciò che è stato scritto prima è persistente.
     fn flush(&mut self) -> Result<(), DevError>;
     /// TRIM/UNMAP: i blocchi non servono più (SSD e schede SD li recuperano). Facoltativo.
@@ -83,6 +92,7 @@ pub struct MemDev {
     /// Ritardo simulato per blocco letto (per i test del tiering: disco "lento").
     pub slow: bool,
     pub blocks_read: u64,
+    pub blocks_written: u64,
     /// Comandi di lettura.
     pub reads: u64,
     /// Scritture e barriere ancora servite prima del guasto (`None`: nessun guasto previsto).
@@ -100,7 +110,7 @@ impl MemDev {
     }
 
     pub fn new(blocks: u64) -> Self {
-        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: false, blocks_read: 0, reads: 0, fail_after: None }
+        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: false, blocks_read: 0, blocks_written: 0, reads: 0, fail_after: None }
     }
 
     fn view(&self, lba: u64, buf: &mut [u8]) {
@@ -145,7 +155,7 @@ impl MemDev {
     /// Immagine del disco dopo una caduta di corrente. Con `seed`, ogni scrittura in cache
     /// è persa, applicata intera o strappata (solo i primi settori), in ordine casuale.
     pub fn crash_image(&self, seed: u64) -> MemDev {
-        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: self.slow, blocks_read: 0, reads: 0, fail_after: None };
+        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: self.slow, blocks_read: 0, blocks_written: 0, reads: 0, fail_after: None };
         let mut x = seed | 1;
         let mut rnd = move || {
             x ^= x << 13;
@@ -194,6 +204,7 @@ impl BlockDevice for MemDev {
             return Err(DevError);
         }
         self.writes += 1;
+        self.blocks_written += (buf.len() / BS) as u64;
         self.pending.push((lba, buf.to_vec()));
         Ok(())
     }

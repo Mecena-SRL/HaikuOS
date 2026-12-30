@@ -2,6 +2,8 @@
 //! superblocchi ad anello, scrittura (compressione, cifratura, copie o stripe Reed-Solomon),
 //! lettura con verifica e auto-riparazione, tabella di rilocazione, TRIM.
 
+pub use crate::mappa::Bitmap;
+use crate::mappa::Places;
 use crate::blake3;
 use crate::crypto::Keys;
 use crate::dev::{BlockDevice, BS};
@@ -68,110 +70,42 @@ impl Red {
     }
 }
 
-#[derive(Clone)]
-pub struct Bitmap(pub Vec<u64>);
+/// Letture dopo le quali un blocco è caldo.
+pub const PROMOTE_HITS: u32 = 3;
+/// Blocchi caldi ricordati al massimo.
+const HOT_MAX: usize = 4096;
 
-impl Bitmap {
-    pub fn new(n: u64) -> Self {
-        Bitmap(alloc::vec![0; ((n + 63) / 64) as usize])
-    }
-    pub fn bits(&self) -> u64 {
-        self.0.len() as u64 * 64
-    }
-    #[inline]
-    pub fn get(&self, i: u64) -> bool {
-        i < self.bits() && self.0[(i / 64) as usize] >> (i % 64) & 1 == 1
-    }
-    #[inline]
-    pub fn set(&mut self, i: u64, v: bool) {
-        if i >= self.bits() {
-            return;
-        }
-        let w = &mut self.0[(i / 64) as usize];
-        if v {
-            *w |= 1 << (i % 64);
-        } else {
-            *w &= !(1 << (i % 64));
-        }
-    }
-    pub fn set_range(&mut self, a: u64, n: u64, v: bool) {
-        for i in a..a + n {
-            self.set(i, v);
-        }
-    }
-    /// Prima sequenza di `n` bit liberi in [from, end).
-    fn find(&self, n: u64, from: u64, end: u64) -> Option<u64> {
-        let mut i = from;
-        let mut run = 0;
-        while i < end {
-            if run == 0 && i % 64 == 0 && self.0[(i / 64) as usize] == u64::MAX {
-                i += 64;
-                continue;
-            }
-            if self.get(i) {
-                run = 0;
-            } else {
-                run += 1;
-                if run == n {
-                    return Some(i + 1 - n);
-                }
-            }
-            i += 1;
-        }
-        None
-    }
+/// Che cosa ha già visto una visita degli alberi fatta mentre il pool si usa. Due blocchi vivi non stanno mai
+/// nello stesso posto, quindi basta un bit per blocco: chi si sposta porta il suo con sé, chi si libera lo perde.
+#[derive(Default)]
+pub struct Visit {
+    seen: Places,
+    /// Visti come parte del volume che cambia protezione.
+    kin: Places,
+    /// Liberati durante la visita: chi li aspettava in coda li salta.
+    pub dropped: BTreeSet<(u64, u64)>,
+}
 
-    /// Primo posto per `n` blocchi (fino a `SMALL`) in un gruppo di 16 già cominciato.
-    fn find_hole(&self, n: u64, from: u64, end: u64) -> Option<u64> {
-        let mut g = from / 16 * 16;
-        while g < end {
-            let w = self.0[(g / 64) as usize];
-            if g % 64 == 0 && (w == 0 || w == u64::MAX) {
-                g += 64;
-                continue;
-            }
-            let used = (w >> (g % 64)) as u16;
-            if used != 0 && used != u16::MAX {
-                if let Some(a) = self.find(n, g.max(from), (g + 16).min(end)) {
-                    return Some(a);
-                }
-            }
-            g += 16;
-        }
-        None
+impl Visit {
+    pub fn seen(&self, d: Dva, kin: bool) -> bool {
+        if kin { self.kin.get(d.dev, d.addr) } else { self.seen.get(d.dev, d.addr) }
     }
-
-    /// Quanti pezzi separati di `n` blocchi si possono allocare, contando fino a `max`.
-    fn runs(&self, n: u64, from: u64, end: u64, max: u64) -> u64 {
-        let (mut i, mut run, mut got) = (from, 0, 0);
-        while i < end && got < max {
-            if i % 64 == 0 && i + 64 <= end {
-                match self.0[(i / 64) as usize] {
-                    u64::MAX => {
-                        got += run / n;
-                        run = 0;
-                        i += 64;
-                        continue;
-                    }
-                    0 => {
-                        run += 64;
-                        got += run / n;
-                        run %= n;
-                        i += 64;
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            if self.get(i) {
-                got += run / n;
-                run = 0;
-            } else {
-                run += 1;
-            }
-            i += 1;
+    pub fn see(&mut self, d: Dva, kin: bool) {
+        self.seen.insert(d.dev, d.addr);
+        if kin {
+            self.kin.insert(d.dev, d.addr);
         }
-        (got + run / n).min(max)
+    }
+    pub fn forget(&mut self, d: Dva) {
+        self.seen.remove(d.dev, d.addr);
+        self.kin.remove(d.dev, d.addr);
+    }
+    fn moved(&mut self, from: Dva, to: Dva) {
+        for m in [&mut self.seen, &mut self.kin] {
+            if m.remove(from.dev, from.addr) {
+                m.insert(to.dev, to.addr);
+            }
+        }
     }
 }
 
@@ -194,6 +128,8 @@ pub struct DevSlot {
     pub blocks: u64,
     pub guid: [u8; 16],
     pub tier: Tier,
+    /// Consumo dichiarato dal disco, in percentuale ([`crate::Pool::set_wear`]).
+    pub wear: u8,
     /// Dispositivo tolto dal pool: l'indice resta (i DVA vecchi passano dalla rilocazione).
     pub removed: bool,
     /// Sta uscendo dal pool: si svuota, e niente di nuovo ci va sopra. Scritto nel superblocco: dopo un
@@ -222,10 +158,10 @@ pub struct DevSlot {
     pub mapping: bool,
     /// Fine dell'area allocabile (riduzione in corso).
     pub limit: u64,
-    /// Bitmap persistita (stato dell'ultimo commit più le modifiche della txg aperta).
-    persist: Bitmap,
-    /// Bitmap per l'allocazione: include i blocchi in quarantena.
+    /// Blocchi dove non si può allocare: quelli usati, quelli in quarantena, i tratti tenuti da parte.
     avail: Bitmap,
+    /// Fra quelli, i non usati: sul disco risultano liberi. Di solito pochi, quindi la mappa pesa poco.
+    held: Bitmap,
     pub free: u64,
     cursor: u64,
     /// Come `cursor`, per i blocchi piccoli: riempiono i gruppi già cominciati, così gli spazi grandi
@@ -247,6 +183,7 @@ impl DevSlot {
             blocks,
             guid,
             tier: Tier::Fast,
+            wear: 0,
             removed: false,
             leaving: false,
             failed: false,
@@ -259,8 +196,8 @@ impl DevSlot {
             partial: false,
             mapping: false,
             limit: blocks - LABEL,
-            persist: Bitmap::new(seen),
             avail: Bitmap::new(seen),
+            held: Bitmap::new(seen),
             free: blocks,
             cursor: LABEL,
             small: LABEL,
@@ -281,14 +218,13 @@ impl DevSlot {
         let nch = self.blocks.div_ceil(CHUNK_BITS) as usize;
         self.chunks = alloc::vec![(0, [0; 32]); nch];
         self.idx = alloc::vec![(0, [0; 32]); nch.div_ceil(IDX_FAN)];
-        let words = self.blocks.div_ceil(64) as usize;
-        self.persist.0.resize(words, 0);
-        self.avail.0.resize(words, 0);
+        self.avail.resize(self.blocks);
+        self.held.resize(self.blocks);
     }
     fn mark_used(&mut self, a: u64, n: u64) {
         for i in a..(a + n).min(self.blocks) {
-            if !self.persist.get(i) {
-                self.persist.set(i, true);
+            if !self.is_used(i) {
+                self.held.set(i, false);
                 self.dirty.insert(i / CHUNK_BITS);
             }
             if !self.avail.get(i) {
@@ -334,15 +270,16 @@ impl DevSlot {
     }
     fn persist_free(&mut self, a: u64, n: u64) {
         for i in a..(a + n).min(self.blocks) {
-            if self.persist.get(i) {
-                self.persist.set(i, false);
+            if self.is_used(i) {
+                self.held.set(i, true);
                 self.dirty.insert(i / CHUNK_BITS);
             }
         }
     }
     fn avail_free(&mut self, a: u64, n: u64) {
         for i in a..(a + n).min(self.blocks) {
-            if self.avail.get(i) && !self.persist.get(i) {
+            if self.held.get(i) {
+                self.held.set(i, false);
                 self.avail.set(i, false);
                 self.free += 1;
             }
@@ -363,17 +300,41 @@ impl DevSlot {
             return false;
         }
         self.avail.set_range(a, n, true);
+        self.held.set_range(a, n, true);
         self.free -= n;
         true
     }
     pub fn is_used(&self, a: u64) -> bool {
-        self.persist.get(a)
+        self.avail.get(a) && !self.held.get(a)
     }
     /// Quanti pezzi di `n` blocchi contigui ci stanno, contando fino a `max`.
     fn runs(&self, n: u64, max: u64) -> u64 {
         let from = if self.cursor < self.limit { self.cursor } else { LABEL };
         let got = self.avail.runs(n, from, self.limit, max);
         if got < max { got + self.avail.runs(n, LABEL, from, max - got) } else { got }
+    }
+    /// Posti separati da `n` blocchi in tutto il disco.
+    pub(crate) fn whole(&self, n: u64) -> u64 {
+        self.avail.runs(n, LABEL, self.limit, u64::MAX)
+    }
+    /// Passa a `f` ogni tratto libero (inizio e lunghezza).
+    pub(crate) fn free_runs(&self, mut f: impl FnMut(u64, u64)) {
+        self.avail.free_runs(LABEL, self.limit, |a, n| {
+            f(a, n);
+            None::<()>
+        }, u64::MAX);
+    }
+    /// Blocchi occupati fra `a` e `a + n`.
+    pub(crate) fn taken(&self, a: u64, n: u64) -> u64 {
+        self.avail.ones(a + n) - self.avail.ones(a)
+    }
+    /// Prende proprio quel tratto. Falso se non è tutto libero.
+    pub(crate) fn take(&mut self, a: u64, n: u64) -> bool {
+        if !self.usable() || a < LABEL || a + n > self.limit || (a..a + n).any(|i| self.avail.get(i)) {
+            return false;
+        }
+        self.mark_used(a, n);
+        true
     }
     /// Occupazione in percentuale.
     pub fn used_pct(&self) -> u64 {
@@ -431,17 +392,25 @@ pub struct Io {
     pub reshape_dirty: BTreeSet<(u64, u64)>,
     /// Letture per blocco dati dall'ultima manutenzione (calore, per il tiering).
     pub heat: BTreeMap<u64, u32>,
+    /// Blocchi letti spesso di recente: salgono sul livello veloce.
+    pub hot: BTreeMap<(u64, u64), BlockPtr>,
     /// TRIM automatico dei blocchi liberati (dopo la quarantena).
     pub autotrim: bool,
-    /// Blocchi liberati da quando è cominciato il giro di verifica in corso (`Pool::pass_step`):
-    /// i loro indirizzi possono già contenere altro, il giro li salta.
-    pub dropped: Option<BTreeSet<(u64, u64)>>,
+    /// Visita degli alberi in corso ([`Visit`]).
+    pub visit: Option<Visit>,
     /// Registro dei salvataggi della transazione aperta.
     pub log: Option<crate::log::Log>,
     /// Copie del registro (0: non si usa).
     pub log_copies: usize,
     /// Un disco ha rifiutato una scrittura.
     pub(crate) hurt: bool,
+    /// Scritture pronte da mandare insieme ([`Io::settle`]): contenuto, e vero se il blocco sta solo su quel disco.
+    pile: BTreeMap<(usize, u64), (Vec<u8>, bool)>,
+    pile_bytes: usize,
+    /// Byte da raccogliere al massimo; 0: si scrive subito.
+    pub pile_max: usize,
+    /// L'ultimo disco non scrive: ciò che resta nella pila non è al sicuro.
+    stuck: bool,
     pub cache: crate::cache::Cache,
     /// Nodi degli alberi in memoria (circa) e quanti se ne vogliono al massimo.
     pub(crate) nodes: usize,
@@ -611,14 +580,19 @@ impl Io {
             reshape: BTreeMap::new(),
             reshape_dirty: BTreeSet::new(),
             heat: BTreeMap::new(),
+            hot: BTreeMap::new(),
             autotrim: true,
             log: None,
             log_copies: 0,
             hurt: false,
+            pile: BTreeMap::new(),
+            pile_bytes: 0,
+            pile_max: 4 << 20,
+            stuck: false,
             cache: Default::default(),
             nodes: 0,
             nodes_max: usize::MAX,
-            dropped: None,
+            visit: None,
         }
     }
 
@@ -666,8 +640,23 @@ impl Io {
     /// (dischi di taglie diverse usati per intero, come SHR).
     pub(crate) fn order(&self, pref: Tier) -> Vec<usize> {
         let mut o: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].usable()).collect();
-        o.sort_by_key(|&i| ((self.devs[i].tier != pref) as u8, u64::MAX - self.devs[i].free));
+        let first = self.worn();
+        // Il più consumato sta un quarto più pieno degli altri, quindi riceve un quarto di scritture in più. In
+        // proporzione a ciò che ha già: un pool vuoto scrive su tutti. A disco quasi pieno la differenza
+        // sparisce, quindi lo spazio utile resta lo stesso.
+        let room = |i: usize| {
+            let s = &self.devs[i];
+            s.free + if first == Some(i) { ((s.blocks - s.free) / 5).min(s.free / 2) } else { 0 }
+        };
+        o.sort_by_key(|&i| ((self.devs[i].tier != pref) as u8, u64::MAX - room(i)));
         o
+    }
+
+    /// L'SSD che si consuma prima degli altri, apposta: SSD uguali che si consumano insieme si rompono insieme. È il
+    /// più consumato di adesso, o il primo. Con meno di tre SSD non c'è scelta: ognuno ha già una copia di tutto.
+    pub(crate) fn worn(&self) -> Option<usize> {
+        let fast: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].usable() && self.devs[i].tier == Tier::Fast).collect();
+        fast.iter().copied().filter(|_| fast.len() > 2).max_by_key(|&i| (self.devs[i].wear, core::cmp::Reverse(i)))
     }
 
     fn pref(&self, hot: bool) -> Tier {
@@ -677,6 +666,7 @@ impl Io {
     }
 
     pub(crate) fn write_at(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+        self.unpile(d, a, (buf.len() / BS) as u64);
         if !self.devs[d].alive() {
             return false;
         }
@@ -687,6 +677,106 @@ impl Io {
         // fila, il disco è da buttare.
         self.fail(d);
         false
+    }
+
+    /// Come `write_at`, ma la scrittura parte con le altre: al più tardi alla barriera.
+    fn write_later(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+        if self.stuck || buf.len() >= self.pile_max {
+            return self.write_at(d, a, buf);
+        }
+        self.unpile(d, a, (buf.len() / BS) as u64);
+        if !self.devs[d].alive() {
+            return false;
+        }
+        self.pile_bytes += buf.len();
+        self.pile.insert((d, a), (buf.to_vec(), false));
+        if self.pile_bytes >= self.pile_max {
+            self.send_pile();
+        }
+        true
+    }
+
+    /// Ciò che tocca questi blocchi esce dalla pila: sono di un altro blocco, o di nessuno.
+    fn unpile(&mut self, d: usize, a: u64, n: u64) {
+        while let Some((&k, _)) = self.pile.range(..(d, a + n)).next_back().filter(|(k, v)| k.0 == d && k.1 + (v.0.len() / BS) as u64 > a) {
+            self.pile_bytes -= self.pile.remove(&k).map_or(0, |v| v.0.len());
+        }
+    }
+
+    /// Manda ai dischi ciò che aspetta. Errore se qualcosa non sta ancora da nessuna parte.
+    pub(crate) fn settle(&mut self) -> Result<(), Error> {
+        self.stuck = false;
+        self.send_pile();
+        if self.pile.is_empty() { Ok(()) } else { Err(Error::Io) }
+    }
+
+    /// Tutta la pila in una volta per disco, unendo ciò che sta in fila.
+    fn send_pile(&mut self) {
+        self.pile_bytes = 0;
+        let mut pile = core::mem::take(&mut self.pile).into_iter().peekable();
+        while let Some(&((d, _), _)) = pile.peek() {
+            // Tratti in fila: primo blocco, contenuto, pezzi (lunghezza, solo qui).
+            let mut runs: Vec<(u64, Vec<u8>, Vec<(usize, bool)>)> = Vec::new();
+            while let Some(((_, a), (b, sole))) = pile.next_if(|p| p.0 .0 == d) {
+                let part = (b.len(), sole);
+                match runs.last_mut() {
+                    Some((at, buf, parts)) if *at + (buf.len() / BS) as u64 == a && buf.len() + b.len() <= RUN_MAX as usize * BS => {
+                        buf.extend_from_slice(&b);
+                        parts.push(part);
+                    }
+                    _ => runs.push((a, b, alloc::vec![part])),
+                }
+            }
+            let s = &mut self.devs[d];
+            let ok = match s.dev.as_mut() {
+                Some(v) if !s.failed => v.write_many(&runs.iter().map(|r| (r.0, &r.1[..])).collect::<Vec<_>>()),
+                _ => Vec::new(),
+            };
+            for (i, (mut a, buf, parts)) in runs.into_iter().enumerate() {
+                if ok.get(i) == Some(&true) {
+                    continue;
+                }
+                let mut buf = &buf[..];
+                for (len, sole) in parts {
+                    let (b, rest) = buf.split_at(len);
+                    if !self.write_at(d, a, b) {
+                        self.rescue(d, a, b, sole);
+                    }
+                    (a, buf) = (a + (len / BS) as u64, rest);
+                }
+            }
+        }
+    }
+
+    /// Un blocco che il disco `d` non ha preso. Se ce n'è un altro pezzo altrove basta quello; se no si scrive
+    /// su un altro disco, annotando lo spostamento, o resta nella pila.
+    fn rescue(&mut self, d: usize, a: u64, b: &[u8], sole: bool) {
+        if !self.devs[d].failed {
+            self.stuck = true;
+            self.pile_bytes += b.len();
+            self.pile.insert((d, a), (b.to_vec(), sole));
+            return;
+        }
+        if !sole {
+            return;
+        }
+        let n = (b.len() / BS) as u64;
+        for to in self.order(Tier::Fast) {
+            let Some(at) = self.devs[to].alloc(n) else { continue };
+            if self.write_at(to, at, b) {
+                if let Some(v) = self.visit.as_mut() {
+                    v.moved(Dva { dev: d as u8, addr: a }, Dva { dev: to as u8, addr: at });
+                }
+                let key = (Dva { dev: d as u8, addr: a }.id(), self.txg);
+                self.remap.insert(key, Dva { dev: to as u8, addr: at });
+                self.remap_dirty.insert(key);
+                self.devs[to].sole = true;
+                return;
+            }
+            self.give_back(to, at, n);
+        }
+        // Perso: la transazione si chiude, ma `commit` lo dice.
+        self.devs[d].sole = true;
     }
 
     /// Mette fuori un disco che non scrive più: da qui il pool lavora come se mancasse. L'ultimo
@@ -714,6 +804,7 @@ impl Io {
             let s = &mut self.devs[d.dev as usize];
             s.persist_free(d.addr, n);
             s.avail_free(d.addr, n);
+            self.unpile(d.dev as usize, d.addr, n);
         }
     }
 
@@ -747,7 +838,7 @@ impl Io {
                     continue;
                 }
                 let Some(a) = self.devs[d].alloc(n) else { continue };
-                if !self.write_at(d, a, &pr.stored) {
+                if !self.write_later(d, a, &pr.stored) {
                     self.undo(&[Dva { dev: d as u8, addr: a }], n);
                     continue;
                 }
@@ -762,6 +853,11 @@ impl Io {
         }
         if got.iter().all(|g| g.dev == got[0].dev) {
             self.devs[got[0].dev as usize].sole = true;
+            for g in &got {
+                if let Some(v) = self.pile.get_mut(&(g.dev as usize, g.addr)) {
+                    v.1 = true;
+                }
+            }
         }
         pr.ptr.copies = got.len() as u8;
         pr.ptr.parity = 0;
@@ -810,7 +906,7 @@ impl Io {
             let mut ok = true;
             for (i, g) in got.iter().enumerate() {
                 let buf: &[u8] = if i < k { cols[i] } else { &par[i - k] };
-                if !self.write_at(g.dev as usize, g.addr, buf) {
+                if !self.write_later(g.dev as usize, g.addr, buf) {
                     ok = false;
                 }
             }
@@ -849,8 +945,12 @@ impl Io {
     /// mai spostato: subito riusabile. Altrimenti in quarantena per `QUARANTINE` transazioni.
     pub fn free(&mut self, p: &BlockPtr) {
         let key = (p.id(), p.birth);
-        if let Some(l) = self.dropped.as_mut() {
-            l.insert(key);
+        self.hot.remove(&key);
+        if self.visit.is_some() {
+            let at = self.eff(p).dvas[0];
+            let v = self.visit.as_mut().unwrap();
+            v.dropped.insert(key);
+            v.forget(at);
         }
         if let Some(q) = self.reshape.remove(&key) {
             self.reshape_dirty.insert(key);
@@ -882,6 +982,7 @@ impl Io {
         s.persist_free(addr, n);
         if birth == self.txg {
             s.avail_free(addr, n);
+            self.unpile(dev as usize, addr, n);
             self.discard_free(dev, addr, n);
         } else {
             self.pending_free.push((dev, addr, n));
@@ -894,6 +995,9 @@ impl Io {
     }
 
     pub(crate) fn barrier(&mut self, d: usize) -> bool {
+        if self.settle().is_err() {
+            return false;
+        }
         self.devs[d].dev.as_mut().is_some_and(|v| v.flush().is_ok()) || {
             self.fail(d);
             false
@@ -922,11 +1026,23 @@ impl Io {
         if !self.autotrim {
             return;
         }
-        if let Some(d) = self.devs.get_mut(dev as usize).and_then(|s| s.dev.as_mut()) {
-            if d.discard(addr, n).is_ok() {
-                self.stats.trimmed += n;
-            }
+        if self.trim_run(dev as usize, addr, n) {
+            self.stats.trimmed += n;
         }
+    }
+
+    /// Un TRIM che non riesce non rovina niente, ma può essere l'unico segno che il disco è morto: se non
+    /// risponde nemmeno alla barriera, esce dal pool.
+    fn trim_run(&mut self, d: usize, addr: u64, n: u64) -> bool {
+        let Some(s) = self.devs.get_mut(d).filter(|s| s.alive()) else { return false };
+        let Some(dev) = s.dev.as_mut() else { return false };
+        if dev.discard(addr, n).is_ok() {
+            return true;
+        }
+        if dev.flush().is_err() && dev.flush().is_err() {
+            self.fail(d);
+        }
+        false
     }
 
     /// TRIM di tutto lo spazio libero (fuori dalla quarantena): come `fstrim`.
@@ -946,10 +1062,8 @@ impl Io {
                 while i < end && !self.devs[d].avail.get(i) {
                     i += 1;
                 }
-                if let Some(dv) = self.devs[d].dev.as_mut() {
-                    if dv.discard(s, i - s).is_ok() {
-                        total += i - s;
-                    }
+                if self.trim_run(d, s, i - s) {
+                    total += i - s;
                 }
             }
         }
@@ -960,6 +1074,13 @@ impl Io {
     // ---------- lettura ----------
 
     fn read_at(&mut self, l: Dva, n: u64) -> Option<Vec<u8>> {
+        if !self.pile.is_empty() {
+            // Non ancora partito: sta qui.
+            if let Some((b, _)) = self.pile.get(&(l.dev as usize, l.addr)).filter(|(b, _)| b.len() == n as usize * BS) {
+                return Some(b.clone());
+            }
+            self.send_pile();
+        }
         let slot = self.devs.get_mut(l.dev as usize)?;
         if slot.failed && slot.read_errs >= READ_TRIES {
             return None;
@@ -1086,8 +1207,12 @@ impl Io {
 
     /// Legge i byte memorizzati verificando l'impronta; ripara copie o colonne danneggiate.
     pub(crate) fn touch_heat(&mut self, p: &BlockPtr) {
-        if p.kind == KIND_DATA {
-            *self.heat.entry(p.id()).or_insert(0) += 1;
+        if p.kind == KIND_DATA && self.has_tiers() {
+            let h = self.heat.entry(p.id()).or_insert(0);
+            *h += 1;
+            if *h == PROMOTE_HITS && self.hot.len() < HOT_MAX {
+                self.hot.insert(p.key(), *p);
+            }
             if self.heat.len() > 1 << 20 {
                 self.heat.clear();
             }
@@ -1223,56 +1348,75 @@ impl Io {
         self.read_at(d, p.psize as u64)
     }
 
-    /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco si leggono con un comando solo.
+    /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco in un comando solo, e tutti i
+    /// comandi di un disco insieme.
     pub fn read_many(&mut self, ps: &[BlockPtr]) -> Vec<Option<Vec<u8>>> {
+        if let [p] = ps {
+            return alloc::vec![self.read_unverified(p)];
+        }
+        // Tratti da leggere, e per ogni blocco dove sta: primo tratto, quanti, da che blocco, quanti blocchi.
+        let mut runs: Vec<(Dva, u64)> = Vec::new();
+        let mut at: Vec<(usize, usize, u64, u64)> = Vec::new();
+        let mut open = false;
+        for p in ps {
+            self.stats.reads += 1;
+            self.touch_heat(p);
+            let e = self.eff(p);
+            let n = e.dva_blocks();
+            if e.parity > 0 {
+                at.push((runs.len(), e.data_cols(), 0, n));
+                runs.extend(e.dvas[..e.data_cols()].iter().map(|d| (*d, n)));
+                open = false;
+                continue;
+            }
+            let d = self.read_order(&e)[0];
+            if self.has_tiers() && self.tier_of(d.dev) == Tier::Fast {
+                self.stats.fast_reads += 1;
+            }
+            match runs.last_mut() {
+                Some((s, len)) if open && d.dev == s.dev && d.addr == s.addr + *len && *len + n <= RUN_MAX => *len += n,
+                _ => runs.push((d, n)),
+            }
+            let r = runs.len() - 1;
+            at.push((r, 1, runs[r].1 - n, n));
+            open = true;
+        }
+        let mut got = self.read_runs(&runs);
         let mut out = Vec::with_capacity(ps.len());
-        while out.len() < ps.len() {
-            let rest = &ps[out.len()..];
-            let place = |io: &Io, p: &BlockPtr| {
-                let e = io.eff(p);
-                (e.parity == 0).then(|| (io.read_order(&e)[0], e.psize as u64))
-            };
-            let Some((at, mut n)) = place(self, &rest[0]) else {
-                out.push(self.read_unverified(&rest[0]));
-                continue;
-            };
-            let mut lens = alloc::vec![n];
-            for p in &rest[1..] {
-                match place(self, p) {
-                    Some((d, k)) if d.dev == at.dev && d.addr == at.addr + n && n + k <= RUN_MAX => {
-                        lens.push(k);
-                        n += k;
-                    }
-                    _ => break,
-                }
-            }
-            if lens.len() == 1 {
-                out.push(self.read_unverified(&rest[0]));
-                continue;
-            }
-            for p in &rest[..lens.len()] {
-                self.stats.reads += 1;
-                self.touch_heat(p);
-            }
-            if self.has_tiers() && self.tier_of(at.dev) == Tier::Fast {
-                self.stats.fast_reads += lens.len() as u64;
-            }
-            match self.read_at(at, n) {
-                Some(b) => {
-                    let mut b = &b[..];
-                    for k in lens {
-                        let (x, y) = b.split_at(k as usize * BS);
-                        out.push(Some(x.to_vec()));
-                        b = y;
-                    }
-                }
+        for (i, &(r, cols, from, n)) in at.iter().enumerate() {
+            let whole = cols == 1 && n == runs[r].1;
+            out.push(if whole {
+                got[r].take()
+            } else if cols > 1 || ps[i].parity > 0 {
+                got[r..r + cols].iter_mut().map(Option::take).collect::<Option<Vec<_>>>().map(|v| v.concat())
+            } else if let Some(b) = &got[r] {
+                Some(b[from as usize * BS..][..n as usize * BS].to_vec())
+            } else {
                 // Un settore rovinato nel mezzo non deve far perdere i vicini.
-                None => {
-                    for p in &rest[..lens.len()] {
-                        let b = self.read_unverified(p);
-                        out.push(b);
-                    }
-                }
+                self.read_unverified(&ps[i])
+            });
+        }
+        out
+    }
+
+    /// Un comando per tratto, insieme quelli dello stesso disco. Ciò che non riesce si ritenta da solo.
+    fn read_runs(&mut self, runs: &[(Dva, u64)]) -> Vec<Option<Vec<u8>>> {
+        if !self.pile.is_empty() {
+            self.send_pile();
+        }
+        let mut out: Vec<Option<Vec<u8>>> = runs.iter().map(|_| None).collect();
+        for (d, s) in self.devs.iter_mut().enumerate() {
+            let which: Vec<usize> = (0..runs.len()).filter(|&i| runs[i].0.dev as usize == d && runs[i].0.addr + runs[i].1 <= s.blocks).collect();
+            let Some(dev) = s.dev.as_mut().filter(|_| which.len() > 1 && !s.failed) else { continue };
+            let mut bufs: Vec<(u64, Vec<u8>)> = which.iter().map(|&i| (runs[i].0.addr, alloc::vec![0; runs[i].1 as usize * BS])).collect();
+            let ok = dev.read_many(&mut bufs);
+            for ((i, (_, b)), ok) in which.into_iter().zip(bufs).zip(ok) {
+                out[i] = ok.then_some(b);
+            }
+        }
+        for (o, &(d, n)) in out.iter_mut().zip(runs) {
+            if o.is_none() {
+                *o = self.read_at(d, n);
             }
         }
         out
@@ -1314,6 +1458,9 @@ impl Io {
         }
         let cur = e.dvas[i];
         let new = Dva { dev: to as u8, addr: a };
+        if let Some(v) = self.visit.as_mut().filter(|_| i == 0) {
+            v.moved(cur, new);
+        }
         let rk = (p.id(), p.birth);
         if let Some(q) = self.reshape.get_mut(&rk) {
             // Blocco rimodellato: si aggiorna il suo puntatore fisico.
@@ -1384,6 +1531,9 @@ impl Io {
             self.undo(&q.dvas[..q.copies as usize], q.dva_blocks());
             return Err(Error::NoSpace);
         }
+        if let Some(v) = self.visit.as_mut() {
+            v.moved(e.dvas[0], q.dvas[0]);
+        }
         for d in e.dvas() {
             self.free_raw(d.dev, d.addr, e.dva_blocks(), 0);
         }
@@ -1403,15 +1553,8 @@ impl Io {
     // ---------- space map ----------
 
     fn chunk_bytes(&self, d: usize, c: usize) -> Vec<u8> {
-        let words = &self.devs[d].persist.0;
-        let per = BS / 8;
-        let mut out = alloc::vec![0u8; BS];
-        for i in 0..per {
-            if let Some(w) = words.get(c * per + i) {
-                out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
-            }
-        }
-        out
+        let s = &self.devs[d];
+        s.avail.page_without(c, &s.held).iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
     fn write_raw(&mut self, d: usize, addr: u64, buf: &[u8]) -> Result<(), Error> {
@@ -1534,20 +1677,14 @@ impl Io {
                 chunks.push((r.u64()?, r.arr::<32>()?));
             }
         }
-        let per = BS / 8;
-        let mut words = alloc::vec![0u64; self.devs[d].persist.0.len()];
+        let mut map = Bitmap::new(self.devs[d].blocks);
         for (c, (a, h)) in chunks.iter().enumerate() {
             let cb = self.read_verified(d, *a, h)?;
-            for i in 0..per {
-                if let Some(w) = words.get_mut(c * per + i) {
-                    *w = u64::from_le_bytes(cb[i * 8..i * 8 + 8].try_into().unwrap());
-                }
-            }
+            map.load(c, &core::array::from_fn(|i| u64::from_le_bytes(cb[i * 8..i * 8 + 8].try_into().unwrap())));
         }
         let s = &mut self.devs[d];
-        s.persist = Bitmap(words);
-        s.avail = s.persist.clone();
-        s.free = (0..s.blocks).filter(|&i| !s.persist.get(i)).count() as u64;
+        s.free = s.blocks - map.ones(s.blocks);
+        (s.avail, s.held) = (map, Bitmap::new(s.blocks));
         s.idx = idx;
         s.chunks = chunks;
         s.top = top;
@@ -1572,12 +1709,12 @@ impl Io {
         }
         let s = &mut self.devs[d];
         let guid = s.guid;
-        let (tier, failed, sole, just) = (s.tier, s.failed, s.sole, s.just_failed);
+        let (tier, wear, failed, sole, just) = (s.tier, s.wear, s.failed, s.sole, s.just_failed);
         let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
         let (dev, old, errs) = (s.dev.take(), core::mem::take(&mut s.old), s.read_errs);
         *s = DevSlot::new(dev, blocks, guid);
         (s.old, s.read_errs) = (old, errs);
-        s.tier = tier;
+        (s.tier, s.wear) = (tier, wear);
         s.failed = failed;
         s.sole = sole;
         s.just_failed = just;
@@ -1585,7 +1722,7 @@ impl Io {
         s.spare = spare;
         s.rebuilding = rebuilding;
         s.partial = partial;
-        let lim = (used.0.len() as u64 * 64).min(blocks - LABEL);
+        let lim = used.bits().min(blocks - LABEL);
         for i in LABEL..lim {
             if used.get(i) {
                 s.mark_used(i, 1);
@@ -1673,6 +1810,7 @@ impl Io {
     /// Chiude la transazione: space map, barriera, superblocco su ogni dispositivo, barriera.
     /// Il superblocco è l'unico punto di commit: prima di lui niente è visibile al montaggio.
     pub fn commit(&mut self, meta: &BlockPtr) -> Result<(), Error> {
+        self.settle()?;
         for d in 0..self.devs.len() {
             match self.commit_spacemap(d) {
                 // Il disco è appena stato messo fuori: gli altri vanno avanti.
@@ -1779,10 +1917,21 @@ impl Io {
         v
     }
 
-    /// Blocchi occupati per dispositivo secondo la bitmap persistita.
-    pub fn used_blocks(&self, d: usize) -> Vec<u64> {
-        let s = &self.devs[d];
-        (LABEL..s.blocks - LABEL).filter(|&i| s.persist.get(i)).collect()
+    /// Libera i blocchi del disco `d` occupati e non segnati in `marks`. Ritorna quanti.
+    pub fn free_unmarked(&mut self, d: usize, marks: &Bitmap) -> u64 {
+        // Non passano da `free`.
+        self.hot.clear();
+        let (mut n, end) = (0, self.devs[d].blocks - LABEL);
+        for a in LABEL..end {
+            if self.devs[d].is_used(a) && !marks.get(a) {
+                if let Some(v) = self.visit.as_mut() {
+                    v.forget(Dva { dev: d as u8, addr: a });
+                }
+                self.free_raw(d as u8, a, 1, 0);
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Blocchi liberati in questa txg o in quarantena (non riusabili, ma già liberi su disco).
@@ -1820,7 +1969,7 @@ impl Io {
     pub fn start_map(&mut self, d: usize) {
         self.mark_all_spacemap_dirty(d);
         let s = &mut self.devs[d];
-        (s.persist, s.avail) = (Bitmap::new(s.blocks), Bitmap::new(s.blocks));
+        (s.avail, s.held) = (Bitmap::new(s.blocks), Bitmap::new(s.blocks));
         (s.free, s.cursor, s.partial, s.mapping) = (s.blocks, LABEL, false, true);
         s.mark_used(0, LABEL);
         s.mark_used(s.blocks - LABEL, LABEL);
@@ -1847,6 +1996,7 @@ impl Io {
                 for i in a..(a + n).min(s.blocks) {
                     if !s.avail.get(i) {
                         s.avail.set(i, true);
+                        s.held.set(i, true);
                         s.free -= 1;
                     }
                 }

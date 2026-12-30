@@ -22,6 +22,8 @@ chk "PROPFIND" "$($C -X PROPFIND -H 'Depth: 1' $U/ -o /dev/null -w '%{http_code}
 chk "MKCOL"    "$($C -X MKCOL $U/S -o /dev/null -w '%{http_code}')" 201
 chk "MOVE"     "$($C -X MOVE -H "Destination: $U/S/b.txt" $U/a.txt -o /dev/null -w '%{http_code}')" 201
 chk "DELETE"   "$($C -X DELETE $U/S/b.txt -o /dev/null -w '%{http_code}')" 204
+# Il kernel cancella questo file dopo una copia, lo cerca e lo rimette (`kfs::prova_cancellati`).
+chk "file cancellato ritrovato nella copia" "$($C $U/Persi/lettera.txt)$(grep -c 'file cancellato ritrovato' build/nas.log)" "cara anna1"
 chk "password sbagliata" "$(curl -sk -m 60 -u anna:no $U/ -o /dev/null -w '%{http_code}')" 401
 chk "bruno non può usare WebDAV (403)" "$(curl -sk -m 60 -u bruno:due $U/ -o /dev/null -w '%{http_code}')" 403
 # Regole di accesso delle cartelle (ACL di Kintsugi): carla scrive nella condivisione, ma non dove le regole lo vietano.
@@ -39,6 +41,15 @@ chk "anna crea un file nella cartella riservata" "$(st $C -X PUT --data-binary s
 chk "carla non legge nemmeno quello nuovo (404)" "$(st $K $U/Solo-anna/n.txt)" 404
 chk "anna sposta un file nella cartella in sola lettura" "$(st $C -X MOVE -H "Destination: $U/Lettura/c.txt" $U/c.txt)" 201
 chk "carla ora lo legge soltanto (403)" "$(st $K -X PUT --data-binary x $U/Lettura/c.txt)" 403
+# Limiti di spazio di Kintsugi: la cartella Stretta tiene 1000 byte, carla 3000 in tutto il volume.
+B() { head -c "$1" /dev/zero | tr '\0' x; }
+chk "nella cartella col limite ci sta" "$(B 900 | st $C -X PUT --data-binary @- $U/Stretta/a)" 201
+chk "oltre il limite della cartella (507)" "$(B 200 | st $C -X PUT --data-binary @- $U/Stretta/b)" 507
+chk "il file che c'era resta" "$($C $U/Stretta/a | wc -c)" 900
+chk "spostarci dentro un file che non ci sta (507)" "$(B 500 | st $C -X PUT --data-binary @- $U/grande; st $C -X MOVE -H "Destination: $U/Stretta/g" $U/grande)" 201507
+chk "carla scrive fino al suo limite" "$(B 2900 | st $K -X PUT --data-binary @- $U/di-carla)" 201
+chk "carla oltre il suo limite (507)" "$(B 200 | st $K -X PUT --data-binary @- $U/di-carla2)" 507
+chk "anna no" "$(B 5000 | st $C -X PUT --data-binary @- $U/di-anna)" 201
 # Firewall acceso: una porta senza servizio non risponde (timeout, exit 28), non rifiuta (exit 7).
 curl -s -m 6 http://127.0.0.1:8081/ >/dev/null 2>&1; chk "firewall: porta chiusa scartata (exit 28)" "$?" 28
 # VPN server: il dispositivo abbinato («Prova», chiave [1; 32]) entra nel tunnel e raggiunge solo i servizi accesi.
@@ -51,4 +62,6 @@ CODE=$(echo "$HN" | sed -n 's/^CODE //p')
 sleep 2
 if [ -n "$CODE" ] && grep -q "abbinamento in attesa: Intruso codice $CODE" build/nas.log; then echo "OK    HaikuNet: stesso codice sui due lati ($CODE)"; else echo "FALLITO HaikuNet: codice sul log"; fail=1; fi
 echo "$HN" | grep -q '^OK$' || fail=1
+kill $Q 2>/dev/null; wait $Q 2>/dev/null
+bash scripts/build.sh >/dev/null 2>&1   # kernel normale di nuovo
 exit $fail

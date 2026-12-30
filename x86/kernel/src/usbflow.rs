@@ -2,7 +2,7 @@
 //! passa `usbhid::poll`. Lo usano le stampanti (`usbprint.rs`) e i telefoni (`usbadb.rs`).
 use alloc::vec::Vec;
 
-use crate::blkdev::Dma;
+use crate::blkdev::{Dma, Mem};
 use crate::xhci::{Dev, Event, Hc, Ring, IOC, ISP, RING, TRB_NORMAL};
 
 /// Buffer in uscita: 64 KB allineati (ordine 4), un TRB non attraversa il confine.
@@ -43,14 +43,14 @@ fn dci(ep: u8) -> u32 {
 }
 
 impl Flow {
-    /// `None`: pacchetti assurdi o memoria insufficiente.
-    pub fn new(input: (u8, u16), out: (u8, u16)) -> Option<Flow> {
+    /// `pool`: la memoria DMA del controller (`Hc::pool`). `None`: pacchetti assurdi o memoria insufficiente.
+    pub fn new(pool: &Mem, input: (u8, u16), out: (u8, u16)) -> Option<Flow> {
         if ![input.1, out.1].iter().all(|p| (8..=PACKET as u16).contains(p)) {
             return None;
         }
-        let mem = Dma::new(1)?;
+        let mem = pool.alloc(1)?;
         let rings = [0, 1].map(|k| Ring::new(mem.phys as usize + k * RING * 16));
-        Some(Flow { eps: [input, out], rings, mem, out: Dma::new(OUT_ORDER)?, input: Dma::new(3)?, read: 0, flying: None })
+        Some(Flow { eps: [input, out], rings, mem, out: pool.alloc(OUT_ORDER)?, input: pool.alloc(3)?, read: 0, flying: None })
     }
 
     /// Mette gli endpoint in funzione, da capo. La configurazione dev'essere già attiva; se erano aperti,

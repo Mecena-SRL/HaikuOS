@@ -1496,6 +1496,7 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
     match host {
         "carta.test" => Ok(Box::new(Reply(Vec::new(), 0))),
         "lenta.test" => Ok(Box::new(Lenta(Reply(Vec::new(), 0)))),
+        "musica.test" => sito_net(host),
         _ => Err(web::http::HttpError::Transport("nessuna rete".into())),
     }
 }
@@ -2094,6 +2095,7 @@ fn phone_and_tools_share_the_phone_logic() {
     use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
+    a.t.ph.modem.online = true; // Una linea di prova.
     a.t.chiama("+39123");
     assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
     let mut m = Messages::new();
@@ -2161,7 +2163,7 @@ fn messaggi_trama_va_in_coda_per_il_relay() {
     }
     m.send(13);
     let out = haiku_desk::messaggi_dati::take_outbox();
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 2);
     assert_eq!(out[0].0, bob.mailbox());
     // La busta si apre solo con le chiavi di Bob (che qui ha solo la cassaforte).
     let mut b = bob;
@@ -2252,7 +2254,7 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
     assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
@@ -2337,7 +2339,7 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert_eq!(inbox.len(), 3, "prechiave, nome e messaggio");
     assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
@@ -2788,10 +2790,35 @@ fn server_panel_shares() {
 #[test]
 fn server_cartella_riservata() {
     use haiku_desk::app::App;
-    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS};
+    use haiku_desk::apps::server::{set_regole, Cancellato, Regole, Riservata, Server, CERCA_C, DACC, DIR, RIMETTI, RIS, SPAZIO, SPAZIO_U};
     use haiku_server::Access;
     static FATTE: std::sync::Mutex<Vec<(String, Riservata)>> = std::sync::Mutex::new(Vec::new());
+    static CERCATO: std::sync::Mutex<(String, usize)> = std::sync::Mutex::new((String::new(), 0));
+    static RIMESSI: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+    static LIMITI: std::sync::Mutex<Vec<(String, Option<u32>, u64)>> = std::sync::Mutex::new(Vec::new());
     static R: Regole = Regole {
+        spazio: |p, u| (700, LIMITI.lock().unwrap().iter().rev().find(|x| x.0 == p && x.1 == u).map_or(0, |x| x.2)),
+        cerca: |p, t| {
+            assert!(p.starts_with('/'));
+            *CERCATO.lock().unwrap() = (t.into(), 0);
+            Some(1)
+        },
+        // Uno per copia, e poi basta.
+        cancellati: |_| {
+            let (t, n) = &mut *CERCATO.lock().unwrap();
+            let c = |n: &str, copia| Cancellato { nome: n.into(), cartella: false, quando: 5, byte: 9, copia, file: (copia, 0) };
+            *n += 1;
+            let c = [c("Persi/lettera.txt", 3), c("foto.jpg", 4)].into_iter().nth(*n - 1)?;
+            Some(Some(c).into_iter().filter(|c| c.nome.contains(&*t) && !RIMESSI.lock().unwrap().iter().any(|r| r.1 == c.copia)).collect())
+        },
+        rimetti: |p, c| {
+            RIMESSI.lock().unwrap().push((p.into(), c));
+            Ok(1)
+        },
+        limita: |p, u, n| {
+            LIMITI.lock().unwrap().push((p.into(), u, n));
+            true
+        },
         cartelle: |p| {
             let f = FATTE.lock().unwrap();
             ["Conti", "Vacanze"].iter().map(|n| (n.to_string(), f.iter().rev().find(|x| x.0 == format!("{p}/{n}")).and_then(|x| x.1.clone()))).collect()
@@ -2834,6 +2861,32 @@ fn server_cartella_riservata() {
         assert!(last().1.unwrap().iter().any(|x| x.1 == Access::Read));
         click(&mut d, RIS);
         assert_eq!(last().1, None);
+        // Il limite di spazio: due volte su, una giù; sotto il più piccolo, nessuno.
+        LIMITI.lock().unwrap().clear();
+        for z in [1, 1, 0, 0] {
+            click(&mut d, SPAZIO + z);
+        }
+        let conti = "/dischi/dati/foto/Conti".to_string();
+        assert_eq!(*LIMITI.lock().unwrap(), [1, 5, 1, 0].map(|g| (conti.clone(), None, g * 1_000_000_000)));
+        // Un file cancellato: si cerca per nome e torna al suo posto.
+        RIMESSI.lock().unwrap().clear();
+        click(&mut d, 35);
+        "Persi".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+        d.key(Key::Enter, Mods::NONE);
+        (1..5).for_each(|k| _ = d.tick(d.now + k));
+        click(&mut d, RIMETTI);
+        assert_eq!(*RIMESSI.lock().unwrap(), [("/dischi/dati/foto/Persi/lettera.txt".to_string(), 3)]);
+        // Rimesso, non c'è più nell'elenco; senza nome si vedono tutti.
+        click(&mut d, 35);
+        (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
+        click(&mut d, CERCA_C);
+        (1..5).for_each(|k| _ = d.tick(d.now + k));
+        click(&mut d, RIMETTI);
+        assert_eq!(RIMESSI.lock().unwrap()[1].1, 4);
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) }.show(8, false);
+        click(&mut d, 200);
+        click(&mut d, SPAZIO_U + 1);
+        assert_eq!(LIMITI.lock().unwrap().last().unwrap().1, Some(1000));
     }
 }
 
@@ -3558,6 +3611,7 @@ fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
     let id = d.open(AppKind::Phone, None);
     d.settle();
     let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.ph.modem.online = true;
     a.t.chiama("3471125590");
     let fine = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
@@ -7878,7 +7932,7 @@ fn in_testo_il_doppio_clic_sceglie_la_parola() {
 }
 
 /// La rete di un sito con manifest e icona.
-fn sito_net(_chi: &str, _: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn sito_net(_: &str) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
@@ -7906,7 +7960,7 @@ fn sito_net(_chi: &str, _: &str, _: u16, _: bool) -> Result<Box<dyn web::http::S
 #[test]
 fn un_sito_diventa_un_app() {
     use haiku_desk::{apps::web::set_net, pacchetti, sito};
-    set_net(sito_net);
+    set_net(carta_net); // la rete è una sola per tutte le prove, che girano insieme
     let b = sito::pacco("https://musica.test/").unwrap();
     let a = pacchetti::verifica(&b).unwrap();
     assert_eq!((a.id.as_str(), a.name.as_str(), a.site.as_deref(), a.caps, a.icon.is_some()), ("sito.musica.test", "Spartiti", Some("https://musica.test/suona"), 0, true));
@@ -7930,4 +7984,35 @@ fn un_sito_diventa_un_app() {
         d.tick(t * 1000);
     }
     assert!(d.app_of(w).is_none(), "la finestra si chiude");
+}
+
+#[test]
+fn messaggi_un_vocale_si_scrive_e_si_rilegge() {
+    // Mezzo secondo di onda quadra, stereo Q31: il WAV μ-law torna quasi uguale.
+    let heard: Vec<i32> = (0..8000).map(|i| if i / 40 % 2 == 0 { 1 << 29 } else { -(1 << 29) }).collect();
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    assert_eq!(wav.len(), 44 + 4000);
+    let mut s = prisma::audio::Stream::open(wav).unwrap();
+    assert_eq!((s.rate, s.channels), (8000, 1));
+    let first = s.next_q31().unwrap()[0];
+    assert!((first - (1 << 29)).abs() < 1 << 25, "{first}");
+    let mut d = desk(800, 500);
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    let k = haiku_messaggi::att_key("Vocale-1-2.wav", wav.len());
+    haiku_desk::apps::messages::save_voice(&mut d.fs, None, "Vocale-1-2.wav", wav.clone());
+    assert_eq!(haiku_desk::apps::messages::find_voice(&d.fs, k), Some(wav));
+}
+
+#[test]
+fn messaggi_la_copia_si_fa_e_si_rimette() {
+    let mut d = desk(800, 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(haiku_messaggi::cifra::Cassaforte::new([3; 32]));
+    m.c.receive(haiku_messaggi::Chan::Sms, "+39 1", "Carla", "ricordami");
+    assert!(m.backup(&mut d.fs, None, false, "una frase lunga", 5).is_ok());
+    let mut n = haiku_desk::apps::messages::Messages::new();
+    assert!(n.backup(&mut d.fs, None, true, "frase sbagliata", 6).is_err());
+    assert_eq!(n.backup(&mut d.fs, None, true, "una frase lunga", 7), Ok("Copia rimessa"));
+    assert_eq!(n.c.chats[0].msgs[0].text, "ricordami");
+    assert_eq!(n.c.vault.as_ref().map(|v| v.address()), m.c.vault.as_ref().map(|v| v.address()));
 }

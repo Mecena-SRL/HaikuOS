@@ -1,5 +1,7 @@
 //! Anteprime della scrivania sull'host: `preview <larghezza> <altezza> <cartella>`.
 //! Scrive una PNG per scena (desktop, file, foto, musica, impostazioni, overlay).
+#[path = "common/misure.rs"]
+mod misure;
 #[path = "common/png.rs"]
 mod png;
 use haiku_desk::app::AppKind;
@@ -13,6 +15,9 @@ fn punta(d: &mut Desk, x: i32, y: i32) {
     d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
     d.pointer(x, y);
 }
+
+#[path = "../tests/comune/disco_copie.rs"]
+mod disco_copie;
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     // Un fotogramma prima: ciò che si decide al disegno (la barra unica che sale o scende, l'ispettore
@@ -2439,6 +2444,19 @@ fn main() {
             c.c.key(if ch == '\n' { 13 } else { ch as u32 });
         }
         shot(&mut d, &dir, "gestionale_campo");
+        c.c.key(27);
+        c.c.menu(200);
+        (c.c.sel, c.c.col, c.c.today) = (None, 8, "2026-12-21".into());
+        c.c.menu(53);
+        shot(&mut d, &dir, "gestionale_calendario");
+        c.c.menu(200);
+        (c.c.col, c.c.sel) = (3, Some(1));
+        c.c.menu(27);
+        c.c.menu(21);
+        shot(&mut d, &dir, "gestionale_tipo");
+        c.c.key(27);
+        c.c.menu(20);
+        shot(&mut d, &dir, "gestionale_togli");
     }
     if want("costruttore") {
         // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
@@ -2870,6 +2888,35 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "informazioni");
     }
+    if ["monitor", "monitor_mappa", "monitor_app", "monitor_pezzo", "monitor_elenco", "monitor_memoria", "monitor_processore", "monitor_avanzate"].iter().any(|n| want(n)) {
+        // Monitor attività (docs/monitor.md): una macchina inventata (`misure.rs`), un minuto e mezzo di letture.
+        use haiku_desk::app::App;
+        use haiku_monitor::{strati::Strato, Sel, Vista};
+        let mut d = new(10);
+        let id = d.open(AppKind::Monitor, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::monitor::Monitor) };
+        for s in 0..90 {
+            c.c.leggi(&misure::lettura(s));
+        }
+        let app = |n: &str| Sel::App(n.into());
+        for (nome, vista, sel, avanzata) in [
+            ("monitor", Vista::Cruscotto, Sel::Tutto, false),
+            ("monitor_mappa", Vista::Mappa, Sel::Tutto, false),
+            ("monitor_app", Vista::Mappa, app("w1"), false),
+            ("monitor_pezzo", Vista::Mappa, Sel::Pezzo(Strato::Micro, "gpu"), false),
+            ("monitor_elenco", Vista::App, app("w2"), false),
+            ("monitor_memoria", Vista::Risorsa(1), Sel::Pezzo(Strato::Hardware, "ram"), false),
+            ("monitor_processore", Vista::Risorsa(0), Sel::Pezzo(Strato::Hardware, "cpu"), false),
+            ("monitor_avanzate", Vista::Tempi, app("w1"), true),
+        ] {
+            if want(nome) {
+                (c.c.avanzata, c.c.sel) = (avanzata, sel);
+                c.c.vai(vista);
+                shot(&mut d, &dir, nome);
+            }
+        }
+    }
     if want("calcolatrice") {
         use haiku_desk::app::App;
         // Base: la cronologia sopra, l'espressione con il risultato che compare mentre si scrive.
@@ -3143,10 +3190,31 @@ fn main() {
             snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
     }
+    if want("cancellati") {
+        let mut d = new(10);
+        haiku_desk::custodia::carica(&mut d.fs, Box::new(disco_copie::DiscoCopie::nuovo()));
+        d.fs.empty_trash();
+        let id = d.open(AppKind::Files, None);
+        let t = d.fs.trash;
+        files_of(&mut d, id).go(t);
+        shot(&mut d, &dir, "desk_cancellati_offre");
+        files_of(&mut d, id).vai_copie();
+        for k in 1..6 {
+            d.tick(d.now + k);
+        }
+        shot(&mut d, &dir, "desk_cancellati");
+    }
     if want("server_riservata") {
-        use haiku_desk::apps::server::{set_regole, Regole, Server};
+        use haiku_desk::apps::server::{set_regole, Cancellato, Regole, Server};
         use haiku_server::Access;
-        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true };
+        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true, spazio: |_, _| (31_400_000_000, 50_000_000_000), limita: |_, _, _| true, rimetti: |_, _| Ok(1), cerca: |_, _| Some(1), cancellati: |_| {
+            static DATI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if DATI.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let c = |nome: &str, cartella, quando, byte| Cancellato { nome: nome.into(), cartella, quando, byte, copia: 1, file: (quando as u64, 0) };
+            Some(vec![c("Compleanno di mamma.mp4", false, 480_000, 812_000_000), c("Estate/Grecia/Tramonto a Santorini.jpg", false, 401_000, 4_300_000), c("Vecchi conti", true, 300_000, 0)])
+        } };
         set_regole(&R);
         let mut d = new(10);
         let id = d.open(AppKind::Server, None);
@@ -3159,6 +3227,36 @@ fn main() {
             d.pointer(d.w / 2 + 60, d.h / 2);
             d.event(haiku_desk::input::Event::Wheel(-4));
             snap(&mut d, &dir, &format!("server_riservata_{k}"));
+        }
+        // I file cancellati.
+        for z in [haiku_desk::apps::server::CERCA_C, haiku_desk::apps::server::RIMETTI] {
+            for giu in 0..40 {
+                let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+                if let Some(r) = sv.hit(z) {
+                    if z == haiku_desk::apps::server::CERCA_C {
+                        d.click(r.cx(), r.cy());
+                    }
+                    break;
+                }
+                d.pointer(d.w / 2 + 60, d.h / 2);
+                d.event(haiku_desk::input::Event::Wheel(if giu < 20 { 5 } else { -1 }));
+                snap(&mut d, &dir, "server_cancellati");
+            }
+        }
+        d.event(haiku_desk::input::Event::Wheel(if h < 400 { -1 } else { -3 }));
+        snap(&mut d, &dir, "server_cancellati");
+        // Il limite di spazio di un utente.
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        sv.show(8, false);
+        snap(&mut d, &dir, "server_utenti");
+        let sv = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        if let Some(r) = sv.hit(200) {
+            d.click(r.cx(), r.cy());
+        }
+        for k in 0..3 {
+            snap(&mut d, &dir, &format!("server_utente_{k}"));
+            d.pointer(d.w / 2 + 60, d.h / 2);
+            d.event(haiku_desk::input::Event::Wheel(-3));
         }
     }
     if want("desktop") {
@@ -5328,6 +5426,11 @@ fn main() {
         let ora = |d: &mut Desk, hour, min| d.set_time(Time { year: 2026, month: 12, day: 19, hour, min, sec: 0 });
         ora(&mut d, 13, 27);
         let id = d.open(AppKind::Phone, None);
+        d.settle(); // Il primo giro legge l'ora e la rubrica; poi i dati di prova delle tavole.
+        let a = phone_of(&mut d, id);
+        a.t.ph.modem.online = true;
+        a.t.esempio();
+        a.sync();
         shot(&mut d, &dir, "tel_chiamate");
         // La tastiera: 333 482 19 e l'ultima tessera accesa; sotto chi corrisponde.
         d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });

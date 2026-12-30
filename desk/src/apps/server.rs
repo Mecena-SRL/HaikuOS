@@ -10,7 +10,7 @@
 use super::about::{mem, since};
 use super::mini::Hits;
 use crate::app::*;
-use crate::fs::Fs;
+use crate::fs::{date_str, human_size, Fs};
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_sym, Sym};
@@ -47,7 +47,7 @@ const GUEST: u16 = 20;
 const SH_DEL: u16 = 21;
 const SH_ADD: u16 = 22;
 const SH_DISK: u16 = 23;
-const F_BASE: u16 = 30; // 30..=34: nome utente, password, nome condivisione, percorso, porta
+const F_BASE: u16 = 30; // 30..=35: nome utente, password, nome condivisione, percorso, porta, file cancellato
 const PORT_SET: u16 = 41;
 const PORT_DEF: u16 = 42;
 const WARN: u16 = 43;
@@ -58,6 +58,9 @@ const ONLY: u16 = 1200; // 1200..=1299: utente da aggiungere o togliere da «chi
 const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
 pub const DIR: u16 = 1300; // 1300..=1399: cartella della condivisione
 pub const RIS: u16 = 1400;
+/// Meno e più del limite di spazio: della cartella (1401, 1402) e dell'utente (1403, 1404).
+pub const SPAZIO: u16 = 1401;
+pub const SPAZIO_U: u16 = 1403;
 pub const DACC: u16 = 1410; // 1410..=1599: utente * 3 + livello nella cartella
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
@@ -85,7 +88,41 @@ pub struct Regole {
     /// Le cartelle dentro un percorso, con chi può usarle.
     pub cartelle: fn(&str) -> Vec<(String, Riservata)>,
     pub cambia: fn(&str, Riservata) -> bool,
+    /// Byte occupati e limite (0: nessuno) di una cartella, o di un utente nel disco che la contiene.
+    pub spazio: fn(&str, Option<Uid>) -> (u64, u64),
+    pub limita: fn(&str, Option<Uid>, u64) -> bool,
+    /// Comincia a cercare i file cancellati sotto un percorso che le copie automatiche hanno ancora, con quel testo
+    /// nel nome. Dà il numero della ricerca.
+    pub cerca: fn(&str, &str) -> Option<u64>,
+    /// I prossimi trovati, una copia alla volta; `None` quando sono finiti o è partita un'altra ricerca.
+    pub cancellati: fn(u64) -> Option<Vec<Cancellato>>,
+    /// Rimette al suo posto quello con questo percorso, com'era in quella copia. Dà quanti file, o perché no.
+    pub rimetti: fn(&str, u64) -> Result<u32, &'static str>,
 }
+
+/// Un file (o una cartella) cancellato, ritrovato in una copia automatica.
+#[derive(Clone)]
+pub struct Cancellato {
+    /// Dentro la condivisione, senza `/` davanti.
+    pub nome: String,
+    pub cartella: bool,
+    /// L'ultima modifica (minuti dal 1/1/2026) e i byte.
+    pub quando: u32,
+    pub byte: u64,
+    pub copia: u64,
+    /// Lo stesso file in due posti (spostato, poi cancellato) ha lo stesso numero.
+    pub file: (u64, u64),
+}
+
+/// Quanti cancellati si mostrano: per gli altri si scrive più nome.
+pub const MOSTRATI: usize = 20;
+/// «Cerca» fra i cancellati, e «Rimetti» della prima riga.
+pub const CERCA_C: u16 = 1700;
+pub const RIMETTI: u16 = 1701; // 1701..=1720
+
+/// I limiti da scegliere: nessuno, poi in GB.
+const SPAZI: [u64; 12] = [0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000];
+const GB: u64 = 1_000_000_000;
 
 static REGOLE: AtomicPtr<Regole> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -113,13 +150,17 @@ pub struct Server {
     sel: Option<Uid>,
     /// Il servizio di cui si vede la scheda (indice in `CATALOG`).
     svc: Option<usize>,
-    /// Il campo in cui si scrive: 0 nome, 1 password, 2 nome condivisione, 3 percorso, 4 porta.
+    /// Il campo in cui si scrive: 0 nome, 1 password, 2 nome condivisione, 3 percorso, 4 porta, 5 file cancellato.
     focus: Option<u8>,
     /// Il fuoco della tastiera tra gli elementi della pagina (frecce e Invio).
     kb: Option<usize>,
     /// Quanti elementi dell'ultimo disegno stanno nella barra laterale (non nella pagina).
     side: usize,
-    pub fields: [TextField; 5],
+    pub fields: [TextField; 6],
+    /// I cancellati trovati; `None` se non si è ancora cercato.
+    trovati: Option<Vec<Cancellato>>,
+    /// La ricerca in corso.
+    ricerca: Option<u64>,
     pub shares: Shares,
     share_sel: Option<String>,
     /// Le cartelle della condivisione scelta e quella aperta.
@@ -171,6 +212,8 @@ impl Server {
             kb: None,
             side: 0,
             fields: Default::default(),
+            trovati: None,
+            ricerca: None,
             shares: Shares::default(),
             share_sel: None,
             dirs: Vec::new(),
@@ -322,7 +365,31 @@ impl Server {
     fn pick_share(&mut self, name: Option<String>) {
         self.share_sel = name;
         self.dir_sel = None;
+        (self.trovati, self.ricerca) = (None, None);
+        self.fields[5] = TextField::default();
         self.read_dirs();
+    }
+
+    fn cerca_cancellati(&mut self) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        self.ricerca = sh.zip(regole()).and_then(|(s, r)| (r.cerca)(&s.path, self.fields[5].text.trim()));
+        self.trovati = Some(Vec::new());
+    }
+
+    fn rimetti(&mut self, i: usize) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        let (Some(r), Some(s), Some(c)) = (regole(), sh, self.trovati.as_ref().and_then(|v| v.get(i))) else { return };
+        self.note = match (r.rimetti)(&format!("{}/{}", s.path.trim_end_matches('/'), c.nome), c.copia) {
+            Ok(1) => "Rimesso al suo posto".into(),
+            Ok(n) => format!("{} {n} {}", say("Rimessi", "Put back"), say("file", "files")),
+            Err(e) => e.into(),
+        };
+        self.cerca_cancellati();
+        self.read_dirs();
+    }
+
+    fn amministra(&self) -> bool {
+        self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled)
     }
 
     /// Apre una cartella della condivisione scelta (anteprime).
@@ -340,7 +407,7 @@ impl Server {
     fn set_dir(&mut self, who: Riservata) {
         let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
         let (Some(r), Some(s), Some(d)) = (regole(), sh, self.dir_sel.and_then(|i| self.dirs.get(i))) else { return };
-        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+        if !self.amministra() {
             self.note = "Serve un amministratore".into();
             return;
         }
@@ -349,6 +416,59 @@ impl Server {
         let name = d.0.clone();
         self.read_dirs();
         self.dir_sel = self.dirs.iter().position(|d| d.0 == name);
+    }
+
+    /// Il percorso di cui si mostra il limite: la cartella scelta, o per un utente la prima condivisione di
+    /// ogni volume.
+    fn dove_spazio(&self, uid: Option<Uid>) -> Vec<String> {
+        if uid.is_none() {
+            let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+            return sh.zip(self.dir_sel.and_then(|i| self.dirs.get(i))).map(|(s, d)| format!("{}/{}", s.path.trim_end_matches('/'), d.0)).into_iter().collect();
+        }
+        let volume = |p: &str| p.strip_prefix("/volumi/").map_or(String::new(), |r| r.split('/').next().unwrap_or("").into());
+        let mut v: Vec<(String, String)> = Vec::new();
+        for s in self.shares.list() {
+            if !v.iter().any(|x| x.0 == volume(&s.path)) {
+                v.push((volume(&s.path), s.path.clone()));
+            }
+        }
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Occupati (il volume più pieno) e limite.
+    fn spazio(&self, uid: Option<Uid>) -> (u64, u64) {
+        let Some(r) = regole() else { return (0, 0) };
+        self.dove_spazio(uid).iter().map(|p| (r.spazio)(p, uid)).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+
+    fn cambia_spazio(&mut self, uid: Option<Uid>, piu: bool) {
+        let Some(r) = regole() else { return };
+        if !self.amministra() {
+            self.note = "Serve un amministratore".into();
+            return;
+        }
+        let max = self.spazio(uid).1;
+        // Da «nessuno» si sale al più piccolo; dal più piccolo si torna a «nessuno».
+        let new = if piu { SPAZI.iter().find(|g| **g * GB > max).copied() } else { SPAZI.iter().rev().find(|g| **g * GB < max).copied() };
+        let Some(new) = new.map(|g| g * GB) else { return };
+        let ok = self.dove_spazio(uid).iter().fold(true, |ok, p| (r.limita)(p, uid, new) && ok);
+        self.note = if ok { "Limite di spazio cambiato" } else { "Non riuscito" }.into();
+    }
+
+    /// La riga del limite di spazio, con meno e più. Dà il fondo.
+    fn riga_spazio(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, y: i32, uid: Option<Uid>, base: u16) -> i32 {
+        let th = *cx.th;
+        let (usati, max) = self.spazio(uid);
+        let testo = if max == 0 { String::from(tr("Nessun limite")) } else { format!("{} {} {}", human_size(usati), say("di", "of"), human_size(max)) };
+        let v = [Riga::new("Spazio al massimo", testo).fine(Fine::Posto(64))];
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        let c = zone[0].1;
+        for (k, segno) in ["−", "+"].iter().enumerate() {
+            let b = Rect::new(c.r() - 64 + k as i32 * 34, c.cy() - 14, 30, 28);
+            ui::tasto(p, b, segno, ui::Peso::Normale, false, &th);
+            self.hits.area(b, base + k as u16);
+        }
+        sotto
     }
 
     fn set_dir_level(&mut self, idx: usize, level: usize) {
@@ -455,7 +575,19 @@ impl Server {
                 r
             }
             OFF => self.acc.set_disabled(u.0, !u.2),
-            _ => self.acc.remove_user(u.0).map(|_| self.sel = None),
+            _ => {
+                let r = self.acc.remove_user(u.0);
+                // Il suo limite se ne va con lui: il numero potrebbe toccare a un altro.
+                if let (Ok(_), Some(g)) = (&r, regole()) {
+                    self.sel = None;
+                    for d in self.dove_spazio(Some(u.0)) {
+                        if (g.spazio)(&d, Some(u.0)).1 > 0 {
+                            (g.limita)(&d, Some(u.0), 0);
+                        }
+                    }
+                }
+                r.map(|_| self.sel = None)
+            }
         };
         self.done(r, "Fatto");
     }
@@ -505,7 +637,7 @@ impl Server {
                     self.note = if r.is_ok() { "Condivisione rimossa".into() } else { "Non riuscito".into() };
                 }
             }
-            f @ 30..=34 => self.focus = Some((f - F_BASE) as u8),
+            f @ 30..=35 => self.focus = Some((f - F_BASE) as u8),
             SH_ADD => self.add_share(),
             SH_DISK => self.new_disk = !self.new_disk,
             GUEST => {
@@ -524,11 +656,15 @@ impl Server {
                 let was = self.dir_sel.and_then(|i| self.dirs.get(i)).is_some_and(|d| d.1.is_some());
                 self.set_dir(if was { None } else { Some(vec![(self.actor, Access::ReadWrite)]) });
             }
+            s @ 1401..=1402 => self.cambia_spazio(None, s == SPAZIO + 1),
+            s @ 1403..=1404 if self.sel.is_some() => self.cambia_spazio(self.sel, s == SPAZIO_U + 1),
             a @ 1410..=1599 => self.set_dir_level(((a - DACC) / 3) as usize, ((a - DACC) % 3) as usize),
             s @ 100..=199 => self.toggle_service((s - SVC) as usize),
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
             o @ 1200..=1299 => self.toggle_only((o - ONLY) as usize),
+            CERCA_C => self.cerca_cancellati(),
+            r @ 1701..=1720 => self.rimetti((r - RIMETTI) as usize),
             BACK => self.back(),
             HN_OK => {
                 if let Some(n) = net::hnet() {
@@ -566,6 +702,7 @@ impl Server {
             _ => (4, 5),
         };
         match k {
+            Key::Enter if f == 5 => self.cerca_cancellati(),
             Key::Tab => self.focus = Some(if f + 1 >= hi { lo } else { f + 1 }),
             Key::Enter if self.pane == 1 => self.add_share(),
             Key::Enter if self.pane == 8 => self.add_user(cx.now_ms),
@@ -806,6 +943,7 @@ impl Server {
             self.hits.area(zone[0].1, GUEST);
             y = sotto - 6;
             y = self.page_dirs(cx, p, area, y, &users);
+            y = self.page_cancellati(cx, p, area, y);
             let label = if self.confirm == Some(SH_DEL) { "Premi di nuovo: rimuovi" } else { "Rimuovi condivisione" };
             let bw = if two { area.w } else { 190 };
             let b = Rect::new(area.r() - bw, y, bw, 28);
@@ -850,13 +988,58 @@ impl Server {
         g.b()
     }
 
+    /// I file cancellati dalla condivisione che le copie automatiche hanno ancora. I nomi, anche delle cartelle
+    /// riservate, li vede solo chi amministra.
+    fn page_cancellati(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
+        if regole().is_none() || !self.amministra() {
+            return y;
+        }
+        let th = *cx.th;
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "File cancellati", &th);
+        let bw = if self.wide_enough(area) { 150 } else { 80 };
+        field(p, &th, &mut self.hits, Rect::new(area.x, y, area.w - bw - 8, 30), &self.fields[5], tr("Nome, o niente per vederli tutti"), self.focus == Some(5), false, F_BASE + 5);
+        button(p, &th, &mut self.hits, Rect::new(area.r() - bw, y + 1, bw, 28), "Cerca", true, CERCA_C);
+        y += 42;
+        let Some(trovati) = &self.trovati else { return y };
+        if trovati.is_empty() {
+            let cerca = self.ricerca.is_some();
+            let g = gruppo::riquadro(p, area.x, y, area.w, 1, 2 * gruppo::alta(&th), &th);
+            empty(p, &th, g, if cerca { "Cerco nelle copie automatiche…" } else { "Nelle copie automatiche non c'è." });
+            return y + g.h + 16;
+        }
+        let tw = p.text_w_ex(th.fs, "Rimetti", Face::Ui, Weight::Bold) + 28;
+        let v: Vec<Riga> = trovati.iter().take(MOSTRATI).map(|c| {
+            let (dove, nome) = c.nome.rsplit_once('/').unwrap_or(("", &c.nome));
+            let mut nota = date_str(c.quando, cx.now_min);
+            if !c.cartella {
+                nota = format!("{nota} · {}", human_size(c.byte));
+            }
+            if !dove.is_empty() {
+                nota = format!("{nota} · {dove}");
+            }
+            let (s, t) = if c.cartella { (Sym::Folder, rgb(0x3F5FA8)) } else { (Sym::Clock, rgb(0x7A7F8C)) };
+            Riga::new(nome, nota).vera().segno(Segno::Tessera(s, t)).fine(Fine::Posto(tw))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (k, z) in zone.iter().enumerate() {
+            let b = Rect::new(z.1.r() - tw, z.1.cy() - 14, tw, 28);
+            ui::tasto(p, b, "Rimetti", ui::Peso::Normale, false, &th);
+            self.hits.area(b, RIMETTI + k as u16);
+        }
+        if trovati.len() > MOSTRATI {
+            p.text_fit(area.x + 4, sotto - 8, th.fs - 2, tr("Ce ne sono altri: scrivi una parte del nome."), th.text2, area.w - 8, Weight::Regular);
+            return sotto + 14;
+        }
+        sotto - 6
+    }
+
     /// Le cartelle della condivisione: ognuna si può riservare ad alcuni.
     fn page_dirs(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, users: &[(String, u32)]) -> i32 {
         if self.dirs.is_empty() {
             return y;
         }
         let th = *cx.th;
-        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle riservate", &th);
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle", &th);
         let v: Vec<Riga> = self.dirs.iter().enumerate().map(|(i, (n, r))| {
             let (txt, col) = match r {
                 Some(l) => (format!("{} {}", say("riservata a", "only for"), l.iter().filter(|x| x.1 != Access::None).count()), rgb(0xD9813B)),
@@ -880,7 +1063,7 @@ impl Server {
             let now: Vec<Option<Access>> = users.iter().map(|u| Some(l.iter().find(|x| x.0 == u.1).map_or(Access::None, |x| x.1))).collect();
             y = self.levels(cx, p, area, y, users, &now, DACC) + 12;
         }
-        y
+        self.riga_spazio(cx, p, area, y, None, SPAZIO) - 6
     }
 
     fn page_services(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
@@ -1061,6 +1244,10 @@ impl Server {
                 self.hits.area(b, *id);
             }
             y += if roomy { 46 } else { 38 * 3 + 8 };
+            if regole().is_some() && !self.shares.list().is_empty() {
+                // Contano i file che ha messo lui nelle condivisioni, in ogni disco per conto suo.
+                y = self.riga_spazio(cx, p, area, y, self.sel, SPAZIO_U);
+            }
         }
         // Nuovo utente / nuova password.
         y = gruppo::titolo(p, area.x, y, area.w, "Nuovo utente o nuova password", &th);
@@ -1154,7 +1341,15 @@ impl App for Server {
                 cx.reqs.push(Req::ServerSave(now));
             }
         }
-        self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100) || (self.pane == 0 && (self.wide || !self.list) && cx.now_ms % 60_000 < 40)
+        let mut cerca = false;
+        if let (Some(n), Some(r)) = (self.ricerca, regole()) {
+            cerca = true;
+            match (r.cancellati)(n) {
+                Some(l) => self.trovati.get_or_insert_default().extend(l),
+                None => self.ricerca = None,
+            }
+        }
+        cerca || self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100) || (self.pane == 0 && (self.wide || !self.list) && cx.now_ms % 60_000 < 40)
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
         if self.lato.wheel(x, y, d) {
@@ -1169,7 +1364,7 @@ impl App for Server {
         self.said = None;
         self.kb = None;
         let id = self.hits.at(x, y).or(self.lato.hit(x, y));
-        if !matches!(id, Some(30..=34)) {
+        if !matches!(id, Some(30..=35)) {
             self.focus = None;
         }
         match id {
