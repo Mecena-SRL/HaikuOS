@@ -2,7 +2,7 @@
 """Una radio USB che non esiste, attaccata a QEMU col protocollo usbredir. SIGUSR1 la stacca e la riattacca.
 
     usb-radio-finta.py presa.sock wifi [firmware [porta-qui porta-qemu]]
-    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Realtek|Apple
+    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Lunar|Realtek|Apple
 
 bt: controller Bluetooth full speed; in aria ci sono una tastiera e un mouse LE (`usb_radio_le.py`), che leggono
 dalla seriale il numero da scrivere e tengono le chiavi nel file; parte solo col firmware della sua marca, se ne vuole uno
@@ -31,7 +31,7 @@ EPS = [(0x01, 2, 0, 512), (0x82, 2, 0, 512), (0x83, 3, 1, 64), (0x04, 3, 1, 64)]
 NAMES = ["", "Haiku", kind, "1"]
 c = [9, 4, 0, 0, len(EPS), *CLASS, 0]
 for a, t, v, s in EPS: c += [7, 5, a, t, s & 255, s >> 8, v]
-VOICE = [] if WIFI else ALTS if sys.argv[5] == "Intel" else ALTS[:6]
+VOICE = [] if WIFI else ALTS if sys.argv[5] in ("Intel", "Lunar") else ALTS[:6]
 for k, n in enumerate(VOICE):
     c += [9, 4, 1, k, 2, 0xE0, 1, 1, 0]
     for a in (0x83, 0x03): c += [7, 5, a, 1, n, 0, 1]
@@ -197,7 +197,7 @@ chip = Chip() if WIFI else None
 if not WIFI:
     from usb_radio_le import Le
     event = lambda c, p: interrupt(0x81, bytes([c, len(p)]) + p)
-    le = Le(event, rx.extend, say, die, sys.argv[3], sys.argv[4], sys.argv[5] == "Intel")
+    le = Le(event, rx.extend, say, die, sys.argv[3], sys.argv[4], sys.argv[5] in ("Intel", "Lunar"))
     fw = Brand(event, lambda c, p: rx.extend(bytes([c, len(p)]) + p), say, die)
 
 def control(req, typ, val, data):
