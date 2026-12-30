@@ -1,6 +1,6 @@
 # PCIe, Thunderbolt e USB4
 
-> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**, con IOMMU Intel e AMD. Il router Thunderbolt/USB4 (NHI) ha un driver solo sui Mac del 2013, e solo all'accensione ([thunderbolt.md](thunderbolt.md)). Nulla è stato provato su hardware reale.
+> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**, con IOMMU Intel e AMD. Il router Thunderbolt/USB4 (NHI) ha tre modi (§5): Mac del 2013, solo all'accensione ([thunderbolt.md](thunderbolt.md)); PC Intel fino a Meteor Lake, col firmware; USB4 comandato dal sistema, spento. Nulla è stato provato su hardware reale.
 > Legato a [hardware-vocabulary.md](hardware-vocabulary.md), [resource-microkernels.md](resource-microkernels.md), [memory-security.md](memory-security.md) e [firmware-sandbox.md](firmware-sandbox.md).
 
 ## 1. Idea
@@ -10,7 +10,7 @@ Thunderbolt e USB4 non sono un nuovo tipo di dispositivo. Sono **trasporti**: de
 - Un SSD o una GPU esterna, a tunnel aperto, è un normale dispositivo PCIe dietro una porta con hotplug.
 - Quindi il lavoro ha due metà:
   1. **PCIe con hotplug e protezione del DMA.** Vale per tutto: slot dei server, ExpressCard, Thunderbolt, USB4. È fatta (§3 e §4).
-  2. **Il router.** Va comandato per scoprire i dispositivi e aprire i tunnel. È il passo successivo (§5).
+  2. **Il router.** Va comandato per scoprire i dispositivi e aprire i tunnel. È scritto, da provare su PC veri (§5).
 
 ## 2. Generazioni a confronto
 
@@ -170,7 +170,7 @@ Chi apre i tunnel è il **connection manager**:
 | Dove sta | Computer | In HaikuOS |
 |---|---|---|
 | nel firmware | PC Intel: Alpine Ridge, Titan Ridge, Maple Ridge, integrati da Ice Lake a Meteor Lake | sì, mai provato su un PC vero |
-| nel sistema | AMD con USB4, Intel da Lunar Lake, Barlow Ridge (Thunderbolt 5) | da fare: il controller viene riconosciuto e il comando `thunderbolt` lo dice |
+| nel sistema | AMD con USB4, Intel da Lunar Lake, Barlow Ridge (Thunderbolt 5) | scritto ma **spento** (feature `usb4` del kernel) finché non è provato su un PC vero; senza, il comando `thunderbolt` lo dice |
 | nel sistema | Mac con Thunderbolt 2 | solo all'accensione ([thunderbolt.md](thunderbolt.md)) |
 
 ### PC Intel: il firmware apre, la persona decide
@@ -193,6 +193,28 @@ Regole:
 
 **Prova:** QEMU non ha un controller Thunderbolt. `x86/scripts/test-thunderbolt.sh` ne mette uno finto in memoria condivisa, col firmware in uno script: avviso, permesso, SSD letto, staccato, S3, di nuovo tutto; e senza IOMMU nessun permesso. `cargo test` in `tbolt/` prova rifiuti, scadenze, catene, messaggi rotti e firmware muto. I numeri dei registri vengono dalla lettura del driver di Linux, non da un controller vero.
 
+### USB4: apre tutto il sistema
+
+`tbolt/src/usb4.rs`, comandato dallo stesso modulo `pc`. Si accende compilando il kernel con `KERNEL_FEATURES="iommu usb4"`.
+
+1. **Prima guarda.** Se uno schermo acceso dal firmware passa dal controller, non tocca niente: nessun driver video del sistema saprebbe riaccenderlo.
+2. **Poi chiede.** Il firmware cede il comando con `_OSC` di `\_SB` (`Aml::usb4_control`). Se vieta il PCIe o l'USB 3, quelli non si aprono. Senza `_OSC` non c'è nessuno a cui chiedere.
+3. **Azzera.** I collegamenti lasciati dal firmware si chiudono: anche un disco già attaccato ha bisogno del permesso.
+4. **Accende i router** uno a uno, fino a sei in catena, e unisce le due corsie del cavo.
+5. **USB 3 da solo**, come una presa USB. **PCIe solo col permesso**, con le regole di sopra; in una catena, prima quello più vicino al computer.
+
+Va anche coi dispositivi Thunderbolt 3 attaccati a una presa USB4: per loro si apre solo il PCIe.
+
+Limiti:
+
+- **Schermi**: quelli attaccati attraverso USB4 o Thunderbolt dopo l'avvio non si accendono. Servono prima driver video che li riconoscano. Quelli collegati direttamente, anche da USB-C, non passano da qui.
+- Il dispositivo si chiama col suo numero (`USB4 8086:0b26`): il nome scritto dentro di lui non si legge ancora.
+- Niente risparmio energetico del cavo, niente rete fra due computer.
+- Il collegamento PCIe esteso di Thunderbolt 5 non si usa: va alla velocità di prima.
+- Il numero di posti in memoria di ogni percorso viene da ciò che il router chiede; coi Thunderbolt 3 è fisso.
+
+**Prova:** `cargo test` in `tbolt/` usa una rete di router finti che rifiuta i passi fuori ordine: catene, scambi, avvisi falsi, firmware che nega. `x86/scripts/test-usb4.sh` mette la stessa rete davanti al kernel vero in QEMU: USB 3, permesso, SSD letto, staccato, S3, di nuovo tutto; e senza IOMMU niente PCIe.
+
 ### Livelli di sicurezza
 
 | Livello | Comportamento |
@@ -212,7 +234,7 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 
 | In QEMU | Solo su hardware reale |
 |---|---|
-| ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`) | NHI, router, tunnel |
+| ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`), router USB4 finti (`test-usb4.sh`) | NHI, router, tunnel |
 | Hotplug nativo (`pcie-root-port`, `device_add`, `device_del`) | Rimozione a sorpresa staccando il cavo |
 | IOMMU VT-d e AMD-Vi, finestre, interrupt falsi, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
@@ -222,5 +244,5 @@ Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh
 ## 7. Prossimi passi, in ordine
 
 1. **Prova su PC veri**, Intel e AMD, della voce «protezione DMA» (§4). Se regge, diventa quella normale.
-2. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
+2. **Prova del gestore USB4** (§5) su un PC AMD o Intel recente: se regge, si accende da sé. Poi gli schermi, quando un driver video li riconosce.
 3. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.
