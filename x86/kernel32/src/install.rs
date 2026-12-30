@@ -98,10 +98,7 @@ pub fn run(fb: &Fb, dec: &mut Ps2, live: &Live) {
                 paint(fb, s, &mut px, screen, &w, mx, my);
                 let tar = web::inflate::gzip_decompress(live.tar, 96 << 20).unwrap_or_default();
                 let dev = w.disks[i].dev.clone();
-                let (y, mo, d, h, mi, sec) = crate::rtc::datetime();
-                let mut seed = [y as u8, mo as u8, d as u8, h as u8, mi as u8, sec as u8, 0, 0, 0, 0, 0, 0, 0, 0];
-                // SAFETY: il contatore dei cicli c'è su ogni CPU con SSE2.
-                seed[6..].copy_from_slice(&unsafe { core::arch::x86::_rdtsc() }.to_le_bytes());
+                let seed = crate::rng::bytes32();
                 let mut step = |k: u8| {
                     w.step = Step::Work(k);
                     paint(fb, s, &mut px, screen, &w, mx, my);

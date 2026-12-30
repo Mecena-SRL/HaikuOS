@@ -957,6 +957,11 @@ impl Pool {
 
     /// Crea un pool nuovo sui dispositivi dati. `seed`: entropia della piattaforma.
     pub fn format(devs: Vec<Box<dyn BlockDevice>>, seed: &[u8]) -> Result<Pool, Error> {
+        Pool::format_with(devs, seed, None)
+    }
+
+    /// `mantle`: i dischi nascono già cifrati per intero, niente ci finisce mai in chiaro.
+    pub(crate) fn format_with(devs: Vec<Box<dyn BlockDevice>>, seed: &[u8], mantle: Option<crate::velo::Mantle>) -> Result<Pool, Error> {
         if devs.is_empty() || devs.len() > crate::io::MAX_DEVS {
             return Err(Error::Invalid);
         }
@@ -971,7 +976,11 @@ impl Pool {
         }
         let mut devs: Vec<_> = devs.into_iter().map(crate::velo::Veil::wrap).collect();
         for v in devs.iter_mut().filter_map(|d| d.velo()) {
-            v.clear().map_err(|_| Error::Io)?;
+            match &mantle {
+                Some(m) => m.cover(v, &mut rng, true),
+                None => v.clear(),
+            }
+            .map_err(|_| Error::Io)?;
         }
         let tiers: Vec<Tier> = devs.iter().map(|d| if d.rotational() { Tier::Slow } else { Tier::Fast }).collect();
         let mut io = Io::new(devs.into_iter().map(Some).collect(), &sizes, guid, 1);
@@ -988,7 +997,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, returned: false, mantle: None, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(),
+            exec: Box::new(crate::par::Serial), logging: true, owner: 0, orphans: true, returned: false, mantle, queue_max: QUEUE_MAX, compacted: 0, squeezed: None, tiered: TierReport::default(),
             damaged: Vec::new(),
             pass: None,
             replayed: 0,

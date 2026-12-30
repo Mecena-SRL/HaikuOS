@@ -93,7 +93,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 
 ### Formato su disco (versione 1)
 
-- **Etichette.** I primi e gli ultimi 16 blocchi di ogni dispositivo sono riservati. Contengono un anello di 8 superblocchi in testa e 8 in coda. Ogni superblocco porta:
+- **Etichette.** I primi e gli ultimi 16 blocchi di ogni dispositivo sono riservati (quattro sono dell'intestazione della cifratura, §10). Contengono un anello di 8 superblocchi in testa e 8 in coda. Ogni superblocco porta:
   - txg e GUID del pool;
   - l'indice del dispositivo nel pool;
   - il puntatore all'albero meta;
@@ -290,6 +290,7 @@ Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs),
 | Snapshot bloccati a tempo | ? | sì |
 | Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
 | Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
+| Cifratura | per volume e per cartella | di tutti i dischi, sul posto e reversibile; per volume, cartella e file |
 | Limiti | per cartella condivisa | per volume (con spazio garantito), per cartella, anche annidate, e per utente |
 | Usura diversa fra SSD (RAID F1) | sì | sì, da tre SSD in su: il più consumato (lo dice lui, SMART) riceve più scritture; con parità larga quanto il pool la differenza è solo sui record piccoli |
 | Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
@@ -393,7 +394,7 @@ Prossimi, ordinati per beneficio diviso costo:
   - Oggi le applica solo l'accesso in rete (`Gate`: WebDAV e SFTP), dove possono solo restringere ciò che la condivisione concede. Sulla scrivania le app girano senza un utente finché manca ring 3 (docs/users.md).
   - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.
   - Non ci sono le voci «proprietario» e «gruppo del file» di NFSv4, né i segni «solo file» o «un livello solo». Un file con più nomi (hard link) in cartelle diverse tiene le regole dell'ultima che le ha cambiate.
-  - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati.
+  - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati, se il pool è in chiaro.
 - **Limiti di cartelle e utenti (`Pool::set_dir_limit`, `set_user_limit`):**
   - contano i byte dei file come li vede chi li usa: compressione, copie condivise (`clone_file`) e buchi non fanno sconti;
   - ogni file sa sotto quale cartella col limite sta (`Stat::zone`), quindi scrivere costa uguale in fondo a mille cartelle. Una cartella col limite può stare dentro un'altra: valgono tutti e due;
@@ -438,15 +439,25 @@ Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professi
 | Volumi senza taglia fissa | Fatto | I dataset condividono il pool e crescono da soli, con limite e spazio garantito a scelta (`set_limits`, in Dischi «Spazio») |
 | Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
 | Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
-| Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
+| Cifratura di tutto | Fatto | sotto le impronte, disco per disco (qui sotto), `tests/velo.rs`. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole. L'installazione propone «Cifra il disco» |
 | Sempre indicizzato | In parte | Ricerca per nome in O(log n) nelle cartelle. Manca l'indice di ricerca del contenuto |
 
 Gerarchia delle chiavi (ogni livello avvolge il successivo; cambiare passphrase non riscrive i dati):
 
 ```
-passphrase/recupero ─▶ chiave del pool ─▶ chiave del volume ─▶ chiave della cassaforte ─▶ chiave del file (madre + nonce)
-     (da fare)             (da fare)        (fatto)               (fatto)                     (fatto)
+password/recupero ─▶ chiave del pool + sale del disco ─▶ chiave del disco (tutto, sotto le impronte)
+passphrase/recupero ─▶ chiave del volume ─▶ chiave della cassaforte ─▶ chiave del file (madre + nonce)
 ```
+
+Tutto il pool (`src/velo.rs`, `src/cifra.rs`):
+- **Dove.** Uno strato fra il file system e il disco: ogni blocco da 4 KB passa per AES-256-XTS, con una chiave diversa per disco. Copre file, nomi, snapshot, mappe, registro, superblocchi e lo spazio libero, dove restano i file cancellati. Le impronte stanno sopra: un blocco alterato non torna e si ripara dalle copie.
+- **Intestazione in chiaro.** Quattro copie (blocchi 10, 11, n-12, n-11) con impronta e MAC: fin dove è arrivata la conversione, la chiave avvolta da password e chiave di recupero (Argon2id, 64 MB, o 19 MB con poca RAM), la lingua per la domanda all'avvio. Chi ha il disco vede che è cifrato, la sua taglia e la lingua.
+- **Sul posto.** Si accende e si toglie da Dischi a sistema in uso, senza formattare. La conversione va avanti in sottofondo (corre se nessuno lavora), copia ogni tratto in un posto libero prima di riscriverlo, e dopo un'interruzione riprende da lì. Un pool nuovo nasce già coperto.
+- **Dischi che vanno e vengono.** Un disco nuovo entra già cifrato. Uno rimasto fuori mentre la password cambiava si rimette in pari; se la cifratura è stata tolta senza di lui, chiede la password di allora.
+- **Avvio.** `kfs::boot` chiede la password prima di montare (`desk/src/sblocco.rs`), a schermo o sulla seriale. Esc parte senza dischi, e non ne crea di nuovi. Il sistema a 32 bit non apre i dischi cifrati e lo dice.
+- **Aggiornamenti.** Un sistema vecchio non aprirebbe più i dischi: si accende solo se tutti e due gli slot hanno il livello 3 (`update::velo_ok`).
+- **Velocità** (disco in RAM, 1 core con AES-NI): 1 GB si copre in 0,79 s; scrittura 602 MB/s (in chiaro 653), lettura 853 (1.306). Senza AES-NI circa 120 MB/s. `cargo run --release -p kintsugi --example velo`.
+- **Limiti.** Non firma: chi scrive sul disco può rovinare dati o rimettere un blocco vecchio, non leggerli. Le partizioni EFI e i due slot del sistema restano in chiaro. Su un SSD le celle già sostituite dal disco possono conservare tratti scritti prima della cifratura: per dati davvero segreti va accesa all'installazione. Password e chiave di recupero perse: i dati non si recuperano.
 
 Cassaforte (`seal`, `unlock`, `lock`):
 - il contenuto si cifra sopra la cifratura del volume (SIV con l'indice del record);
@@ -458,8 +469,7 @@ Prossimi passi:
 2. Indice di ricerca nell'albero del dataset, aggiornato nella stessa transazione, quindi mai disallineato:
    - parole di nomi e testi → inode;
    - nelle cassaforti, impronte con la chiave della cassaforte.
-3. Chiave di pool e albero meta cifrato, attivabili a scelta (anche dopo, senza formattare).
-4. Chiusura di cartelle già piene. **Fatto**: più posti per cassaforte (password, chiave di recupero) e cambio passphrase senza riscrivere i dati (`vault_slots`, `rekey_vault`, `tests/vault.rs`); usati per le case degli utenti (docs/users.md).
+3. Chiusura di cartelle già piene. **Fatto**: più posti per cassaforte (password, chiave di recupero) e cambio passphrase senza riscrivere i dati (`vault_slots`, `rekey_vault`, `tests/vault.rs`); usati per le case degli utenti (docs/users.md).
 
 Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi copre dal telefono al NAS.
 

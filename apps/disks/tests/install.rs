@@ -148,7 +148,7 @@ fn procedura_guidata() {
     w.handle(Act::Field(0));
     w.handle(Act::Next);
     assert_eq!(w.step, Step::Confirm);
-    let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into(), cover: None };
     assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto, user, 0)));
     w.step = Step::Done;
     assert_eq!(w.handle(Act::Next), Some(Cmd::Reboot));
@@ -188,7 +188,7 @@ fn partizione_unica_e_accanto() {
 fn utente_e_lingua_nel_pool() {
     use kintsugi::{BlockDevice, Pool};
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
-    let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into(), cover: None };
     install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
@@ -200,6 +200,48 @@ fn utente_e_lingua_nel_pool() {
     assert!(a.needs_login() && a.by_name("admin").is_none());
     assert!(a.login("ivan", "segreta", 100).is_ok());
     assert!(a.login("ivan", "sbagliata", 200).is_err());
+}
+
+/// «Cifra il disco»: nasce già tutto cifrato, si apre con la password dell'utente o con la chiave di recupero, e
+/// sul disco non resta niente di leggibile.
+#[test]
+fn installa_su_disco_cifrato() {
+    use haiku_disks::layout::Screen;
+    use haiku_disks::wizard::{Act, Step, Wizard};
+    let mut w = Wizard::new(vec![]);
+    (w.step, w.cifra, w.ia) = (Step::User, Some(false), Some((false, true)));
+    w.handle(Act::Field(4));
+    w.handle(Act::Field(5));
+    assert_eq!((w.cifra, w.ia), (Some(true), Some((true, true))));
+    (w.user.name, w.user.password, w.again) = ("ivan".into(), "segreta".into(), "segreta".into());
+    assert!(w.problem().is_some_and(|p| p.contains("8 caratteri")));
+    // Sulla PSP nemmeno sei righe finiscono sotto i pulsanti.
+    for s in [Screen { w: 480, h: 272 }, Screen { w: 1280, h: 800 }] {
+        let r = haiku_disks::wizard::regions(&w, s);
+        let rows: Vec<_> = r.iter().filter(|x| matches!(x.1, Act::Field(_))).map(|x| x.0).collect();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.windows(2).all(|p| p[0].y + p[0].h < p[1].y) && rows[5].y + rows[5].h <= r[0].0.y, "{rows:?}");
+    }
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let recovery = haiku_accounts::recovery::format(&[7; 15]);
+    let kdf = kintsugi::argon2::Params { t: 1, m: 8, p: 1 };
+    let u = install::Setup { english: false, name: "ivan".into(), password: "segreta1".into(), cover: Some(install::Cover { recovery: recovery.clone(), kdf, hint: vec![1, 0, 0] }) };
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
+    assert!(install::dati(&d, None).is_err() && install::dati(&d, Some("sbagliata")).is_err());
+    let key = haiku_accounts::recovery::normalize(&recovery).unwrap();
+    for s in ["segreta1", &key] {
+        let mut p = install::dati(&d, Some(s)).unwrap();
+        let c = p.cover().unwrap();
+        assert!(c.on && c.done == c.total, "niente da convertire: {c:?}");
+        let fs = p.find("root").unwrap();
+        assert_eq!(p.read_file(fs, "/Library/Language").unwrap(), b"it\n");
+    }
+    let (t, _) = Table::read(&d).unwrap();
+    let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
+    let raw = sector::read(&d, p.first, p.sectors()).unwrap();
+    for word in [&b"Accounts"[..], b"Language", b"ivan", b"argon2"] {
+        assert!(!raw.windows(word.len()).any(|x| x == word), "{word:?} in chiaro");
+    }
 }
 
 #[test]

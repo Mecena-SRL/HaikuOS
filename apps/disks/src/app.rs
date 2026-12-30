@@ -3,7 +3,7 @@
 use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
-use crate::pool::{Every, Fit, PoolInfo, PoolReq, PoolVol, Protection};
+use crate::pool::{Cover, Every, Fit, PoolInfo, PoolReq, PoolVol, Protection};
 use crate::ops::{self, human, Format, Op, View};
 use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
@@ -139,6 +139,8 @@ pub const FORMATS: [&str; 13] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compati
 pub enum Field {
     Name,
     Pass,
+    /// La password ripetuta.
+    Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +166,10 @@ pub enum Dialog {
     Names { name: String, on: bool },
     /// Copie automatiche di un volume.
     Copies { name: String, every: Every, hold: u16 },
+    /// La cifratura di tutto il pool: password di adesso (se è già cifrato), nuova, ripetuta.
+    Cover { act: Cover, now: String, new: String, again: String, focus: Field },
+    /// La chiave di recupero appena nata: si vede una volta sola.
+    Secret(String),
     /// Conferma della rimozione del disco `n` dal pool.
     RemoveDev(usize),
     ConfirmApply,
@@ -238,6 +244,8 @@ pub enum Action {
     Names,
     /// Apre la finestra delle copie automatiche del volume scelto.
     Copies,
+    /// Apre la finestra della cifratura di tutto il pool.
+    Cover,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -377,6 +385,11 @@ impl App {
                 Some(v) => self.dialog = Dialog::Copies { name: v.name.clone(), every: v.copies.every, hold: v.copies.hold },
                 None => self.err("Scegli un volume del pool"),
             },
+            Action::Cover if self.pool.devs.is_empty() => self.err("Non c'è un pool di sistema"),
+            Action::Cover => {
+                let act = self.pool.covers()[0];
+                self.dialog = Dialog::Cover { act, now: String::new(), new: String::new(), again: String::new(), focus: if act == Cover::Encrypt { Field::Pass } else { Field::Name } };
+            }
             Action::Tool(t) => self.tool(t),
             _ => {}
         }
@@ -741,6 +754,38 @@ impl App {
                 }
                 keep = false;
             }
+            (Dialog::Cover { act, .. }, Action::NextProtection) => {
+                let all = self.pool.covers();
+                *act = all[(all.iter().position(|a| a == act).unwrap_or(0) + 1) % all.len()];
+            }
+            (Dialog::Cover { focus, .. }, Action::Focus(f)) => *focus = f,
+            (Dialog::Cover { now, new, again, focus, .. }, a @ (Action::Key(_) | Action::Backspace)) => {
+                let t = match focus {
+                    Field::Name => now,
+                    Field::Pass => new,
+                    Field::Again => again,
+                };
+                match a {
+                    Action::Key(c) if t.chars().count() < 72 && !c.is_control() => t.push(c),
+                    Action::Backspace => {
+                        t.pop();
+                    }
+                    _ => {}
+                }
+            }
+            (Dialog::Cover { act, now, new, again, .. }, Action::Ok) => {
+                if *act != Cover::Encrypt && now.is_empty() {
+                    self.err("Scrivi la password di adesso");
+                } else if act.renews() && new.chars().count() < 8 {
+                    self.err("La password deve avere almeno 8 caratteri");
+                } else if act.renews() && new != again {
+                    self.err("Le due password non sono uguali");
+                } else {
+                    self.pool_reqs.push(PoolReq::Cover { act: *act, now: core::mem::take(now), new: core::mem::take(new) });
+                    keep = false;
+                }
+            }
+            (Dialog::Secret(_), Action::Ok) => keep = false,
             (Dialog::RemoveDev(n), Action::Ok) => {
                 self.pool_reqs.push(PoolReq::RemoveDisk(*n));
                 keep = false;

@@ -103,5 +103,6 @@ pub fn pool() -> PoolInfo {
             PoolVol { name: "Cache".into(), protection: Protection::None, used: Some(12_000_000_000), locked: true, to: None, ..Default::default() },
         ],
         work: None,
+        cover: None,
     }
 }

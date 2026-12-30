@@ -57,24 +57,24 @@ impl Pool {
         Ok(dev)
     }
 
+    /// Crea un pool nuovo già tutto cifrato, senza niente da convertire. Come [`Pool::format`] e [`Pool::encrypt`].
+    pub fn format_covered(devs: Vec<Box<dyn BlockDevice>>, secrets: &[(SlotKind, &[u8])], par: Params, seed: &[u8], hint: &[u8]) -> Result<Pool, Error> {
+        let mut rng = crypto::Rng::new(seed);
+        let mut m = Mantle::new(&mut rng);
+        m.wear(&mut rng, secrets, par, hint)?;
+        // Il seme del pool è un altro: la chiave non si ricava da ciò che il pool genera.
+        Pool::format_with(devs, &rng.bytes::<32>(), Some(m))
+    }
+
     /// Cifra tutto il pool, o cambia le password se lo è già. Ogni password prende il posto di quella dello stesso
     /// tipo. I dati si coprono con [`Pool::cover_step`]; dopo un riavvio si riprende da dov'era. `entropy`: byte
     /// casuali veri, da cui nasce la chiave. `hint`: byte in chiaro per chi chiede la password all'avvio.
     pub fn encrypt(&mut self, secrets: &[(SlotKind, &[u8])], par: Params, entropy: &[u8], hint: &[u8]) -> Result<(), Error> {
-        if secrets.is_empty() || secrets.iter().any(|s| s.1.is_empty()) {
-            return Err(Error::Invalid);
-        }
         let mut seed = Vec::from(entropy);
         seed.extend_from_slice(&self.rng.bytes::<32>());
         let mut rng = crypto::Rng::new(&seed);
         let mut m = self.mantle.clone().unwrap_or_else(|| Mantle::new(&mut rng));
-        for (kind, s) in secrets {
-            m.set(&mut rng, *kind, s, par)?;
-        }
-        m.hint(hint);
-        if !m.head.on {
-            m.aim(true);
-        }
+        m.wear(&mut rng, secrets, par, hint)?;
         self.mantle = Some(m);
         self.cover_all()
     }

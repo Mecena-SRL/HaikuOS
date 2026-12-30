@@ -325,6 +325,42 @@ pub enum PoolReq {
     KeepDisk,
     /// Verifica (scrub) e TRIM del pool. Va avanti in sottofondo (`PoolInfo::work`).
     Check,
+    /// La cifratura di tutto il pool: `now` è la password di adesso (vuota se non c'è), `new` la nuova.
+    Cover { act: Cover, now: String, new: String },
+}
+
+/// Cosa si fa alla cifratura di tutto il pool.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cover {
+    Encrypt,
+    Password,
+    /// Una chiave di recupero nuova: quella di prima non apre più.
+    Recovery,
+    Decrypt,
+}
+
+impl Cover {
+    pub fn name(self) -> &'static str {
+        match self {
+            Cover::Encrypt => "Cifra tutto",
+            Cover::Password => "Cambia la password",
+            Cover::Recovery => "Nuova chiave di recupero",
+            Cover::Decrypt => "Togli la cifratura",
+        }
+    }
+    /// Serve una password nuova.
+    pub fn renews(self) -> bool {
+        matches!(self, Cover::Encrypt | Cover::Password)
+    }
+}
+
+/// A che punto è la cifratura di tutto il pool.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Covered {
+    /// Cifrato, o lo sta diventando; falso mentre si toglie.
+    pub on: bool,
+    /// 100: finito.
+    pub percent: u8,
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.
@@ -333,9 +369,18 @@ pub struct PoolInfo {
     pub devs: Vec<PoolDev>,
     pub vols: Vec<PoolVol>,
     pub work: Option<Work>,
+    /// `None`: in chiaro.
+    pub cover: Option<Covered>,
 }
 
 impl PoolInfo {
+    /// Quel che si può fare adesso alla cifratura.
+    pub fn covers(&self) -> &'static [Cover] {
+        match self.cover {
+            Some(Covered { on: true, .. }) => &[Cover::Password, Cover::Recovery, Cover::Decrypt],
+            _ => &[Cover::Encrypt],
+        }
+    }
     /// Dischi con dati: le scorte non contano finché non entrano.
     pub fn members(&self) -> impl Iterator<Item = &PoolDev> {
         self.devs.iter().filter(|d| !d.spare)

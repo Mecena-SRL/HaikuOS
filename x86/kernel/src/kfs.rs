@@ -222,16 +222,41 @@ impl BlockDevice for Contato {
 
 fn seed() -> Vec<u8> {
     let (h, m) = rtc::time();
-    let mut s = Vec::from(timer::now_us().to_le_bytes());
+    let mut s = Vec::from(crate::rng::bytes32());
+    s.extend_from_slice(&timer::now_us().to_le_bytes());
     s.push(h);
     s.push(m);
     s
 }
 
+/// Apre i dischi cifrati del pool. Falso se restano chiusi.
+fn unlock(members: &mut [Option<Box<dyn BlockDevice>>], fo: Option<&crate::fb::Fb>) -> bool {
+    let Err(e) = kintsugi::velo::unlock(members, None) else { return true };
+    // Il disco è chiuso, ma dice in che lingua chiedere.
+    if let Some(h) = members.iter_mut().flatten().find_map(|d| d.velo()?.hint()) {
+        haiku_desk::sblocco::leggi_indizio(&h);
+    }
+    kprintln!(&format!("[ok] Kintsugi: dischi cifrati, aspetto la password ({:?})", e));
+    crate::desk::unlock(fo, &mut |s| {
+        // Una chiave di recupero si può scrivere come viene.
+        let key = haiku_accounts::recovery::normalize(s);
+        for s in [Some(s), key.as_deref()].into_iter().flatten() {
+            match kintsugi::velo::unlock(members, Some(s.as_bytes())) {
+                Ok(()) => return true,
+                Err(Error::BadKey) => {}
+                Err(e) => kprintln!(&format!("[errore] Kintsugi: dischi cifrati: {:?}", e)),
+            }
+        }
+        kprintln!("[avviso] Kintsugi: password dei dischi sbagliata");
+        false
+    })
+}
+
 /// Monta il pool di sistema dai dispositivi che ne fanno parte. Se non c'è, lo crea su **un**
 /// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
-/// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
-pub fn boot() {
+/// Dischi o partizioni con dati sconosciuti non vengono mai scritti. Se i dischi sono cifrati chiede la password
+/// (sullo schermo `fo`, o sulla seriale se non c'è).
+pub fn boot(fo: Option<&crate::fb::Fb>) {
     let live = crate::mem::live();
     // Il primo disco IDE è di avvio solo se è quello di `mkimage.py`: dalla chiavetta live, o installato, è uno qualunque.
     if let Some(d) = AtaDisk::probe(false) {
@@ -279,20 +304,26 @@ pub fn boot() {
         kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
     }
     let mut members = Vec::new();
-    let mut member_places = Vec::new();
+    let mut found = Vec::new();
     let mut blanks = Vec::new();
     for (name, place, r) in roles {
         match r {
-            Role::Member(mut d) => {
-                // `Pool::mount` mette ogni disco al posto scritto nel suo superblocco.
-                let slot = part::slot(&mut *d).unwrap_or((member_places.len(), [0; 16]));
-                members.push(Some(d));
-                member_places.push((place, slot, name));
+            Role::Member(d) => {
+                members.push(Some(kintsugi::velo::Veil::wrap(d)));
+                found.push((place, name));
             }
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
         }
     }
+    if !unlock(&mut members, fo) {
+        // Il pool c'è: i dischi vuoti restano vuoti, non se ne crea un altro.
+        kprintln!("[avviso] Kintsugi: dischi cifrati rimasti chiusi: file system di sistema spento");
+        return;
+    }
+    // `Pool::mount` mette ogni disco al posto scritto nel suo superblocco.
+    let member_places: Vec<_> = found.into_iter().enumerate().filter_map(|(i, (place, name))| Some((place, part::slot(members[i].as_mut()?.as_mut()).unwrap_or((i, [0; 16])), name))).collect();
+    let t0 = timer::now_us();
     let (res, used) = if !members.is_empty() {
         (Pool::mount(members, &seed()).map(|p| (p, false)), member_places)
     } else if let Some((name, place, d)) = blanks.into_iter().next() {
@@ -513,6 +544,7 @@ fn par_bench(p: &mut Pool, fs: DsId) {
 pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, WorkKind};
     let s = st();
+    let cover = s.pool.as_mut()?.cover().map(|c| haiku_disks::pool::Covered { on: c.on, percent: if c.done == c.total { 100 } else { (c.done * 100 / c.total).min(99) as u8 } });
     let p = s.pool.as_ref()?;
     // I dispositivi tolti apposta da Dischi non sono guasti: non si elencano (vedi `active`).
     let spares = p.spares();
@@ -540,7 +572,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         _ if g.protecting.is_some() => WorkKind::Protect,
         _ => WorkKind::Check,
     }, percent: (g.done * 100 / g.total.max(1)).min(99) as u8 });
-    Some(PoolInfo { devs, vols, work })
+    Some(PoolInfo { devs, vols, work, cover })
 }
 
 fn protection(copies: u8, parity: u8) -> Protection {
@@ -856,6 +888,92 @@ fn left(n: usize, r: Result<(), Error>) {
     let (free, _) = p.space();
     kprintln!(&format!("[ok] Kintsugi: disco {} tolto dal pool, {} MB liberi sugli altri", n + 1, free >> 20));
     s.alerts.push(("Il disco è fuori dal pool".into(), "I suoi dati sono sugli altri dischi".into()));
+}
+
+/// Memoria per il calcolo della chiave: 64 MB, o quanto consiglia OWASP se la RAM è poca. All'accensione serve
+/// la stessa, prima di tutto il resto.
+pub fn hard() -> kintsugi::argon2::Params {
+    if crate::mem::heap_free() > 512 << 20 { kintsugi::argon2::Params { t: 3, m: 64 << 10, p: 1 } } else { kintsugi::argon2::Params::DEFAULT }
+}
+
+/// Una chiave di recupero nuova, come la vede la persona.
+pub fn new_key() -> String {
+    haiku_accounts::recovery::format(crate::rng::bytes32()[..15].try_into().unwrap())
+}
+
+/// La cifratura di tutto il pool, chiesta da Dischi: `now` è la password di adesso, `new` quella nuova. Rende la
+/// chiave di recupero, se ne nasce una. I dati si coprono o si scoprono in sottofondo ([`housekeeping`]).
+pub fn cover(act: haiku_disks::pool::Cover, now: &str, new: &str) -> Result<Option<String>, String> {
+    use haiku_disks::pool::Cover;
+    use kintsugi::velo::SlotKind;
+    let s = st();
+    let p = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let on = p.cover().is_some_and(|c| c.on);
+    if on == (act == Cover::Encrypt) {
+        return Err(if on { "i dischi sono già cifrati".into() } else { "i dischi non sono cifrati".into() });
+    }
+    if on && !p.cover_opens(now.as_bytes()) && !haiku_accounts::recovery::normalize(now).is_some_and(|k| p.cover_opens(k.as_bytes())) {
+        return Err("la password di adesso non è quella".into());
+    }
+    if act == Cover::Encrypt && !crate::update::velo_ok() {
+        return Err("prima aggiorna anche l'altra copia del sistema: quella che c'è adesso non aprirebbe più i dischi. Si aggiorna da sola col prossimo aggiornamento".into());
+    }
+    let hint = haiku_desk::sblocco::indizio();
+    let key = matches!(act, Cover::Encrypt | Cover::Recovery).then(new_key);
+    let plain = key.as_deref().and_then(haiku_accounts::recovery::normalize);
+    let mut v: Vec<(SlotKind, &[u8])> = Vec::new();
+    if act.renews() {
+        v.push((SlotKind::Password, new.as_bytes()));
+    }
+    if let Some(k) = &plain {
+        v.push((SlotKind::Recovery, k.as_bytes()));
+    }
+    let r = if act == Cover::Decrypt { p.decrypt() } else { p.encrypt(&v, hard(), &crate::rng::bytes32(), &hint) };
+    r.map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: cifratura dei dischi: {}", act.name()));
+    Ok(key)
+}
+
+/// Copre o scopre il prossimo tratto dei dischi. I tratti crescono finché un giro sta nel suo tempo: da un SSD a un
+/// disco lento cambia di cento volte.
+fn cover_work(now_us: u64, idle_us: u64) {
+    static mut NEXT: u64 = 0;
+    static mut STEP: u64 = 64;
+    static mut LAST: Option<bool> = None;
+    static mut STUCK: bool = false;
+    // SAFETY: kernel a thread singolo, usate solo da qui.
+    let (next, step, last, stuck) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT), &mut *core::ptr::addr_of_mut!(STEP), &mut *core::ptr::addr_of_mut!(LAST), &mut *core::ptr::addr_of_mut!(STUCK)) };
+    let s = st();
+    let Some(p) = s.pool.as_mut().filter(|_| now_us >= *next) else { return };
+    let was = core::mem::replace(last, p.cover().filter(|c| !c.on || c.done < c.total).map(|c| c.on));
+    let idle = idle_us >= 2_000_000;
+    let end = if idle { 40_000 } else { 6_000 };
+    let t0 = timer::now_us();
+    match p.cover_step(if idle { *step } else { (*step).min(64) }) {
+        Ok(Some(_)) => {
+            let t = timer::now_us() - t0;
+            *step = if t > end { *step / 2 } else if t < end / 3 { *step * 2 } else { *step }.clamp(4, kintsugi::velo::STEP_MAX);
+            *stuck = false;
+            // Mentre la persona lavora il disco resta quasi tutto suo.
+            *next = if idle { 0 } else { timer::now_us() + (t * 4).max(30_000) };
+        }
+        Ok(None) => {
+            *next = now_us + 1_000_000;
+            if let Some(on) = was {
+                kprintln!(if on { "[ok] Kintsugi: dischi tutti cifrati" } else { "[ok] Kintsugi: dischi in chiaro" });
+                s.alerts.push(if on { ("I dischi sono cifrati".into(), "Alla prossima accensione serve la password".into()) } else { ("La cifratura è tolta".into(), "Il computer non chiede più la password dei dischi".into()) });
+            }
+        }
+        // Un disco si ricostruisce: dopo.
+        Err(Error::Busy) => *next = now_us + 10_000_000,
+        Err(e) => {
+            *next = now_us + 60_000_000;
+            if !core::mem::replace(stuck, true) {
+                kprintln!(&format!("[errore] Kintsugi: cifratura ferma: {}", why(e)));
+                s.alerts.push(("La cifratura è ferma".into(), format!("{}. Riprende da sola appena si può", why(e))));
+            }
+        }
+    }
 }
 
 /// Il posto `n` del pool è vuoto: la sua partizione torna libera.
@@ -2615,6 +2733,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     static mut NEXT_PLAN: u64 = 0;
     watch_pool();
     let_go();
+    cover_work(now_us, idle_us);
     // SAFETY: kernel a thread singolo, usata solo da qui.
     let next_smart = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_SMART) };
     if now_us >= *next_smart {

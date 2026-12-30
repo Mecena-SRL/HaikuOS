@@ -29,6 +29,7 @@ fn choices() -> alloc::vec::Vec<haiku_disks::app::Disk> {
 impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
         let mut wizard = Wizard::new(choices());
+        wizard.cifra = Some(false);
         wizard.ia = crate::grandi::apri(crate::ia::MEDIO).map(|f| { let c = crate::ia::ci_sta(f.len()); (c, c) });
         Box::new(Installer { w: wizard, s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None, seen: crate::kfs::changes() })
     }
@@ -103,12 +104,16 @@ impl Installer {
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),
-            Some(Cmd::Install(i, mode, user, take)) => {
+            Some(Cmd::Install(i, mode, mut user, take)) => {
                 self.paint(f);
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
                 let dev = self.w.disks[i].dev.clone();
-                let seed = timer::now_us().to_le_bytes();
+                let seed = crate::rng::bytes32();
+                if self.w.cifra == Some(true) {
+                    haiku_desk::lang::load(if user.english { "en" } else { "it" });
+                    user.cover = Some(haiku_disks::install::Cover { recovery: crate::kfs::new_key(), kdf: crate::kfs::hard(), hint: haiku_desk::sblocco::indizio().to_vec() });
+                }
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
@@ -116,7 +121,8 @@ impl Installer {
                 let r = haiku_disks::install::install_live(&dev, &tar, &crate::pacco::coda(), mem::fw_module(), mem::ucode_module(), &seed, mode, &user, take, &mut step);
                 if r.is_ok() {
                     // Il modello medio solo se scelto.
-                    crate::grandi::copia(&dev, self.w.ia.filter(|i| !i.0).map(|_| crate::ia::MEDIO));
+                    self.w.chiave = user.cover.as_ref().map(|c| c.recovery.clone());
+                    crate::grandi::copia(&dev, user.cover.as_ref().map(|_| user.password.as_str()), self.w.ia.filter(|i| !i.0).map(|_| crate::ia::MEDIO));
                 }
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),

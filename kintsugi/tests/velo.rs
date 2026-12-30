@@ -469,3 +469,33 @@ fn a_covered_disk_can_change_size() {
     assert_eq!(p.read_file(fs, "/a").unwrap(), text(900_000, 1));
     clean(&mut p);
 }
+
+/// Un disco nuovo nasce coperto: niente da convertire e niente mai scritto in chiaro. Il kernel lo apre in due
+/// tempi: prima i dischi, riprovando finché la password è giusta, poi il pool.
+#[test]
+fn a_new_pool_is_born_covered_and_opens_in_two_steps() {
+    let d = disks(2, 16);
+    let bad = Pool::format_covered(vec![boxed(&d[0])], &[(Password, b"")], KDF, b"s", b"");
+    assert!(matches!(err(bad), Error::Invalid));
+    let mut p = Pool::format_covered(d.iter().map(boxed).collect(), &[(Password, b"apriti"), (Recovery, b"scorta")], KDF, b"seme", b"it").unwrap();
+    let c = p.cover().unwrap();
+    assert!(c.on && c.done == c.total && p.cover_step(64).unwrap().is_none());
+    let fs = p.create_fs("Nome-del-volume", props(2, 0)).unwrap();
+    p.write_file(fs, "/f", &text(300_000, 1)).unwrap();
+    p.sync().unwrap();
+    drop(p);
+    for d in &d {
+        assert_eq!((seen(d, MARK), seen(d, b"Nome-del-volume")), (0, 0));
+        assert_eq!(&hint(&mut d.clone()).unwrap()[..2], b"it");
+    }
+    for secret in [&b"apriti"[..], b"scorta"] {
+        let mut devs: Vec<_> = all(&d).into_iter().map(|d| d.map(kintsugi::velo::Veil::wrap)).collect();
+        assert!(matches!(kintsugi::velo::unlock(&mut devs, None), Err(Error::Locked)));
+        assert!(matches!(kintsugi::velo::unlock(&mut devs, Some(b"no")), Err(Error::BadKey)));
+        assert!(devs.iter().all(|d| d.is_some()), "si può riprovare");
+        kintsugi::velo::unlock(&mut devs, Some(secret)).unwrap();
+        let mut p = Pool::mount(devs, b"m").unwrap();
+        assert_eq!(p.read_file(fs, "/f").unwrap(), text(300_000, 1));
+        clean(&mut p);
+    }
+}

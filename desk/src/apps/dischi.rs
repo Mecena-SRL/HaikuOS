@@ -29,7 +29,7 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Every, Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
+use haiku_disks::pool::{Cover, Covered, Every, Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
 
@@ -83,6 +83,8 @@ pub struct Host {
     pub keep_disk: fn() -> Result<(), String>,
     /// Comincia la verifica del pool, che va avanti in sottofondo.
     pub check: fn() -> Result<String, String>,
+    /// La cifratura di tutto il pool: cosa, password di adesso, password nuova. Rende la chiave di recupero nuova.
+    pub cover: fn(Cover, &str, &str) -> Result<Option<String>, String>,
 }
 
 /// Aumenta quando un disco si collega o si stacca a macchina accesa (lo fa il kernel).
@@ -121,6 +123,8 @@ pub const LIMS: u16 = 174;
 pub const NAMES: u16 = 175;
 /// Copie automatiche del volume scelto.
 pub const COPIES: u16 = 176;
+/// La cifratura di tutto il pool.
+pub const CIFRA: u16 = 177;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -130,6 +134,7 @@ pub const D_PROT: u16 = 804;
 pub const D_NAME: u16 = 805;
 pub const D_PASS: u16 = 806;
 const D_SIZE: u16 = 807;
+pub const D_AGAIN: u16 = 808;
 /// Voci di menu: fuori da 1-52 e 900-999, che sono del sistema.
 const M_TOOL: u16 = 1700; // 1700..=1708, come `Tool::ALL`
 /// La barra laterale (F9): la voce del ☰ e il tasto che il sistema mette nell'intestazione.
@@ -250,6 +255,8 @@ enum Ln {
     Size(u64, u64, u64),
     Pick(&'static str, String, u16),
     Field(&'static str, String, bool, u16),
+    /// Una chiave da ricopiare a mano: grande, a passo fisso.
+    Key(String),
 }
 
 pub struct Dischi {
@@ -438,6 +445,22 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Non tolto dal pool", "Not removed from the pool")), true),
                     });
                 }
+                PoolReq::Cover { act, now, new } => {
+                    let r = (h.cover)(act, &now, &new);
+                    m.pool = (h.pool)();
+                    m.status = Some(match &r {
+                        Ok(_) => (match act {
+                            Cover::Encrypt => say("I dischi si cifrano in sottofondo, puoi continuare a lavorare", "The disks are being encrypted in the background, you can keep working"),
+                            Cover::Password => say("Password dei dischi cambiata", "Disk password changed"),
+                            Cover::Recovery => say("La chiave di recupero di prima non apre più", "The old recovery key no longer works"),
+                            Cover::Decrypt => say("La cifratura si toglie in sottofondo, puoi continuare a lavorare", "Encryption is being removed in the background, you can keep working"),
+                        }.into(), false),
+                        Err(e) => (format!("{}: {e}", nm(act.name())), true),
+                    });
+                    if let Ok(Some(k)) = r {
+                        m.dialog = Dialog::Secret(k);
+                    }
+                }
                 PoolReq::Check => {
                     let r = (h.check)();
                     m.pool = (h.pool)();
@@ -518,6 +541,7 @@ impl Dischi {
             LIMS => self.send(Action::Limits),
             NAMES => self.send(Action::Names),
             COPIES => self.send(Action::Copies),
+            CIFRA => self.send(Action::Cover),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -525,6 +549,7 @@ impl Dischi {
             D_PROT => self.send(Action::NextProtection),
             D_NAME => self.send(Action::Focus(Field::Name)),
             D_PASS => self.send(Action::Focus(Field::Pass)),
+            D_AGAIN => self.send(Action::Focus(Field::Again)),
             _ => {}
         }
     }
@@ -905,7 +930,17 @@ impl Dischi {
             y += th.row_h + 8;
         }
         let pl = &m.pool;
-        p.title_fit(area.x, y, th.fs_title * 115 / 100, say("Pool Kintsugi", "Kintsugi pool"), th.text, area.w);
+        let mut tw = area.w;
+        if !pl.devs.is_empty() {
+            // La cifratura vale per tutto il pool: sta col suo nome, non fra i comandi sui dischi.
+            let t = if pl.covers()[0] == Cover::Encrypt { say("Cifra i dischi", "Encrypt the disks") } else { say("Cifratura", "Encryption") };
+            let bw = p.text_w(th.fs, t) + 28;
+            let b = Rect::new(area.r() - bw, y + (th.fs_title * 23 / 20 * 5 / 4 - th.row_h) / 2, bw, th.row_h);
+            ui::button(p, b, t, false, &th);
+            self.hits.area(b, CIFRA);
+            tw -= bw + 10;
+        }
+        p.title_fit(area.x, y, th.fs_title * 115 / 100, say("Pool Kintsugi", "Kintsugi pool"), th.text, tw);
         y += th.fs_title * 115 / 100 * 3 / 2;
         if pl.devs.is_empty() {
             ui::vuoto(p, cx.icons, Rect::new(area.x, y, area.w, 200), Sym::Disk, "Nessun pool Kintsugi", "Un pool unisce più dischi e rimette a posto da solo i dati rovinati.", None, &th);
@@ -940,6 +975,21 @@ impl Dischi {
             y += th.fs * 3 / 2 + 4;
             ui::avanza(p, Rect::new(area.x, y, area.w, 6), w.percent as i32 * 10, th.accent, &th);
             y += 20;
+        }
+        if let Some(c) = pl.cover {
+            let l = match c {
+                Covered { on: true, percent: 100 } => say("Cifrato: senza password nessuno legge i dischi", "Encrypted: nobody can read the disks without the password").to_string(),
+                Covered { on: true, percent } => format!("{} · {percent}%", say("I dischi si cifrano, puoi continuare a lavorare e anche spegnere", "The disks are being encrypted, you can keep working or shut down")),
+                Covered { percent, .. } => format!("{} · {percent}%", say("La cifratura si toglie, puoi continuare a lavorare e anche spegnere", "Encryption is being removed, you can keep working or shut down")),
+            };
+            draw_sym(p, cx.icons, Sym::Lock, Rect::new(area.x - 1, y, th.fs + 3, th.fs + 3), th.text2);
+            p.text_fit(area.x + th.fs + 8, y, th.fs, &l, th.text, area.w - th.fs - 8, Weight::Regular);
+            y += th.fs * 3 / 2 + 4;
+            if c.percent < 100 {
+                ui::avanza(p, Rect::new(area.x, y, area.w, 6), c.percent as i32 * 10, th.accent, &th);
+                y += 16;
+            }
+            y += 4;
         }
         let stays = pl.devs.get(m.dev).is_some_and(|d| d.leaving);
         let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || d.failed || pl.working() >= 2);
@@ -1125,6 +1175,38 @@ impl Dischi {
                 });
                 (format!("{} «{name}»", say("Copie di", "Copies of")), l, "Cambia")
             }
+            Dialog::Cover { act, now, new, again, .. } => {
+                let mut l = Vec::new();
+                if m.pool.covers().len() > 1 {
+                    l.push(Ln::Pick("Cosa", nm(act.name()), D_PROT));
+                }
+                if *act != Cover::Encrypt {
+                    l.push(Ln::Field("Password di adesso", now.clone(), true, D_NAME));
+                }
+                if act.renews() {
+                    l.push(Ln::Field("Password nuova", new.clone(), true, D_PASS));
+                    l.push(Ln::Field("Ripeti la password", again.clone(), true, D_AGAIN));
+                }
+                l.push(Ln::Note(match act {
+                    Cover::Encrypt => say("Il computer la chiede a ogni accensione. Va avanti in sottofondo, e i file già scritti sono compresi.", "The computer asks for it every time it starts. It runs in the background and covers existing files."),
+                    Cover::Password => say("Quella di prima non apre più. La chiave di recupero resta la stessa.", "The old one stops working. The recovery key stays the same."),
+                    Cover::Recovery => say("Quella di prima non apre più.", "The old one stops working."),
+                    Cover::Decrypt => say("Chi prende i dischi potrà leggerli. Va avanti in sottofondo.", "Anyone who takes the disks will be able to read them. It runs in the background."),
+                }.into(), *act == Cover::Decrypt));
+                if *act == Cover::Encrypt {
+                    l.push(Ln::Note(say("Dopo ti do una chiave di recupero. Se perdi anche quella, i dati non si recuperano.", "You will then get a recovery key. If you lose that too, the data cannot be recovered.").into(), true));
+                }
+                (say("Cifratura dei dischi", "Disk encryption").into(), l, match act {
+                    Cover::Encrypt => "Cifra",
+                    Cover::Password | Cover::Recovery => "Cambia",
+                    Cover::Decrypt => "Togli",
+                })
+            }
+            Dialog::Secret(k) => (
+                say("Chiave di recupero dei dischi", "Disk recovery key").into(),
+                alloc::vec![Ln::Key(k.clone()), Ln::Note(say("Scrivila su carta: apre i dischi se dimentichi la password. Non la rivedrai.", "Write it on paper: it opens the disks if you forget the password. You will not see it again.").into(), true)],
+                "",
+            ),
             Dialog::Names { name, on } => {
                 let mut l = alloc::vec![
                     Ln::Note(if *on { say("«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac.", "“Photo” and “photo” become the same name, as on Windows and Mac.") } else { say("«Foto» e «foto» tornano a essere due nomi diversi.", "“Photo” and “photo” go back to being two different names.") }.into(), false),
@@ -1190,6 +1272,7 @@ impl Dischi {
         let height = |l: &Ln, n: usize| match l {
             Ln::Note(..) | Ln::List(_) => n as i32 * lh + 10,
             Ln::Size(..) => size_h,
+            Ln::Key(_) => rh + 12,
             // La parola sopra la sua riga; sugli schermi bassi accanto.
             _ => rh + gap + sopra,
         };
@@ -1270,6 +1353,16 @@ impl Dischi {
                     }
                     y += 10;
                 }
+                Ln::Key(k) => {
+                    // Su una riga sola anche nella finestra più stretta.
+                    let mut fs = th.fs * 5 / 4;
+                    while fs > 8 && p.width_raw(fs, k, Face::Mono, Weight::Bold) > inner {
+                        fs -= 1;
+                    }
+                    let kw = p.width_raw(fs, k, Face::Mono, Weight::Bold);
+                    p.text_raw(sr.cx() - kw / 2, y + (rh - fs * 5 / 4) / 2, fs, k, th.accent, Face::Mono, Weight::Bold);
+                    y += rh + 12;
+                }
                 Ln::Size(cur, min, max) => {
                     p.text(sr.x + 18, y, th.fs, say("Dimensione", "Size"), th.text);
                     let v = human(cur * SECTOR);
@@ -1326,7 +1419,7 @@ impl App for Dischi {
         (300, 240)
     }
     fn typing(&self) -> bool {
-        self.m.as_ref().is_some_and(|m| matches!(m.dialog, Dialog::New { .. } | Dialog::Format { .. } | Dialog::Vol { .. } | Dialog::Unlock { .. }))
+        self.m.as_ref().is_some_and(|m| matches!(m.dialog, Dialog::New { .. } | Dialog::Format { .. } | Dialog::Vol { .. } | Dialog::Unlock { .. } | Dialog::Cover { .. }))
     }
     fn claims(&self, k: Key, m: Mods) -> bool {
         k == Key::F(9) || (m.ctrl && !m.alt && !m.sup && matches!(k, Key::Char('n') | Key::Char('z') | Key::Enter))
@@ -1452,6 +1545,7 @@ impl App for Dischi {
                 match ids[i] {
                     D_NAME => s.send(Action::Focus(Field::Name)),
                     D_PASS => s.send(Action::Focus(Field::Pass)),
+                    D_AGAIN => s.send(Action::Focus(Field::Again)),
                     _ => {}
                 }
             };
@@ -1464,8 +1558,8 @@ impl App for Dischi {
                 Key::Left | Key::Right if cur == Some(D_SIZE) => self.send(Action::Size(if k == Key::Left { -1 } else { 1 })),
                 Key::Home | Key::End if cur == Some(D_SIZE) => self.send(Action::Size(if k == Key::Home { -64 } else { 64 })),
                 Key::Left | Key::Right | Key::Char(' ') if matches!(cur, Some(D_KIND | D_FMT | D_PROT)) => self.act(cur.unwrap_or(0)),
-                Key::Backspace if matches!(cur, Some(D_NAME | D_PASS)) => self.send(Action::Backspace),
-                Key::Char(c) if matches!(cur, Some(D_NAME | D_PASS)) => self.send(Action::Key(c)),
+                Key::Backspace if matches!(cur, Some(D_NAME | D_PASS | D_AGAIN)) => self.send(Action::Backspace),
+                Key::Char(c) if matches!(cur, Some(D_NAME | D_PASS | D_AGAIN)) => self.send(Action::Key(c)),
                 _ => {}
             }
             return true;

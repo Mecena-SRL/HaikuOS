@@ -200,6 +200,11 @@ impl Veil {
         self.keys.is_none() && self.head.as_ref().is_some_and(|h| h.cut > 0 || h.on)
     }
 
+    /// I byte in chiaro lasciati per la richiesta della password, se il disco è cifrato.
+    pub fn hint(&self) -> Option<[u8; HINT]> {
+        self.head.as_ref().filter(|h| !h.off()).map(|h| h.hint)
+    }
+
     fn places(&self) -> [u64; 4] {
         places(self.dev.blocks())
     }
@@ -507,6 +512,21 @@ impl Mantle {
         Ok(())
     }
 
+    /// Password, indizio e accensione, tutto insieme.
+    pub fn wear(&mut self, rng: &mut crypto::Rng, secrets: &[(SlotKind, &[u8])], par: Params, hint: &[u8]) -> Result<(), Error> {
+        if secrets.is_empty() || secrets.iter().any(|s| s.1.is_empty()) {
+            return Err(Error::Invalid);
+        }
+        for (kind, s) in secrets {
+            self.set(rng, *kind, s, par)?;
+        }
+        self.hint(hint);
+        if !self.head.on {
+            self.aim(true);
+        }
+        Ok(())
+    }
+
     pub fn hint(&mut self, hint: &[u8]) {
         self.head.hint = [0; HINT];
         let n = hint.len().min(HINT);
@@ -606,6 +626,13 @@ pub(crate) fn open(devs: &mut [Option<Box<dyn BlockDevice>>], secret: Option<&[u
         }
     }
     Ok(out)
+}
+
+/// Apre i dischi cifrati di un pool prima di montarlo: poi si leggono come gli altri e `Pool::mount` li prende così.
+/// I dischi vanno già avvolti ([`Veil::wrap`]). `Locked` se serve una password, `BadKey` se non è quella: in quei casi
+/// si può riprovare. Chi resta chiuso (un disco di un altro pool) diventa `None`.
+pub fn unlock(devs: &mut [Option<Box<dyn BlockDevice>>], secret: Option<&[u8]>) -> Result<(), Error> {
+    open(devs, secret).map(|_| ())
 }
 
 #[cfg(test)]
