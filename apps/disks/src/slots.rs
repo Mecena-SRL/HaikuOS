@@ -116,7 +116,7 @@ pub fn stage(d: &Dev, s: u8, files: &[(&str, &[u8])], build: u32, id: u32) -> Re
     fat32::write_files(d, p, &all).map_err(|e| format!("scrittura: {e:?}"))?;
     // Rilettura: ogni file deve tornare uguale.
     for (n, data) in &all {
-        if fat32::read_file(d, p, n).as_deref() != Some(*data) {
+        if !fat32::same(d, p, n, data) {
             return Err(format!("rilettura diversa: {n}"));
         }
     }

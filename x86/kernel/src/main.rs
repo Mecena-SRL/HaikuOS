@@ -29,7 +29,7 @@ mod e820;
 mod mem;
 mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova", feature = "prova-s3"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -578,6 +578,11 @@ pub extern "C" fn kmain() -> ! {
                 sleep();
                 microcode::report(cores);
                 blkdev::selftest(); // i dischi, dopo che hanno perso corrente
+                // Il file system di sistema, che può stare su un disco esterno.
+                if kfs::write("/sistema/prova-s3", b"dopo il risveglio") {
+                    kfs::sync();
+                    console::puts(if kfs::read("/sistema/prova-s3").as_deref() == Some(b"dopo il risveglio") { "[acpi] file system: scritto e riletto dopo S3\n" } else { "[ERRORE] file system dopo S3\n" });
+                }
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });

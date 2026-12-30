@@ -193,6 +193,9 @@ fn entry(name: [u8; 11], case: u8, attr: u8, cl: u32, size: u32) -> [u8; 32] {
     e
 }
 
+/// Quanto si scrive e si rilegge per volta: un multiplo di ogni cluster FAT32.
+const PIECE: usize = 1 << 20;
+
 /// Copia file (percorso con `/`, nomi 8.3 o lunghi con LFN, come `kernel.bin.sig`) su un volume appena formattato da `format`:
 /// cartelle create, cluster contigui. Non adatto a volumi già usati.
 pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), FatError> {
@@ -272,9 +275,17 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
     }
     for ((_, b), cl) in files.iter().zip(&file_cl) {
         if !b.is_empty() {
-            let mut buf = b.to_vec();
-            buf.resize(buf.len().div_ceil(csz as usize) * csz as usize, 0);
-            io(sector::write(d, at(*cl), &buf))?;
+            // A pezzi: il kernel è decine di MB, e nella chiavetta live ce n'è già una copia in memoria.
+            for (i, c) in b.chunks(PIECE).enumerate() {
+                let lba = at(*cl) + (i * PIECE) as u64 / SECTOR;
+                if c.len() % csz as usize == 0 {
+                    io(sector::write(d, lba, c))?;
+                } else {
+                    let mut buf = vec![0; c.len().next_multiple_of(csz as usize)];
+                    buf[..c.len()].copy_from_slice(c);
+                    io(sector::write(d, lba, &buf))?;
+                }
+            }
         }
     }
     let mut raw: Vec<u8> = fat.iter().flat_map(|e| e.to_le_bytes()).collect();
@@ -360,6 +371,13 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
         return Some((at(first), size));
     }
     None
+}
+
+/// Il file `path` contiene proprio `data`. Lo si legge a pezzi, senza tenerlo tutto in memoria.
+pub fn same(d: &Dev, p: &Part, path: &str, data: &[u8]) -> bool {
+    let Some((lba, size)) = find(d, p, path) else { return false };
+    size as usize == data.len()
+        && data.chunks(PIECE).enumerate().all(|(i, c)| sector::read(d, lba + (i * PIECE) as u64 / SECTOR, (c.len() as u64).div_ceil(SECTOR)).is_ok_and(|b| b[..c.len()] == *c))
 }
 
 /// Legge per intero un file contiguo (vedi `find`).

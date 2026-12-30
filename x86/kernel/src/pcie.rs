@@ -41,6 +41,8 @@ const ARRIVE_US: u64 = 1_000_000;
 const SWITCH_US: u64 = 500_000;
 /// Finestra di un controller USB esterno: 4 MB (2^10 pagine), per lui e per ciò che ha attaccato.
 const USB_ORDER: usize = 10;
+/// Attesa massima all'avvio e dopo S3 per ciò che è già attaccato. **Da verificare** con dock veri.
+const SETTLE_US: u64 = 8_000_000;
 const MAX_PORTS: usize = 16;
 const MAX_DEVS: usize = 12;
 /// Pagine che un dispositivo esterno può vedere in tutto: 4 MB.
@@ -415,6 +417,10 @@ pub fn init() {
     }
     #[cfg(feature = "pcie-test")]
     test::run();
+    // Già attaccati da fuori all'accensione: pronti prima del file system, che può stare su uno di loro.
+    if !s.outside.is_empty() {
+        settle(|| false);
+    }
 }
 
 /// Almeno una porta hotplug può dare finestre DMA: ciò che si collega da fuori può funzionare.
@@ -562,6 +568,26 @@ pub fn wake(slept: bool) {
         arm(&mut s.cfg, &mut p, known);
         s.ports[i] = Some(p);
     }
+    // Il disco di sistema deve esserci prima che qualcuno lo usi.
+    if hotdisk::missing() {
+        settle(|| !hotdisk::missing());
+        if hotdisk::missing() {
+            puts("[ERRORE] disco di sistema esterno non ritrovato dopo S3\n");
+        }
+    }
+}
+
+/// Aspetta che ciò che è già attaccato alle porte arrivi, o che `ok` sia vero; al massimo 8 secondi.
+fn settle(ok: impl Fn() -> bool) {
+    let start = timer::now_us();
+    while !ok() && timer::now_us() < start + SETTLE_US {
+        poll();
+        // Due giri bastano a vedere chi c'è; poi si aspetta solo chi sta arrivando.
+        if timer::now_us() > start + 3 * POLL_US && st().ports.iter().flatten().all(|p| p.arriving.is_none()) {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Un passo degli slot: dopo un interrupt, o ogni 50 ms.
@@ -600,6 +626,12 @@ fn step(s: &mut State, p: &mut Port, now: u64) {
         // Prima si toglie ogni accesso, poi si parla con lo slot.
         Some(Event::RemoveRequested) => {
             log(format!("[hotplug] {}: richiesta di rimozione\n", name(d)));
+            if s.devs.iter().flatten().any(|x| below(p, x.f.bdf) && matches!(&x.hot, Some(Hot::Disk(k)) if k.system)) {
+                log(format!("[avviso] hotplug {}: c'è il disco di sistema, resta acceso\n", name(d)));
+                p.slot.leaving = false;
+                slot_control(&mut s.cfg, p, p.slot.power_on(ctl));
+                return;
+            }
             p.arriving = None;
             remove(s, p, true);
             slot_control(&mut s.cfg, p, p.slot.power_off(ctl));
