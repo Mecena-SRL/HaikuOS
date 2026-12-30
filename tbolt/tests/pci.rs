@@ -1,16 +1,16 @@
 //! Albero PCI finto: un dispositivo risponde solo se i ponti sopra instradano il suo bus, come il vero.
-use haiku_tbolt::pci::{assign, root, Cfg};
+use haiku_tbolt::pci::{assign, assign_dock, root, Cfg};
 
 struct Node {
     slot: u16,
-    regs: [u32; 16],
+    regs: [u32; 64],
     /// Bit scrivibili di ogni BAR (dimensione).
     mask: [u32; 6],
     kids: Vec<Node>,
 }
 
 fn node(slot: u16, bridge: bool, bars: &[u32], kids: Vec<Node>) -> Node {
-    let mut n = Node { slot, regs: [0; 16], mask: [0; 6], kids };
+    let mut n = Node { slot, regs: [0; 64], mask: [0; 6], kids };
     n.regs[0] = 0x1234_8086;
     n.regs[3] = (bridge as u32) << 16;
     for (i, &s) in bars.iter().enumerate() {
@@ -44,7 +44,8 @@ impl Node {
     fn put(&mut self, reg: u8, v: u32) {
         let i = reg as usize / 4;
         let bar = (4..10).contains(&i) && self.regs[3] >> 16 & 1 == 0;
-        self.regs[i] = if bar { v & self.mask[i - 4] } else { v };
+        // Lo stato, sopra il comando, non si scrive.
+        self.regs[i] = if bar { v & self.mask[i - 4] } else if i == 1 { v & 0xFFFF | self.regs[1] & 0xFFFF_0000 } else { v };
     }
 }
 
@@ -121,4 +122,54 @@ fn senza_firmware_si_parte_dal_bus_zero() {
     let mut pc = new();
     pc.at(0x08).unwrap().regs[4] = 0x3000_0000;
     assert_eq!((root(&mut pc, (0x1000_0000, 0x2000_0000), 255), pc.at(0x10).unwrap().regs[6]), (0, 0));
+}
+
+/// Porta di uno switch con uno slot: capacità PCIe a 0x40, slot presente e hotplug.
+fn port(slot: u16, kids: Vec<Node>) -> Node {
+    let mut n = node(slot, true, &[], kids);
+    n.regs[1] = 1 << 20;
+    n.regs[13] = 0x40;
+    n.regs[16] = 0x0162_0010;
+    n.regs[21] = 1 << 6;
+    n
+}
+
+/// Bus secondario e subordinato, e finestra in megabyte dalla base (inizio, fine).
+fn given(t: &mut Tree, bdf: u16) -> (u8, u8, u32, u32) {
+    let r = t.at(bdf).unwrap().regs;
+    ((r[6] >> 8) as u8, (r[6] >> 16) as u8, ((r[8] & 0xFFF0) << 16).wrapping_sub(0xC000_0000) >> 20, ((r[8] & 0xFFF0_0000).wrapping_sub(0xC000_0000) >> 20).wrapping_add(1))
+}
+
+#[test]
+fn le_porte_vuote_del_dock_hanno_una_scorta() {
+    // Ingresso, poi due porte: un SSD nella prima, niente nella seconda. Bus 5..9 e 16 MB in tutto.
+    let ssd = || node(0, false, &[0x4000], vec![]);
+    let dock = || top(vec![node(0, true, &[], vec![port(0, vec![ssd()]), port(8, vec![])])]);
+    let mut t = dock();
+    assert_eq!(assign(&mut t, 0x100), 1);
+    assert_eq!((given(&mut t, 0x600), given(&mut t, 0x608).0), ((7, 7, 0, 1), 8), "senza scorta: niente memoria per la porta vuota");
+    assert!(t.at(0x608).unwrap().regs[8] & 0xFFF0 > t.at(0x608).unwrap().regs[8] >> 16);
+    let mut t = dock();
+    assert_eq!(assign_dock(&mut t, 0x100), 1);
+    // Avanza un bus (non basta per due) e 15 MB: 7 a porta.
+    assert_eq!((given(&mut t, 0x600), given(&mut t, 0x608)), ((7, 7, 0, 8), (8, 8, 8, 15)));
+    assert_eq!((given(&mut t, 0x500).0, given(&mut t, 0x500).3), (6, 15), "l'ingresso comprende le due porte");
+    assert_eq!((t.at(0x700).unwrap().regs[4], t.at(0x700).unwrap().regs[1] & 6), (0xC000_0000, 6));
+    // Nella porta vuota arriva un dispositivo: il suo spazio c'è.
+    t.at(0x608).unwrap().kids.push(ssd());
+    assert_eq!(assign(&mut t, 0x608), 1);
+    assert_eq!(t.at(0x800).unwrap().regs[4], 0xC080_0000);
+}
+
+#[test]
+fn la_scorta_non_spegne_chi_c_e() {
+    // 8 MB allineati a 8: con la scorta della prima porta non ci starebbero più.
+    let big = node(0, false, &[0x80_0000], vec![]);
+    let mut t = top(vec![node(0, true, &[], vec![port(0, vec![]), port(8, vec![big])])]);
+    assert_eq!(assign_dock(&mut t, 0x100), 1);
+    assert_eq!(t.at(0x800).unwrap().regs[1] & 6, 6);
+    // Dock vuoto: la scorta va tutta alla sua porta.
+    let mut t = top(vec![node(0, true, &[], vec![port(0, vec![])])]);
+    assert_eq!(assign_dock(&mut t, 0x100), 0);
+    assert_eq!(given(&mut t, 0x600), (7, 9, 0, 16));
 }

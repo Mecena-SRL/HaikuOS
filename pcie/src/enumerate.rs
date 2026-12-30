@@ -199,6 +199,40 @@ impl<const N: usize> Topology<N> {
         }
     }
 
+    /// Toglie tutto, per una nuova `scan`.
+    pub fn clear(&mut self) {
+        self.fns.iter_mut().for_each(|f| *f = None);
+        (self.len, self.seen, self.dropped, self.unconfigured) = (0, [0; 4], 0, 0);
+    }
+
+    /// Funzione raggiunta dal bus `bus` coi passi (dispositivo, funzione) di `steps`.
+    pub fn follow(&self, bus: u8, steps: &[(u8, u8)]) -> Option<u16> {
+        let (mut bus, mut at) = (bus, None);
+        for &(dev, func) in steps {
+            let i = self.find(Bdf::new(bus, dev, func))?;
+            at = Some(i);
+            bus = self.get(i)?.secondary;
+        }
+        at
+    }
+
+    /// La porta `i` dà verso l'esterno del computer: ciò che c'è dietro, anche se era lì all'avvio, non è fidato.
+    ///
+    /// - `facing`: le porte dichiarate dal firmware (`ExternalFacingPort`).
+    /// - `nhi`: riconosce un controller Thunderbolt o USB4.
+    ///
+    /// Un controller su scheda separata sta lui stesso dietro la porta dichiarata: allora il confine sono le sue
+    /// porte con slot. Vale solo se il computer non ne ha uno sul bus 0: lì un dispositivo non può fingersi.
+    pub fn outside(&self, i: u16, facing: &[u16], nhi: impl Fn(&Function) -> bool) -> bool {
+        let Some(f) = self.get(i).filter(|f| f.is_bridge()) else { return false };
+        if facing.contains(&i) {
+            let inside = self.as_slice().any(|g| g.bdf.bus == 0 && nhi(g));
+            let own = (0..self.len as u16).any(|k| self.get(k).is_some_and(&nhi) && self.ancestors(k).any(|a| a.bdf == f.bdf));
+            return inside || !own;
+        }
+        f.hotplug_port() && f.caps.thunderbolt
+    }
+
     /// Antenati di `i`, dal padre verso la radice.
     pub fn ancestors(&self, i: u16) -> impl Iterator<Item = &Function> {
         let mut at = self.get(i).map_or(NONE, |f| f.parent);
@@ -289,6 +323,62 @@ mod tests {
         // Di nuovo dentro: riusa il posto libero.
         assert_eq!(t.rescan_below(&mut c, port), 1);
         assert_eq!(t.len(), 11);
+    }
+
+    #[test]
+    fn porte_rivolte_all_esterno() {
+        // Porta PCIe con slot hotplug, e il segno dei ponti Thunderbolt.
+        fn slot(f: &mut Fake, d: Bdf) {
+            f.set16(d, reg::STATUS, reg::STATUS_CAPS);
+            f.set16(d, reg::CAP_PTR, 0x40);
+            f.set32(d, 0x40, 0x0162_0010);
+            f.set32(d, 0x54, 1 << 6);
+            f.set32(d, 0x100, 0x0001_000B);
+            f.set32(d, 0x104, 0x1234);
+        }
+        let nhi = |f: &Function| (f.class, f.sub) == (0x08, 0x80);
+        let scan = |c: &mut Fake| {
+            let mut t = Topology::<32>::new();
+            t.scan(c, 0, 255);
+            t
+        };
+        // Integrato: controller sul bus 0. Il dock dietro 00:01.0 ha ponti Thunderbolt e un controller finto.
+        let mut c = albero();
+        slot(&mut c, Bdf::new(2, 1, 0));
+        c.add(Bdf::new(4, 0, 0), 0x8086, 0x15D2, 0x08_80_00, 0);
+        c.add(Bdf::new(0, 0xD, 2), 0x8086, 0x9A1B, 0x08_80_00, 0);
+        c.add(Bdf::new(0, 0xD, 0), 0x8086, 0x9A13, 0x0C_03_30, 0x80);
+        let t = scan(&mut c);
+        let root = t.follow(0, &[(1, 0)]).unwrap();
+        assert!(t.outside(root, &[root], nhi));
+        assert!(!t.outside(root, &[], nhi), "non dichiarata, e senza il segno Thunderbolt");
+        // Su scheda separata: la porta dichiarata porta al controller, il confine è la sua porta con slot.
+        c.fns.remove(&Bdf::new(0, 0xD, 2));
+        let t = scan(&mut c);
+        let root = t.follow(0, &[(1, 0)]).unwrap();
+        let (down, plain) = (t.follow(0, &[(1, 0), (0, 0), (1, 0)]).unwrap(), t.follow(0, &[(1, 0), (0, 0), (0, 0)]).unwrap());
+        assert_eq!(t.get(down).unwrap().bdf, Bdf::new(2, 1, 0));
+        assert_eq!([root, down, plain].map(|i| t.outside(i, &[root], nhi)), [false, true, false]);
+        // Presa dichiarata senza alcun controller: vale quel che dice il firmware.
+        c.fns.remove(&Bdf::new(4, 0, 0));
+        let t = scan(&mut c);
+        assert!(t.outside(t.follow(0, &[(1, 0)]).unwrap(), &[root], nhi));
+        // Il segno vale solo se il ponte è di Intel.
+        c.set16(Bdf::new(2, 1, 0), reg::VENDOR, 0x104C);
+        let t = scan(&mut c);
+        assert!(!t.outside(t.find(Bdf::new(2, 1, 0)).unwrap(), &[], nhi));
+        assert_eq!(t.follow(0, &[(9, 0)]), None);
+    }
+
+    #[test]
+    fn pulita_e_rifatta() {
+        let mut c = albero();
+        let mut t = Topology::<32>::new();
+        t.scan(&mut c, 0, 255);
+        t.clear();
+        assert!(t.is_empty());
+        t.scan(&mut c, 0, 255);
+        assert_eq!((t.len(), t.unconfigured), (10, 1));
     }
 
     #[test]

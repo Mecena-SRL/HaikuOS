@@ -157,6 +157,7 @@ pub fn suspend() -> bool {
         return false;
     }
     crate::pcie::sleep();
+    crate::tbolt::sleep();
     crate::usbhid::sleep();
     crate::snd::sleep();
     // Dopo unimem, che può ancora scrivere sul disco di scambio. Al risveglio ripartono al primo uso.
@@ -176,6 +177,7 @@ pub fn suspend() -> bool {
     if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
         crate::pcie::wake(false);
+        crate::tbolt::wake();
         crate::gpus::wake();
         crate::snd::wake();
         crate::usbhid::wake();
@@ -196,6 +198,7 @@ pub fn suspend() -> bool {
     crate::apic::init();
     // Prima dei driver: l'IOMMU è spenta, e i loro dispositivi stanno per fare DMA.
     crate::pcie::wake(true);
+    crate::tbolt::wake();
     crate::gpus::wake();
     crate::snd::wake();
     crate::usbhid::wake();

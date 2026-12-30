@@ -424,8 +424,7 @@ impl State {
                 host.hubs.push(x);
             }
             Some(Found::Cam(cam, c)) => {
-                // Il microfono di una webcam dietro un dock resta spento, come l'altro audio esterno.
-                if crate::usbsnd::is_audio(&c) && !host.hc.pool.external() {
+                if crate::usbsnd::is_audio(&c) {
                     sound(host, cam.d.clone(), c);
                 }
                 host.cams.push(cam);
@@ -441,11 +440,6 @@ impl State {
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
                 self.radios.push((host.id, d, c, id));
-            }
-            Some(Found::Sound(d, _)) if host.hc.pool.external() => {
-                // Il suono gira da un interrupt: non si ferma in tempo se il dock viene staccato.
-                crate::kprintln!("[usb] audio dietro un dock: da fare, resta spento");
-                host.hc.disable(d);
             }
             Some(Found::Sound(d, c)) => sound(host, Arc::new(d), c),
             None => {}
@@ -757,10 +751,15 @@ pub fn hot(hc: Hc) -> usize {
 pub fn unplug(id: usize) {
     let Some(s) = state() else { return };
     s.radios.retain(|r| r.0 != id);
+    s.sounds.retain(|x| x.0 != id);
     let Some(h) = s.hosts.iter().position(|h| h.id == id) else { return };
     while let Some(p) = s.hosts[h].seen.first().copied() {
         s.hosts[h].drop_at(p);
     }
+    // Il motore lascia subito le schede staccate, coi giri fermi: dopo di qui l'interrupt del suono non
+    // tocca più né i registri del controller né la sua memoria.
+    crate::snd::with(|e| e.rest());
+    let Some(s) = state() else { return };
     s.hosts.remove(h);
     s.keyboard([0; 8], false);
 }

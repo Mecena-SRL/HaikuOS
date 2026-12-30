@@ -91,8 +91,11 @@ pub struct Regole {
     /// Byte occupati e limite (0: nessuno) di una cartella, o di un utente nel disco che la contiene.
     pub spazio: fn(&str, Option<Uid>) -> (u64, u64),
     pub limita: fn(&str, Option<Uid>, u64) -> bool,
-    /// I file cancellati sotto un percorso che le copie automatiche hanno ancora, con quel testo nel nome.
-    pub cancellati: fn(&str, &str) -> Vec<Cancellato>,
+    /// Comincia a cercare i file cancellati sotto un percorso che le copie automatiche hanno ancora, con quel testo
+    /// nel nome. Dà il numero della ricerca.
+    pub cerca: fn(&str, &str) -> Option<u64>,
+    /// I prossimi trovati, una copia alla volta; `None` quando sono finiti o è partita un'altra ricerca.
+    pub cancellati: fn(u64) -> Option<Vec<Cancellato>>,
     /// Rimette al suo posto quello con questo percorso, com'era in quella copia. Dà quanti file, o perché no.
     pub rimetti: fn(&str, u64) -> Result<u32, &'static str>,
 }
@@ -107,6 +110,8 @@ pub struct Cancellato {
     pub quando: u32,
     pub byte: u64,
     pub copia: u64,
+    /// Lo stesso file in due posti (spostato, poi cancellato) ha lo stesso numero.
+    pub file: (u64, u64),
 }
 
 /// Quanti cancellati si mostrano: per gli altri si scrive più nome.
@@ -154,6 +159,8 @@ pub struct Server {
     pub fields: [TextField; 6],
     /// I cancellati trovati; `None` se non si è ancora cercato.
     trovati: Option<Vec<Cancellato>>,
+    /// La ricerca in corso.
+    ricerca: Option<u64>,
     pub shares: Shares,
     share_sel: Option<String>,
     /// Le cartelle della condivisione scelta e quella aperta.
@@ -206,6 +213,7 @@ impl Server {
             side: 0,
             fields: Default::default(),
             trovati: None,
+            ricerca: None,
             shares: Shares::default(),
             share_sel: None,
             dirs: Vec::new(),
@@ -357,14 +365,15 @@ impl Server {
     fn pick_share(&mut self, name: Option<String>) {
         self.share_sel = name;
         self.dir_sel = None;
-        self.trovati = None;
+        (self.trovati, self.ricerca) = (None, None);
         self.fields[5] = TextField::default();
         self.read_dirs();
     }
 
     fn cerca_cancellati(&mut self) {
         let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
-        self.trovati = sh.zip(regole()).map(|(s, r)| (r.cancellati)(&s.path, self.fields[5].text.trim()));
+        self.ricerca = sh.zip(regole()).and_then(|(s, r)| (r.cerca)(&s.path, self.fields[5].text.trim()));
+        self.trovati = Some(Vec::new());
     }
 
     fn rimetti(&mut self, i: usize) {
@@ -993,8 +1002,9 @@ impl Server {
         y += 42;
         let Some(trovati) = &self.trovati else { return y };
         if trovati.is_empty() {
+            let cerca = self.ricerca.is_some();
             let g = gruppo::riquadro(p, area.x, y, area.w, 1, 2 * gruppo::alta(&th), &th);
-            empty(p, &th, g, "Nelle copie automatiche non c'è.");
+            empty(p, &th, g, if cerca { "Cerco nelle copie automatiche…" } else { "Nelle copie automatiche non c'è." });
             return y + g.h + 16;
         }
         let tw = p.text_w_ex(th.fs, "Rimetti", Face::Ui, Weight::Bold) + 28;
@@ -1331,7 +1341,15 @@ impl App for Server {
                 cx.reqs.push(Req::ServerSave(now));
             }
         }
-        self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100) || (self.pane == 0 && (self.wide || !self.list) && cx.now_ms % 60_000 < 40)
+        let mut cerca = false;
+        if let (Some(n), Some(r)) = (self.ricerca, regole()) {
+            cerca = true;
+            match (r.cancellati)(n) {
+                Some(l) => self.trovati.get_or_insert_default().extend(l),
+                None => self.ricerca = None,
+            }
+        }
+        cerca || self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100) || (self.pane == 0 && (self.wide || !self.list) && cx.now_ms % 60_000 < 40)
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
         if self.lato.wheel(x, y, d) {

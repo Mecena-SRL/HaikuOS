@@ -273,9 +273,14 @@ impl<H: Host> Aml<H> {
             [0x14, 0xD8, 0xFF, 0xDA, 0xBA, 0x6E, 0x8C, 0x4D, 0x8A, 0x91, 0xBC, 0x9B, 0xBF, 0x4A, 0xA3, 0x01],
             [0xE6, 0xE3, 0xB8, 0xDB, 0x86, 0x58, 0xA6, 0x4B, 0x87, 0x95, 0x13, 0x19, 0xF5, 0x2A, 0x96, 0x6B],
         ];
+        self.told(o, &UUID[names as usize])
+    }
+
+    /// Le righe nome e valore che `o` tiene sotto l'identificativo `uuid`.
+    fn told(&mut self, o: Obj, uuid: &[u8; 16]) -> Vec<(String, Obj)> {
         let Obj::Pkg(all) = self.solid(o) else { return vec![] };
         let mut out = vec![];
-        for two in all.chunks_exact(2).filter(|t| matches!(&t[0], Obj::Buf(b) if b[..] == UUID[names as usize])) {
+        for two in all.chunks_exact(2).filter(|t| matches!(&t[0], Obj::Buf(b) if b[..] == uuid[..])) {
             let Obj::Pkg(rows) = self.solid(two[1].clone()) else { continue };
             for row in rows {
                 if let Obj::Pkg(mut row) = self.solid(row) {
@@ -294,6 +299,37 @@ impl<H: Host> Aml<H> {
             Obj::Name(p) => self.eval(&p, vec![]).unwrap_or(Obj::None),
             o => o,
         }
+    }
+
+    /// Le porte PCIe che il firmware dichiara rivolte all'esterno (`ExternalFacingPort`: prese Thunderbolt e USB4): il bus
+    /// di partenza, e i passi (dispositivo, funzione) da lì alla porta. Solo segmento 0.
+    pub fn external_ports(&mut self) -> Vec<(u8, Vec<(u8, u8)>)> {
+        // efcc06cc-73ac-4bc3-bff0-76143807c389
+        const UUID: [u8; 16] = [0xCC, 0x06, 0xCC, 0xEF, 0xAC, 0x73, 0xC3, 0x4B, 0xBF, 0xF0, 0x76, 0x14, 0x38, 0x07, 0xC3, 0x89];
+        let mut roots = self.devices("PNP0A08");
+        roots.extend(self.devices("PNP0A03"));
+        let all: Vec<Vec<u8>> = self.ns.keys().filter(|k| k.ends_with(b"_DSD")).map(|k| k[..k.len() - 4].to_vec()).collect();
+        let mut out = vec![];
+        for port in all {
+            let Some(Ok(o)) = self.child(&port, "_DSD", vec![]) else { continue };
+            if !self.told(o, &UUID).iter().any(|(k, v)| k == "ExternalFacingPort" && matches!(v, Obj::Int(1..))) {
+                continue;
+            }
+            let mut int = |d: &[u8], name: &str| match self.child(d, name, vec![]) {
+                Some(Ok(Obj::Int(v))) => Some(v),
+                _ => None,
+            };
+            let (mut at, mut steps) = (&port[..], vec![]);
+            while !at.is_empty() && !roots.iter().any(|r| r == at) {
+                let Some(a) = int(at, "_ADR") else { break };
+                steps.insert(0, ((a >> 16) as u8 & 31, a as u8 & 7));
+                at = &at[..at.len() - 4];
+            }
+            if roots.iter().any(|r| r == at) && !steps.is_empty() && int(at, "_SEG").unwrap_or(0) == 0 {
+                out.push((int(at, "_BBN").unwrap_or(0) as u8, steps));
+            }
+        }
+        out
     }
 
     /// I microfoni attaccati ai processori AMD: se il firmware li ha descritti, e che cosa risponde il metodo `_WOV`, se c'è.

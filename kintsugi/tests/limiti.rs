@@ -206,3 +206,33 @@ fn counts_survive_anything() {
         clean(&mut p, "fine");
     }
 }
+
+/// Chi scrive dal computer non dice chi è: i file sono di chi è la cartella. Una casa di prima si dà al suo
+/// utente in una volta, e da lì il limite vale anche per lui.
+#[test]
+fn a_home_belongs_to_its_user() {
+    let (d, mut p, fs) = pool();
+    p.mkdir_all(fs, "/Users/anna/Documents").unwrap();
+    p.write_file(fs, "/Users/anna/Documents/a", &[1; 5000]).unwrap();
+    p.set_owner(8);
+    p.write_file(fs, "/Users/anna/di-bruno", &[1; 100]).unwrap();
+    p.set_owner(0);
+    p.write_file(fs, "/fuori", &[1; 100]).unwrap();
+    p.set_user_limit(fs, 7, 10_000).unwrap();
+    p.give(fs, "/Users/anna", 7).unwrap();
+    let of = |p: &mut Pool, path: &str| {
+        let i = p.lookup(fs, path).unwrap();
+        p.stat(fs, i).unwrap().uid
+    };
+    assert_eq!(["/Users", "/Users/anna", "/Users/anna/Documents/a", "/Users/anna/di-bruno", "/fuori"].map(|f| of(&mut p, f)), [0, 7, 7, 8, 0]);
+    p.mkdir(fs, "/Users/anna/Musica").unwrap();
+    assert_eq!(p.write_file(fs, "/Users/anna/Musica/b", &[2; 5001]), Err(Error::Quota));
+    p.write_file(fs, "/Users/anna/Musica/b", &[2; 5000]).unwrap();
+    assert_eq!(p.clone_file(fs, "/fuori", "/Users/anna/c"), Err(Error::Quota));
+    p.write_file(fs, "/fuori", &[1; 50_000]).unwrap();
+    p.give(fs, "/Users/anna", 7).unwrap();
+    clean(&mut p, "casa");
+    drop(p);
+    let mut p = Pool::mount(vec![Some(Box::new(d))], b"s").unwrap();
+    assert_eq!(p.write_file(fs, "/Users/anna/Musica/b", &[2; 5001]), Err(Error::Quota));
+}

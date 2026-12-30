@@ -61,6 +61,12 @@ impl Fake {
     }
 
     fn run(&mut self) {
+        if self.r(TX_OPTIONS) == 0 {
+            // Ad anelli spenti l'indice si può solo azzerare.
+            assert_eq!(self.r(TX_RING + 8), 0);
+            self.tx = 0;
+            return;
+        }
         assert_eq!(self.r(TX_OPTIONS), RING_ENABLE | RING_RAW);
         assert_eq!(self.r(RX_OPTIONS), RING_ENABLE);
         while self.tx != (self.r(TX_RING + 8) >> 16) as usize {

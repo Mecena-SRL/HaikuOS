@@ -47,6 +47,8 @@ fn dropping_one_frees_just_its_own() {
         let mut snaps: Vec<(DsId, DsId, Model)> = Vec::new();
         // Un volume su tre torna anche indietro: lì serve il giro completo.
         let back = round % 3 == 2;
+        // Uno su due riprende file dagli snapshot, coi loro blocchi.
+        let again = round / 3 % 2 == 1;
         for step in 0..140 {
             let i = r.n(heads.len());
             let (ds, m) = &mut heads[i];
@@ -93,6 +95,16 @@ fn dropping_one_frees_just_its_own() {
                     for (d, m) in &heads {
                         same(&mut p, *d, m, &what);
                     }
+                }
+                5 if again && step % 2 == 0 => {
+                    let Some((s, _, old)) = snaps.iter().filter(|s| s.1 == *ds).nth(r.n(4)) else { continue };
+                    for (name, b) in old {
+                        if !m.contains_key(name) && r.n(3) > 0 {
+                            assert_eq!(p.bring_back(*ds, *s, &format!("/{name}")), Ok(1), "{what}");
+                            m.insert(name.clone(), b.clone());
+                        }
+                    }
+                    same(&mut p, *ds, m, &what);
                 }
                 5 if back => {
                     if let Some((s, _, old)) = snaps.iter().filter(|s| s.1 == *ds).nth(r.n(3)) {
@@ -338,4 +350,77 @@ fn searching_deleted_files_reads_little_and_tells_nothing() {
     p.rmdir(fs, "/segreta").unwrap();
     assert_eq!((p.bring_back(fs, s, "/segreta"), p.bring_back(fs, s, "/segreta/diario")), (Err(Error::Invalid), Err(Error::Invalid)));
     clean(&mut p, "cassaforte");
+}
+
+/// Un file rimesso torna coi blocchi che la copia ha già: subito, senza riscriverlo e senza occupare altro spazio.
+/// Resta anche quando la copia se ne va, e cancellato di nuovo rende tutto.
+#[test]
+fn bringing_back_a_big_file_copies_nothing() {
+    for (crypt, gone_first) in [(false, true), (false, false), (true, true)] {
+        let what = format!("cifrato {crypt}, copia tolta prima {gone_first}");
+        let disk = Shared::new(64 * 256);
+        let mut p = Pool::format(vec![Box::new(disk.clone())], b"s").unwrap();
+        let fs = p.create_fs("v", FsOpts { passphrase: crypt.then_some(&b"x"[..]), kdf: Some(argon2::Params { t: 1, m: 8, p: 1 }), ..Default::default() }).unwrap();
+        let mut r = Rnd(5);
+        // Oltre metà del disco: due volte non ci sta.
+        let b: Vec<u8> = (0..36 << 20).map(|_| r.n(256) as u8).collect();
+        p.sync().unwrap();
+        let empty = p.space().0;
+        p.write_file(fs, "/film", &b).unwrap();
+        let a = p.snapshot(fs, "a").unwrap();
+        p.unlink(fs, "/film").unwrap();
+        p.write_file(fs, "/altro", b"x").unwrap();
+        let c = p.snapshot(fs, "c").unwrap();
+        let (w, free) = (disk.0.borrow().writes, p.space().0);
+        assert_eq!(p.bring_back(fs, a, "/film"), Ok(1), "{what}");
+        p.sync().unwrap();
+        assert_eq!((p.is_locked(a), p.is_locked(fs)), (crypt, false));
+        let w = disk.0.borrow().writes - w;
+        assert!(w < 60 && p.space().0 + (1 << 20) > free, "{what}: {w} scritture, da {free} a {} liberi", p.space().0);
+        // Un'altra volta, con un altro nome in giro: quei blocchi sono già di un file.
+        p.rename(fs, "/film", "/mio").unwrap();
+        assert_eq!(p.bring_back(fs, a, "/film"), Err(Error::NoSpace), "{what}");
+        if gone_first {
+            p.destroy(a).unwrap();
+            assert!(p.read_file(fs, "/mio").unwrap() == b, "{what}");
+        }
+        clean(&mut p, &what);
+        p.unlink(fs, "/mio").unwrap();
+        if !gone_first {
+            p.destroy(a).unwrap();
+        }
+        p.destroy(c).unwrap();
+        if p.may_leak() {
+            p.gc().unwrap();
+        }
+        assert!(!p.may_leak(), "{what}");
+        clean(&mut p, &what);
+        for _ in 0..4 {
+            p.set_time(1);
+            p.write_file(fs, "/t", b"t").unwrap();
+            p.sync().unwrap();
+        }
+        assert!(p.space().0 + (1 << 20) > empty, "{what}: {} liberi, erano {empty}", p.space().0);
+    }
+}
+
+/// Lo spazio che nessuno tiene più si ritrova prima di dire che il disco è pieno.
+#[test]
+fn a_full_disk_looks_for_forgotten_space() {
+    let disk = Shared::new(64 * 256);
+    let mut p = Pool::format(vec![Box::new(disk.clone())], b"s").unwrap();
+    let fs = p.find("root").unwrap();
+    let mut r = Rnd(6);
+    let b: Vec<u8> = (0..36 << 20).map(|_| r.n(256) as u8).collect();
+    p.write_file(fs, "/film", &b).unwrap();
+    let a = p.snapshot(fs, "a").unwrap();
+    p.unlink(fs, "/film").unwrap();
+    p.snapshot(fs, "c").unwrap();
+    p.bring_back(fs, a, "/film").unwrap();
+    p.destroy(a).unwrap();
+    // Lo snapshot «c» è più nuovo di questi blocchi: il volume non sa che non li ha.
+    p.unlink(fs, "/film").unwrap();
+    p.write_file(fs, "/nuovo", &b).unwrap();
+    assert!(p.read_file(fs, "/nuovo").unwrap() == b);
+    clean(&mut p, "ritrovato");
 }

@@ -122,6 +122,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::adb::set_ganci(crate::usbadb::hooks());
+    haiku_desk::tbolt::set_ganci(crate::tbolt::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
@@ -177,7 +178,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         officina: haiku_sistema::grande!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
-    static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules, spazio: crate::kfs::space_limit, limita: crate::kfs::set_space_limit, cancellati: crate::kfs::deleted_files, rimetti: crate::kfs::bring_back };
+    static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules, spazio: crate::kfs::space_limit, limita: crate::kfs::set_space_limit, cerca: crate::kfs::deleted_find, cancellati: crate::kfs::deleted_next, rimetti: crate::kfs::bring_back };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
@@ -266,8 +267,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
         for (t, b) in crate::kfs::alerts() {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
+        for (t, b) in crate::tbolt::alerts() {
+            d.notify(haiku_desk::app::AppKind::Settings, &t, &b);
+        }
         crate::nic::poll_all();
         crate::pcie::poll();
+        crate::tbolt::poll();
         crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
@@ -453,6 +458,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts("[ok] accesso: ");
                 console::puts(&name);
                 console::puts("\n");
+                crate::kfs::casa_di(d.uid);
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
                     d.fs.cambia_persona(base, &samples, |fs, id| haiku_desk::pacchetti::di(fs, id).is_some());

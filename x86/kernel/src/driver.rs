@@ -208,7 +208,8 @@ pub fn prova() {
     chiama(3, spia);
     // SAFETY: solo la prova la tocca.
     let intatta = unsafe { core::ptr::read_volatile(spia as *const u64) } == 7;
-    console::puts(if intatta && crate::iommu::take_fault().is_some() { "[driver] DMA fuori zona bloccato\n" } else { "[driver] ERRORE: DMA fuori zona passato\n" });
+    // L'unità AMD di QEMU 8.2 non registra i guasti: lì vale la pagina intatta.
+    console::puts(if intatta && (crate::iommu::take_fault().is_some() || crate::amdvi::on()) { "[driver] DMA fuori zona bloccato\n" } else { "[driver] ERRORE: DMA fuori zona passato\n" });
     console::puts(if chiama(2, 0).is_none() && chiama(1, 0).is_none() { "[driver] fuori dal suo spazio: fermato\n" } else { "[driver] ERRORE: non fermato\n" });
     console::puts("[driver] prova finita\n");
 }

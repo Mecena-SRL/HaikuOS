@@ -489,6 +489,14 @@ const NET_VEC: usize = 50;
 static NET_IRQS: AtomicU64 = AtomicU64::new(0);
 /// Tutte le schede svegliano il core da sole: il timer serve solo per i tempi di TCP, DHCP, ARP.
 static ALL_IRQ: AtomicBool = AtomicBool::new(false);
+/// Gli indirizzi degli MSI sono cambiati: il core di rete li richiede.
+static REROUTE: AtomicBool = AtomicBool::new(false);
+
+/// La IOMMU ora rimappa gli interrupt: quelli delle schede vanno riscritti. Fino ad allora sveglia il timer.
+pub fn reroute() {
+    REROUTE.store(true, Ordering::SeqCst);
+    ALL_IRQ.store(false, Ordering::SeqCst);
+}
 
 core::arch::global_asm!(
     ".global net_irq_isr",
@@ -607,18 +615,23 @@ pub fn core_alive() -> bool {
 fn net_loop(_: usize) -> usize {
     let me = core_id();
     // Gli interrupt di ricezione arrivano qui, dove la rete gira.
-    let routed = {
+    let route = || {
         let _g = NET.enter();
         let ifs = ifaces();
         let n = ifs.iter_mut().map(|i| i.link.nic.port.route_irq(me, NET_VEC as u8)).filter(|&ok| ok).count();
         ALL_IRQ.store(n == ifs.len(), Ordering::Relaxed);
         n
     };
+    REROUTE.store(false, Ordering::SeqCst);
+    let routed = route();
     NET_CORE.store(crate::idt::cpu() as u32 + 1, Ordering::Release);
     puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
     while !HALT.load(Ordering::Acquire) {
+        if REROUTE.swap(false, Ordering::SeqCst) {
+            route();
+        }
         let before = FRAMES.load(Ordering::Relaxed);
         let changed = {
             let _g = NET.enter();

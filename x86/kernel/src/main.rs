@@ -113,6 +113,7 @@ mod misure;
 mod mkbell;
 mod acpi;
 mod battery;
+mod amdvi;
 mod iommu;
 
 use core::arch::asm;
@@ -497,9 +498,10 @@ pub extern "C" fn kmain() -> ! {
     blkdev::selftest();
     #[cfg(feature = "iommu")]
     console::puts(match blkdev::iommu_selftest() {
+        Some(true) if amdvi::on() => "[ok] IOMMU: AMD-Vi attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
         Some(true) => "[ok] IOMMU: VT-d attivo, DMA del disco fuori zona bloccato, dentro la zona ok\n",
         Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
-        None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
+        None => "[avviso] IOMMU: unità o disco AHCI assente\n",
     });
     // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
     pcie::init();

@@ -314,7 +314,8 @@ fn alimenta(cosa: u64) -> u64 {
 }
 
 /// 0x13E `[cosa, p1, byte1, p2, byte2]`: la casa di chi usa il computer per `haiku_desk::custodia`. 0 di chi è,
-/// 1 elenco, 2 leggi i primi `byte2`, 3 scrivi, 4 cartella, 5 sposta, 6 togli, 7 numero, 8 file intero `byte2`.
+/// 1 elenco, 2 leggi i primi `byte2`, 3 scrivi, 4 cartella, 5 sposta, 6 togli, 7 numero, 8 file intero `byte2`,
+/// 9 cerca fra i cancellati, 10 i prossimi della ricerca `byte2`, 11 rimetti dalla copia `byte2` (con il bit 32: perché no).
 /// Testi e byte si ritirano con la 0x157, e la chiamata ne torna la misura.
 fn casa(a: u64) -> Option<u64> {
     let [cosa, p1, l1, p2, l2] = numeri(a)?;
@@ -324,7 +325,7 @@ fn casa(a: u64) -> Option<u64> {
         0 => d.casa().into_bytes(),
         1 => {
             let mut t = alloc::vec::Vec::new();
-            for v in d.lista() {
+            for v in d.lista(uno) {
                 t.extend_from_slice(&v.size.to_le_bytes());
                 t.extend_from_slice(&v.mtime.to_le_bytes());
                 t.push(v.cartella as u8);
@@ -339,6 +340,9 @@ fn casa(a: u64) -> Option<u64> {
         5 => return d.sposta(uno, core::str::from_utf8(bytes(p2, l2.min(1024))?).ok()?).then_some(0),
         6 => return d.togli(uno).then_some(0),
         7 => return Some(d.numero(uno)),
+        9 => return d.cerca_cancellati(uno),
+        10 => haiku_desk::custodia::in_byte(&d.cancellati(l2)?),
+        11 => return Some(d.rimetti(uno, l2).map_or_else(|e| 1 << 32 | haiku_desk::custodia::PERCHE.iter().position(|p| *p == e).unwrap_or(0) as u64, u64::from)),
         _ => crate::kfs::casa_leggi(l2).ok()?,
     };
     let n = t.len() as u64;

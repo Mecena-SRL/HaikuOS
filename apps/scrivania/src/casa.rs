@@ -1,7 +1,8 @@
 //! La casa su disco (`haiku_desk::custodia`): il disco lo tiene il kernel (chiamata 0x13E, risposte con la 0x157).
 use super::call;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
-use haiku_desk::custodia::{Disco, Voce};
+use haiku_desk::apps::server::Cancellato;
+use haiku_desk::custodia::{da_byte, Disco, Voce, PERCHE};
 
 /// Il numero tornato, o `None`.
 fn chiedi(cosa: u64, uno: &str, p2: *const u8, l2: u64) -> Option<u64> {
@@ -39,8 +40,8 @@ impl Disco for Casa {
     fn casa(&self) -> String {
         String::from_utf8(byte(0, "", 0).unwrap_or_default()).unwrap_or_default()
     }
-    fn lista(&mut self) -> Vec<Voce> {
-        elenco(&byte(1, "", 0).unwrap_or_default())
+    fn lista(&mut self, da: &str) -> Vec<Voce> {
+        elenco(&byte(1, da, 0).unwrap_or_default())
     }
     fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>> {
         byte(2, rel, n as u64)
@@ -59,6 +60,18 @@ impl Disco for Casa {
     }
     fn numero(&mut self, rel: &str) -> u64 {
         chiedi(7, rel, core::ptr::null(), 0).unwrap_or(0)
+    }
+    fn cerca_cancellati(&mut self, testo: &str) -> Option<u64> {
+        chiedi(9, testo, core::ptr::null(), 0)
+    }
+    fn cancellati(&mut self, ricerca: u64) -> Option<Vec<Cancellato>> {
+        Some(da_byte(&byte(10, "", ricerca)?))
+    }
+    fn rimetti(&mut self, rel: &str, copia: u64) -> Result<u32, &'static str> {
+        match chiedi(11, rel, core::ptr::null(), copia) {
+            Some(n) if n >> 32 == 0 => Ok(n as u32),
+            n => Err(PERCHE.get(n.unwrap_or(0) as u32 as usize).copied().unwrap_or(PERCHE[0])),
+        }
     }
     fn memoria(&self) -> usize {
         // L'arena è di 64 MB e la scrivania ne usa una parte.
