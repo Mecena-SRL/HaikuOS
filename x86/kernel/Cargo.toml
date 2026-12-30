@@ -128,6 +128,10 @@ iommu = []
 pcie-test = []
 # Prova in QEMU: un controller Thunderbolt finto in memoria condivisa, col suo firmware fuori (scripts/test-thunderbolt.sh).
 tbolt-test = []
+# USB4 comandato dal sistema (AMD, Intel da Lunar Lake, Thunderbolt 5): spento finché non è provato su un PC vero.
+usb4 = []
+# Prova in QEMU: il controller finto è USB4, coi suoi router fuori (scripts/test-usb4.sh).
+usb4-test = ["tbolt-test", "usb4"]
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
 # Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).

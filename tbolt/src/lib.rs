@@ -1,11 +1,15 @@
 //! Thunderbolt 1 e 2 nei Mac (Cactus Ridge, Falcon Ridge): il sistema fa da «connection manager».
 //! Parla col controller (NHI) sull'anello 0, riconosce i router collegati e apre il collegamento
-//! PCIe verso di loro. Sui PC quel lavoro è del firmware del controller: [`icm`]. Fatti su registri e pacchetti studiati in Linux (`drivers/thunderbolt`, GPL,
+//! PCIe verso di loro. Sui PC Intel quel lavoro è del firmware del controller: [`icm`]; con l'USB4 di
+//! AMD e degli Intel recenti è del sistema: [`usb4`]. Fatti su registri e pacchetti studiati in Linux (`drivers/thunderbolt`, GPL,
 //! non copiato); codice nostro. Sans-io: il kernel dà l'hardware con [`Bus`]. docs/thunderbolt.md
 #![no_std]
 
+extern crate alloc;
+
 pub mod icm;
 pub mod pci;
+pub mod usb4;
 
 /// Registri del NHI e 4 KB di memoria che il controller legge e scrive (DMA).
 pub trait Bus {
@@ -33,6 +37,9 @@ const INTERRUPT: u32 = 8;
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 pub const ERROR: u8 = 3;
+pub const NOTICE_ACK: u8 = 4;
+/// Attaccato o staccato qualcosa a una porta.
+pub const PLUG: u8 = 5;
 /// Spazi di configurazione.
 pub const HOPS: u8 = 0;
 pub const PORT: u8 = 1;
@@ -82,11 +89,24 @@ pub struct Nhi<B: Bus> {
     tx: usize,
     rx: usize,
     seq: u32,
+    /// Avvisi arrivati mentre si aspettava altro: strada, porta, staccato.
+    plugs: alloc::vec::Vec<(u64, u8, bool)>,
 }
+
+/// Avvisi tenuti al massimo: un dispositivo che ne manda senza fine non riempie la memoria.
+const PLUGS: usize = 64;
 
 impl<B: Bus> Nhi<B> {
     /// Accende l'anello 0 nei due versi.
-    pub fn new(mut bus: B) -> Self {
+    pub fn new(bus: B) -> Self {
+        let mut n = Nhi { bus, tx: 0, rx: 0, seq: 0, plugs: alloc::vec::Vec::new() };
+        n.start();
+        n
+    }
+
+    /// Anelli da capo, anche dopo un azzeramento del controller.
+    fn start(&mut self) {
+        let bus = &mut self.bus;
         // Il firmware può aver lasciato gli anelli accesi.
         bus.w32(TX_OPTIONS, 0);
         bus.w32(RX_OPTIONS, 0);
@@ -104,13 +124,12 @@ impl<B: Bus> Nhi<B> {
         bus.w32(TX_OPTIONS, RING_ENABLE | RING_RAW);
         bus.w32(RX_OPTIONS + 4, 0xFFFF_FFFF); // tutti i SOF ed EOF
         bus.w32(RX_OPTIONS, RING_ENABLE);
-        let mut n = Nhi { bus, tx: 0, rx: 0, seq: 0 };
+        (self.tx, self.rx) = (0, 0);
         for i in 0..SLOTS {
-            n.desc(RX_DESC, i, RX_BUF + i * FRAME, POSTED | INTERRUPT, 0);
+            self.desc(RX_DESC, i, RX_BUF + i * FRAME, POSTED | INTERRUPT, 0);
         }
         // Un posto resta vuoto: se no anello pieno e vuoto si confondono.
-        n.bus.w32(RX_RING + 8, SLOTS as u32 - 1);
-        n
+        self.bus.w32(RX_RING + 8, SLOTS as u32 - 1);
     }
 
     fn desc(&mut self, ring: usize, i: usize, buf: usize, flags: u32, info: u32) {
@@ -166,6 +185,31 @@ impl<B: Bus> Nhi<B> {
         Some(if good { (kind, len / 4 - 1) } else { (0, 0) })
     }
 
+    /// Un pacchetto che non risponde a nessuno: gli avvisi vanno confermati, se no il router li ripete.
+    /// Vero se lo era.
+    fn notice(&mut self, kind: u8, r: &[u32; 64], len: usize) -> bool {
+        if len < 3 {
+            return false;
+        }
+        let from = ((r[0] & 0x7FFF_FFFF) as u64) << 32 | r[1] as u64;
+        let head = [r[0] & 0x7FFF_FFFF, r[1]];
+        match (kind, r[2] as u8) {
+            (PLUG, _) => {
+                let (port, gone) = (r[2] as u8 & 0x3F, r[2] >> 31 != 0);
+                self.send(ERROR, &[head[0], head[1], 7 | (port as u32) << 8 | (2 + gone as u32) << 30]);
+                if self.plugs.len() < PLUGS {
+                    self.plugs.push((from, port, gone));
+                }
+            }
+            // Avvisi di schermi e di risveglio: qui non interessano a nessuno.
+            (ERROR, 32 | 35..=37) => self.send(NOTICE_ACK, &head),
+            // Errori di passaggio sul cavo.
+            (ERROR, 1 | 12 | 13 | 33 | 34 | 38 | 39) => {}
+            _ => return false,
+        }
+        true
+    }
+
     /// Una richiesta e la sua risposta. Ritorna la porta scritta nella risposta.
     fn ask(&mut self, kind: u8, route: u64, space: u8, port: u8, offset: u16, data: &mut [u32]) -> Result<u8, Error> {
         let addr = offset as u32 | (data.len() as u32) << 13 | (port as u32) << 19 | (space as u32) << 25 | self.seq << 27;
@@ -181,6 +225,9 @@ impl<B: Bus> Nhi<B> {
         let mut r = [0; 64];
         while self.bus.now_us() < end {
             let Some((got, len)) = self.recv(&mut r) else { continue };
+            if self.notice(got, &r, len) {
+                continue;
+            }
             // Solo le risposte (bit alto) di chi abbiamo chiamato; gli avvisi si ignorano.
             let from = ((r[0] & 0x7FFF_FFFF) as u64) << 32 | r[1] as u64;
             if len < 3 || r[0] >> 31 == 0 || from != route {
