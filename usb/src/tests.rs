@@ -6,7 +6,7 @@ use crate::desc::{self, Transfer};
 use crate::discover::discover;
 use crate::pipe::{Pipes, XferError};
 use crate::setup::{self, Setup};
-use crate::{cdc, msc, registry};
+use crate::{cdc, msc, registry, uas};
 use haiku_serial::{Line, Serial};
 use std::vec::Vec;
 
@@ -14,7 +14,7 @@ use std::vec::Vec;
 const ALL: &[AtomId] = &[
     AtomId::Control, AtomId::BulkIn, AtomId::BulkOut, AtomId::InterruptIn, AtomId::InterruptOut, AtomId::IsoIn,
     AtomId::IsoOut, AtomId::HidDesc, AtomId::BootSubclass, AtomId::CdcUnionDesc, AtomId::HidBootKeyboard,
-    AtomId::HidBootMouse, AtomId::HidReport, AtomId::MscBot, AtomId::Scsi, AtomId::CdcAcm, AtomId::Hub,
+    AtomId::HidBootMouse, AtomId::HidReport, AtomId::MscBot, AtomId::Uas, AtomId::Scsi, AtomId::CdcAcm, AtomId::Hub,
     AtomId::Audio, AtomId::Video, AtomId::Printer, AtomId::IppUsb, AtomId::Ptp, AtomId::Adb, AtomId::Raw,
 ];
 
@@ -98,6 +98,10 @@ struct Fake {
     protected: bool,
     no_cache: bool,
     syncs: u32,
+    /// UAS: comandi insieme (0 = non è UAS), quanti gruppi e il più grande; disco da 2^33 blocchi.
+    depth: usize,
+    groups: Vec<usize>,
+    huge: bool,
     // CDC.
     line: Option<[u8; 7]>,
     lines: u16,
@@ -122,6 +126,9 @@ impl Fake {
             protected: false,
             no_cache: false,
             syncs: 0,
+            depth: 0,
+            groups: Vec::new(),
+            huge: false,
             line: None,
             lines: 0,
             sent: Vec::new(),
@@ -186,6 +193,25 @@ impl Fake {
             msc::TEST_UNIT_READY => vec![],
             // Come su un disco vero, leggere l'errore lo cancella.
             msc::REQUEST_SENSE => core::mem::take(&mut self.sense).to_vec(),
+            msc::READ_CAPACITY_10 if self.huge => vec![0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 2, 0],
+            msc::SERVICE_IN_16 => {
+                let mut r = (HUGE - 1).to_be_bytes().to_vec();
+                r.extend([0, 0, 2, 0]);
+                r.resize(32, 0);
+                r
+            }
+            // Oltre 2^32 blocchi: qui l'indirizzo si ripiega sui 64 che ci sono davvero.
+            msc::READ_16 => {
+                let lba = u64::from_be_bytes(cb[2..10].try_into().unwrap());
+                assert!(lba + 1 > 1 << 32 && lba < HUGE);
+                let (at, n) = ((lba % 64) as usize, cb[13] as usize);
+                self.disk[at * 512..(at + n) * 512].to_vec()
+            }
+            msc::WRITE_16 => {
+                let lba = u64::from_be_bytes(cb[2..10].try_into().unwrap());
+                self.out = Some(((lba % 64) as usize * 512, cb[13] as usize * 512));
+                vec![]
+            }
             msc::READ_CAPACITY_10 => vec![0, 0, 0, 63, 0, 0, 2, 0],
             msc::READ_10 => {
                 let lba = u32::from_be_bytes([cb[2], cb[3], cb[4], cb[5]]) as usize;
@@ -291,6 +317,53 @@ impl Pipes for Fake {
     fn reset_endpoint(&mut self, _ep: u8) -> Result<(), XferError> {
         Ok(())
     }
+
+    fn uas_depth(&self) -> usize {
+        self.depth.max(1)
+    }
+
+    /// Lo stesso disco visto da UAS: ogni comando passa da `scsi`, l'errore arriva con lo stato.
+    fn uas(&mut self, jobs: &mut [uas::Job]) -> Result<(), XferError> {
+        if self.depth == 0 {
+            return Err(XferError::Io);
+        }
+        assert!(jobs.len() <= self.depth);
+        self.groups.push(jobs.len());
+        for (k, j) in jobs.iter_mut().enumerate() {
+            assert_eq!((j.cmd[0], j.tag() as usize), (1, k + 1));
+            let (len, input) = match &j.data {
+                uas::Move::None => (0, false),
+                uas::Move::In(b) => (b.len(), true),
+                uas::Move::Out(b) => (b.len(), false),
+            };
+            let w = msc::cbw(1, len as u32, input, 0, &j.cmd[16..]);
+            self.scsi(&w);
+            let bad = self.csw.take().unwrap()[12] != 0;
+            match &mut j.data {
+                uas::Move::In(b) => {
+                    b[..self.reply.len()].copy_from_slice(&self.reply);
+                    j.got = self.reply.len();
+                }
+                uas::Move::Out(b) => {
+                    if let Some((at, n)) = self.out.take() {
+                        self.disk[at..at + n].copy_from_slice(&b[..n]);
+                        j.got = n;
+                    }
+                }
+                uas::Move::None => {}
+            }
+            self.reply.clear();
+            j.status[0] = 3;
+            j.status[2..4].copy_from_slice(&j.cmd[2..4]);
+            j.status_len = 16;
+            if bad {
+                j.status[6] = 2;
+                j.status[16..34].copy_from_slice(&core::mem::take(&mut self.sense));
+                j.status_len = 34;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -382,7 +455,7 @@ fn disco_bulk_only_scoperta_e_lettura() {
     let mut pages = [0u8; 8];
     assert_eq!(disk.vpd_pages(&mut f, &mut pages), 3);
     // Comandi che scrivono: rifiutati dall'atomo in sola lettura.
-    let mut bot = disk.bot;
+    let msc::Link::Bot(mut bot) = disk.link else { panic!() };
     assert_eq!(bot.command(&mut f, &[0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0], msc::Data::None), Err(msc::Error::Refused));
     // Registro: blocco leggibile e ritrovabile per identità.
     let mut out = [0u8; 2048];
@@ -547,4 +620,78 @@ fn stampante_ptp_adb_e_ripiego_grezzo() {
     assert_eq!(compose(&d, &one(7, 1, 4, &[&o]), ALL).units().next().unwrap().class_atom(), Some(AtomId::Raw));
     // Stessa classe vendor, altra terna (es. fastboot, protocollo 3): non è ADB.
     assert_eq!(compose(&d, &one(0xFF, 0x42, 3, &[&i, &o]), ALL).units().next().unwrap().function, Function::Vendor);
+}
+
+const HUGE: u64 = 1 << 33;
+
+/// Interfaccia di un disco vero: Bulk-Only nell'impostazione 0, UAS nella 1.
+fn uas_config() -> Vec<u8> {
+    let tubo = |a: u8, id: u8| [&ep(a, 2, 1024, 0)[..], &[6, 0x30, 15, 5, 0, 0], &[4, 0x24, id, 0]].concat();
+    let (cmd, st, i, o) = (tubo(0x04, 1), tubo(0x83, 2), tubo(0x81, 3), tubo(0x02, 4));
+    config(1, &[&iface(0, 0, 2, 8, 6, 0x50), &ep(0x81, 2, 1024, 0), &ep(0x02, 2, 1024, 0), &iface(0, 1, 4, 8, 6, 0x62), &cmd, &st, &i, &o])
+}
+
+#[test]
+fn uas_si_sceglie_da_solo_e_ripiega() {
+    let c = desc::parse_config(&uas_config()).unwrap();
+    let t = uas::Tubes::find(&c, 0).unwrap();
+    assert_eq!((t.alt, t.cmd.addr, t.status.addr, t.data_in.addr, t.data_out.addr), (1, 0x04, 0x83, 0x81, 0x02));
+    assert_eq!(t.streams(), 32);
+    let (d, _) = desc::parse_device(&device(0, 0x300, 1, 1)).unwrap();
+    let con = *compose(&d, &c, ALL).ready().next().unwrap();
+    assert!(con.has(AtomId::Uas) && con.has(AtomId::Scsi) && !con.has(AtomId::MscBot));
+    let senza: Vec<AtomId> = ALL.iter().copied().filter(|a| *a != AtomId::Uas).collect();
+    let bot = *compose(&d, &c, &senza).ready().next().unwrap();
+    assert!(bot.has(AtomId::MscBot) && bot.ep(AtomId::BulkIn).unwrap().addr == 0x81);
+    // Un tubo di troppo o al verso sbagliato: niente UAS.
+    let mut storto = uas_config();
+    let k = storto.windows(4).position(|w| w == [4, 0x24, 2, 0]).unwrap();
+    storto[k + 2] = 1;
+    assert!(uas::Tubes::find(&desc::parse_config(&storto).unwrap(), 0).is_none());
+}
+
+#[test]
+fn uas_a_gruppi_e_i_falliti_si_rifanno() {
+    let mut f = Fake::new(device(0, 0x300, 1, 1), uas_config());
+    f.depth = 4;
+    let mut disk = msc::open_uas(&mut f).unwrap();
+    assert_eq!((disk.blocks, disk.link.command(&mut f, &[msc::WRITE_10, 0, 0, 0, 0, 0, 0, 0, 1, 0], msc::Data::None)), (64, Err(msc::Error::Refused)));
+    // 11 blocchi a pezzi da 2: gruppi da 4 e 2 (l'ultimo pezzo è di uno).
+    f.groups.clear();
+    let mut b = vec![0u8; 11 * 512];
+    disk.transfer(&mut f, 3, msc::Data::In(&mut b), 1024).unwrap();
+    assert_eq!((b, &f.groups[..]), (f.disk[3 * 512..14 * 512].to_vec(), &[4, 2][..]));
+    // Senza permesso non si scrive nemmeno a gruppi.
+    let dati: Vec<u8> = (0..4096).map(|i| (i / 7) as u8).collect();
+    let prima = f.disk.clone();
+    assert_eq!(disk.transfer(&mut f, 8, msc::Data::Out(&dati), 1024), Err(msc::Error::Refused));
+    assert_eq!(f.disk, prima);
+    assert!(disk.enable_write(&mut f));
+    // Una "unit attention" colpisce il primo del gruppo: si rifà solo quello.
+    (f.attention, f.groups) = (true, Vec::new());
+    disk.transfer(&mut f, 8, msc::Data::Out(&dati), 1024).unwrap();
+    assert_eq!(f.disk[8 * 512..16 * 512], dati[..]);
+    assert_eq!(f.groups, [4, 1]);
+    // Oltre la fine: errore, e niente oltre.
+    assert_eq!(disk.transfer(&mut f, 60, msc::Data::Out(&dati), 1024), Err(msc::Error::Short));
+}
+
+#[test]
+fn oltre_due_terabyte_si_usano_sedici_byte() {
+    for depth in [0, 4] {
+        let mut f = Fake::new(device(0, 0x300, 1, 1), uas_config());
+        (f.huge, f.depth) = (true, depth);
+        let mut disk = if depth == 0 { msc::open(&mut f, 0, 0x81, 0x02) } else { msc::open_uas(&mut f) }.unwrap();
+        assert_eq!((disk.blocks, disk.block_size), (HUGE, 512));
+        assert!(disk.enable_write(&mut f));
+        let mut b = [0u8; 1024];
+        disk.read(&mut f, (1 << 32) + 5, &mut b).unwrap();
+        assert_eq!(b, f.disk[5 * 512..7 * 512]);
+        disk.write(&mut f, HUGE - 2, &[7; 1024]).unwrap();
+        assert_eq!(f.disk[62 * 512..], [7; 1024]);
+        assert_eq!(disk.write(&mut f, HUGE - 1, &[7; 1024]), Err(msc::Error::Short));
+    }
+    // A cavallo del confine basta ancora il comando corto, poi serve il lungo.
+    assert_eq!(msc::Rw::new(false, (1 << 32) - 1, 1).cb().len(), 10);
+    assert_eq!(msc::Rw::new(false, (1 << 32) - 1, 2).cb().len(), 16);
 }

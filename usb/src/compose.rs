@@ -280,15 +280,23 @@ pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
             }
             0x08 => {
                 let mut c = Cand::new();
+                // UAS, se c'è in una delle impostazioni, poi Bulk-Only.
+                if let Some(t) = crate::uas::Tubes::find(cfg, i.number) {
+                    let mut c = Cand::new();
+                    c.eps(&[t.cmd, t.status, t.data_in, t.data_out]);
+                    c.push(AtomId::Uas, None);
+                    c.push(AtomId::Scsi, None);
+                    tries[0] = Some((c, Function::MassStorage));
+                }
                 if i.sub == 0x06 && i.proto == 0x50 {
                     c.ep(i.find(Transfer::Bulk, true));
                     c.ep(i.find(Transfer::Bulk, false));
                     c.push(AtomId::MscBot, None);
                     c.push(AtomId::Scsi, None);
-                    tries[0] = Some((c, Function::MassStorage));
-                } else {
+                    tries[1] = Some((c, Function::MassStorage));
+                } else if tries[0].is_none() {
                     let why = match i.proto {
-                        0x62 => "mass storage UAS: atomo assente",
+                        0x62 => "mass storage UAS: tubi mancanti",
                         0x00 | 0x01 => "mass storage CBI: atomo assente",
                         _ => "mass storage: solo SCSI su Bulk-Only",
                     };

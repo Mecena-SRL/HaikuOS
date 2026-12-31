@@ -85,6 +85,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("rmdir", "rmdir cartella..."),
     ("sed", "sed [-nEi] 's/da/a/g; 3d; /re/p; 2,5p; $d' [file...]"),
     ("seq", "seq [da [passo]] a"),
+    ("seriale", "seriale [apri PORTA [velocità] | leggi PORTA | scrivi PORTA testo... | chiudi PORTA]"),
     ("sh", "sh file.sh [argomenti]"),
     ("sha256sum", "sha256sum [file...]"),
     ("sha512sum", "sha512sum [file...]"),
@@ -1726,6 +1727,10 @@ impl Sh {
             "yes" => {
                 let s = if a.is_empty() { "y".into() } else { a.join(" ") };
                 (0..10_000).for_each(|_| io.say(&s));
+            }
+            "seriale" => {
+                let v: Vec<&str> = a.iter().map(String::as_str).collect();
+                io.out.extend(crate::seriali::comando(&v).ok_or_else(|| format!("uso: {}", usage(name)))??);
             }
             "seq" => {
                 let n: Vec<i64> = a.iter().map(|x| x.parse().map_err(|_| format!("numero non valido: {x}"))).collect::<Result<_, _>>()?;

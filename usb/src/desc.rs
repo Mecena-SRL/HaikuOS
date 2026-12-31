@@ -147,6 +147,8 @@ pub struct Endpoint {
     /// Dal compagno SuperSpeed: burst (0..=15) e attributi.
     pub ss_burst: u8,
     pub ss_attrs: u8,
+    /// UAS: a cosa serve il tubo (1 comandi, 2 stato, 3 dati in entrata, 4 in uscita); 0 se non è UAS.
+    pub uas_pipe: u8,
 }
 
 impl Endpoint {
@@ -312,7 +314,7 @@ pub fn parse_config(b: &[u8]) -> Result<Config, Error> {
                 if x[2] & 0x0F == 0 {
                     return Err(Error::BadType); // EP0 non si dichiara
                 }
-                f.eps[f.n_eps as usize] = Endpoint { addr: x[2], attrs: x[3], max_packet: le16(x, 4), interval: x[6], ss_burst: 0, ss_attrs: 0 };
+                f.eps[f.n_eps as usize] = Endpoint { addr: x[2], attrs: x[3], max_packet: le16(x, 4), interval: x[6], ss_burst: 0, ss_attrs: 0, uas_pipe: 0 };
                 f.n_eps += 1;
                 last_ep = true;
             }
@@ -328,6 +330,11 @@ pub fn parse_config(b: &[u8]) -> Result<Config, Error> {
                 let e = &mut f.eps[f.n_eps as usize - 1];
                 e.ss_burst = x[2].min(15);
                 e.ss_attrs = x[3];
+            }
+            // Pipe Usage: sta dopo l'endpoint (e il suo compagno SuperSpeed) di un'interfaccia UAS.
+            0x24 if last_ep && x.len() >= 4 && cur.is_some_and(|i| c.ifaces[i].class == 0x08 && c.ifaces[i].proto == 0x62) => {
+                let f = &mut c.ifaces[cur.ok_or(Error::BadType)?];
+                f.eps[f.n_eps as usize - 1].uas_pipe = x[2];
             }
             IAD => {
                 if x.len() < 8 {
