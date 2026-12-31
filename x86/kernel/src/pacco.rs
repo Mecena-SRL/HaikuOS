@@ -32,7 +32,7 @@ extern "C" fn pacco_sposta() {
 /// Il pacco, se è quello di questo kernel.
 pub fn monta() -> bool {
     // SAFETY: RAM tolta all'allocatore (`mem::first_free_page`): dopo `pacco_sposta` nessuno ci scrive.
-    haiku_sistema::monta(unsafe { core::slice::from_raw_parts(posto(), LEN) })
+    haiku_sistema::monta(unsafe { core::slice::from_raw_parts(posto(), LEN) }, |p, b, n| haiku_scarta::lzma::esatti(p, b, n, n))
 }
 
 /// Il pacco come sta in coda a `kernel.bin`: per l'installer, che lo ricompone.

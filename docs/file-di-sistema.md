@@ -8,6 +8,9 @@ e non cresce più quando si aggiunge un'app (28/12/2026).
 1. Nel sorgente: `haiku_sistema::grande!("../../apps/bin/x.elf")` (percorso relativo al sorgente).
 2. In `sistema/lista.txt`: `apps/bin/x.elf`. Se manca, il kernel non compila.
 
+Nel pacco un file viaggia compresso (LZMA, con `xz`) se così occupa meno di tre quarti: `grande!` lo scioglie
+la prima volta che serve e lo tiene in memoria. Chi lo usa non se ne accorge (31/12/2026: da 29 a 18 MB).
+
 Gli altri build (test, programmi a parte, ARM) includono il file come con `include_bytes!`.
 
 ## Com'è fatto
@@ -21,7 +24,7 @@ Gli altri build (test, programmi a parte, ARM) includono il file come con `inclu
 - Pacco mancante o rovinato: messaggio a schermo e fermo; lo slot in prova non viene confermato.
 
 ## Limiti
-- Pacco fino a 28 MB (il 29/12/2026 sono 25, con 4,5 di firmware Bluetooth): in memoria sta fra il kernel e il loader (68 MB), e `build.sh` si ferma se non ci sta.
+- Pacco: il 31/12/2026 sono 18 MB, con 4,5 di firmware Bluetooth. In memoria sta fra il kernel e il loader (68 MB), e `build.sh` si ferma se non ci sta.
 - Tutto in RAM dall'avvio, come prima. I file più grossi (modelli dell'IA) sono qui sotto.
 
 ## File grandi, letti solo quando servono

@@ -112,6 +112,11 @@ limite build/kernel.bin $((108 << 20)) "FS_LBA in mkimage.py"
 # Il loader scioglie il kernel a 1 MB, e quello compresso (col pacco in coda) lo tiene subito sotto di sé, a 68 MB:
 # non si devono toccare. Quanto occupano dopo lo controlla build.sh.
 limite build/kernel.nudo $((0x4400000 - 0x101000 - $(stat -c %s build/kernel.lz4))) "spazio fra kernel e loader"
+# L'aggiornamento (`mkrelease.sh`: lo slot senza microcodice): un sistema installato non ne scarica di più. Va visto qui,
+# prima di unire: nel rilascio è tardi. Un file finto, lungo uguale, per usare la stessa misura.
+truncate -s "$(tar --format=ustar -cf - -C build/esp $(cd build/esp && find boot -maxdepth 1 -type f ! -name 'ucode.tar*' | sort) | wc -c)" build/aggiornamento.tar
+limite build/aggiornamento.tar $((64 << 20)) "IMAGE_MAX e MAX_BODY_BYTES dei sistemi già installati"
+rm build/aggiornamento.tar
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS

@@ -793,7 +793,7 @@ const SQUEEZE_MAX: u64 = 1 << 24;
 
 /// Record di un file di `size` byte.
 fn blocks_of(size: u64) -> u64 {
-    (size + REC as u64 - 1) / REC as u64
+    size.div_ceil(REC as u64)
 }
 
 /// Oltre questa taglia un record vuole un posto suo; fino a qui sta dove sta un nodo, sigillo compreso.
@@ -3292,7 +3292,8 @@ impl Pool {
                 return Err(Error::BadSeal);
             }
             let a = (rec * REC as u64).max(off);
-            let b = ((rec + 1) * REC as u64).min(end);
+            // Di un file falso, lungo quasi 2^64, la fine dell'ultimo record trabocca.
+            let b = (rec + 1).saturating_mul(REC as u64).min(end);
             let (a, b) = ((a - rec * REC as u64) as usize, (b - rec * REC as u64) as usize);
             let have = &buf[a.min(buf.len())..b.min(buf.len())];
             out.extend_from_slice(have);
@@ -3313,7 +3314,7 @@ impl Pool {
         Self::may_grow(io, h, &st, size)?;
         let fk = Self::fkeys(io, h, ino)?;
         if size < st.size {
-            let keep = (size + REC as u64 - 1) / REC as u64;
+            let keep = size.div_ceil(REC as u64);
             let t = h.rw()?;
             for (k, _) in t.range(io, Key::new(ino, K_EXTENT, keep), Key::new(ino, K_EXTENT, u64::MAX))? {
                 t.remove(io, &k)?;
