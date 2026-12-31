@@ -14,6 +14,8 @@ guasti = ["std"]
 [dependencies]
 # Zstd dei record (MIT, no_std); la stessa libreria di Archivi.
 compcol = { version = "0.8.3", default-features = false, features = ["alloc", "zstd"] }
+# Dischi cifrati (`velo`): AES-NI se la CPU lo ha, se no senza tabelle (niente tempi che parlano).
+aes = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 kintsugi = { path = ".", features = ["std", "guasti"] }

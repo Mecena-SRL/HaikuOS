@@ -625,6 +625,90 @@ impl Tree {
     }
 }
 
+/// Un tratto di chiavi: da, fino a (escluso; `None`: in fondo).
+pub type Span = (Key, Option<Key>);
+
+/// Toglie i rami che non si leggono e ne segna i tratti in `holes`. Rende (il figlio resta, il figlio è cambiato).
+fn prune(io: &mut Io, c: &mut Child, cfg: &Cfg, span: Span, drops: &mut Vec<BlockPtr>, holes: &mut Vec<Span>) -> (bool, bool) {
+    let Ok(n) = load(io, c, cfg) else {
+        holes.push(span);
+        return (false, true);
+    };
+    let mut changed = false;
+    if n.level > 0 {
+        let mut i = 0;
+        let ends: Vec<Option<Key>> = n.keys.iter().skip(1).map(|k| Some(*k)).chain([span.1]).collect();
+        let starts: Vec<Key> = [span.0].into_iter().chain(n.keys.iter().skip(1).copied()).collect();
+        for s in starts.into_iter().zip(ends) {
+            let (keep, new) = prune(io, &mut n.kids[i], cfg, s, drops, holes);
+            changed |= new;
+            if keep {
+                i += 1;
+            } else {
+                n.keys.remove(i);
+                n.kids.remove(i);
+            }
+        }
+        if changed {
+            n.touch(drops);
+        }
+        if n.kids.is_empty() {
+            return (false, true);
+        }
+    }
+    // Un ramo sano torna sul disco: in memoria resta solo ciò che si ricuce.
+    if let (false, Some(o)) = (n.dirty, n.orig) {
+        *c = Child::Disk(o);
+    }
+    (true, changed)
+}
+
+/// Gli elementi del tratto che si leggono ancora; ciò che non si legge va in `holes`.
+pub fn gather(io: &mut Io, p: &BlockPtr, crypt: Option<&Keys>, span: Span, out: &mut Vec<(Key, Vec<u8>)>, holes: &mut Vec<Span>) {
+    let node = io.read(p, crypt).and_then(|b| Node::decode(&b, *p));
+    let Some(n) = node.ok().filter(|n| n.level == p.level) else {
+        holes.push(span);
+        return;
+    };
+    let past = |k: &Key| span.1.is_some_and(|h| *k >= h);
+    if n.level == 0 {
+        out.extend(n.keys.into_iter().zip(n.vals).filter(|(k, _)| *k >= span.0 && !past(k)));
+        return;
+    }
+    for (i, c) in n.kids.iter().enumerate() {
+        let (lo, hi) = (if i == 0 { span.0 } else { n.keys[i] }, n.keys.get(i + 1).copied());
+        if past(&lo) || hi.is_some_and(|h| h <= span.0) {
+            continue;
+        }
+        let Child::Disk(c) = c else { continue };
+        let hi = if hi.is_some_and(|h| !past(&h)) { hi } else { span.1 };
+        gather(io, c, crypt, (lo.max(span.0), hi), out, holes);
+    }
+}
+
+impl Tree {
+    /// Rimette in piedi un albero rovinato, solo in memoria: i rami illeggibili si tolgono e il loro tratto si
+    /// riempie dalle altre versioni dello stesso albero (`spare`, dalla migliore). Rende quanti erano i tratti
+    /// illeggibili e quelli rimasti vuoti.
+    pub fn mend(&mut self, io: &mut Io, spare: &[BlockPtr]) -> Result<(usize, Vec<Span>), Error> {
+        let mut holes = Vec::new();
+        if !prune(io, &mut self.root, &self.cfg, (Key::MIN, None), &mut self.drops, &mut holes).0 {
+            self.root = Child::Mem(Box::new(Node::leaf()));
+        }
+        let found = holes.len();
+        for p in spare {
+            for span in core::mem::take(&mut holes) {
+                let mut items = Vec::new();
+                gather(io, p, self.cfg.crypt.as_ref(), span, &mut items, &mut holes);
+                for (k, v) in items {
+                    self.insert(io, k, v)?;
+                }
+            }
+        }
+        Ok((found, holes))
+    }
+}
+
 /// Visita l'albero su disco senza chiavi: `f` riceve ogni puntatore (nodi e dati) e decide se
 /// scendere (falso = sottoalbero già visto, si salta: i sottoalberi condivisi si visitano una volta).
 pub fn walk(io: &mut Io, root: &BlockPtr, f: &mut dyn FnMut(&BlockPtr) -> bool) -> Result<(), Error> {

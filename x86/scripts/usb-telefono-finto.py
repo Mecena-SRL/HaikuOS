@@ -4,7 +4,7 @@ ascolto sulla rete per il vero `adb` (così si controlla che il finto si comport
 Chiede il permesso la prima volta e ricorda le chiavi; ha una shell con pochi comandi e una scheda SD.
 Fa anche la fotocamera (PTP, senza memorie), come quasi tutti: foto e comandi sullo stesso cavo.
 
-    usb-telefono-finto.py presa.sock [--consenso S] [--vecchio] [--solo-adb]
+    usb-telefono-finto.py presa.sock [--consenso S] [--vecchio] [--solo-adb] [--muto]
     usb-telefono-finto.py --rete PORTA     poi: adb connect 127.0.0.1:PORTA
 """
 import argparse, base64, os, select, socket, struct, time
@@ -13,6 +13,7 @@ a = argparse.ArgumentParser()
 a.add_argument("sock", nargs="?"); a.add_argument("--rete", type=int)
 a.add_argument("--consenso", type=float, default=0, help="secondi che la persona ci mette a toccare Consenti")
 a.add_argument("--vecchio", action="store_true", help="senza shell v2: niente codice d'uscita")
+a.add_argument("--muto", action="store_true", help="non risponde mai a chi gli chiede le memorie")
 a.add_argument("--solo-adb", action="store_true", help="senza fotocamera")
 a = a.parse_args()
 say = lambda *x: print("[telefono]", *x, flush=True)
@@ -163,7 +164,7 @@ def give(ep, d=None):
 
 def ptp(d):
     n, kind, op, tid = struct.unpack("<IHHI", d[:12])
-    say(f"ptp {op:#x} {time.monotonic() % 1000:.1f}")
+    if a.muto and op == 0x1004: return say("chiede le memorie")
     s = lambda t: bytes([len(t) + 1]) + (t + "\0").encode("utf-16le")
     data = {0x1001: struct.pack("<HIH", 100, 6, 100) + b"\0" + struct.pack("<HIHHHIIIII", 0, 3, 0x1001, 0x1002, 0x1004, 0, 0, 0, 0, 0)[:-4] + s("Haiku") + s(MODEL) + s("1") + s("1"), 0x1004: struct.pack("<I", 0)}.get(op)
     if data is not None: give(0x81, struct.pack("<IHHI", 12 + len(data), 2, op, tid) + data)

@@ -2467,7 +2467,11 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()), cover: |a, now, _| match a {
+        haiku_disks::pool::Cover::Encrypt => Ok(Some("0123-4567-89AB-CDEF-GHJK-MNPQ".into())),
+        _ if now != "segreta1" => Err("la password di adesso non è quella".into()),
+        _ => Ok(None),
+    } });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2656,6 +2660,79 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ogni ora")), "{:?}", m.status);
+}
+
+/// La cifratura di tutto il pool da Dischi: due volte la password, poi la chiave di recupero; dopo, cambiarla o
+/// togliere la cifratura chiede quella di adesso. Anche sulla PSP tutto sta nella finestra.
+#[test]
+fn dischi_cifra_il_pool() {
+    use haiku_desk::apps::dischi::{CIFRA, D_AGAIN, D_NAME, D_OK, D_PASS, D_PROT, POOL};
+    use haiku_disks::app::Dialog;
+    use haiku_disks::pool::{Cover, Covered};
+    dischi_di_prova();
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let mut d = desk(w, h);
+        let id = d.open(AppKind::Disks, None);
+        d.settle();
+        dframe(&mut d);
+        let scrivi = |d: &mut Desk, t: &str| {
+            for c in t.chars() {
+                d.key(Key::Char(c), Mods::NONE);
+            }
+            dframe(d);
+        };
+        let foto = |d: &mut Desk, n: &str| {
+            if let Ok(dir) = std::env::var("FOTO") {
+                let mut b = vec![0u32; (w * h) as usize];
+                d.frame(&mut b, w as usize);
+                let px: Vec<u8> = b.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+                std::fs::write(format!("{dir}/cifra-{w}-{n}.ppm"), [format!("P6 {w} {h} 255\n").as_bytes(), &px].concat()).unwrap();
+            }
+        };
+        let entro = |d: &mut Desk, v: &[u16]| {
+            let f = d.frame_of(id).unwrap();
+            for a in v {
+                let r = dischi(d, id).hit(*a).unwrap_or_else(|| panic!("{w}: manca {a}"));
+                assert!(r.x >= f.x && r.r() <= f.r() && r.y >= f.y && r.b() <= f.b(), "{w}: {a} {r:?} fuori da {f:?}");
+            }
+        };
+        dclick(&mut d, id, POOL);
+        dclick(&mut d, id, CIFRA);
+        entro(&mut d, &[D_PASS, D_AGAIN, D_OK]);
+        // Il fuoco è già sulla password; troppo corta o diversa non passa.
+        scrivi(&mut d, "segreta");
+        dclick(&mut d, id, D_OK);
+        scrivi(&mut d, "1");
+        d.key(Key::Down, Mods::NONE);
+        scrivi(&mut d, "segreta2");
+        dclick(&mut d, id, D_OK);
+        let m = dischi(&mut d, id).m.as_ref().unwrap();
+        assert!(matches!(m.dialog, Dialog::Cover { act: Cover::Encrypt, .. }) && m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+        d.key(Key::Backspace, Mods::NONE);
+        scrivi(&mut d, "1");
+        foto(&mut d, "chiede");
+        dclick(&mut d, id, D_OK);
+        let m = dischi(&mut d, id).m.as_ref().unwrap();
+        assert!(matches!(&m.dialog, Dialog::Secret(k) if k.starts_with("0123-")), "{:?} {:?}", m.dialog, m.status);
+        foto(&mut d, "chiave");
+        dclick(&mut d, id, D_OK);
+        // Cifrato: le tre cose che si possono fare.
+        dischi(&mut d, id).m.as_mut().unwrap().pool.cover = Some(Covered { on: true, percent: 42 });
+        dframe(&mut d);
+        foto(&mut d, "avanza");
+        dclick(&mut d, id, CIFRA);
+        entro(&mut d, &[D_PROT, D_NAME, D_PASS, D_AGAIN, D_OK]);
+        foto(&mut d, "cambia");
+        dclick(&mut d, id, D_PROT);
+        dclick(&mut d, id, D_PROT);
+        entro(&mut d, &[D_PROT, D_NAME, D_OK]);
+        assert!(dischi(&mut d, id).hit(D_PASS).is_none());
+        dclick(&mut d, id, D_NAME);
+        scrivi(&mut d, "altra");
+        dclick(&mut d, id, D_OK);
+        let m = dischi(&mut d, id).m.as_ref().unwrap();
+        assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| s.1 && s.0.contains("non è quella")), "{:?}", m.status);
+    }
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);

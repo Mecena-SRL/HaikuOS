@@ -336,6 +336,10 @@ impl DevSlot {
         self.mark_used(a, n);
         true
     }
+    /// Un tratto libero lungo `n`, senza prenderlo.
+    pub(crate) fn gap(&self, n: u64) -> Option<u64> {
+        self.avail.find(n, self.cursor.min(self.limit), self.limit).or_else(|| self.avail.find(n, LABEL, self.limit))
+    }
     /// Occupazione in percentuale.
     pub fn used_pct(&self) -> u64 {
         (self.blocks - self.free) * 100 / self.blocks.max(1)

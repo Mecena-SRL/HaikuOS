@@ -900,6 +900,7 @@ dependencies = [
 name = "kintsugi"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "compcol",
  "kintsugi",
 ]

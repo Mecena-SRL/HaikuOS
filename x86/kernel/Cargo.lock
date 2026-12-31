@@ -526,6 +526,7 @@ name = "haiku-adb"
 version = "0.1.0"
 dependencies = [
  "haiku-usb",
+ "rand_chacha",
  "rsa",
 ]
 
@@ -1467,6 +1468,7 @@ dependencies = [
 name = "kintsugi"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "compcol",
 ]
 
