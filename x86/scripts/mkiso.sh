@@ -67,7 +67,7 @@ mkdir -p build/sb && openssl x509 -in "$HAIKU_SB_CERT" -outform der -out build/s
 # (come slot.tar degli aggiornamenti, docs/aggiornamenti.md §4).
 rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/boot/grub
 grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI \
-    part_gpt fat normal search test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain smbios reboot halt serial \
+    part_gpt fat normal search probe test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain smbios reboot halt serial \
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
@@ -117,7 +117,7 @@ limite build/kernel.nudo $((0x4400000 - 0x101000 - $(stat -c %s build/kernel.lz4
 mkdir -p build/bios build/esp/BIOS
 printf '%s\n' 'search --no-floppy --label HAIKUOS --set=root' 'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/bios/early.cfg
 grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k build/boot.pub -p /boot/grub -o build/bios/core.img \
-    biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
+    biosdisk part_gpt fat normal configfile search search_label probe test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 # Firmware e microcodice sono già in memoria coi loro moduli: l'installer li prende da lì.

@@ -84,9 +84,14 @@ Con la voce «protezione DMA», chi è attaccato a una presa esterna già all'ac
 - **Senza una IOMMU sicura:** restano spenti, tastiera del dock compresa. Si riavvia con la voce normale.
 - **Schermo su una scheda esterna:** la scheda resta accesa, perché è lì che si vede il sistema, ma non fa DMA. Il resto di quel dock non parte.
 - **Voce normale:** nulla cambia, valgono come interni. Il log avvisa.
-- **Sistema avviato da un SSD Thunderbolt o da una chiavetta nel dock:** con la protezione quel disco è esterno. Non si monta da solo e le impostazioni non si salvano: **usa la voce normale**. Non provato.
+- **HaikuOS installato su un SSD esterno:** GRUB passa al kernel il GUID della partizione da cui è partito. Il disco che ce l'ha si monta come uno interno, ma sempre dalla sua finestra, e gli aggiornamenti lo trovano. Il GUID è casuale: un disco estraneo non può fingersi quello di sistema.
+  - Dopo S3 il disco si ricollega prima che qualcuno lo usi. A una richiesta di rimozione (pulsante dello slot) resta acceso.
+  - Senza una IOMMU sicura non si monta. Il kernel lo dice, e non crea un sistema nuovo su un altro disco vuoto. Si riavvia con la voce normale.
+  - Chi ha installato prima di questa versione ha un GRUB che non passa il GUID: deve usare la voce normale, o reinstallare.
+  - Staccare il cavo a sistema acceso equivale a togliere il disco di sistema: non provato.
+- **Chiavetta live nel dock:** il sistema è già tutto in memoria. I file grandi (modelli dell'IA) si leggono dalla chiavetta quando arriva: non provato.
 
-Prova: `test-pcie-avvio.sh`, con una tabella ACPI fatta come quella dei portatili (`porte-esterne.py`).
+Prove: `test-avvio-esterno.sh` (installazione vera su un SSD esterno, UEFI e BIOS) e `test-pcie-avvio.sh`, con una tabella ACPI fatta come quella dei portatili (`porte-esterne.py`).
 
 ### Come si accende
 
