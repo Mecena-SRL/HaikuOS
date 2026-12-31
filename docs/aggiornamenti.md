@@ -28,6 +28,7 @@ Variabili di `grubenv`:
 |---|---|---|
 | `haiku_slot` | kernel, dopo l'avvio sano | slot buono (`a`/`b`) |
 | `haiku_try` | kernel, dopo uno scaricamento verificato | slot da provare **una** volta |
+| `haiku_dma` | GRUB (`1`, `2`, `n`) e kernel (vuoto) | avvii con la protezione DMA che non sono arrivati alla scrivania; `n` = spenta ([thunderbolt-usb4.md](thunderbolt-usb4.md) §4) |
 | `haiku_boot` | GRUB, prima di avviare | slot avviato ora |
 
 ## 3. Avvio e ritorno indietro

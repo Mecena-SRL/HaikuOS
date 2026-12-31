@@ -35,13 +35,15 @@ pub struct Env {
     pub boot: Option<u8>,
     /// Ultimo slot provato (lo scrive GRUB col tentativo): se non è quello avviato, la prova è fallita.
     pub tried: Option<u8>,
+    /// Protezione DMA: `1` o `2` avvii che non sono (ancora) arrivati alla scrivania, `n` spenta da GRUB.
+    pub dma: Option<u8>,
 }
 
 impl Env {
     /// Blocco `grubenv` di 1024 byte, riempito di `#` come fa GRUB.
     pub fn block(&self) -> Vec<u8> {
         let c = |o: Option<u8>| o.map(|b| (b as char).to_string()).unwrap_or_default();
-        let mut v = format!("# GRUB Environment Block\nhaiku_slot={}\nhaiku_try={}\nhaiku_boot={}\nhaiku_tried={}\n", self.slot as char, c(self.try_), c(self.boot), c(self.tried)).into_bytes();
+        let mut v = format!("# GRUB Environment Block\nhaiku_slot={}\nhaiku_try={}\nhaiku_boot={}\nhaiku_tried={}\nhaiku_dma={}\n", self.slot as char, c(self.try_), c(self.boot), c(self.tried), c(self.dma)).into_bytes();
         v.resize(1024, b'#');
         v
     }
@@ -57,6 +59,7 @@ impl Env {
                 Some(("haiku_try", v)) => e.try_ = one(v),
                 Some(("haiku_boot", v)) => e.boot = one(v),
                 Some(("haiku_tried", v)) => e.tried = one(v),
+                Some(("haiku_dma", v)) => e.dma = matches!(v, "1" | "2" | "n").then(|| v.as_bytes()[0]),
                 _ => {}
             }
         }
@@ -128,6 +131,16 @@ pub fn arm(d: &Dev, s: u8) -> Result<(), ()> {
     let mut e = read(d).ok_or(())?;
     e.try_ = Some(s);
     write(d, &e)
+}
+
+/// La scrivania c'è. `on`: la protezione DMA è accesa, quindi ha funzionato e il conto riparte. Vero se invece
+/// l'ha spenta GRUB, dopo due avvii non riusciti.
+pub fn started(d: &Dev, on: bool) -> bool {
+    let Some(mut e) = read(d) else { return false };
+    if on && e.dma.take().is_some() {
+        let _ = write(d, &e);
+    }
+    !on && e.dma == Some(b'n')
 }
 
 /// Esito di `confirm`.

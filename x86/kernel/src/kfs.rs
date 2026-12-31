@@ -285,11 +285,11 @@ pub fn boot() {
     for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && (!e.external || e.system)) {
         classify(i, &e.name, &e.dev, &mut roles);
     }
-    // Partiti da un disco che la protezione tiene spento: senza questo, il sistema se ne farebbe uno nuovo su
+    // Partiti da un disco esterno che non è arrivato: senza questo, il sistema se ne farebbe uno nuovo su
     // un disco vuoto qualunque.
     if crate::iommu::wanted() && crate::hotdisk::system_part().is_some_and(|g| !s.disks.iter().any(|e| (!e.external || e.system) && has_part(&e.dev, g))) {
         kprintln!("[avviso] Kintsugi: il disco da cui sono partito non c'è: file system di sistema spento, nessun disco toccato");
-        s.alerts.push(("Il disco di sistema non si può usare".into(), "È collegato da fuori e questo computer non può proteggere la memoria: riavvia e scegli «HaikuOS»".into()));
+        s.alerts.push(("Il disco di sistema non si può usare".into(), "È collegato da fuori e non risponde: riavvia e scegli «HaikuOS (senza protezione DMA)»".into()));
         return;
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");

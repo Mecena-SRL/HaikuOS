@@ -405,7 +405,7 @@ mod pc {
     fn allow(num: u32) -> Result<(), &'static str> {
         // Senza una IOMMU sicura (interrupt compresi) `pcie.rs` lo terrebbe spento, ma il collegamento sarebbe già aperto: meglio di no.
         if !crate::pcie::protected() {
-            return Err("serve la protezione DMA: riavvia e scegli «HaikuOS (protezione DMA, in prova)»");
+            return Err("serve la protezione DMA: accendi VT-d o IOMMU nel BIOS e avvia «HaikuOS»");
         }
         let (n, id) = ((num.wrapping_sub(1) as usize) % MAX, num.wrapping_sub(1) / MAX as u32 + 1);
         let ok = match st().all.get_mut(n).map(|p| &mut p.stage) {

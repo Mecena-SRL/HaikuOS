@@ -2621,7 +2621,7 @@ const EN: &[(&str, &str)] = &[
     ("secondi", "seconds"),
     ("semplice", "simple"),
     ("senza voce", "no vocals"),
-    ("serve la protezione DMA: riavvia e scegli «HaikuOS (protezione DMA, in prova)»", "DMA protection is needed: restart and choose “HaikuOS (protezione DMA, in prova)”"),
+    ("serve la protezione DMA: accendi VT-d o IOMMU nel BIOS e avvia «HaikuOS»", "DMA protection is needed: turn on VT-d or IOMMU in the BIOS and start “HaikuOS”"),
     ("si accorge di quel che colleghi", "notices what you plug in"),
     ("si sta collegando", "connecting"),
     ("si è scollegato", "it disconnected"),

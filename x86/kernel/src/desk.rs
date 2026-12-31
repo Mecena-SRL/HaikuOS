@@ -579,6 +579,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts(" ms dall'accensione, memoria usata ");
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
+                if crate::update::started() {
+                    d.notify(haiku_desk::app::AppKind::Settings, "Protezione dai dispositivi esterni spenta", "Due avvii di fila non sono riusciti. Per riaccenderla scegli dal menu di avvio «HaikuOS (riprova la protezione DMA)»");
+                }
             }
             accounts_save(&mut d);
             server_save(&mut d);

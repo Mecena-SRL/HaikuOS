@@ -77,17 +77,15 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 
 ### Dispositivi già collegati all'avvio
 
-Con la voce «protezione DMA», chi è attaccato a una presa esterna già all'accensione vale come appena inserito.
+Con la protezione accesa, chi è attaccato a una presa esterna già all'accensione vale come appena inserito.
 
 - **Chi è esterno:** le porte che il firmware dichiara (`ExternalFacingPort`, letto dall'AML) e le porte con slot dei controller Thunderbolt di Intel.
 - **Quando:** prima di ogni driver PCI (`pcie::early`). La IOMMU nega il DMA a quei bus, e i driver di avvio non li vedono. Quando parte la scrivania, dischi, dock e USB ricevono la loro finestra.
-- **Senza una IOMMU sicura:** restano spenti, tastiera del dock compresa. Si riavvia con la voce normale.
+- **Senza una IOMMU sicura** (PC che non ce l'ha, spenta nel BIOS, o voce «senza protezione DMA»): valgono come interni, e il log avvisa. Spegnerli toglierebbe tastiera e disco a chi usa un dock. Chi arriva **dopo** l'avvio resta bloccato.
 - **Schermo su una scheda esterna:** la scheda resta accesa, perché è lì che si vede il sistema, ma non fa DMA. Il resto di quel dock non parte.
-- **Voce normale:** nulla cambia, valgono come interni. Il log avvisa.
 - **HaikuOS installato su un SSD esterno:** GRUB passa al kernel il GUID della partizione da cui è partito. Il disco che ce l'ha si monta come uno interno, ma sempre dalla sua finestra, e gli aggiornamenti lo trovano. Il GUID è casuale: un disco estraneo non può fingersi quello di sistema.
   - Dopo S3 il disco si ricollega prima che qualcuno lo usi. A una richiesta di rimozione (pulsante dello slot) resta acceso.
-  - Senza una IOMMU sicura non si monta. Il kernel lo dice, e non crea un sistema nuovo su un altro disco vuoto. Si riavvia con la voce normale.
-  - Chi ha installato prima di questa versione ha un GRUB che non passa il GUID: deve usare la voce normale, o reinstallare.
+  - Se con la protezione accesa il disco non risponde, il kernel lo dice e non crea un sistema nuovo su un altro disco vuoto.
   - Staccare il cavo a sistema acceso equivale a togliere il disco di sistema: non provato.
 - **Chiavetta live nel dock:** il sistema è già tutto in memoria. I file grandi (modelli dell'IA) si leggono dalla chiavetta quando arriva: non provato.
 
@@ -95,7 +93,12 @@ Prove: `test-avvio-esterno.sh` (installazione vera su un SSD esterno, UEFI e BIO
 
 ### Come si accende
 
-Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce normale la IOMMU resta spenta e ogni dispositivo inserito resta bloccato.
+È accesa di serie, con la voce **«HaikuOS»** (dal 31/12/2026). Nessun PC vero l'ha ancora provata: per questo ci sono due uscite.
+
+- **Da sola:** GRUB conta gli avvii in `haiku_dma` (`grubenv`), e il kernel azzera il conto quando la scrivania c'è. Dopo due avvii di fila non riusciti, il terzo parte senza protezione e un avviso lo dice. Anche spegnere il PC due volte durante l'avvio conta. Non copre un blocco che arriva dopo la scrivania, né uno schermo nero con il sistema in piedi.
+- **A mano:** «HaikuOS (senza protezione DMA)» vale per quell'avvio. Dopo lo spegnimento automatico compare «HaikuOS (riprova la protezione DMA)».
+
+Dalla ISO e dalla chiavetta non si conta: c'è solo la voce a mano. **Chi ha già HaikuOS installato** non cambia: gli aggiornamenti non riscrivono GRUB, quindi resta spenta finché non si reinstalla.
 
 - **Intel e AMD:** la stessa voce accende VT-d o AMD-Vi, secondo la tabella ACPI che trova (DMAR o IVRS).
 - **Interni:** passaggio diretto se tutte le unità lo sanno fare (su AMD sempre), altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
@@ -107,12 +110,12 @@ Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce 
 
 1. Crea la ISO con `x86/scripts/mkiso.sh` e scrivila su una chiavetta (`install-usb.sh`). Dalla chiavetta i dischi interni non si montano e non si scrivono.
 2. Nel BIOS accendi VT-d (Intel) o IOMMU (AMD: «Auto» può voler dire spenta). Su un portatile cerca anche «Kernel DMA Protection».
-3. Scegli la voce «protezione DMA, in prova».
-4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese` (o `AMD-Vi`), e su Intel `interrupt rimappati`. Se c'è `[avviso] IOMMU: un'unità … non parte`, il sistema va avanti senza protezione e gli esterni restano bloccati.
-5. Controlla schermo, tastiera, rete e audio: un problema che con la voce normale non c'è viene dalla IOMMU.
+3. Avvia la voce «HaikuOS».
+4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese` (o `AMD-Vi`), e su Intel `interrupt rimappati`. Se c'è `[avviso] IOMMU: un'unità … non parte`, il sistema va avanti senza protezione.
+5. Controlla schermo, tastiera, rete e audio: un problema che con «senza protezione DMA» non c'è viene dalla IOMMU.
 6. Collega un SSD o un dock e guarda se compare in Dischi.
 
-Se qualcosa non va basta riavviare con la voce normale: la scelta non si salva.
+Se qualcosa non va, riavvia con «HaikuOS (senza protezione DMA)»: la scelta a mano non si salva.
 
 ### Dopo la sospensione
 
@@ -189,7 +192,7 @@ Chi apre i tunnel è il **connection manager**:
 
 Regole:
 
-- **Senza IOMMU il permesso non parte.** Il comando dice di riavviare con «HaikuOS (protezione DMA, in prova)». Schermi e USB del dock non passano da qui.
+- **Senza IOMMU il permesso non parte.** Il comando dice di accendere VT-d o IOMMU nel BIOS. Schermi e USB del dock non passano da qui.
 - Con livello `none` il BIOS lascia aprire tutto al firmware. Resta il blocco del DMA: senza IOMMU il dispositivo è spento.
 - Il permesso vale finché il dispositivo resta attaccato. Un altro nella stessa presa deve chiederlo di nuovo.
 - Dopo S3 si riparte da capo: il firmware ridice che cosa è attaccato.
@@ -248,6 +251,6 @@ Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh
 
 ## 7. Prossimi passi, in ordine
 
-1. **Prova su PC veri**, Intel e AMD, della voce «protezione DMA» (§4). Se regge, diventa quella normale.
+1. **Prova su PC veri**, Intel e AMD, della protezione accesa di serie (§4).
 2. **Prova del gestore USB4** (§5) su un PC AMD o Intel recente: se regge, si accende da sé. Poi gli schermi, quando un driver video li riconosce.
 3. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.

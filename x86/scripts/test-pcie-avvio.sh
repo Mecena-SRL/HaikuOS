@@ -3,9 +3,9 @@
 # porte (`porte-esterne.py`): dietro una c'è un SSD, dietro l'altra un dock con controller USB, tastiera e chiavetta.
 # Una terza porta, non dichiarata, ha un SSD interno.
 #  intel, amd) gli esterni non toccano ai driver di avvio e ricevono una finestra; l'SSD interno resta com'era;
-#  niente) protezione richiesta ma senza IOMMU: gli esterni restano spenti, l'interno va;
+#  niente) senza IOMMU: gli esterni valgono come interni, con un avviso;
 #  schermo) la scheda video è dietro la porta esterna: la scrivania si vede, e la scheda non fa DMA;
-#  normale) voce di avvio normale: tutto come prima, con un avviso.
+#  normale) voce «senza protezione DMA»: come «niente», anche con la IOMMU nel computer.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -76,7 +76,7 @@ all() { # comuni
 KERNEL_FEATURES=iommu bash scripts/build.sh >build/avvio-build.log 2>&1 || { tail -30 build/avvio-build.log; exit 1; }
 fuori intel intel-iommu "[ok] USB esterno" & fuori amd amd-iommu "[ok] USB esterno" &
 wait
-fuori niente "" "BLOCCATO" &
+fuori niente "" "framebuffer VBE con desktop" &
 run schermo intel-iommu "framebuffer VBE con desktop" -vga none -device bochs-display,vgamem=16M,bus=rp1 &
 wait
 for n in intel amd; do
@@ -90,8 +90,8 @@ for n in intel amd; do
   none $n "ancora in uso|resta senza driver"
 done
 all niente
-for p in "bus master spento" "[ok] NVMe: 1 dischi" "BLOCCATO, senza IOMMU sicura"; do check niente "$p"; done
-none niente "disco esterno est|USB esterno"
+check niente "senza protezione DMA valgono come interni"; check niente "[ok] NVMe: 2 dischi"
+none niente "chiusa prima dei driver|disco esterno est|USB esterno"
 all schermo
 check schermo "DMA negato dalla IOMMU, lo schermo è lì e resta acceso"; check schermo "(lo schermo resta acceso, senza DMA)"
 # Uno schermo spento o vuoto darebbe un'immagine di pochi byte.
@@ -99,8 +99,8 @@ if [ "$(stat -c %s build/avvio-schermo.png 2>/dev/null || echo 0)" -gt 20000 ]; 
 
 # Lascia l'immagine normale per gli altri test, e la prova.
 bash scripts/build.sh >build/avvio-build.log 2>&1 || { tail -30 build/avvio-build.log; exit 1; }
-fuori normale "" "framebuffer VBE con desktop"
+fuori normale intel-iommu "framebuffer VBE con desktop"
 all normale
-check normale "senza la voce «protezione DMA» valgono come interni"; check normale "[ok] NVMe: 2 dischi"
+check normale "senza protezione DMA valgono come interni"; check normale "[ok] NVMe: 2 dischi"
 none normale "chiusa prima dei driver"
 exit $fail
