@@ -57,6 +57,7 @@ pub mod exe;
 pub mod fornitori;
 pub mod fs;
 pub mod salvate;
+pub mod seriali;
 pub mod servizio;
 pub mod figure;
 pub mod foto_casa;

@@ -77,6 +77,7 @@ mod usbtouch;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
+mod usbser;
 mod usbvol;
 mod uart;
 mod uvc;

@@ -22,6 +22,17 @@ enum What {
     Point(Pointer),
     /// Controller di gioco: i campi del report e i tasti tenuti.
     Pad(Vec<Field>, u8),
+    /// Tastiera o mouse senza protocollo boot: il descrittore, il mouse se c'è, i tasti multimediali giù.
+    Keys(Vec<u8>, Option<haiku_usb::hid::MouseLayout>, u8),
+}
+
+/// Un report di tastiera o mouse, nella forma del protocollo boot.
+pub enum Boot {
+    Keys([u8; 8]),
+    Mouse(Vec<[u8; 4]>),
+    /// Tasti multimediali prima e dopo (bit di `hid::MEDIA`).
+    Media(u8, u8),
+    None,
 }
 
 /// Un'interfaccia che dice dove, non di quanto.
@@ -61,6 +72,7 @@ fn faces(c: &[u8]) -> Vec<(Place, u16)> {
 
 /// Lo schermo a tocco o il puntatore assoluto della configurazione `c`, se c'è. Solo letture standard.
 pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Vec<Field>)> {
+    let mut keys = None;
     for (at, len) in faces(c).into_iter().take(MAX_ASK) {
         let Some(n) = hc.control(d, 0x81, 6, 0x2200, at.0 as u16, len) else { continue };
         let desc = hc.ctrl_buf(n.min(len as usize)).to_vec();
@@ -79,7 +91,16 @@ pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Ve
             Ok(l) => What::Screen(l, Assembler::new(), Tracker::new()),
             Err(_) => match Pointer::new(&desc, &f) {
                 Some(p) => What::Point(p),
-                None => continue,
+                None => {
+                    // Tastiera o mouse solo «report»: per ultimi, e se non ce n'è di boot accanto.
+                    let (k, m) = haiku_usb::hid::layouts(&desc).unwrap_or((None, None));
+                    let k = k.is_some() || f.iter().any(|f| f.input && f.usage_page == haiku_usb::hid::PAGE_KEYS);
+                    let longest = touch::longest(&f, |f| f.input);
+                    if keys.is_none() && (k || m.is_some()) && longest <= MAX_REPORT && at.2 as usize <= MAX_REPORT {
+                        keys = Some((at, Box::new(Touch { what: What::Keys(desc, m, 0), len: (longest as u32).max(at.2) }), f));
+                    }
+                    continue;
+                }
             },
         };
         let longest = touch::longest(&f, |f| f.input);
@@ -89,7 +110,7 @@ pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Ve
         }
         return Some((at, Box::new(Touch { what, len: (longest as u32).max(at.2) }), f));
     }
-    None
+    keys.filter(|_| crate::usbhid::boot_ifs(c).is_empty())
 }
 
 impl Touch {
@@ -97,6 +118,10 @@ impl Touch {
     pub fn start(&self, hc: &mut Hc, d: &mut Dev, iface: u8, fields: &[Field]) {
         if let What::Pad(..) = &self.what {
             crate::kprintln!("[ok] controller di gioco USB");
+            return;
+        }
+        if let What::Keys(_, m, _) = &self.what {
+            crate::kprintln!(&alloc::format!("[ok] {} USB senza protocollo boot", if m.is_some() { "mouse o tastiera" } else { "tastiera" }));
             return;
         }
         let What::Screen(l, ..) = &self.what else {
@@ -118,6 +143,26 @@ impl Touch {
         if !ok {
             crate::kprintln!("[avviso] schermo a tocco: il modo a più dita non si imposta");
         }
+    }
+
+    /// Un report di una tastiera o di un mouse senza protocollo boot. `None`: non è una di loro.
+    pub fn boot(&mut self, r: &[u8]) -> Option<Boot> {
+        use haiku_usb::hid;
+        let What::Keys(desc, m, down) = &mut self.what else { return None };
+        if let Some(mut e) = m.as_ref().and_then(|m| hid::mouse(m, r)) {
+            let mut v = Vec::new();
+            while let Some(p) = hid::boot_mouse(&mut e, v.is_empty()).filter(|_| v.len() < 16) {
+                v.push(p);
+            }
+            return Some(Boot::Mouse(v));
+        }
+        if let Some(k) = hid::boot_keys(desc, r) {
+            return Some(Boot::Keys(k));
+        }
+        Some(match hid::media(desc, r) {
+            Some(new) => Boot::Media(core::mem::replace(down, new), new),
+            None => Boot::None,
+        })
     }
 
     /// Un report di un controller: i tasti (set 1) che cambiano, con vero se rilasciati.
@@ -142,7 +187,7 @@ impl Touch {
                     on(Dito::Punta { x: q.x, y: q.y, sinistro: q.buttons & 1 != 0, destro: q.buttons & 2 != 0, ruota: q.wheel.clamp(-8, 8) });
                 }
             }
-            What::Pad(..) => {}
+            What::Pad(..) | What::Keys(..) => {}
             What::Screen(l, a, t) => {
                 let Ok(Some(f)) = a.push(l, r) else { return };
                 let mut out = [Event::Up { id: 0, x: 0, y: 0 }; MAX_EVENTS];

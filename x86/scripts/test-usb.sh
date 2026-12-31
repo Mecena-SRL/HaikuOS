@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # USB a atomi di protocollo e porte seriali in QEMU (docs/atomic-protocols.md, §9).
-# xHCI con tastiera, mouse, disco USB (immagine da 1 MB), un adattatore seriale FTDI (vendor:
-# atomo grezzo) e una scheda audio USB. COM1-3 presenti, COM4 assente. Poi, a scrivania aperta, la
+# xHCI con tastiera, mouse, disco USB (immagine da 1 MB), un adattatore seriale FTDI (la
+# apre `test-usb-seriale.sh`) e una scheda audio USB. COM1-3 presenti, COM4 assente. Poi, a scrivania aperta, la
 # tastiera si stacca e se ne collega un'altra a un secondo controller, vuoto all'avvio.
 # Compila con la feature `usb-test`, poi rimette l'immagine normale.
 set -uo pipefail
@@ -94,7 +94,7 @@ check $L "[usb] piano if 0 mass storage: pronto - controllo bulk-in bulk-out msc
 check $L "[usb] disco USB: \"QEMU\" \"QEMU HARDDISK\", 2048 blocchi da 512 byte"
 check $L "[usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta HAIKUUSB"
 check $L "[usb] piano if 0 vendor: pronto - controllo bulk-in bulk-out grezzo"
-check $L "nessun significato assegnato"
+check $L "[ok] seriale usb1 \"QEMU USB SERIAL\" (Ftdi)"
 check $L "audio: riconosciuto, non attivo"
 check $L "[usb-reg] haiku-usb-registro 1"
 check $L "[usb-reg] usb 0627:0001"

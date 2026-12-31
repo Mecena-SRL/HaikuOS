@@ -252,6 +252,8 @@ pub struct Hc {
     /// Interrupter dati (un bit l'uno) e quanti ce ne sono.
     lanes: (u32, u32),
     cmd: Ring,
+    /// Posti di una tabella di flussi, al massimo (0: il controller non ne ha).
+    pub streams: usize,
     pub ports: usize,
 }
 
@@ -323,6 +325,7 @@ impl Hc {
             events: Events { base: m + EVT_RING, len: RING, next: 0, cycle: 1, erdp: rt + 0x38 },
             late: VecDeque::new(),
             lanes: (1, (hcs1 >> 8 & 0x7FF).min(32)),
+            streams: if hcc1 >> 12 & 0xF == 0 { 0 } else { 2 << (hcc1 >> 12 & 0xF) },
             ports: (hcs1 >> 24) as usize,
         };
         // Ferma e reimposta il controller.
@@ -406,7 +409,12 @@ impl Hc {
     }
 
     fn command(&mut self, param: u64, control: u32) -> Option<Event> {
-        self.cmd.push(param, 0, control);
+        self.command_on(param, 0, control)
+    }
+
+    /// `status`: il flusso, per Set TR Dequeue Pointer (bit 16-31).
+    fn command_on(&mut self, param: u64, status: u32, control: u32) -> Option<Event> {
+        self.cmd.push(param, status, control);
         self.ring_db(0, 0);
         let e = self.wait(500_000, |e| e.kind() == EVT_COMMAND)?;
         (e.code() == 1).then_some(e)
@@ -545,6 +553,16 @@ impl Hc {
         self.command(0, TRB_RESET_EP << 10 | c).is_some() && self.command(ring.enqueue(), TRB_SET_DEQUEUE << 10 | c).is_some()
     }
 
+    /// Il flusso `stream` dell'endpoint `dci` ha un trasferimento che non finirà: si toglie, e riparte da
+    /// dove `ring` accoda. Gli altri flussi riprendono al prossimo campanello.
+    pub fn cancel(&mut self, d: &Dev, dci: u32, stream: u32, ring: &Ring) -> bool {
+        let c = (d.slot as u32) << 24 | dci << 16;
+        let _ = self.command(0, TRB_STOP_EP << 10 | c);
+        // Bit 1: anello di un flusso primario.
+        let at = ring.enqueue() | if stream != 0 { 1 << 1 } else { 0 };
+        self.command_on(at, stream << 16, TRB_SET_DEQUEUE << 10 | c).is_some()
+    }
+
     /// Rimette in moto EP0 dopo una richiesta rifiutata, da `after`: ciò che aspettava dietro riparte.
     fn revive(&mut self, d: &Dev, after: u64) {
         let c = (d.slot as u32) << 24 | 1 << 16;
@@ -597,7 +615,8 @@ impl Hc {
     /// Aggiunge gli endpoint `add` e toglie quelli in `drop` (indirizzi), senza toccare la
     /// configurazione: per le impostazioni alternative (webcam). Il pacchetto max è quello del
     /// descrittore: i bit 11-12 sono le transazioni in più per micro-frame (isocrono high speed).
-    /// I bit 16-19 sono la raffica SuperSpeed (pacchetti in più senza conferma, `ss_burst`).
+    /// I bit 16-19 sono la raffica SuperSpeed (pacchetti in più senza conferma, `ss_burst`); i bit 24-27,
+    /// se non sono zero, dicono che al posto dell'anello c'è una tabella di `2 << n` flussi.
     pub fn endpoints(&mut self, d: &Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
         for &e in drop {
@@ -626,8 +645,11 @@ impl Hc {
                 _ => 1024,
             };
             let cerr = if iso { 0 } else { 3 };
-            let deq = ring | 1;
-            self.in_ctx(1 + dci(addr) as usize, [interval << 16, cerr << 1 | kind << 3 | burst << 8 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
+            let flows = w >> 24 & 0xF;
+            let deq = ring | (flows == 0) as u64;
+            // Tabella lineare (LSA): ogni posto è un anello.
+            let table = if flows > 0 { flows << 10 | 1 << 15 } else { 0 };
+            self.in_ctx(1 + dci(addr) as usize, [interval << 16 | table, cerr << 1 | kind << 3 | burst << 8 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
         }
         self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (d.slot as u32) << 24).is_some()
     }
