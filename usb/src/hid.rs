@@ -83,7 +83,8 @@ pub fn from_fields(f: &[Field]) -> (Option<KbdLayout>, Option<MouseLayout>) {
         }
     }
     let buttons = f.iter().filter(input).find(|x| x.usage_page == PAGE_BUTTONS && x.variable);
-    let xf = f.iter().filter(input).find(|x| x.usage_page == PAGE_DESKTOP && x.usage == 0x30 && x.variable);
+    // Spostamenti: una posizione è la leva di un controller di gioco, o un puntatore assoluto.
+    let xf = f.iter().filter(input).find(|x| x.usage_page == PAGE_DESKTOP && x.usage == 0x30 && x.variable && x.relative);
     if let (Some(b), Some(x)) = (buttons, xf) {
         if b.report_id == x.report_id && matches!(x.size, 1..=16) {
             // Y nello stesso campo (usage 0x30, 0x31 di fila) o in un campo suo.
@@ -430,6 +431,14 @@ mod tests {
 
     /// Ricevitore senza fili: tastiera a un bit per tasto (ID 1), mouse a 16 bit con rotella (ID 2),
     /// tasti multimediali (ID 3). Lo stesso di `x86/scripts/usb-tocco-finto.py tasti`.
+    #[test]
+    fn una_leva_non_e_un_mouse() {
+        // Controller di gioco: 8 pulsanti, X e Y in posizione. Con gli spostamenti sarebbe un mouse.
+        let desc = |how| [5, 1, 9, 5, 0xA1, 1, 5, 9, 0x19, 1, 0x29, 8, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2, 5, 1, 9, 0x30, 9, 0x31, 0x25, 0x7F, 0x75, 8, 0x95, 2, 0x81, how, 0xC0];
+        assert_eq!(layouts(&desc(2)).unwrap(), (None, None));
+        assert!(layouts(&desc(6)).unwrap().1.is_some());
+    }
+
     const COMBO: &[u8] = &[
         0x05, 1, 0x09, 6, 0xA1, 1, 0x85, 1, 0x05, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2,
         0x19, 0, 0x29, 0x77, 0x95, 0x78, 0x81, 2, 0xC0, //

@@ -82,6 +82,10 @@ pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Ve
             Err(_) => match Pointer::new(&desc, &f) {
                 Some(p) => What::Point(p),
                 None => {
+                    // I controller di gioco li apre `usbpad.rs`, anche quelli che hanno qualche tasto.
+                    if f.iter().any(|f| matches!(f.app, 0x1_0004 | 0x1_0005)) {
+                        continue;
+                    }
                     // Tastiera o mouse solo «report»: per ultimi, e se non ce n'è di boot accanto.
                     let (k, m) = haiku_usb::hid::layouts(&desc).unwrap_or((None, None));
                     let k = k.is_some() || f.iter().any(|f| f.input && f.usage_page == haiku_usb::hid::PAGE_KEYS);
