@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# HaikuOS installato su un SSD esterno, con la protezione DMA (docs/thunderbolt-usb4.md §4). L'installer vero lo
+# HaikuOS installato su un SSD esterno, con la protezione DMA accesa di serie (docs/thunderbolt-usb4.md §4). L'installer vero lo
 # scrive dalla ISO; poi l'SSD sta dietro una porta rivolta all'esterno, accanto a un disco interno vuoto:
 #  intel (UEFI), amd (BIOS)) dal menu di GRUB alla scrivania: il pool si monta dalla sua finestra, e il disco
 #    di sistema non si stacca a comando;
-#  niente) senza IOMMU: il pool non si monta, e il disco vuoto resta vuoto;
+#  niente) senza IOMMU: il disco vale come interno, con un avviso, e il disco vuoto resta vuoto;
+#  conta) due avvii interrotti: al terzo GRUB spegne la protezione e il sistema avvisa; poi la si riaccende dal menu;
 #  s3) sospensione: il disco torna e il file system scrive ancora.
 # Requisiti: quelli di test-installer.sh. Prima scripts/mkiso.sh.
 set -uo pipefail
@@ -24,12 +25,12 @@ run() { # nome, IOMMU o niente, evento finale, altre opzioni
   rm -f $B.log $B.sock $B.vuoto; truncate -s 64M $B.vuoto
   timeout 280 qemu-system-x86_64 -machine q35 ${u:+-device $u} -smp 2 -m 1G -acpitable sig=SSDT,data=build/esterno.aml \
     -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -device pcie-root-port,id=rp1,chassis=1,slot=1,addr=4 \
-    -drive file=$D,format=raw,if=none,id=sys,snapshot=on -device nvme,id=ssd,serial=sistema,drive=sys,bus=rp1,bootindex=1 \
+    -drive file=${DISCO:-$D},format=raw,if=none,id=sys,snapshot=${FOTO:-on} -device nvme,id=ssd,serial=sistema,drive=sys,bus=rp1,bootindex=1 \
     -drive file=$B.vuoto,format=raw,if=none,id=v -device nvme,serial=vuoto,drive=v \
     -display none -device VGA,vgamem_mb=64 -no-reboot -serial file:$B.log -qmp unix:$B.sock,server=on,wait=off "$@" >/dev/null 2>$B.err &
   local q=$!
   python3 - $B "$last" <<'PY'
-import json, socket, sys, time
+import json, os, socket, sys, time
 B, last = sys.argv[1:]
 for _ in range(100):
     try: s = socket.socket(socket.AF_UNIX); s.connect(B + ".sock"); break
@@ -58,10 +59,12 @@ if B.endswith("s3"):
         time.sleep(0.1)
     wait(last, 60); time.sleep(1)
 else:
-    if wait("protezione DMA", 60): key("down"); key("down"); key("ret")
+    # `MENU` = quante voci scendere; di serie parte la prima da sola.
+    n = int(os.environ.get("MENU", "0"))
+    if n and wait("protezione DMA", 60): [key("down") for _ in range(n)]; key("ret")
     if wait(last, 200):
         time.sleep(2)
-        if "niente" not in B: cmd("device_del", id="ssd"); wait("resta acceso", 15); time.sleep(1)
+        if "intel" in B or "amd" in B: cmd("device_del", id="ssd"); wait("resta acceso", 15); time.sleep(1)
 cmd("quit")
 PY
   wait $q 2>/dev/null
@@ -76,12 +79,23 @@ run intel intel-iommu "scrivania pronta" -drive if=pflash,format=raw,readonly=on
 run amd amd-iommu "scrivania pronta" &
 run niente "" "scrivania pronta" &
 wait
+# Il conto degli avvii: stesso disco, scritto davvero.
+C=build/esterno-conta.img; cp --sparse=always $D $C
+A=$(( $(sgdisk -i2 $D | awk '/First sector/{print $3}') * 512 ))
+dma() { MTOOLS_SKIP_CHECK=1 mtype -i "$C@@$A" ::/boot/grub/grubenv | grep -a "^haiku_dma=" | cut -d= -f2; }
+conta() { DISCO=$C FOTO=off MENU=${3:-0} run $1 intel-iommu "$2"; DMA="$DMA$(dma)/"; }
+DMA=
+conta conta0 "scrivania pronta"          # sano: il conto resta vuoto
+conta conta1 "HaikuOS 0.1"; conta conta2 "HaikuOS 0.1" # interrotti
+conta conta3 "scrivania pronta"          # senza protezione
+conta conta4 "scrivania pronta" 3        # «riprova la protezione DMA»
+rm -f $C
 KERNEL_FEATURES="iommu prova-s3" bash scripts/build.sh >build/esterno-build.log 2>&1 || { tail -30 build/esterno-build.log; exit 1; }
 printf %s "$P" >build/esterno-guid
 run s3 intel-iommu "file system:" -drive file=build/haikuos.img,format=raw,if=none,id=b,snapshot=on -device ide-hd,drive=b,bus=ide.0,bootindex=0 \
   -fw_cfg name=opt/prova/disco,file=build/esterno-guid
 
-for n in intel amd niente s3; do
+for n in intel amd niente conta0 conta3 conta4 s3; do
   echo "--- $n ---"; grep -aE "IOMMU|PCIe:|hotplug|Kintsugi|esterno|di sistema|scrivania pronta|S3|utenti" build/esterno-$n.log
   none $n "PANIC|ECCEZIONE\]|ERRORE\]|ancora in uso"; vuoto $n
 done
@@ -92,7 +106,11 @@ done
 for n in intel amd; do
   check $n "utenti caricati da /Library/Accounts"; check $n "c'è il disco di sistema, resta acceso"; none $n "driver fermo"
 done
-check niente "BLOCCATO, senza IOMMU sicura"; check niente "nessun disco toccato"; none niente "pool di sistema su"
+check niente "senza protezione DMA valgono come interni"; check niente "Kintsugi: pool di sistema su nvme"; none niente "disco esterno est|creato, avvio"
+if [ "$DMA" = "/1/2/n//" ]; then echo "OK    conto degli avvii: $DMA"; else echo "FALLITO conto degli avvii: $DMA"; fail=1; fi
+check conta0 "[ok] IOMMU: "; none conta0 "protezione DMA spenta"
+check conta3 "protezione DMA spenta: due avvii di fila"; none conta3 "IOMMU: 1 unità"; check conta3 "utenti caricati da /Library/Accounts"
+check conta4 "[ok] IOMMU: "; none conta4 "protezione DMA spenta"
 check s3 "disco di sistema ritrovato"; check s3 "file system: scritto e riletto dopo S3"
 [ -n "${KEEP:-}" ] || rm -f $D
 rm -f build/esterno-*.vuoto build/esterno-vars.fd

@@ -31,7 +31,7 @@ mkfs.fat -F32 -s 1 -n HAIKU-B "${P}3" >/dev/null
 # EFI: EFI/ e boot/grub/ con grubenv; slot A: il resto di boot/ e build.txt.
 export MTOOLS_SKIP_CHECK=1
 E="$ROOT/build/esp"; T=$(mktemp -d)
-grub-editenv "$T/grubenv" set haiku_slot=a haiku_try= haiku_boot=
+grub-editenv "$T/grubenv" set haiku_slot=a haiku_try= haiku_boot= haiku_dma=
 echo "${HAIKU_BUILD:-1}" > "$T/build.txt"
 mcopy -i "${P}1" -s "$E/EFI" ::/
 mmd -i "${P}1" ::/boot
