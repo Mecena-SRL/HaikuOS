@@ -299,7 +299,7 @@ pub fn boot_mouse(e: &mut MouseEv, first: bool) -> Option<[u8; 4]> {
     if !first && (e.dx, e.dy, e.wheel) == (0, 0, 0) {
         return None;
     }
-    let mut take = |v: &mut i32| {
+    let take = |v: &mut i32| {
         let k = (*v).clamp(-127, 127);
         *v -= k;
         k as i8 as u8
