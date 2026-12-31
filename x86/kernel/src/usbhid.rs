@@ -90,6 +90,7 @@ struct Host {
     up: Vec<Nav>,
     /// Telefoni col debug USB, anche quelli che sono già in `ptps`.
     phones: Vec<crate::usbadb::Phone>,
+    serials: Vec<crate::usbser::Ser>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -297,7 +298,7 @@ impl State {
 impl Host {
     fn new(hc: Hc) -> Host {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        Host { id: NEXT.fetch_add(1, Relaxed), hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), pads: Vec::new(), up: Vec::new(), phones: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { id: NEXT.fetch_add(1, Relaxed), hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), pads: Vec::new(), up: Vec::new(), phones: Vec::new(), serials: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -374,6 +375,10 @@ impl Host {
         while let Some(k) = self.pads.iter().position(|c| c.d.port == p) {
             let mut c = self.pads.remove(k);
             c.gone(&mut |n| self.up.push(n));
+            self.hc.free_slot(c.d.slot);
+        }
+        while let Some(k) = self.serials.iter().position(|c| c.d.port == p) {
+            let c = self.serials.remove(k);
             self.hc.free_slot(c.d.slot);
         }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
@@ -471,6 +476,7 @@ impl State {
                 host.phones.extend(x);
             }
             Some(Found::Phone(x)) => host.phones.push(x),
+            Some(Found::Serial(x)) => host.serials.push(x),
             Some(Found::Print(c)) => host.prints.push(c),
             Some(Found::Pads(c)) => host.pads.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
@@ -529,6 +535,7 @@ enum Found {
     Phone(crate::usbadb::Phone),
     Print(crate::usbprint::Printer),
     Pads(crate::usbpad::Pads),
+    Serial(crate::usbser::Ser),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
@@ -644,6 +651,15 @@ fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
         } else if crate::usbsnd::is_audio(&c) && !crate::usbatom::has_video(pl) {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
+            // Prima il disco, se c'è anche quello: un dispositivo qui fa una cosa sola.
+            let port = f.config().ok().and_then(|c| haiku_usb::serial::find((f.dev.vendor, f.dev.product), &c));
+            if let Some(port) = port.filter(|_| !crate::usbatom::has_disk(pl)) {
+                crate::usbatom::record(f, pl, &[]);
+                match crate::usbser::attach(hc, d, c[5], port, f.product.as_str()) {
+                    Ok(s) => return Some(Found::Serial(s)),
+                    Err(x) => d = x,
+                }
+            }
             return crate::usbatom::activate(hc, d, f, pl).map(Found::Disk);
         }
     }
@@ -1025,6 +1041,10 @@ fn poll(s: &mut State) {
                 p.event(&host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.serials.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&host.hc, &e);
+                continue;
+            }
             if let Some(p) = host.prints.iter_mut().find(|p| p.d.slot == e.slot()) {
                 p.event(&mut host.hc, &e);
                 continue;
@@ -1076,14 +1096,31 @@ fn poll(s: &mut State) {
                 new.into_iter().for_each(|new| s.media(old, new));
                 continue;
             }
+            let mut boot = None;
             if let Some(t) = &mut ep.touch {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA di questo endpoint, `MAX_REPORT` byte; il controller ha finito di scriverlo.
                     let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
-                    t.report(r, |x| metti(&mut s.dita, x));
+                    boot = t.boot(r);
+                    if boot.is_none() {
+                        t.report(r, |x| metti(&mut s.dita, x));
+                    }
                 }
                 ep.ring.push(ep.buf, len, TRB_NORMAL << 10 | ISP | IOC);
                 host.hc.ring_db(d.slot, ep.dci);
+                if cfg!(feature = "usb-test") {
+                    match &boot {
+                        Some(crate::usbtouch::Boot::Keys(k)) => trace(false, k),
+                        Some(crate::usbtouch::Boot::Mouse(v)) => v.iter().for_each(|m| trace(true, m)),
+                        _ => {}
+                    }
+                }
+                match boot {
+                    Some(crate::usbtouch::Boot::Keys(k)) => s.keyboard(k, false),
+                    Some(crate::usbtouch::Boot::Mouse(v)) => v.iter().for_each(|m| s.mouse(m)),
+                    Some(crate::usbtouch::Boot::Media(old, new)) => s.media(old, new),
+                    _ => {}
+                }
                 continue;
             }
             let mut r = [0u8; 8];
@@ -1202,6 +1239,15 @@ pub fn phones(mut f: impl FnMut(&mut Hc, &mut crate::usbadb::Phone)) {
     for h in state().into_iter().flat_map(|s| &mut s.hosts) {
         for p in &mut h.phones {
             f(&mut h.hc, p);
+        }
+    }
+}
+
+/// Tutte le seriali USB, ognuna con il suo controller.
+pub fn serials(mut f: impl FnMut(&mut Hc, &mut crate::usbser::Ser)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for c in &mut h.serials {
+            f(&mut h.hc, c);
         }
     }
 }

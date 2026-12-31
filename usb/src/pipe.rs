@@ -24,6 +24,15 @@ pub trait Pipes {
     /// Dopo uno stallo: azzera lo stato dell'endpoint lato host (xHCI: Reset Endpoint e nuovo
     /// puntatore di coda). Il CLEAR_FEATURE(ENDPOINT_HALT) al dispositivo lo manda l'atomo.
     fn reset_endpoint(&mut self, ep: u8) -> Result<(), XferError>;
+    /// Comandi UAS insieme, al più `uas::DEPTH` (uno solo senza flussi): torna quando ognuno ha il suo
+    /// stato. `Err`: il trasporto si è rotto, e non si sa cosa sia passato.
+    fn uas(&mut self, _jobs: &mut [crate::uas::Job]) -> Result<(), XferError> {
+        Err(XferError::Io)
+    }
+    /// Quanti comandi UAS insieme regge questo dispositivo.
+    fn uas_depth(&self) -> usize {
+        1
+    }
 }
 
 /// Tubi in sola lettura, per la scoperta: lascia passare solo le richieste che

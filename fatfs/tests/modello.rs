@@ -129,7 +129,7 @@ fn body(r: &mut Rng) -> Vec<u8> {
     (0..n).map(|i| (i * 7 + i / 512 + k) as u8).collect()
 }
 
-/// Quello che NTFS dice di non saper fare in modo sicuro (record troppo pieno): vale come rifiuto, e il
+/// Quello che NTFS dice di non saper fare in modo sicuro (troppi attributi per un record): vale come rifiuto, e il
 /// confronto con il modello controlla che non abbia toccato niente.
 fn rifiuto<T>(f: F, r: &Result<T, Error>) -> bool {
     f == F::Ntfs && matches!(r, Err(Error::Unsupported(_)))
@@ -250,18 +250,12 @@ fn prova(f: F) {
             for _ in 0..60 {
                 rifiuti += step(f, &mut *v, &mut t, &mut r) as u32;
                 assert!(!sospeso.get(), "{f:?} {seed}: un'operazione finisce senza svuotare");
-                // NTFS: a volte non riesce nemmeno ad annullare, e il volume resta sporco. Per questo la
-                // scrivania lo apre solo per leggere. Può restare una voce doppia, ma non manca niente.
-                if f == F::Ntfs && v.info().unwrap().read_only.is_some() {
-                    let ora = tree(&mut *v);
-                    assert!(t.iter().all(|(k, b)| ora.get(k) == Some(b)), "{f:?} {seed}: sporco al giro {giro}, e manca qualcosa");
-                    return println!("{f:?} {seed}: sporco dopo {rifiuti} rifiuti, al giro {giro}");
-                }
+                assert_eq!(v.info().unwrap().read_only, None, "{f:?} {seed}: sporco al giro {giro}");
             }
             assert!(tree(&mut *v) == t, "{f:?} {seed}: giro {giro}");
         }
         println!("{f:?} {seed}: {rifiuti} rifiuti su 480");
-        assert!(rifiuti < 48, "{f:?} {seed}: rifiuta troppo ({rifiuti})");
+        assert!(rifiuti < 5, "{f:?} {seed}: rifiuta troppo ({rifiuti})");
         giudica(f, &m.data, seed);
     }
 }

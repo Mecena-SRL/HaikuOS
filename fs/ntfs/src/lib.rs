@@ -205,6 +205,8 @@ pub struct Ntfs<D: Disk> {
     pub(crate) map: Vec<u8>,
     pub(crate) map_runs: Runs,
     pub(crate) ro: Option<Why>,
+    /// Il record che una scrittura interrotta ha lasciato tra vecchio e nuovo: vale questo.
+    pub(crate) redo: Option<(u64, Vec<u8>)>,
     label: String,
     open: Option<write::Open>,
     handles: u64,
@@ -257,6 +259,7 @@ impl<D: Disk> Ntfs<D> {
             map: Vec::new(),
             map_runs: Vec::new(),
             ro: None,
+            redo: None,
             label: String::new(),
             open: None,
             handles: 0,
@@ -268,6 +271,7 @@ impl<D: Disk> Ntfs<D> {
             v.records = s.size / rs;
             v.mft = s.runs;
         }
+        v.redo = v.load_redo()?;
         let size = stream(&v.file(1)?, DATA, "")?.ok_or(Error::Corrupt)?.size;
         if size > clusters.min(256) * cs {
             return Err(Error::Corrupt);
@@ -340,6 +344,17 @@ impl<D: Disk> Ntfs<D> {
         Ok(a == b)
     }
 
+    /// Il record `n` com'è sul disco, coi byte di controllo.
+    pub(crate) fn raw(&mut self, n: u64) -> Res<Vec<u8>> {
+        if let Some((_, r)) = self.redo.as_ref().filter(|r| r.0 == n) {
+            return Ok(r.clone());
+        }
+        let mut r = vec![0; self.rs];
+        let m = self.mft.clone();
+        self.read_runs(&m, n * self.rs as u64, &mut r)?;
+        Ok(r)
+    }
+
     pub(crate) fn read_runs(&mut self, runs: &Runs, mut off: u64, buf: &mut [u8]) -> Res<()> {
         let (mut start, mut done) = (0u64, 0);
         for &(lcn, len) in runs {
@@ -391,12 +406,10 @@ impl<D: Disk> Ntfs<D> {
     }
 
     pub(crate) fn rec(&mut self, n: u64) -> Res<Vec<u8>> {
-        let mut r = vec![0; self.rs];
         if n >= self.records {
             return Err(Error::Corrupt);
         }
-        let m = self.mft.clone();
-        self.read_runs(&m, n * self.rs as u64, &mut r)?;
+        let mut r = self.raw(n)?;
         if &r[..4] != b"FILE" || !unprotect(&mut r) {
             return Err(Error::Corrupt);
         }

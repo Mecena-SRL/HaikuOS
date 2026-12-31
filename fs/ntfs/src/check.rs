@@ -74,14 +74,16 @@ impl<D: Disk> Ntfs<D> {
             s.rep.push("Copia dei primi record ($MFTMirr) diversa: si ricopia", true);
         }
 
+        if self.redo.is_some() {
+            s.rep.push("Una scrittura si è fermata a metà di un record: si completa", true);
+        }
+
         // Record in uso.
         let bits = self.load(0, BITMAP, "")?;
         let marked = |n: u64| bits.get(n as usize / 8).is_some_and(|b| b >> (n % 8) & 1 != 0);
         let mut files = BTreeMap::new();
         for n in 0..self.records {
-            let mut r = vec![0; self.rs];
-            let m = self.mft.clone();
-            self.read_runs(&m, n * self.rs as u64, &mut r)?;
+            let mut r = self.raw(n)?;
             let ok = &r[..4] == b"FILE" && unprotect(&mut r);
             let used = ok && g16(&r, 22) & 1 != 0;
             // Un record preso ma mai scritto (senza «FILE») è solo spazio perso.
@@ -209,6 +211,7 @@ impl<D: Disk> Ntfs<D> {
 
     fn apply(&mut self, s: Scan) -> Res<()> {
         self.begin()?;
+        self.finish_redo()?;
         // Prima si segna ciò che è in uso, per ultimo si libera.
         for &(c, on) in s.map.iter().filter(|x| x.1) {
             self.mark(&vec![(c, 1)], on)?;

@@ -64,6 +64,7 @@ pub mod fornitori;
 pub mod incluse;
 pub mod fs;
 pub mod salvate;
+pub mod seriali;
 pub mod sblocco;
 pub mod servizio;
 pub mod figure;
