@@ -1,7 +1,7 @@
-//! Controller di gioco sul kernel x86-64: quelli USB, e l'elenco comune con quelli Bluetooth (`btusb.rs`). I protocolli stanno nel crate `haiku-gamepad`; qui ci sono
+//! Controller di gioco sui kernel x86-64 e ARM64: quelli USB, e l'elenco comune con quelli Bluetooth (`btusb.rs`). I protocolli stanno nel crate `haiku-gamepad`; qui ci sono
 //! gli endpoint e chi li usa: i programmi Linux e Windows che li aprono (`pads`), e per tutto il resto
 //! tasti e mouse (`haiku_gamepad::nav`), così si usano la scrivania e i nostri giochi. Le periferiche le
-//! trova `usbhid.rs`.
+//! trova `usbhid.rs` (su ARM64 `usbin.rs`).
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -212,6 +212,7 @@ impl Pads {
 
 /// I controller presenti, col loro numero, che resta loro. Con `take` sono del programma che chiama, per
 /// un quarto di secondo: chi li usa lo ripete.
+#[cfg(not(target_arch = "aarch64"))] // lì non ci sono ancora né i programmi Linux né il Bluetooth
 pub fn pads(take: bool) -> Vec<(u32, Pad)> {
     if take {
         TAKEN.store(crate::timer::now_us() + 250_000, Relaxed);
@@ -223,6 +224,7 @@ pub fn pads(take: bool) -> Vec<(u32, Pad)> {
 }
 
 /// Motore grande e piccolo del controller `id`.
+#[cfg(not(target_arch = "aarch64"))] // lì non ci sono ancora né i programmi Linux né il Bluetooth
 pub fn rumble(id: u32, strong: u16, weak: u16) {
     crate::usbhid::pads(|p| p.slots.iter_mut().filter(|s| s.id == id).for_each(|s| s.game.rumble(strong, weak)));
     crate::btusb::pads(|n, g| if n == id { g.rumble(strong, weak) });

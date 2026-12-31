@@ -65,6 +65,8 @@ pub struct Entry {
     pub dead: bool,
     /// Collegato a caldo da fuori: mai scelto da solo per il pool o per gli aggiornamenti.
     pub external: bool,
+    /// Esterno, ma è quello da cui il sistema è partito: si usa come uno interno.
+    pub system: bool,
     /// Il disco del driver, per leggerne la salute (NVMe, AHCI).
     raw: Option<Raw>,
     /// Ultima salute letta (vedi [`housekeeping`]).
@@ -263,10 +265,13 @@ pub fn boot() {
         }
     }
     let s = st();
+    // Quelli esterni già arrivati (`pcie::settle`) vanno in coda agli interni.
+    let outside = core::mem::take(&mut s.disks);
     for p in core::mem::take(&mut s.pending) {
         let dev: part::Shared = Rc::new(RefCell::new(p.dev));
-        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, external: false, raw: p.raw, smart: None });
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, external: false, system: false, raw: p.raw, smart: None });
     }
+    s.disks.extend(outside);
     if s.disks.iter().all(|e| e.boot) {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
         return;
@@ -277,8 +282,15 @@ pub fn boot() {
     }
     let t0 = timer::now_us();
     let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && !e.external) {
+    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && (!e.external || e.system)) {
         classify(i, &e.name, &e.dev, &mut roles);
+    }
+    // Partiti da un disco che la protezione tiene spento: senza questo, il sistema se ne farebbe uno nuovo su
+    // un disco vuoto qualunque.
+    if crate::iommu::wanted() && crate::hotdisk::system_part().is_some_and(|g| !s.disks.iter().any(|e| (!e.external || e.system) && has_part(&e.dev, g))) {
+        kprintln!("[avviso] Kintsugi: il disco da cui sono partito non c'è: file system di sistema spento, nessun disco toccato");
+        s.alerts.push(("Il disco di sistema non si può usare".into(), "È collegato da fuori e questo computer non può proteggere la memoria: riavvia e scegli «HaikuOS»".into()));
+        return;
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
     let foreign = names(|r| matches!(r, Role::Foreign), &roles);
@@ -2455,6 +2467,7 @@ const TIER_BUDGET: u64 = 16_384;
 const COMPACT_EVERY_US: u64 = 600_000_000;
 const SCRUB_FILE: &str = "/sistema/ultima-verifica";
 
+use haiku_disks::gpt::Guid;
 use haiku_disks::pool::{days, scrub_due, Protection};
 use haiku_disks::smart::{verdict, Level, Smart};
 
@@ -2476,19 +2489,42 @@ pub fn changes() -> u32 {
     CHANGES.load(Ordering::Relaxed)
 }
 
+/// Il disco `dev` ha la partizione `part`.
+pub fn holds(dev: Box<dyn haiku_blk::Block>, part: Option<Guid>) -> bool {
+    let Some((b, g)) = BlkDisk::new(dev).zip(part) else { return false };
+    let d: part::Shared = Rc::new(RefCell::new(Box::new(b)));
+    has_part(&d, g)
+}
+
+fn has_part(d: &part::Shared, g: Guid) -> bool {
+    haiku_disks::gpt::Table::read(d).is_ok_and(|(t, _)| t.parts.iter().any(|p| p.guid == g))
+}
+
+/// Il pool scrive ciò che ha in sospeso.
+pub fn sync() {
+    if let Some(p) = &mut st().pool {
+        if let Err(e) = p.sync() {
+            kprintln!(&format!("[errore] Kintsugi: salvataggio non riuscito ({:?})", e));
+        }
+    }
+}
+
 /// Il pool usa (o legge ancora) il disco `i`: il suo posto nell'elenco non si riusa.
 fn in_pool(s: &State, i: usize) -> bool {
     s.members.iter().flatten().chain(&s.olds).any(|m| m.0 == i)
 }
 
 /// Disco collegato a sistema acceso: compare in Dischi. Non si monta e non si scrive nulla.
-pub fn attach(name: &str, dev: Box<dyn haiku_blk::Block>) -> bool {
+/// `system`: è il disco da cui il sistema è partito.
+pub fn attach(name: &str, dev: Box<dyn haiku_blk::Block>, system: bool) -> bool {
     let model = String::from(dev.info().model.as_str().trim());
     let Some(b) = BlkDisk::new(dev) else { return false };
     let raw = Some(b.dev.clone());
-    let e = Entry { name: name.into(), model, bus: Bus::Nvme, dev: Rc::new(RefCell::new(Box::new(b))), protected: Vec::new(), busy: false, boot: false, dead: false, external: true, raw, smart: None };
+    let e = Entry { name: name.into(), model, bus: Bus::Nvme, dev: Rc::new(RefCell::new(Box::new(b))), protected: Vec::new(), busy: false, boot: false, dead: false, external: true, system, raw, smart: None };
     let s = st();
-    s.alerts.push(("Disco collegato".into(), format!("{}: lo trovi in Dischi", e.model)));
+    if !system {
+        s.alerts.push(("Disco collegato".into(), format!("{}: lo trovi in Dischi", e.model)));
+    }
     // Gli indici sono di tutti (pool, Dischi): si riusa il posto di un disco esterno andato via.
     match (0..s.disks.len()).find(|&i| s.disks[i].external && s.disks[i].dead && !in_pool(s, i)) {
         Some(i) => s.disks[i] = e,
