@@ -1157,14 +1157,15 @@ fn studio(f: &Fb, dec: &mut Ps2) {
 }
 
 /// La password dei dischi cifrati, prima della scrivania: `open` la prova. Vero se si sono aperti, falso se la
-/// persona preferisce andare avanti senza.
-pub fn unlock(fo: Option<&Fb>, open: &mut dyn FnMut(&str) -> bool) -> bool {
-    let Some(f) = fo.filter(|_| crate::mem::big_heap()) else { return unlock_serial(open) };
+/// persona preferisce andare avanti senza. `casa`: serve invece la password di questa persona (`Sblocco::casa`).
+pub fn unlock(fo: Option<&Fb>, casa: Option<&str>, open: &mut dyn FnMut(&str) -> bool) -> bool {
+    let Some(f) = fo.filter(|_| crate::mem::big_heap()) else { return unlock_serial(casa, open) };
     use haiku_desk::sblocco::{Sblocco, Scelta};
     let mut dec = Ps2::new();
     dec.wheel = init_ps2();
     crate::usbhid::set_wheel(dec.wheel);
     let mut s = Sblocco::new(f.w, f.h, if f.w >= 2560 { 512 } else { 256 });
+    s.casa = casa.map(Into::into);
     let paint = |s: &mut Sblocco| {
         s.disegna(f.back_px(), f.w, f.h, f.w as usize);
         f.flush();
@@ -1209,9 +1210,12 @@ pub fn unlock(fo: Option<&Fb>, open: &mut dyn FnMut(&str) -> bool) -> bool {
 }
 
 /// Senza schermo, o con troppo poca memoria per disegnare: una riga sulla seriale. Una riga vuota va avanti senza.
-fn unlock_serial(open: &mut dyn FnMut(&str) -> bool) -> bool {
+fn unlock_serial(casa: Option<&str>, open: &mut dyn FnMut(&str) -> bool) -> bool {
     loop {
-        console::puts("Password dei dischi (vuota: avvia senza): ");
+        match casa {
+            Some(n) => console::puts(&alloc::format!("Password di {n}, per recuperare i suoi file (vuota: salta): ")),
+            None => console::puts("Password dei dischi (vuota: avvia senza): "),
+        }
         let mut l = Vec::new();
         loop {
             match crate::console::serial_read() {

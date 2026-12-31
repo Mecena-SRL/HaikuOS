@@ -163,7 +163,8 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **Anche cifrato.** Dischi, volumi e cassaforti, con le loro password.
 - **Da un altro computer:** `cargo run --release -p kintsugi --example recupera -- <cartella> <disco>...` (dischi interi, partizioni o immagini).
 - **Misura:** 24 pool con dal 5 al 40% dei blocchi distrutti, senza copie dei dati: 2.522 file interi su 3.600, nessuno falso.
-- **Limiti.** Serve almeno un'etichetta, in testa o in coda a un disco; con i dischi cifrati, anche una copia della loro intestazione. **Manca** il comando dentro HaikuOS.
+- **Dentro HaikuOS** (`apps/disks/src/relitto.rs`, `kfs::recupera`, `usbvol`). Se il pool di sistema non si monta, i suoi file compaiono in File come il volume «Da recuperare», in sola lettura: si copiano su un altro disco come da una chiavetta. All'avvio si chiede la password di ogni casa chiusa (quella dei dischi si prova da sola). Alla fine della copia si dice quali file hanno perso dei pezzi. Prova: `x86/scripts/test-recupero.sh`.
+- **Limiti.** Serve almeno un'etichetta, in testa o in coda a un disco; con i dischi cifrati, anche una copia della loro intestazione. L'albero si legge tutto all'avvio: con milioni di file ci vuole tempo. In File al massimo 100.000 voci (2.000 con poca RAM), e solo se il sistema parte: dalla chiavetta live e col sistema a 32 bit **manca**.
 
 ### Memoria dei dati letti (`src/cache.rs`)
 

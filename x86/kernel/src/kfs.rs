@@ -104,6 +104,7 @@ enum Work {
 
 struct State {
     pool: Option<Pool>,
+    relitto: Option<Rc<RefCell<Relitto>>>,
     fs: DsId,
     fresh: bool,
     pending: Vec<Pending>,
@@ -136,7 +137,7 @@ struct State {
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(), caccia: None, cacce: 0,
+static mut STATE: State = State { pool: None, relitto: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(), caccia: None, cacce: 0,
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -233,20 +234,23 @@ fn seed() -> Vec<u8> {
     s
 }
 
-/// Apre i dischi cifrati del pool. Falso se restano chiusi.
-fn unlock(members: &mut [Option<Box<dyn BlockDevice>>], fo: Option<&crate::fb::Fb>) -> bool {
+/// Apre i dischi cifrati del pool. Falso se restano chiusi; in `parola` ciò che li ha aperti.
+fn unlock(members: &mut [Option<Box<dyn BlockDevice>>], fo: Option<&crate::fb::Fb>, parola: &mut String) -> bool {
     let Err(e) = kintsugi::velo::unlock(members, None) else { return true };
     // Il disco è chiuso, ma dice in che lingua chiedere.
     if let Some(h) = members.iter_mut().flatten().find_map(|d| d.velo()?.hint()) {
         haiku_desk::sblocco::leggi_indizio(&h);
     }
     kprintln!(&format!("[ok] Kintsugi: dischi cifrati, aspetto la password ({:?})", e));
-    crate::desk::unlock(fo, &mut |s| {
+    crate::desk::unlock(fo, None, &mut |s| {
         // Una chiave di recupero si può scrivere come viene.
         let key = haiku_accounts::recovery::normalize(s);
         for s in [Some(s), key.as_deref()].into_iter().flatten() {
             match kintsugi::velo::unlock(members, Some(s.as_bytes())) {
-                Ok(()) => return true,
+                Ok(()) => {
+                    *parola = s.into();
+                    return true;
+                }
                 Err(Error::BadKey) => {}
                 Err(e) => kprintln!(&format!("[errore] Kintsugi: dischi cifrati: {:?}", e)),
             }
@@ -337,7 +341,8 @@ pub fn boot(fo: Option<&crate::fb::Fb>) {
             Role::Foreign => {}
         }
     }
-    if !unlock(&mut members, fo) {
+    let mut parola = String::new();
+    if !unlock(&mut members, fo, &mut parola) {
         // Il pool c'è: i dischi vuoti restano vuoti, non se ne crea un altro.
         kprintln!("[avviso] Kintsugi: dischi cifrati rimasti chiusi: file system di sistema spento");
         return;
@@ -481,8 +486,51 @@ pub fn boot(fo: Option<&crate::fb::Fb>) {
                 }
             }
         }
-        Err(e) => kprintln!(&format!("[errore] Kintsugi: {:?}", e)),
+        Err(e) => {
+            kprintln!(&format!("[errore] Kintsugi: {:?}", e));
+            recupera(fo, &parola);
+        }
     }
+    // SAFETY: gli zeri sono testo valido; la password non resta in memoria.
+    unsafe { parola.as_bytes_mut() }.fill(0);
+}
+
+/// Il pool non si monta: i suoi file si mostrano in File in sola lettura (`usbvol`), per copiarli altrove. Le case
+/// chiuse si aprono con la password di ognuno; quella dei dischi si prova da sola, spesso è la stessa.
+fn recupera(fo: Option<&crate::fb::Fb>, parola: &str) {
+    let s = st();
+    let mut roles = Vec::new();
+    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && (!e.external || e.system)) {
+        classify(i, &e.name, &e.dev, &mut roles);
+    }
+    let devs: Vec<_> = roles.into_iter().filter_map(|(_, _, r)| if let Role::Member(d) = r { Some(Some(d)) } else { None }).collect();
+    if devs.is_empty() {
+        return;
+    }
+    kprintln!("[ok] Kintsugi: guardo che cosa si può recuperare, senza scrivere sui dischi");
+    let t0 = timer::now_us();
+    let mut r = match Relitto::open(devs, Some(parola.as_bytes()).filter(|p| !p.is_empty()), &seed()) {
+        Ok(r) => r,
+        Err(e) => {
+            kprintln!(&format!("[errore] Kintsugi: niente da recuperare ({:?})", e));
+            s.alerts.push(("I tuoi dischi non si aprono".into(), "Non sono riuscito a recuperare i file. Non ho scritto niente: non cancellarli, può servire un esperto".into()));
+            return;
+        }
+    };
+    for chi in r.chiuse() {
+        if !parola.is_empty() && r.apri(&chi, parola) {
+            continue;
+        }
+        kprintln!(&format!("[ok] Kintsugi: aspetto la password di {}", chi));
+        crate::desk::unlock(fo, Some(&chi), &mut |p| r.apri(&chi, p));
+    }
+    kprintln!(&format!("[ok] Kintsugi: file da recuperare trovati in {} ms", (timer::now_us() - t0) / 1000));
+    s.relitto = Some(Rc::new(RefCell::new(r)));
+}
+
+/// Ciò che resta di un pool che non si monta.
+pub fn relitto() -> Option<Rc<RefCell<Relitto>>> {
+    st().relitto.clone()
 }
 
 /// Stessi dati (16 volte 256 KB: l'heap all'avvio è piccolo) scritti e riletti con un core e
@@ -2587,6 +2635,7 @@ const SCRUB_FILE: &str = "/sistema/ultima-verifica";
 
 use haiku_disks::gpt::Guid;
 use haiku_disks::pool::{days, scrub_due, Protection};
+use haiku_disks::relitto::Relitto;
 use haiku_disks::smart::{verdict, Level, Smart};
 
 /// Ogni quanto ricontrollare se la verifica è dovuta, per un sistema che resta acceso per giorni.
