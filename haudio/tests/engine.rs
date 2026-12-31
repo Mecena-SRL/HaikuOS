@@ -314,6 +314,27 @@ fn quote_e_riposo() {
     assert!(!b.e.busy());
 }
 
+/// Una porta che riposa da un pezzo non si chiude in faccia a chi l'ha appena ripresa, prima ancora di un giro.
+#[test]
+fn ripresa_all_ultimo_momento() {
+    for d in [OUT, IN] {
+        let mut b = Bench::new(0, 1, |_, _| ());
+        let c = Config::new(48_000, 2, Fmt::S16);
+        let id = b.e.attach(1, To::Port(d), c, Source::Pipe(Pipe::new(4096))).unwrap();
+        b.e.detach(id);
+        (0..3100).for_each(|_| b.tick(1000));
+        let id = b.e.attach(1, To::Port(d), c, Source::Pipe(Pipe::new(4096))).unwrap();
+        b.e.rest();
+        assert!(b.e.status(id).is_some(), "porta {}", d.port);
+        // Lo stesso per chi era in pausa.
+        b.e.hold(id, true);
+        (0..3100).for_each(|_| b.tick(1000));
+        b.e.hold(id, false);
+        b.e.rest();
+        assert!(b.e.status(id).is_some(), "porta {} dopo la pausa", d.port);
+    }
+}
+
 /// La scheda di riferimento passa la prova dei driver, anche storta e a scatti.
 #[test]
 fn conformita() {
