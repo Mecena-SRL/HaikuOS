@@ -358,6 +358,9 @@ fn random_ops_raid_tiering_resize() {
     // Due SSD e tre HDD di taglie diverse; un dataset RAID6 e uno mirror.
     let mut disks: Vec<Shared> = vec![Shared::new(40 * 256), Shared::new(32 * 256), hdd(96), hdd(80), hdd(64)];
     let mut p = Pool::format(disks.iter().map(boxed).collect(), b"m").unwrap();
+    // E un SSD di memoria veloce, che ogni tanto manca.
+    let veloce = Shared::new(24 * 256);
+    p.add_scia(boxed(&veloce)).unwrap();
     let raid = p.create_fs("raid6", props(1, 2)).unwrap();
     let mir = p.create_fs("mirror", FsOpts { props: Props { compress: true, dedup: true, copies: 2, parity: 0 }, ..Default::default() }).unwrap();
     let mut x: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(77);
@@ -438,7 +441,8 @@ fn random_ops_raid_tiering_resize() {
                 p.sync().unwrap();
                 let (half, out, prot) = (p.behind(), p.leaving(), (p.protecting(), p.protection_goal(raid), p.info(raid).unwrap().props));
                 drop(p);
-                let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
+                let mut view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
+                view.push((rnd(3) > 0).then(|| boxed(&veloce)));
                 p = Pool::mount(view, b"m").unwrap();
                 p.set_cache(300 << 10, 8 << 15);
                 assert!(p.behind() || !half, "la ricostruzione a metà si ricorda");

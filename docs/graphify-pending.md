@@ -896,3 +896,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 2026-12-31 Pacco di sistema compresso: `sistema/build.rs` (`stringi`, xz), `haiku_sistema::{dato, monta, Scioglie}`, prova `scarta/tests/pacco.rs`; controllo della misura dell'aggiornamento in `x86/scripts/mkiso.sh`. `Pool::read` regge file falsi lunghi quasi 2^64.
 - 2026-12-31 Recupero dentro HaikuOS: `apps/disks/src/relitto.rs` (`Relitto`), `kfs::{recupera, relitto}`, `usbvol` (`Filo`, `RELITTO`), `Sblocco::casa`, esempio `rovina`, prova `x86/scripts/test-recupero.sh`.
 - 2026-12-31 Audio: `Engine::rest` non chiude una porta appena ripresa (prova `ripresa_all_ultimo_momento`).
+- 2026-12-31 Memoria veloce su SSD: `kintsugi/src/scia.rs` (`Scia`, `Io::{scia_find, scia_put, scia_scan}`), `Pool::{add_scia, scia, scie, set_scia}`, `PoolReq::AddFast`, `pool::Use`, `kfs::add_fast`, prova `kintsugi/tests/scia.rs`.

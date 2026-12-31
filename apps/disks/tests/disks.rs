@@ -573,7 +573,7 @@ struct Host {
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
         use haiku_disks::pool::{Copies, PoolDev, PoolInfo, PoolVol, Protection};
-        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
+        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().chain(&self.pool.scia()).any(|s| s.0 == i), fast: self.pool.scia().is_some_and(|s| s.0 == i), slow: self.pool.tier(i) == Some(kintsugi::Tier::Slow), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![{
@@ -610,6 +610,13 @@ impl Host {
                     assert_eq!(p.kind, Kind::Kintsugi);
                     let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
                     self.pool.add_spare(Box::new(s)).unwrap();
+                    self.members.push((disk, guid));
+                }
+                haiku_disks::pool::PoolReq::AddFast { disk, guid } => {
+                    let (t, _) = Table::read(&self.devs[disk]).unwrap();
+                    let p = t.parts.iter().find(|p| p.guid == guid).unwrap();
+                    let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
+                    self.pool.add_scia(Box::new(s)).unwrap();
                     self.members.push((disk, guid));
                 }
                 haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
@@ -652,7 +659,9 @@ impl Host {
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
-                    if self.pool.missing().contains(&n) {
+                    if self.pool.scia().is_some_and(|s| s.0 == n) {
+                        self.pool.remove_spare(n).unwrap();
+                    } else if self.pool.missing().contains(&n) {
                         self.pool.remove_missing(n).unwrap();
                     } else {
                         self.pool.remove_device(n).unwrap();
@@ -920,7 +929,7 @@ fn a_spare_disk_from_the_app() {
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::AddDisk);
     app.handle(Action::NextProtection);
-    assert!(matches!(app.dialog, Dialog::AddDisk { spare: true, .. }));
+    assert!(matches!(app.dialog, Dialog::AddDisk { to: haiku_disks::pool::Use::Spare, .. }));
     app.handle(Action::Ok);
     host.serve(&mut app);
     assert_eq!((app.pool.working(), app.pool.spares(), app.pool.devs.len()), (2, 1, 3));
@@ -944,6 +953,44 @@ fn a_spare_disk_from_the_app() {
     app.handle(Action::Ok);
     host.serve(&mut app);
     assert_eq!((app.pool.working(), app.pool.failed(), app.pool.devs.len()), (1, 0, 1));
+}
+
+/// La memoria veloce dalla vista Pool: si propone solo con dischi rotanti e una volta sola; non è spazio né scorta.
+#[test]
+fn a_fast_cache_from_the_app() {
+    use haiku_disks::pool::Use;
+    let devs: Vec<Dev> = (0..3).map(|_| mem(64)).collect();
+    let id = |i: u8| g(&format!("F0000000-0000-4000-8000-00000000000{i}"));
+    for (i, d) in devs.iter().enumerate() {
+        let (v, _) = View::load(d, BTreeSet::new());
+        let kind = if i < 1 { Kind::Kintsugi } else { Kind::BasicData };
+        ops::apply(d, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: id(i as u8), first: 2048, sectors: 50 * MB, kind, name: "Dati".into(), format: Format::Wipe }], b"a").unwrap();
+    }
+    let (v, _) = View::load(&devs[0], BTreeSet::new());
+    let pool = Pool::format(vec![Box::new(haiku_disks::probe::part_dev(&devs[0], v.part(id(0)).unwrap()).unwrap())], b"t").unwrap();
+    let mut host = Host { pool, members: vec![(0, id(0))], devs: devs.clone(), cover: None };
+    let mut app = App::new(host.disks(), b"p");
+    app.pool = host.info();
+    assert_eq!(app.pool.uses(), [Use::Space, Use::Spare], "tutti SSD: non serve");
+    host.pool.set_tier(0, kintsugi::Tier::Slow).unwrap();
+    app.pool = host.info();
+    let raw = app.pool.raw();
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::AddDisk);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextProtection);
+    assert!(matches!(app.dialog, Dialog::AddDisk { to: Use::Fast, .. }));
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.working(), app.pool.spares(), app.pool.raw(), app.pool.devs.len()), (1, 0, raw, 2));
+    assert!(app.pool.devs[1].fast && !app.pool.uses().contains(&Use::Fast));
+    // Si toglie subito, anche se resta un disco solo.
+    app.dev = 1;
+    app.handle(Action::Tool(Tool::Delete));
+    assert!(matches!(app.dialog, Dialog::RemoveDev(1)), "{:?}", app.status);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.devs.len(), host.pool.scia()), (1, None));
 }
 
 /// Mentre un disco esce dal pool il suo spazio non conta, gli altri non si tolgono e il pulsante
