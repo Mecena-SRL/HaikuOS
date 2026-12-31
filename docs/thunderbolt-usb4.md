@@ -95,7 +95,7 @@ Prove: `test-avvio-esterno.sh` (installazione vera su un SSD esterno, UEFI e BIO
 
 È accesa di serie, con la voce **«HaikuOS»** (dal 31/12/2026). Nessun PC vero l'ha ancora provata: per questo ci sono due uscite.
 
-- **Da sola:** GRUB conta gli avvii in `haiku_dma` (`grubenv`), e il kernel azzera il conto quando la scrivania c'è. Dopo due avvii di fila non riusciti, il terzo parte senza protezione e un avviso lo dice. Anche spegnere il PC due volte durante l'avvio conta. Non copre un blocco che arriva dopo la scrivania, né uno schermo nero con il sistema in piedi.
+- **Da sola:** GRUB conta gli avvii in `haiku_dma` (`grubenv`), e il kernel azzera il conto quando c'è la scrivania, o la richiesta della password dei dischi. Dopo due avvii di fila non riusciti, il terzo parte senza protezione e un avviso lo dice. Anche spegnere il PC due volte durante l'avvio conta. Non copre un blocco che arriva dopo la scrivania, né uno schermo nero con il sistema in piedi.
 - **A mano:** «HaikuOS (senza protezione DMA)» vale per quell'avvio. Dopo lo spegnimento automatico compare «HaikuOS (riprova la protezione DMA)».
 
 Dalla ISO e dalla chiavetta non si conta: c'è solo la voce a mano. **Chi ha già HaikuOS installato** non cambia: gli aggiornamenti non riscrivono GRUB, quindi resta spenta finché non si reinstalla.

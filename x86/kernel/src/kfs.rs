@@ -241,6 +241,8 @@ fn unlock(members: &mut [Option<Box<dyn BlockDevice>>], fo: Option<&crate::fb::F
         haiku_desk::sblocco::leggi_indizio(&h);
     }
     kprintln!(&format!("[ok] Kintsugi: dischi cifrati, aspetto la password ({:?})", e));
+    // Fin qui la protezione DMA ha funzionato: chi spegne davanti alla password non deve farla passare per guasta.
+    crate::update::started();
     crate::desk::unlock(fo, &mut |s| {
         // Una chiave di recupero si può scrivere come viene.
         let key = haiku_accounts::recovery::normalize(s);
