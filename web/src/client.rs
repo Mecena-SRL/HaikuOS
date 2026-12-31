@@ -182,6 +182,11 @@ impl Work {
     }
 }
 
+/// Byte che un corpo può avere.
+fn most(free: Free, whole: Option<usize>) -> usize {
+    whole.unwrap_or_else(|| free.share(4).min(MAX_BODY_BYTES))
+}
+
 impl Line {
     fn idle(&self) -> bool {
         self.work.is_none() && self.h2.as_ref().is_none_or(|h| h.idle())
@@ -194,10 +199,10 @@ impl Line {
         self.open && !self.going() && self.h2.as_ref().map_or(self.work.is_none(), |h| h.room())
     }
 
-    fn take(&mut self, j: &Job, free: Free) {
+    fn take(&mut self, j: &Job, free: Free, whole: Option<usize>) {
         let mut p = ResponseParser::new(j.req.method == "HEAD");
         // il corpo cresce raddoppiando, e quello decodificato anche
-        (p.most, p.free) = (free.share(4).min(MAX_BODY_BYTES), free);
+        (p.most, p.free, p.whole) = (most(free, whole), free, whole.is_some());
         if let Some(h) = &mut self.h2 {
             return h.open(j.id, j.req.clone(), j.rank, p);
         }
@@ -303,6 +308,9 @@ pub struct Client<C: Connector> {
     pub now: u64,
     /// Memoria che c'è per le risposte.
     pub free: Free,
+    /// Per un file che serve intero, come un aggiornamento: fino a tanti byte se in memoria ci stanno, invece del quarto
+    /// di quella libera che può avere una pagina qualunque.
+    pub whole: Option<usize>,
 }
 
 impl<C: Connector> Client<C> {
@@ -323,6 +331,7 @@ impl<C: Connector> Client<C> {
             cache: None,
             now: 0,
             free: Free::default(),
+            whole: None,
         }
     }
 
@@ -447,7 +456,7 @@ impl<C: Connector> Client<C> {
         for (k, &i) in wait.iter().enumerate() {
             let j = &mut self.jobs[i];
             if let Some(l) = self.lines.iter_mut().find(|l| l.key == j.key && l.free()) {
-                l.take(j, self.free);
+                l.take(j, self.free, self.whole);
                 j.on = Some(l.id);
                 self.sent += !j.again as usize;
                 continue;
@@ -611,7 +620,7 @@ impl<C: Connector> Client<C> {
             return self.aim(j).map(|_| None);
         }
         let raw = p.body.len();
-        let body = decode_body(&p.headers, p.body, self.free.share(4).min(MAX_BODY_BYTES))?;
+        let body = decode_body(&p.headers, p.body, most(self.free, self.whole))?;
         let r = Response { status: p.status, reason: p.reason, version: p.version, headers: p.headers, body, url, secure: j.secure, downgraded: j.downgraded, redirects: j.redirects };
         trace(&r, raw);
         if j.req.method == "GET" && !j.downgraded && self.free.room(r.body.len() * 4) {

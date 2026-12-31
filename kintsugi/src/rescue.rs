@@ -59,7 +59,7 @@ impl Rescue {
         let end = self.pool.stat(ds, ino)?.size.min(off.saturating_add(len as u64));
         let (mut out, mut lost, mut at) = (Vec::new(), 0, off);
         while at < end {
-            let n = ((at / REC as u64 + 1) * REC as u64).min(end) - at;
+            let n = (at / REC as u64 + 1).saturating_mul(REC as u64).min(end) - at;
             match self.pool.read(ds, ino, at, n as usize) {
                 Ok(v) if v.len() as u64 == n => out.extend_from_slice(&v),
                 Err(Error::Locked) => return Err(Error::Locked),

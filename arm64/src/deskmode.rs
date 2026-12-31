@@ -1,10 +1,10 @@
 //! La scrivania di HaikuOS su ARM64 (feature `desk`): lo stesso `haiku-desk` dell'x86-64,
 //! disegnato sullo schermo del firmware o ramfb e comandato dal tablet virtio-input (tocco = puntatore
-//! col pulsante sinistro); senza tablet si vede soltanto. Non c'è ancora la tastiera, né rete, disco o orologio vero: l'ora parte da
-//! una data fissa e avanza col timer. Provata in QEMU ARM64 (parte, disegna, risponde al tocco, ma lenta:
-//! un fotogramma impiega secondi nell emulatore); su una macchina vera non è mai stata provata.
+//! col pulsante sinistro) o da mouse, tastiere e schermi a tocco USB (`usbin.rs`). Non ci sono ancora
+//! rete, disco o orologio vero: l'ora parte da una data fissa e avanza col timer. Provata in QEMU ARM64,
+//! dove è lenta; su una macchina vera non è mai stata provata.
 use crate::multitouch::Contact;
-use crate::{fb, snd, timer, vinput};
+use crate::{fb, snd, timer, usbin, vinput};
 use haiku_desk::input::Event;
 use haiku_desk::{Desk, Time};
 
@@ -19,6 +19,14 @@ pub fn run(mut tablet: Option<vinput::VInput>) -> ! {
     haiku_desk::sysinfo::set(crate::sysinfo);
     haiku_desk::suono::set_apri(snd::open);
     haiku_desk::porte::set(&snd::PORTS);
+    let mut usb = usbin::Usb::new();
+    let (hosts, n) = usb.count();
+    if hosts > 0 {
+        kprintln!(&alloc::format!("[ok] USB: {hosts} controller xHCI, {n} dispositivi per la scrivania"));
+    }
+    if tablet.is_none() && n == 0 {
+        kprintln!("[info] niente per comandare la scrivania: mouse e tastiera USB si possono collegare adesso");
+    }
     let mut d = Desk::new(w as i32, h as i32, 256);
     d.set_time(clock(0));
     // Musica con un brano vero (`test-audio.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
@@ -61,6 +69,13 @@ pub fn run(mut tablet: Option<vinput::VInput>) -> ! {
                 Contact::Up { .. } => d.event(Event::Button { left: false, right: false, middle: false }),
             }
         }));
+        usb.poll(&mut |e| {
+            moved = true;
+            match e {
+                usbin::Input::Event(e) => d.event(e),
+                usbin::Input::Dito(e) => d.dito(e),
+            }
+        });
         let ticks = timer::count() - t0;
         let ms = (ticks.saturating_mul(1000) / freq) as u32;
         if ms < next {

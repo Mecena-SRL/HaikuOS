@@ -797,7 +797,7 @@ const SQUEEZE_MAX: u64 = 1 << 24;
 
 /// Record di un file di `size` byte.
 fn blocks_of(size: u64) -> u64 {
-    (size + REC as u64 - 1) / REC as u64
+    size.div_ceil(REC as u64)
 }
 
 /// Oltre questa taglia un record vuole un posto suo; fino a qui sta dove sta un nodo, sigillo compreso.
@@ -1231,7 +1231,7 @@ impl Pool {
                         }
                     }
                     M_REMAP => {
-                        let mut r = R::new(&v[1..]);
+                        let mut r = R::new(v.get(1..).unwrap_or(&[]));
                         if let (Ok(dev), Ok(addr)) = (r.u8(), r.u64()) {
                             io.remap.entry((k.off, k.obj & !REMAP_OBJ)).or_insert(Dva { dev, addr });
                         }
@@ -1273,7 +1273,7 @@ impl Pool {
             i.sealed = false; // il sigillo di un volume a pezzi non torna: si legge com'è
             i.root = i.root.or_else(|| roots.get(&i.id).and_then(|r| r.first().copied()));
         }
-        let next_ds = infos.keys().last().map_or(1, |k| k + 1);
+        let next_ds = infos.keys().last().map_or(1, |k| k.saturating_add(1));
         let mut seedm = Vec::from(seed);
         seedm.extend_from_slice(&io.guid);
         let mounted_txg = last.txg;
@@ -1294,7 +1294,7 @@ impl Pool {
         // Ogni oggetto dell'albero, un pezzo alla volta.
         let (mut kinds, mut named) = (BTreeMap::new(), BTreeSet::new());
         let mut at = Key::new(ROOT_INO, 0, 0);
-        while let Some(k) = h.t()?.next_key(io, &at)? {
+        while let Some(k) = h.t()?.next_key(io, &at)?.filter(|k| k.obj < Ino::MAX) {
             let ino = k.obj;
             at = Key::new(ino + 1, 0, 0);
             let names = h.t()?.range(io, Key::new(ino, K_DIRENT, 0), Key::new(ino, K_DIRENT + 1, 0))?;
@@ -1307,7 +1307,7 @@ impl Pool {
                     let end = h.t()?.range(io, Key::new(ino, K_EXTENT, 0), Key::new(ino, K_EXTENT + 1, 0))?.pop();
                     let (ftype, size) = match end {
                         _ if !names.is_empty() || ino == ROOT_INO => (FileType::Dir, 0),
-                        Some((k, v)) => (FileType::File, k.off * REC as u64 + val_ptr(&v).map_or(v.len() as u64 - 1, |p| p.lsize as u64)),
+                        Some((k, v)) => (FileType::File, k.off.saturating_mul(REC as u64).saturating_add(val_ptr(&v).map_or((v.len() as u64).saturating_sub(1), |p| p.lsize as u64))),
                         None => continue,
                     };
                     Self::plant(io, h, ino, ftype, size)?;
@@ -1326,7 +1326,8 @@ impl Pool {
         if loose.is_empty() {
             return Ok(m);
         }
-        let dir = kinds.keys().last().unwrap() + 1;
+        // Un numero libero, anche in un volume falso che usa l'ultimo.
+        let dir = (ROOT_INO + 1..).find(|i| !kinds.contains_key(i) && !named.contains(i)).unwrap();
         Self::plant(io, h, dir, FileType::Dir, 0)?;
         let mut name = String::from(crate::rescue::FOUND);
         while Self::dir_lookup(io, h, ROOT_INO, &name)?.is_some() {
@@ -3503,7 +3504,8 @@ impl Pool {
                 return Err(Error::BadSeal);
             }
             let a = (rec * REC as u64).max(off);
-            let b = ((rec + 1) * REC as u64).min(end);
+            // Di un file falso, lungo quasi 2^64, la fine dell'ultimo record trabocca.
+            let b = (rec + 1).saturating_mul(REC as u64).min(end);
             let (a, b) = ((a - rec * REC as u64) as usize, (b - rec * REC as u64) as usize);
             let have = &buf[a.min(buf.len())..b.min(buf.len())];
             out.extend_from_slice(have);
@@ -3524,7 +3526,7 @@ impl Pool {
         Self::may_grow(io, h, &st, size)?;
         let fk = Self::fkeys(io, h, ino)?;
         if size < st.size {
-            let keep = (size + REC as u64 - 1) / REC as u64;
+            let keep = size.div_ceil(REC as u64);
             let t = h.rw()?;
             for (k, _) in t.range(io, Key::new(ino, K_EXTENT, keep), Key::new(ino, K_EXTENT, u64::MAX))? {
                 t.remove(io, &k)?;
