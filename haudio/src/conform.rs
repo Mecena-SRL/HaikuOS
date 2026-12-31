@@ -38,13 +38,14 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
         return Err(("anello", None));
     }
     let start = now_us();
-    let (mut first, mut last) = (None, (start, 0));
+    let (mut first, mut last) = (None::<(u64, u64)>, (start, 0));
     // La partenza non conta: c'è chi all'inizio corre per riempirsi la pancia.
     const SETTLE: u64 = 100_000;
     // Ferma così a lungo, la scheda ha finito ciò che aveva davanti e quel tempo è perso (l'audio USB di QEMU
-    // dopo la sospensione): non dice niente sulla frequenza, che si misura da capo poco dopo.
+    // dopo la sospensione): non dice niente sulla frequenza. La misura riprende poco dopo, e somma i tratti fra una pausa e l'altra.
     const PAUSE: u64 = 90_000;
     let (mut from, mut moved) = (start + SETTLE, start);
+    let mut sum = (0, 0);
     let end = start + SETTLE + (ms * 5 + 200) * 1000;
     while last.0 < end {
         let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
@@ -56,22 +57,27 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
         c.commit(port, if c.ports()[port].input { pos } else { pos + size as u64 / 2 });
         if pos > last.1 {
             let step = (pos - last.1) as u32;
+            let before = (moved, last.1);
             last = (t, pos);
             if t - core::mem::replace(&mut moved, t) >= PAUSE && t >= from {
-                (first, from) = (None, t + PAUSE / 2);
+                if let Some(f) = first.take() {
+                    sum = (sum.0 + before.0 - f.0, sum.1 + before.1 - f.1);
+                }
+                from = t + PAUSE / 2;
             }
             if t < from {
                 continue;
             }
             let f = *first.get_or_insert(last);
             found.jump = found.jump.max(step);
-            if t - f.0 >= ms * 1000 {
-                let real = (pos - f.1) * 1_000_000_000_000 / ((t - f.0) * cfg.rate as u64);
+            let (long, done) = (sum.0 + t - f.0, sum.1 + pos - f.1);
+            if long >= ms * 1000 {
+                let real = done * 1_000_000_000_000 / (long * cfg.rate as u64);
                 // Un singhiozzo ai bordi pesa meno su una misura lunga; una frequenza sbagliata resta sbagliata.
                 if real.abs_diff(1_000_000) < 10_000 {
                     found.ppm = found.ppm.max(real.abs_diff(1_000_000) as u32);
                     return Ok(());
-                } else if t - f.0 >= ms * 5000 {
+                } else if long >= ms * 5000 {
                     return Err(("frequenza", None));
                 }
             }
