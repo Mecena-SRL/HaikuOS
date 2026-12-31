@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use web::http::{Client, Connector, HttpError};
 use web::url::Url;
 
-/// Dimensione massima accettata per l'immagine (limite del buffer di staging).
-pub const IMAGE_MAX: usize = 64 * 1024 * 1024;
+/// Dimensione massima accettata per l'immagine, che sta tutta in memoria (l'heap del kernel è di 160 MB). Chi pubblica si
+/// regola su quello che accettano i sistemi già installati, che può essere meno (`mkrelease.sh`).
+pub const IMAGE_MAX: usize = 96 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -145,7 +146,10 @@ pub fn fetch<C: Connector>(
     if man.build <= current {
         return Err(FetchError::Rollback);
     }
-    let img = get(client, image_url)?;
+    client.whole = Some(IMAGE_MAX);
+    let img = get(client, image_url);
+    client.whole = None;
+    let img = img?;
     if img.len() > IMAGE_MAX {
         return Err(FetchError::TooLarge);
     }
@@ -275,6 +279,26 @@ mod tests {
         let (m, got) = run(manifest_for(&img), img.clone(), 6).unwrap();
         assert_eq!(m.build, 7);
         assert_eq!(got, img);
+    }
+
+    /// Un aggiornamento passa il quarto della memoria libera che può avere una pagina; se non ci sta, errore.
+    #[test]
+    fn grande_piu_di_un_quarto_della_memoria() {
+        use core::sync::atomic::AtomicUsize;
+        use web::mem::{Free, RESERVE};
+        static LIBERA: AtomicUsize = AtomicUsize::new(RESERVE + (3 << 20));
+        let prova = |n: usize| {
+            let img = vec![5u8; n];
+            let files = Files(vec![("/manifest.txt", 200, manifest_for(&img)), ("/haiku.img", 200, img)]);
+            let mut c = Client::new(files);
+            c.free = Free(&LIBERA);
+            let r = fetch(&mut c, URL_M, URL_I, &pubkey(), 0).map(|(_, i)| (i.len(), i.capacity()));
+            assert!(c.whole.is_none());
+            r
+        };
+        // Preso in una volta: niente raddoppi.
+        assert_eq!(prova(2 << 20), Ok((2 << 20, 2 << 20)));
+        assert_eq!(prova(4 << 20), Err(FetchError::Http(HttpError::BodyTooLarge)));
     }
 
     #[test]

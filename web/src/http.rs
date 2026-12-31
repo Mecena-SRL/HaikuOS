@@ -220,6 +220,8 @@ pub struct ResponseParser {
     /// Byte che il corpo può avere, e la memoria che c'è.
     pub most: usize,
     pub free: Free,
+    /// Un file che serve intero ([`crate::client::Client::whole`]): il posto si prende in una volta, quello annunciato.
+    pub whole: bool,
 }
 
 impl ResponseParser {
@@ -236,6 +238,7 @@ impl ResponseParser {
             framing: Framing::None,
             most: MAX_BODY_BYTES,
             free: Free::default(),
+            whole: false,
         }
     }
 
@@ -250,6 +253,12 @@ impl ResponseParser {
 
     /// Altri byte del corpo, se ci stanno.
     pub(crate) fn add(&mut self, data: &[u8]) -> Result<(), HttpError> {
+        if self.whole && self.body.capacity() == 0 {
+            let n = self.headers.get("content-length").and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(0);
+            if n > self.most || !self.free.room(n) || self.body.try_reserve_exact(n).is_err() {
+                return Err(HttpError::BodyTooLarge);
+            }
+        }
         if self.body.len() + data.len() > self.most || self.free.grow(&self.body, data.len()).is_err() {
             return Err(HttpError::BodyTooLarge);
         }

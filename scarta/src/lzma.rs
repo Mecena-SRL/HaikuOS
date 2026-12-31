@@ -182,10 +182,21 @@ pub fn apri(b: &[u8], max: usize) -> Option<Vec<u8>> {
 
 /// LZMA di cui si sa quanto è lungo, con le proprietà a parte. `posto`: quanto ne servirà a chi lo riceve.
 pub fn esatti(p: u8, b: &[u8], n: usize, posto: usize) -> Option<Vec<u8>> {
-    let (mut s, mut r, mut o) = (Stato::new(p)?, Range::new(b)?, Vec::new());
+    let mut o = Vec::new();
     o.try_reserve_exact(n.max(posto)).ok()?;
-    while o.len() < n && s.passo(&mut r, &mut o, 0)? {}
-    Some(o).filter(|o| o.len() == n)
+    esatti_in(p, b, n, &mut o).then_some(o)
+}
+
+/// Quanto può andare oltre la fine una copia sbagliata.
+pub const AVANZO: usize = 273;
+
+/// Come `esatti`, in un posto già pronto e vuoto: con `n + AVANZO` byte di spazio non chiede altra memoria per i dati.
+pub fn esatti_in(p: u8, b: &[u8], n: usize, o: &mut Vec<u8>) -> bool {
+    let (Some(mut s), Some(mut r)) = (Stato::new(p), Range::new(b)) else { return false };
+    while o.len() < n {
+        if s.passo(&mut r, o, 0) != Some(true) { break; }
+    }
+    o.len() == n
 }
 
 /// LZMA2: pezzi con la loro misura, fino a uno zero. Il byte di proprietà che lo precede non serve.
