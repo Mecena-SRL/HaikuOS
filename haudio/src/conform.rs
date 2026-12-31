@@ -45,8 +45,8 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
     // dopo la sospensione): non dice niente sulla frequenza, che si misura da capo poco dopo.
     const PAUSE: u64 = 90_000;
     let (mut from, mut moved) = (start + SETTLE, start);
-    let mut wrong = false;
-    while last.0 < start + SETTLE + (ms * 5 + 200) * 1000 {
+    let end = start + SETTLE + (ms * 5 + 200) * 1000;
+    while last.0 < end {
         let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
         let t = now_us();
         if pos < last.1 {
@@ -74,12 +74,12 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
                 } else if t - f.0 >= ms * 5000 {
                     return Err(("frequenza", None));
                 }
-                wrong = true;
             }
         } else {
             last.0 = t;
         }
         core::hint::spin_loop();
     }
-    Err((if wrong { "frequenza" } else { "scheda ferma" }, None))
+    // Se andava ancora avanti, sono le pause che non l'hanno lasciata misurare.
+    Err((if last.0 - moved >= (end - start) / 2 { "scheda ferma" } else { "frequenza" }, None))
 }
