@@ -70,6 +70,17 @@ pub struct Wizard {
     pub take: u64,
     /// Modello dell'IA, se la chiavetta ne ha più di uno: (medio scelto, medio consigliato per questo computer).
     pub ia: Option<(bool, bool)>,
+    /// Il disco nasce cifrato; `None` se questo sistema non saprebbe aprirlo all'avvio.
+    pub cifra: Option<bool>,
+    /// La chiave di recupero del disco cifrato: la mette chi installa, si vede alla fine.
+    pub chiave: Option<String>,
+}
+
+/// Le righe di «Tu» oltre a lingua, nome e password.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Voce {
+    Cifra,
+    Ia,
 }
 
 /// Schemi di partizionamento; `None` = manuale (si prepara da soli con Dischi).
@@ -98,7 +109,7 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0, ia: None }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0, ia: None, cifra: None, chiave: None }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
@@ -120,8 +131,12 @@ impl Wizard {
             (Manual, Act::Back) => self.step = Layout,
             (User, Act::Field(0)) => self.user.english = !self.user.english,
             (User, Act::Field(i @ 1..=3)) => self.field = i,
-            (User, Act::Field(4) | Act::Take(_)) => self.ia = self.ia.map(|(m, c)| (!m, c)),
-            (User, Act::Tab) => self.field = self.field % 3 + 1,
+            (User, Act::Field(i)) => self.cambia(i),
+            // Dalla tastiera: Tab arriva anche alle scelte, spazio e frecce le cambiano.
+            (User, Act::Char(' ')) if self.field > 3 => self.cambia(self.field),
+            (User, Act::Take(_)) => self.cambia(if self.field > 3 { self.field } else { 3 + self.voci().len() }),
+            (User, Act::Tab) => self.field = self.field % (3 + self.voci().len()) + 1,
+            (User, Act::Char(_) | Act::Erase) if self.field > 3 => {}
             (User, Act::Char(c)) if !c.is_control() && self.text().len() < 64 => self.text().push(c),
             (User, Act::Erase) => {
                 self.text().pop();
@@ -160,6 +175,19 @@ impl Wizard {
         if self.take == 0 { sh.default_take() } else { sh.clamp(self.take) }
     }
 
+    fn voci(&self) -> Vec<Voce> {
+        [self.cifra.map(|_| Voce::Cifra), self.ia.map(|_| Voce::Ia)].into_iter().flatten().collect()
+    }
+
+    /// Cambia la scelta della riga `i`.
+    fn cambia(&mut self, i: usize) {
+        match self.voci().get(i.wrapping_sub(4)) {
+            Some(Voce::Cifra) => self.cifra = self.cifra.map(|c| !c),
+            Some(Voce::Ia) => self.ia = self.ia.map(|(m, c)| (!m, c)),
+            None => {}
+        }
+    }
+
     fn text(&mut self) -> &mut String {
         match self.field {
             2 => &mut self.user.password,
@@ -175,6 +203,8 @@ impl Wizard {
             Some("Nome: lettere minuscole, cifre, - e _ (max 32)")
         } else if self.user.password.chars().count() < 4 {
             Some("La password ha almeno 4 caratteri")
+        } else if self.cifra == Some(true) && self.user.password.chars().count() < 8 {
+            Some("Per cifrare il disco la password ha almeno 8 caratteri")
         } else if self.user.password != self.again {
             Some("Le due password non coincidono")
         } else {
@@ -220,7 +250,10 @@ fn geo(s: Screen) -> Geo {
 
 fn disk_rows(g: &Geo, n: usize) -> Vec<Rect> {
     let top = g.card.y + g.pad + g.big + 8 + g.font * 5;
-    (0..n).map(|i| Rect::new(g.card.x + g.pad, top + i as i32 * (g.row + 4), g.card.w - 2 * g.pad, g.row)).collect()
+    // Su uno schermo piccolo le righe si stringono, per non finire sotto i pulsanti.
+    let step = ((buttons(g).0.y - top) / n.max(1) as i32).clamp(g.font + 3, g.row + 4);
+    let gap = (step - g.font - 2).clamp(1, 4);
+    (0..n).map(|i| Rect::new(g.card.x + g.pad, top + i as i32 * step, g.card.w - 2 * g.pad, step - gap)).collect()
 }
 
 fn buttons(g: &Geo) -> (Rect, Rect) {
@@ -255,7 +288,7 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
         v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
     }
     if w.step == Step::User {
-        v.extend(disk_rows(&g, 4 + w.ia.is_some() as usize).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
+        v.extend(disk_rows(&g, 4 + w.voci().len()).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
     }
     if w.step == Step::Confirm && w.shrink().is_some() {
         let r = take_row(&g, body_y(&g));
@@ -342,6 +375,7 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
                 format!("Password: {pw}"),
                 format!("Ripetila: {again}"),
             ];
+            rows.extend(w.cifra.map(|c| format!("Cifra il disco: {}  (tocca per cambiare)", if c { "sì, la password si scrive a ogni accensione" } else { "no" })));
             rows.extend(w.ia.map(|(medio, consigliato)| {
                 let nome = if medio { "medio, più capace (1,3 GB)" } else { "piccolo, più leggero (0,5 GB)" };
                 format!("IA: {nome}{}  (tocca per cambiare)", if medio == consigliato { ", consigliato" } else { "" })
@@ -351,7 +385,7 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
             for (i, (r, t)) in disk_rows(&g, rows.len()).into_iter().zip(&rows).enumerate() {
                 let on = w.field == i && i > 0;
                 c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else { Tok::A(6) });
-                text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", if on { "_" } else { "" }), if on { Tok::T1 } else { Tok::T0 });
+                text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", if on && i < 4 { "_" } else { "" }), if on { Tok::T1 } else { Tok::T0 });
             }
         }
         Step::Manual => lines(c, &g, body, &[
@@ -410,6 +444,15 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
             c.rect_rounded(bar, g.font / 2, Tok::A(6));
             c.rect_rounded(Rect::new(bar.x, bar.y, (bar.w * (*k as i32 + 1) / 5).max(g.font), bar.h), g.font / 2, Tok::T3);
         }
+        Step::Done if w.chiave.is_some() => lines(c, &g, body, &[
+            "HaikuOS è installato e il disco è cifrato.",
+            "Scrivi su carta la chiave di recupero: apre il disco se dimentichi",
+            "la password, e non la rivedrai.",
+            "",
+            w.chiave.as_deref().unwrap_or(""),
+            "",
+            "Poi togli la chiavetta e riavvia.",
+        ], Tok::T0),
         Step::Done => lines(c, &g, body, &[
             "HaikuOS è installato.",
             "Togli la chiavetta e riavvia: il computer partirà dal disco.",

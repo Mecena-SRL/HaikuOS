@@ -1142,6 +1142,7 @@ fn poll(s: &mut State) {
     }
     let now = crate::timer::now_us();
     let (mut nav, mut gesti) = (Vec::new(), Vec::new());
+    crate::usbadb::tick();
     for h in &mut s.hosts {
         for p in &mut h.pads {
             p.tick(&mut h.hc, now, &mut |n| nav.push(n));

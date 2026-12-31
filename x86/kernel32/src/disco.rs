@@ -80,6 +80,10 @@ pub fn init(live: bool) -> bool {
             unsafe { *core::ptr::addr_of_mut!(POOL) = Some(v) };
             true
         }
+        Err(kintsugi::Error::Locked) => {
+            serial("[avviso] disco: è cifrato, si apre solo dal sistema a 64 bit\r\n");
+            false
+        }
         Err(_) => {
             serial("[errore] disco: file system non apribile\r\n");
             false

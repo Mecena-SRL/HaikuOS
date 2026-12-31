@@ -524,7 +524,7 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(feature = "android-test")]
     linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
-    kfs::boot();
+    kfs::boot(fbo.as_ref());
     kfs::clock(timer::now_us());
     #[cfg(feature = "prova-grandi")]
     grandi::prova();
