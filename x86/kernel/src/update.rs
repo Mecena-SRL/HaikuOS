@@ -31,8 +31,8 @@ fn disk() -> Option<Dev> {
             .clone()
     };
     let has = |d: &Dev| slots::read(d).is_some();
-    // Mai un disco collegato da fuori: potrebbe fingersi quello di sistema.
-    crate::kfs::disks().iter().filter(|e| !e.external).map(|e| e.dev.clone()).find(has).or_else(|| ide0().filter(has))
+    // Mai un disco collegato da fuori, che potrebbe fingersi quello di sistema; tranne quello da cui si è partiti.
+    crate::kfs::disks().iter().filter(|e| !e.external || e.system).map(|e| e.dev.clone()).find(has).or_else(|| ide0().filter(has))
 }
 
 /// Slot avviato ora (`haiku_boot`, scritto da GRUB) e quello libero.
