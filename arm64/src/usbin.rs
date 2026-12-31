@@ -17,7 +17,7 @@ use haiku_usb::setup::Setup;
 use crate::blkdev::wait_until;
 use crate::timer::now_us;
 use crate::usbpad::{self, Pads};
-use crate::usbtouch::{self, Touch};
+use crate::usbtouch::{self, Boot, Touch};
 use crate::xhci::{interval, Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_PORT, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Ripetizione dei tasti: prima attesa e passo, in µs.
@@ -33,7 +33,8 @@ enum Kind {
     Keys(Keys),
     /// I pulsanti giù.
     Mouse(u8),
-    Touch(Box<Touch>),
+    /// Schermo, puntatore, o tastiera e mouse senza protocollo boot (i tasti giù e i pulsanti).
+    Touch(Box<Touch>, Keys, u8),
     /// Tasti del suono: descrittore dei report e tasti giù.
     Media(Vec<u8>, u8),
 }
@@ -186,21 +187,30 @@ impl Out {
         }
     }
 
+    /// Tasti multimediali: bit di `hid::MEDIA` prima e dopo.
+    fn media(&mut self, old: u8, new: u8, on: &mut dyn FnMut(Input)) {
+        for (b, &(_, code)) in hid::MEDIA.iter().enumerate().filter(|(b, _)| (old ^ new) >> b & 1 != 0) {
+            let up = new >> b & 1 == 0;
+            // Si ripete solo il volume.
+            if matches!(code, 0xB0 | 0xAE) { self.repeat(code, up, on) } else { self.key(code, up, on) }
+        }
+    }
+
     fn report(&mut self, kind: &mut Kind, r: &[u8], on: &mut dyn FnMut(Input)) {
         match kind {
             Kind::Keys(k) => self.keyboard(k, r, on),
             Kind::Mouse(down) => self.mouse(down, r, on),
-            Kind::Touch(t) => {
-                t.report(r, |d| on(Input::Dito(d)));
-            }
+            Kind::Touch(t, keys, down) => match t.boot(r) {
+                None => t.report(r, |d| on(Input::Dito(d))),
+                Some(Boot::Keys(k)) => self.keyboard(keys, &k, on),
+                Some(Boot::Mouse(v)) => v.iter().for_each(|m| self.mouse(down, m, on)),
+                Some(Boot::Media(old, new)) => self.media(old, new, on),
+                Some(Boot::None) => {}
+            },
             Kind::Media(desc, down) => {
                 let Some(new) = hid::media(desc, r) else { return };
                 let old = core::mem::replace(down, new);
-                for (b, &(_, code)) in hid::MEDIA.iter().enumerate().filter(|(b, _)| (old ^ new) >> b & 1 != 0) {
-                    let up = new >> b & 1 == 0;
-                    // Si ripete solo il volume.
-                    if matches!(code, 0xB0 | 0xAE) { self.repeat(code, up, on) } else { self.key(code, up, on) }
-                }
+                self.media(old, new, on);
             }
         }
     }
@@ -210,7 +220,11 @@ impl Out {
         match kind {
             Kind::Keys(k) => self.keyboard(k, &[0; 8], on),
             Kind::Mouse(down) => self.mouse(down, &[0; 3], on),
-            Kind::Touch(_) => on(Input::Dito(Dito::Via)),
+            Kind::Touch(_, keys, down) => {
+                self.keyboard(keys, &[0; 8], on);
+                self.mouse(down, &[0; 3], on);
+                on(Input::Dito(Dito::Via));
+            }
             Kind::Media(..) => {}
         }
         self.held = 0;
@@ -257,7 +271,7 @@ fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
         let mut fields = Vec::new();
         if let Some(((i, addr, mps, int), t, f)) = usbtouch::find(hc, &mut d, &c) {
             fields = f;
-            all.push((i, addr, mps, int, t.len, Kind::Touch(t)));
+            all.push((i, addr, mps, int, t.len, Kind::Touch(t, Keys::new(), 0)));
         }
         for i in cfg.primary().filter(|i| (i.class, i.sub) == (3, 1) && matches!(i.proto, 1 | 2)) {
             let Some(e) = input(i) else { continue };
@@ -288,7 +302,7 @@ fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
         }
         for (e, i) in eps.iter_mut().zip(faces) {
             match &e.kind {
-                Kind::Touch(t) => t.start(hc, &mut d, i as u8, &fields),
+                Kind::Touch(t, ..) => t.start(hc, &mut d, i as u8, &fields),
                 kind => {
                     if !matches!(kind, Kind::Media(..)) {
                         let _ = hc.control(&mut d, 0x21, 0x0B, 0, i, 0); // protocollo boot

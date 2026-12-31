@@ -242,6 +242,70 @@ pub fn mouse(l: &MouseLayout, r: &[u8]) -> Option<MouseEv> {
     Some(MouseEv { dx, dy, wheel, buttons })
 }
 
+/// I tasti di un report qualunque nella forma del protocollo boot (modificatori, 0, sei tasti); `None` se il
+/// report non è di tastiera, secondo il descrittore `d`. Vale anche per le tastiere che danno un bit per
+/// tasto (NKRO): oltre i sei la forma boot non ci sta, e gli altri si perdono.
+pub fn boot_keys(d: &[u8], r: &[u8]) -> Option<[u8; 8]> {
+    let (mut out, mut n, mut found, mut many) = ([0u8; 8], 2, false, false);
+    let mut push = |u: u32| match u {
+        0xE0..=0xE7 => out[0] |= 1 << (u - 0xE0),
+        1 => many = true,
+        4..=0xDF if n < 8 && !out[2..n].contains(&(u as u8)) => {
+            out[n] = u as u8;
+            n += 1;
+        }
+        _ => {}
+    };
+    haiku_hid::walk(d, |f, usages, _, _| {
+        if !f.input || f.constant || !id_ok(r, f.report_id) || !(1..=16).contains(&f.size) || f.bit > 1 << 16 {
+            return Ok(());
+        }
+        let page = |u: u32| u >> 16 == PAGE_KEYS as u32;
+        if !usages.iter().any(|u| page(u.0)) {
+            return Ok(());
+        }
+        let off = f.bit + if f.report_id != 0 { 8 } else { 0 };
+        for k in 0..f.count.min(512) {
+            let Some(v) = bits(r, off + k * f.size, f.size as u8) else { break };
+            found = true;
+            // Variabile: il posto dice il tasto. Lista: il valore dice il tasto.
+            let mut i = if f.variable { k } else { v.wrapping_sub(f.logical_min as u32) };
+            if f.variable && v == 0 {
+                continue;
+            }
+            for &(a, b) in usages {
+                if i <= b - a {
+                    if page(a + i) {
+                        push((a + i) & 0xFFFF);
+                    }
+                    break;
+                }
+                i -= b - a + 1;
+            }
+        }
+        Ok(())
+    })
+    .ok()?;
+    if many {
+        out = [0, 0, 1, 1, 1, 1, 1, 1];
+    }
+    found.then_some(out)
+}
+
+/// Un movimento in pacchetti da un byte per asse (la forma del protocollo boot, con la rotella): un mouse
+/// a 16 bit può fare più di 127 passi in un report. Falso quando non ne servono altri.
+pub fn boot_mouse(e: &mut MouseEv, first: bool) -> Option<[u8; 4]> {
+    if !first && (e.dx, e.dy, e.wheel) == (0, 0, 0) {
+        return None;
+    }
+    let mut take = |v: &mut i32| {
+        let k = (*v).clamp(-127, 127);
+        *v -= k;
+        k as i8 as u8
+    };
+    Some([e.buttons, take(&mut e.dx), take(&mut e.dy), take(&mut e.wheel)])
+}
+
 /// Usage HID della tastiera → codice set 1 (bit 7 = prefisso E0). 0 = nessun codice.
 pub fn set1(usage: u8) -> u8 {
     const T: [u8; 98] = [
@@ -363,6 +427,49 @@ pub fn extra_if(c: &[u8], skip: &[u8]) -> Option<(u8, u8, u32, u8, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ricevitore senza fili: tastiera a un bit per tasto (ID 1), mouse a 16 bit con rotella (ID 2),
+    /// tasti multimediali (ID 3). Lo stesso di `x86/scripts/usb-tocco-finto.py tasti`.
+    const COMBO: &[u8] = &[
+        0x05, 1, 0x09, 6, 0xA1, 1, 0x85, 1, 0x05, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2,
+        0x19, 0, 0x29, 0x77, 0x95, 0x78, 0x81, 2, 0xC0, //
+        0x05, 1, 0x09, 2, 0xA1, 1, 0x85, 2, 0x09, 1, 0xA1, 0, 0x05, 9, 0x19, 1, 0x29, 5, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 5, 0x81, 2,
+        0x95, 3, 0x81, 1, 0x05, 1, 0x09, 0x30, 0x09, 0x31, 0x16, 1, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 2, 0x81, 6,
+        0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 8, 0x95, 1, 0x81, 6, 0xC0, 0xC0, //
+        0x05, 12, 0x09, 1, 0xA1, 1, 0x85, 3, 0x15, 0, 0x26, 0xFF, 3, 0x19, 0, 0x2A, 0xFF, 3, 0x75, 16, 0x95, 1, 0x81, 0, 0xC0,
+    ];
+
+    #[test]
+    fn tastiera_e_mouse_senza_protocollo_boot() {
+        // Maiuscolo sinistro + A (4) + freccia su (0x52), un bit per tasto.
+        let mut r = [0u8; 17];
+        (r[0], r[1]) = (1, 2);
+        for u in [4usize, 0x52] {
+            r[2 + u / 8] |= 1 << (u % 8);
+        }
+        assert_eq!(boot_keys(COMBO, &r), Some([2, 0, 4, 0x52, 0, 0, 0, 0]));
+        // Otto tasti: i primi sei, senza uscire dai bordi.
+        r[2..].fill(0);
+        r[3] = 0xFF;
+        assert_eq!(boot_keys(COMBO, &r), Some([2, 0, 8, 9, 10, 11, 12, 13]));
+        // Gli altri report non sono di tastiera, e un report corto non fa danni.
+        assert_eq!((boot_keys(COMBO, &[2, 0, 0, 0, 0, 0, 0]), boot_keys(COMBO, &[3, 0xE9, 0])), (None, None));
+        assert_eq!(boot_keys(COMBO, &[1]), None);
+        // La tastiera boot letta col suo descrittore torna uguale, anche con troppi tasti insieme.
+        assert_eq!(boot_keys(&KBD, &[1, 0, 5, 6, 0, 0, 0, 0]), Some([1, 0, 5, 6, 0, 0, 0, 0]));
+        assert_eq!(boot_keys(&KBD, &[0, 0, 1, 1, 1, 1, 1, 1]).unwrap()[2], 1);
+        // Mouse: 300 passi a destra, 5 in su, rotella giù.
+        let m = layouts(COMBO).unwrap().1.unwrap();
+        let mut e = mouse(&m, &[2, 1, 0x2C, 1, 0xFB, 0xFF, 0xFF]).unwrap();
+        let mut v = std::vec::Vec::new();
+        while let Some(p) = boot_mouse(&mut e, v.is_empty()) {
+            v.push(p);
+        }
+        assert_eq!(v, [[1, 127, 0xFB, 0xFF], [1, 127, 0, 0], [1, 46, 0, 0]]);
+        // Fermo, ma con un pulsante cambiato: un pacchetto lo stesso.
+        assert_eq!(boot_mouse(&mut MouseEv { dx: 0, dy: 0, wheel: 0, buttons: 0 }, true), Some([0; 4]));
+        assert_eq!(media(COMBO, &[3, 0xE9, 0]).map(|m| m.count_ones()), Some(1));
+    }
 
     // Report descriptor della tastiera boot (HID 1.11, B.1) e di un mouse con rotella
     // (pulsanti 3 bit + 5 di padding, X/Y/rotella da 8 bit in un campo).

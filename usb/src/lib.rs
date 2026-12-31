@@ -21,7 +21,9 @@ pub mod hub;
 pub mod msc;
 pub mod pipe;
 pub mod registry;
+pub mod serial;
 pub mod setup;
+pub mod uas;
 
 #[cfg(test)]
 mod tests;
