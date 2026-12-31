@@ -599,6 +599,26 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.name.y, m.small, &format!("Volume «{name}». {}", every.explain()), dl.body.w, MUTED);
             ("Copie automatiche", "Cambia")
         }
+        Dialog::Cover { act, now, new, again, focus } => {
+            label(c, dl.kind, "Cosa");
+            button(c, dl.kind, act.name(), m.font, INK, BG);
+            if *act != crate::pool::Cover::Encrypt {
+                label(c, dl.format, "Adesso");
+                field(c, dl.format, m.font, "Password di adesso", now, *focus == Field::Name, true);
+            }
+            if act.renews() {
+                label(c, dl.name, "Nuova");
+                field(c, dl.name, m.font, "Password nuova", new, *focus == Field::Pass, true);
+                label(c, dl.pass, "Ripeti");
+                field(c, dl.pass, m.font, "Ripeti la password", again, *focus == Field::Again, true);
+            }
+            ("Cifratura dei dischi", "Vai")
+        }
+        Dialog::Secret(k) => {
+            text(c, dl.body.x, dl.body.y, m.font, k, dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "Scrivila su carta: apre i dischi se dimentichi la password.", dl.body.w, MUTED);
+            ("Chiave di recupero", "Fine")
+        }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);
@@ -624,7 +644,7 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         Dialog::None => return,
     };
     text(c, dl.title.x, dl.title.y, m.big, title, dl.title.w, INK);
-    if !matches!(app.dialog, Dialog::Report(_)) {
+    if !matches!(app.dialog, Dialog::Report(_) | Dialog::Secret(_)) {
         button(c, dl.cancel, "Annulla", m.font, INK, BG);
     }
     let danger = matches!(app.dialog, Dialog::ConfirmInit | Dialog::Format { .. });

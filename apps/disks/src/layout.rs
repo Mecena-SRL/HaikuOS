@@ -188,7 +188,8 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
         Dialog::Resize { .. } => 2,
         Dialog::Vol { .. } => 5,
         Dialog::Unlock { .. } => 2,
-        Dialog::AddDisk { .. } | Dialog::RemoveDev(_) | Dialog::Protect { .. } | Dialog::Limits { .. } | Dialog::Names { .. } | Dialog::Copies { .. } => 3,
+        Dialog::AddDisk { .. } | Dialog::RemoveDev(_) | Dialog::Protect { .. } | Dialog::Limits { .. } | Dialog::Names { .. } | Dialog::Copies { .. } | Dialog::Secret(_) => 3,
+        Dialog::Cover { .. } => 5,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) | Dialog::Repair(l, _) => text_rows(l.len()),
@@ -314,6 +315,14 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
         }
         Dialog::AddDisk { .. } => v.push((dl.kind, Action::NextFormat)),
         Dialog::Protect { .. } => v.push((dl.kind, Action::NextProtection)),
+        Dialog::Cover { act, .. } => {
+            v.push((dl.kind, Action::NextProtection));
+            v.push((dl.format, Action::Focus(Field::Name)));
+            if act.renews() {
+                v.push((dl.name, Action::Focus(Field::Pass)));
+                v.push((dl.pass, Action::Focus(Field::Again)));
+            }
+        }
         Dialog::Copies { every, .. } => {
             v.push((dl.kind, Action::NextProtection));
             if *every != crate::pool::Every::Never {
@@ -328,7 +337,7 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
         }
         _ => {}
     }
-    if !matches!(app.dialog, Dialog::Report(_)) {
+    if !matches!(app.dialog, Dialog::Report(_) | Dialog::Secret(_)) {
         v.push((dl.cancel, Action::Cancel));
     }
     v.push((dl.ok, Action::Ok));

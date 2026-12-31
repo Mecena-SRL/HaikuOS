@@ -37,6 +37,10 @@ pub trait BlockDevice {
     fn rotational(&self) -> bool {
         false
     }
+    /// Lo strato cifrato, se questo dispositivo lo è (`velo`).
+    fn velo(&mut self) -> Option<&mut crate::velo::Veil> {
+        None
+    }
 }
 
 /// Un disco che si guarda soltanto: ciò che si scrive resta in memoria.

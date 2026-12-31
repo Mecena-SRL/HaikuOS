@@ -179,13 +179,13 @@ pub fn tutto(nome: &str) -> Option<Vec<u8>> {
 
 /// Dopo l'installazione: i file grandi della chiavetta vanno sul volume del disco `dev`, tranne `salta`. Uno che non
 /// ci sta o non si legge si salta, e il sistema parte senza.
-pub fn copia(dev: &haiku_disks::sector::Dev, salta: Option<&str>) {
+pub fn copia(dev: &haiku_disks::sector::Dev, password: Option<&str>, salta: Option<&str>) {
     let file: Vec<(&str, File)> = grandi::voci(LISTA).filter(|v| Some(v.nome) != salta).filter_map(|v| Some((v.nome, apri(v.nome)?))).collect();
     if file.is_empty() {
         return;
     }
     let mut buf = vec![0u8; PEZZO];
-    let esito = haiku_disks::install::dati(dev).and_then(|mut pool| {
+    let esito = haiku_disks::install::dati(dev, password).and_then(|mut pool| {
         let e = |e: kintsugi::Error| format!("{e:?}");
         let fs = pool.find("root").ok_or("pool senza volume root")?;
         pool.mkdir_all(fs, CARTELLA).map_err(e)?;

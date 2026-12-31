@@ -63,6 +63,11 @@ pub fn registro_ok() -> bool {
     disk().is_none_or(|d| slots::all_read(&d, 2))
 }
 
+/// Il pool si può cifrare: un sistema che non lo sa fare non lo aprirebbe più.
+pub fn velo_ok() -> bool {
+    disk().is_none_or(|d| slots::all_read(&d, 3))
+}
+
 /// Diario: una riga con data e ora, anche sulla seriale.
 pub fn log(msg: &str) {
     let (y, mo, d, h, mi, _) = crate::rtc::datetime();

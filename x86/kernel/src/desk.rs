@@ -184,7 +184,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules, spazio: crate::kfs::space_limit, limita: crate::kfs::set_space_limit, cerca: crate::kfs::deleted_find, cancellati: crate::kfs::deleted_next, rimetti: crate::kfs::bring_back };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check, cover: crate::kfs::cover });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     // SAFETY: un solo thread, prima che la scrivania disegni.
     unsafe { haiku_desk::ritocca::ARCHIVIO = Some(crate::kfs::photo_write) };
@@ -1153,6 +1153,83 @@ fn studio(f: &Fb, dec: &mut Ps2) {
             return;
         }
         st.frame(f);
+    }
+}
+
+/// La password dei dischi cifrati, prima della scrivania: `open` la prova. Vero se si sono aperti, falso se la
+/// persona preferisce andare avanti senza.
+pub fn unlock(fo: Option<&Fb>, open: &mut dyn FnMut(&str) -> bool) -> bool {
+    let Some(f) = fo.filter(|_| crate::mem::big_heap()) else { return unlock_serial(open) };
+    use haiku_desk::sblocco::{Sblocco, Scelta};
+    let mut dec = Ps2::new();
+    dec.wheel = init_ps2();
+    crate::usbhid::set_wheel(dec.wheel);
+    let mut s = Sblocco::new(f.w, f.h, if f.w >= 2560 { 512 } else { 256 });
+    let paint = |s: &mut Sblocco| {
+        s.disegna(f.back_px(), f.w, f.h, f.w as usize);
+        f.flush();
+    };
+    paint(&mut s);
+    loop {
+        crate::pcie::poll();
+        crate::cpumk::organize();
+        let (mut said, mut moved) = (None, false);
+        while let (None, Some((b, mouse))) = (&said, crate::input::byte()) {
+            let mut evs: [Option<Event>; 3] = [None; 3];
+            if mouse {
+                dec.mouse(b, &mut evs);
+            } else {
+                evs[0] = dec.key(b);
+            }
+            for e in evs.into_iter().flatten() {
+                moved = true;
+                said = said.or(s.evento(e));
+            }
+        }
+        while let (None, Some(e)) = (&said, crate::usbhid::dito()) {
+            moved = true;
+            said = s.dito(e);
+        }
+        if moved {
+            paint(&mut s);
+        }
+        match said {
+            Some(Scelta::Prova(p)) => {
+                if open(&p) {
+                    return true;
+                }
+                s.sbagliata();
+                paint(&mut s);
+            }
+            Some(Scelta::Senza) => return false,
+            Some(Scelta::Spegni) => crate::acpi::poweroff(),
+            None => core::hint::spin_loop(),
+        }
+    }
+}
+
+/// Senza schermo, o con troppo poca memoria per disegnare: una riga sulla seriale. Una riga vuota va avanti senza.
+fn unlock_serial(open: &mut dyn FnMut(&str) -> bool) -> bool {
+    loop {
+        console::puts("Password dei dischi (vuota: avvia senza): ");
+        let mut l = Vec::new();
+        loop {
+            match crate::console::serial_read() {
+                Some(b'\r' | b'\n') => break,
+                Some(8 | 0x7F) => {
+                    // Un carattere intero, non un byte.
+                    while l.pop().is_some_and(|b: u8| b & 0xC0 == 0x80) {}
+                }
+                Some(b) if l.len() < 512 => l.push(b),
+                _ => core::hint::spin_loop(),
+            }
+        }
+        console::puts("\n");
+        match core::str::from_utf8(&l) {
+            Ok("") => return false,
+            Ok(p) if open(p) => return true,
+            _ => {}
+        }
     }
 }
 
