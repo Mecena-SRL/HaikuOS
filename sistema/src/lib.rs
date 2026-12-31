@@ -5,8 +5,6 @@
 //! `grande!` li apre la prima volta e li tiene.
 #![cfg_attr(not(test), no_std)]
 
-extern crate alloc;
-
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::{Acquire, Release}};
 
 pub mod grandi;
@@ -34,8 +32,8 @@ macro_rules! grande {
 static BASE: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Chi scioglie: byte delle proprietà LZMA, dati, byte veri. Lo dà chi monta: il decompressore sta in un crate
-/// che usa questo.
-pub type Scioglie = fn(u8, &[u8], usize) -> Option<alloc::vec::Vec<u8>>;
+/// che usa questo, e la memoria è sua.
+pub type Scioglie = fn(u8, &[u8], usize) -> Option<&'static [u8]>;
 static SCIOGLIE: AtomicUsize = AtomicUsize::new(0);
 /// I file già sciolti.
 static SCIOLTI: [AtomicPtr<u8>; TABELLA.len()] = [const { AtomicPtr::new(core::ptr::null_mut()) }; TABELLA.len()];
@@ -100,14 +98,9 @@ pub fn dato(i: usize) -> &'static [u8] {
         // SAFETY: `monta` ci ha messo una `Scioglie` prima di `BASE`.
         let f: Scioglie = unsafe { core::mem::transmute(SCIOGLIE.load(Acquire)) };
         let Some(d) = f(p[0], &p[13..], veri).filter(|d| d.len() == veri) else { return &[] };
-        let d = alloc::boxed::Box::leak(d.into_boxed_slice());
-        v = d.as_mut_ptr();
-        // Un altro core è arrivato prima: vale il suo.
-        if let Err(suo) = SCIOLTI[i].compare_exchange(core::ptr::null_mut(), v, Release, Acquire) {
-            // SAFETY: `d` è nostro e nessuno l'ha visto.
-            drop(unsafe { alloc::boxed::Box::from_raw(d) });
-            v = suo;
-        }
+        // Due core insieme, la prima volta: uguali tutt'e due, il primo resta senza nessuno. Meglio che aspettarsi.
+        v = d.as_ptr() as *mut u8;
+        SCIOLTI[i].store(v, Release);
     }
     // SAFETY: `veri` byte, che nessuno libera più.
     unsafe { core::slice::from_raw_parts(v, veri) }
