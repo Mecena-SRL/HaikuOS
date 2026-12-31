@@ -952,6 +952,7 @@ pub fn remove_disk(shown: usize) -> Result<(), String> {
     if pool.spares().iter().any(|x| x.0 == n) || pool.scia().is_some_and(|x| x.0 == n) {
         pool.remove_spare(n).map_err(why)?;
         freed(n);
+        kprintln!(&format!("[ok] Kintsugi: disco {} tolto dal pool, non aveva dati", n + 1));
         return Ok(());
     }
     busy(pool)?;
