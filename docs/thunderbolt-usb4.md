@@ -100,6 +100,7 @@ Prove: `test-avvio-esterno.sh` (installazione vera su un SSD esterno, UEFI e BIO
 
 Dalla ISO e dalla chiavetta non si conta: c'è solo la voce a mano. **Chi ha già HaikuOS installato** non cambia: gli aggiornamenti non riscrivono GRUB, quindi resta spenta finché non si reinstalla.
 
+- **Solo se serve:** la IOMMU si accende sui computer con almeno una porta PCIe dove si collega a sistema acceso, o se un driver isolato la chiede. Senza, non cambia nulla.
 - **Intel e AMD:** la stessa voce accende VT-d o AMD-Vi, secondo la tabella ACPI che trova (DMAR o IVRS).
 - **Interni:** passaggio diretto se tutte le unità lo sanno fare (su AMD sempre), altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
 - **Firmware:** se ha lasciato accese le sue protezioni (code, interrupt rimappati, zone protette), si spengono prima di passare alle nostre.

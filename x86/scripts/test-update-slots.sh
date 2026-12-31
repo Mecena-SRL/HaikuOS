@@ -53,7 +53,7 @@ ok "slot B rotto: si torna ad A" '[ "$(env slot)" = a ] && [ "$(env boot)" = a ]
 ok "slot B rotto: il kernel se ne accorge e avvisa" 'grep -qa "non è partita" build/slots.log && [ -z "$(env tried)" ]'
 # B senza `formato.txt` fa da sistema vecchio: A non deve scrivere nulla che B non legga. OLD_KERNEL (firmato
 # accanto, .sig) mette in B un kernel vecchio vero, e il ritorno si prova fino in fondo.
-ok "installato: A dice cosa legge" '[ "$(mtype -i "${L}p3" ::/boot/formato.txt 2>/dev/null)" = "" ] && sudo mtype -i "${L}p2" ::/boot/formato.txt | grep -q 2'
+ok "installato: A dice cosa legge" '[ "$(mtype -i "${L}p3" ::/boot/formato.txt 2>/dev/null)" = "" ] && sudo mtype -i "${L}p2" ::/boot/formato.txt | grep -q "^[2-9]"'
 arm "${OLD_KERNEL:-build/esp/boot/kernel.bin}" ""
 boot 150 "registro dei salvataggi "
 ok "B vecchia dopo un aggiornamento: A scrive come prima" 'grep -qa "compressione LZ" build/slots.log && grep -qa "registro dei salvataggi spento" build/slots.log'
