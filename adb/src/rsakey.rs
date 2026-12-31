@@ -57,6 +57,13 @@ impl<R: CryptoRngCore + Clone> Key<R> {
     }
 }
 
+/// Una chiave nuova come la dà `to_bytes`, da un seme casuale e segreto: per farla nascere su un altro core,
+/// dove la casualità del sistema non si può usare.
+pub fn from_seed(seed: [u8; 32]) -> Option<Vec<u8>> {
+    let rng = <rand_chacha::ChaCha20Rng as rand_core::SeedableRng>::from_seed(seed);
+    Key::generate(rng, "")?.to_bytes()
+}
+
 impl<R: CryptoRngCore + Clone> Signer for Key<R> {
     fn sign_token(&self, token: &[u8; TOKEN_LEN], out: &mut [u8; SIGNATURE_LEN]) -> bool {
         let how = Pkcs1v15Sign { hash_len: Some(TOKEN_LEN), prefix: SHA1_INFO.into() };
@@ -101,6 +108,14 @@ mod tests {
             }
             Err(_) => eprintln!("adb non installato: confronto saltato"),
         }
+    }
+
+    /// Nel kernel la chiave nasce su un core con 32 KB di pila: qui ne bastano 24, `std` compresa.
+    #[test]
+    fn da_un_seme_con_poca_pila() {
+        let new = |seed| std::thread::Builder::new().stack_size(24 << 10).spawn(move || from_seed(seed)).unwrap().join().unwrap().unwrap();
+        let (a, b) = (new([1; 32]), new([2; 32]));
+        assert!(a != b && Key::from_bytes(&a, rand_core::OsRng, "x").is_some());
     }
 
     #[test]
