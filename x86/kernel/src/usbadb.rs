@@ -3,13 +3,14 @@
 //! **Collegare un telefono non gli dice niente**: ci si presenta solo quando la persona scrive un comando, e
 //! il telefono chiede il permesso. La chiave è della persona, nella sua casa cifrata: chi entra dopo non
 //! usa i telefoni che ha autorizzato un altro.
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use haiku_adb::client::{Client, Fail, Job};
-use haiku_adb::rsakey::{rand_core, Key};
+use haiku_adb::rsakey::{from_seed, rand_core, Key};
 use haiku_adb::usb::AdbInterface;
 use haiku_desk::adb::{Esito, Ganci, Passo, Telefono};
 
@@ -32,6 +33,70 @@ static mut SESSION: Option<Vec<u8>> = None;
 fn session() -> &'static mut Option<Vec<u8>> {
     // SAFETY: solo dal core 0, come l'ingresso.
     unsafe { &mut *core::ptr::addr_of_mut!(SESSION) }
+}
+
+/// Una chiave che nasce su un altro core: quale, da quando, e per chi (`WHO` di allora).
+static mut MAKING: Option<(usize, u64, u32)> = None;
+/// Cambia a ogni persona che entra: una chiave cominciata per quella di prima si butta.
+static WHO: AtomicU32 = AtomicU32::new(0);
+
+fn making() -> &'static mut Option<(usize, u64, u32)> {
+    // SAFETY: solo dal core 0, come l'ingresso.
+    unsafe { &mut *core::ptr::addr_of_mut!(MAKING) }
+}
+
+/// Sul core scelto: `seed` è un `Box<[u8; 32]>`, il risultato un `Box<Vec<u8>>` (0 = non riuscita).
+fn make(seed: usize) -> usize {
+    // SAFETY: `key` ha ceduto il seme a questo lavoro, che si esegue una volta sola.
+    let seed = *unsafe { Box::from_raw(seed as *mut [u8; 32]) };
+    from_seed(seed).map_or(0, |b| Box::into_raw(Box::new(b)) as usize)
+}
+
+/// Tiene la chiave appena nata: nella casa della persona, e per la sessione.
+fn keep(b: Vec<u8>, since: u64) {
+    let kept = crate::kfs::library_write(FILE, &b);
+    let _ = writeln!(Out, "[adb] chiave nuova in {} ms, {}", (now_us() - since) / 1000, if kept { "salvata" } else { "solo per questa sessione" });
+    *session() = Some(b);
+}
+
+/// Ogni giro della scrivania, anche senza telefoni: il core che ha finito va liberato.
+pub fn tick() {
+    let Some((core, since, who)) = *making() else { return };
+    let Some(p) = crate::smp::POOL.take(core) else { return };
+    *making() = None;
+    if p == 0 {
+        return;
+    }
+    // SAFETY: `make` ha dato un `Box` suo, e il risultato si prende una volta sola.
+    let b = *unsafe { Box::from_raw(p as *mut Vec<u8>) };
+    if who == WHO.load(Relaxed) {
+        keep(b, since);
+    }
+}
+
+/// La chiave di chi è entrato. `None`: sta nascendo altrove, si riprova al prossimo giro.
+fn key() -> Option<Key<Rng>> {
+    use crate::smp::{count, online, wake_one, POOL};
+    let read = |b: Vec<u8>| Key::from_bytes(&b, Rng, NAME);
+    if let Some(k) = session().clone().or_else(|| crate::kfs::library_read(FILE)).and_then(read) {
+        return Some(k);
+    }
+    if making().is_some() {
+        return None;
+    }
+    let (now, seed) = (now_us(), crate::rng::bytes32());
+    let arg = Box::into_raw(Box::new(seed));
+    if let Some(c) = (1..count() as usize).find(|&c| online(c) && POOL.submit(c, make, arg as usize)) {
+        wake_one(c as u32);
+        *making() = Some((c, now, WHO.load(Relaxed)));
+        return None;
+    }
+    // SAFETY: nessun core l'ha preso, è ancora nostro.
+    drop(unsafe { Box::from_raw(arg) });
+    // Un core solo, o tutti occupati: qui, e la scrivania aspetta.
+    let b = from_seed(seed)?;
+    keep(b.clone(), now);
+    read(b)
 }
 
 struct Out;
@@ -145,18 +210,11 @@ impl Phone {
         if self.waiting.as_ref().is_none_or(|w| now < w.1 + 100_000) {
             return;
         }
-        let Some((job, _)) = self.waiting.take() else { return };
         if self.client.signer().is_none() {
-            let old = session().clone().or_else(|| crate::kfs::library_read(FILE)).and_then(|b| Key::from_bytes(&b, Rng, NAME));
-            let key = old.or_else(|| {
-                let k = Key::generate(Rng, NAME)?;
-                *session() = k.to_bytes();
-                let kept = session().as_ref().is_some_and(|b| crate::kfs::library_write(FILE, b));
-                let _ = writeln!(Out, "[adb] chiave nuova in {} ms, {}", (now_us() - now) / 1000, if kept { "salvata" } else { "solo per questa sessione" });
-                Some(k)
-            });
-            self.client.reset(key);
+            let Some(k) = key() else { return };
+            self.client.reset(Some(k));
         }
+        let Some((job, _)) = self.waiting.take() else { return };
         self.begin(hc, job);
     }
 
@@ -218,6 +276,7 @@ impl Phone {
 /// Cambia la persona: le chiavi e i permessi di prima non valgono più.
 pub fn reset() {
     *session() = None;
+    WHO.fetch_add(1, Relaxed);
     crate::usbhid::phones(|hc, p| {
         p.waiting = None;
         p.client.reset(None);

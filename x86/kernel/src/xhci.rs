@@ -421,6 +421,12 @@ impl Hc {
         self.db + 4 * slot as usize
     }
 
+    /// Il dispositivo non è più sulla sua porta del controller. Dietro un hub lo dicono i suoi trasferimenti,
+    /// che falliscono da soli.
+    pub fn gone(&self, d: &Dev) -> bool {
+        self.opr(0x400 + 0x10 * (d.path.root as usize - 1)) & 1 == 0
+    }
+
     /// Aspetta un evento che soddisfa `ok`; quelli di altri endpoint restano per chi legge dopo.
     pub fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
         let end = crate::timer::now_us() + us;

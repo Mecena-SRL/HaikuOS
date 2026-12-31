@@ -7,12 +7,14 @@ edition = "2021"
 
 [features]
 # La chiave del computer (`rsakey`): la crittografia è del crate `rsa`.
-rsa = ["dep:rsa"]
+rsa = ["dep:rsa", "dep:rand_chacha"]
 
 [dependencies]
 haiku-usb = { path = "../usb" }
 rsa = { version = "0.9", default-features = false, optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
 
 [dev-dependencies]
+rand_chacha = { version = "0.3", default-features = false }
 rsa = { version = "0.9", default-features = false, features = ["pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
