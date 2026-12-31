@@ -41,6 +41,11 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
     let (mut first, mut last) = (None, (start, 0));
     // La partenza non conta: c'è chi all'inizio corre per riempirsi la pancia.
     const SETTLE: u64 = 100_000;
+    // Ferma così a lungo, la scheda ha finito ciò che aveva davanti e quel tempo è perso (l'audio USB di QEMU
+    // dopo la sospensione): non dice niente sulla frequenza, che si misura da capo poco dopo.
+    const PAUSE: u64 = 90_000;
+    let (mut from, mut moved) = (start + SETTLE, start);
+    let mut wrong = false;
     while last.0 < start + SETTLE + (ms * 5 + 200) * 1000 {
         let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
         let t = now_us();
@@ -52,7 +57,10 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
         if pos > last.1 {
             let step = (pos - last.1) as u32;
             last = (t, pos);
-            if t < start + SETTLE {
+            if t - core::mem::replace(&mut moved, t) >= PAUSE && t >= from {
+                (first, from) = (None, t + PAUSE / 2);
+            }
+            if t < from {
                 continue;
             }
             let f = *first.get_or_insert(last);
@@ -66,11 +74,12 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
                 } else if t - f.0 >= ms * 5000 {
                     return Err(("frequenza", None));
                 }
+                wrong = true;
             }
         } else {
             last.0 = t;
         }
         core::hint::spin_loop();
     }
-    Err(("scheda ferma", None))
+    Err((if wrong { "frequenza" } else { "scheda ferma" }, None))
 }

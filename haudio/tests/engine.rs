@@ -347,6 +347,52 @@ fn conformita() {
     assert_eq!(bad, Err(("frequenza", None)));
 }
 
+/// Una scheda che ogni 700 ms resta ferma 140 ms, ne recupera 100 e perde gli altri, come quella USB di QEMU
+/// dopo la sospensione. Il secondo campo è l'ora vera, il terzo quella che la scheda vede.
+struct Pause(Soft, Arc<AtomicU64>, Arc<AtomicU64>);
+
+impl Card for Pause {
+    fn name(&self) -> &str {
+        "pause"
+    }
+    fn ports(&self) -> &[Port] {
+        self.0.ports()
+    }
+    fn open(&mut self, port: usize, cfg: Config) -> Result<(), Error> {
+        self.0.open(port, cfg)
+    }
+    fn close(&mut self, port: usize) {
+        self.0.close(port)
+    }
+    fn ring(&mut self, port: usize) -> &mut [u8] {
+        self.0.ring(port)
+    }
+    fn pos(&mut self, port: usize) -> Result<u64, Error> {
+        let t = self.1.load(Relaxed);
+        self.2.store(t / 700_000 * 660_000 + (t % 700_000).min(560_000), Relaxed);
+        self.0.pos(port)
+    }
+    fn commit(&mut self, port: usize, at: u64) {
+        self.0.commit(port, at)
+    }
+}
+
+/// Il tempo perso in una pausa non fa sembrare sbagliata una frequenza giusta, e una sbagliata (44,1 kHz al
+/// posto di 48 e viceversa) resta sbagliata.
+#[test]
+fn conformita_con_pause() {
+    for from in 0..40u64 {
+        for (ppm, ok) in [(0, true), (300, true), (-300, true), (-81_250, false), (88_435, false), (-20_000, false)] {
+            let (now, seen) = (Arc::new(AtomicU64::new(from * 1_234_567)), Arc::new(AtomicU64::new(0)));
+            let t = now.clone();
+            let mut c = Pause(Soft::new(seen.clone(), ppm, 192), now, seen);
+            c.pos(0).ok(); // l'ora della scheda parte da quella vera
+            let r = haudio::conform::run(&mut c, 0, 300, &move || t.fetch_add(97, Relaxed));
+            assert_eq!(r.map_err(|e| e.0).err(), (!ok).then_some("frequenza"), "{from} {ppm} {r:?}");
+        }
+    }
+}
+
 /// Una scheda che cambia da accesa: `on` arriva alla sua uscita con l'ultima funzione, che dice se è cambiata.
 struct Plug(Wired, Arc<AtomicBool>, [Port; 2], fn(&mut Port, bool) -> bool);
 
