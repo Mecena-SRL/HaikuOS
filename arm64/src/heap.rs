@@ -22,6 +22,25 @@ pub fn free() -> usize {
     with(|h| h.free_bytes())
 }
 
+/// `2^order` pagine contigue, allineate alla loro misura: per il DMA dei driver condivisi con l'x86-64.
+#[cfg(feature = "desk")]
+pub fn alloc_pages(order: usize) -> Option<u64> {
+    with(|h| h.alloc(4096 << order, 4096 << order)).map(|a| a as u64)
+}
+
+#[cfg(feature = "desk")]
+pub fn free_pages(phys: u64, order: usize) {
+    // SAFETY: vengono da `alloc_pages` con lo stesso `order`.
+    with(|h| unsafe { h.dealloc(phys as usize, 4096 << order, 4096 << order) })
+}
+
+/// `len` byte da `addr` stanno tutti nello heap.
+#[cfg(feature = "desk")]
+pub fn has(addr: u64, len: u64) -> bool {
+    let base = core::ptr::addr_of!(MEM) as u64;
+    addr >= base && len <= SIZE as u64 && addr - base <= SIZE as u64 - len
+}
+
 fn with<T>(f: impl FnOnce(&mut haiku_memcore::Arena) -> T) -> T {
     while BUSY.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
         core::hint::spin_loop();

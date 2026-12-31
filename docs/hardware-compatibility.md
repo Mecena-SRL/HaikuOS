@@ -141,4 +141,4 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | USB | xHCI, hub, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default (hub USB 2, solo all'avvio) | chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2, touchpad I2C-HID coi gesti e schermi a tocco I2C-HID e controller di gioco USB e Bluetooth (mai provati su hardware vero) | Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
-| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio) e da firmware UEFI con ACPI, schermo e PCI Express; `rpi/` per Raspberry Pi; ARMv7 su QEMU | dischi, rete e USB delle macchine vere ([arm64-avvio.md](arm64-avvio.md)) |
+| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio) e da firmware UEFI con ACPI, schermo, PCI Express, mouse e tastiera USB; `rpi/` per Raspberry Pi; ARMv7 su QEMU | dischi, rete e chiavette USB delle macchine vere ([arm64-avvio.md](arm64-avvio.md)) |

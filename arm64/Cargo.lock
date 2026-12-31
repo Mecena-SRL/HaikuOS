@@ -354,18 +354,27 @@ dependencies = [
 name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
+ "haiku-blk",
  "haiku-caps",
  "haiku-cpu",
  "haiku-desk",
  "haiku-elfload",
+ "haiku-gamepad",
+ "haiku-hid",
  "haiku-memcore",
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
  "haiku-tbolt",
+ "haiku-touch",
+ "haiku-usb",
  "haiku-virtio",
  "haudio",
 ]
+
+[[package]]
+name = "haiku-blk"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-browser"
@@ -731,6 +740,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"
