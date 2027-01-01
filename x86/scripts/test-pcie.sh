@@ -6,9 +6,13 @@
 #  d) un dock: switch con dentro un SSD NVMe e un controller USB con tastiera, chiavetta, stampante e scheda
 #     audio. QEMU non sa inserire uno switch pieno: c'è dall'avvio, e il kernel di prova lo tratta come appena
 #     arrivato. A dock acceso si aggiunge e si toglie un secondo SSD; poi va via tutto mentre suona una nota;
-#  e) f) g) come a), c) e d), con una IOMMU AMD (amd-iommu).
+#  e) f) g) come a), c) e d), con una IOMMU AMD (amd-iommu);
+#  h) i) due dock in fila, con Intel e con AMD: una scheda di rete in ognuno, un SSD nel secondo, che si collega quando
+#     il primo è già acceso. Con AMD il secondo va via da solo, poi il primo; con Intel se ne vanno insieme (la VT-d di
+#     QEMU 8.2 cade alla prima invalidazione dopo la rimozione di uno switch).
 # Ogni scenario: due inserimenti e due rimozioni via QMP (il dock: una rimozione).
 set -uo pipefail
+shopt -s extglob
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p build
@@ -55,13 +59,14 @@ def qmp(cmd, **a):
 qmp("qmp_capabilities")
 for i in (1, 2):
     if not wait(f"[pcie-test] pronto {i}", 200): break
-    if dev == "dock":
+    if dev in ("dock", "fila"):
         if wait("[pcie-test] dock aggiungi", 90): qmp("device_add", driver="nvme", id="ext1", serial="seconda", drive="n2", bus="dp3")
         if wait("[pcie-test] dock togli", 90): qmp("device_del", id="ext1")
+        if dev == "fila" and "amd" in log and wait("[pcie-test] togli il secondo dock", 90): qmp("device_del", id="ext2")
     else: qmp("device_add", id="ext0", bus="rp1", **json.loads(dev))
     if not wait(f"[pcie-test] togli {i}", 90): break
     qmp("device_del", id="ext0")
-    if dev == "dock": break
+    if dev in ("dock", "fila"): break
 wait("[pcie-test] fine", 60)
 EOF
   # L'avvio deve proseguire fino alla scrivania.
@@ -75,11 +80,11 @@ common() {
   grep -E "pcie|PCIe|hotplug|DMA|prova:|misura" "$L"
   check "$L" "configurazione ECAM"
   # Il dock c'è dall'avvio.
-  if [[ "$L" == *dock.log ]]; then check "$L" "occupata all'avvio (trattata come appena inserita)"; else check "$L" "eventi MSI-X, ACS attivo, vuota"; fi
+  if [[ "$L" == *@(dock|fila).log ]]; then check "$L" "occupata all'avvio (trattata come appena inserita)"; else check "$L" "eventi MSI-X, ACS attivo, vuota"; fi
   check "$L" "[pcie-test] fine"
   check "$L" "framebuffer VBE con desktop"
   # Il dock c'è dall'avvio: nessun evento di inserimento.
-  if [[ "$L" != *dock.log ]] && grep -qF "interrupt hotplug ricevuti: 0" "$L"; then echo "FALLITO nessun interrupt MSI-X"; fail=1; fi
+  if [[ "$L" != *@(dock|fila).log ]] && grep -qF "interrupt hotplug ricevuti: 0" "$L"; then echo "FALLITO nessun interrupt MSI-X"; fail=1; fi
   if grep -qE "PANIC|ECCEZIONE|ERRORE\]" "$L"; then echo "FALLITO errori nel log"; fail=1; fi
 }
 
@@ -116,8 +121,22 @@ dock() { # IOMMU, log, disco
     -device usb-storage,bus=xh.0,drive=us -chardev socket,id=st,path=$S.sock -device usb-redir,chardev=st,bus=xh.0
   kill $P 2>/dev/null
 }
+fila() { # IOMMU, log, disco
+  printf 'HAIKU-SECONDA-FILA' >${3%.img}-seconda.img; truncate -s 16M ${3%.img}-seconda.img
+  ROOM=,bus-reserve=40,mem-reserve=128M IOMMU=$1 run $2 fila \
+    -device x3130-upstream,id=ext0,bus=rp1 \
+    -device xio3130-downstream,id=da,bus=ext0,chassis=2,slot=2 -device xio3130-downstream,id=db,bus=ext0,chassis=3,slot=3 \
+    -netdev user,id=u1 -device e1000e,netdev=u1,bus=da,romfile= \
+    -device x3130-upstream,id=ext2,bus=db \
+    -device xio3130-downstream,id=dp1,bus=ext2,chassis=4,slot=4 -device xio3130-downstream,id=dp2,bus=ext2,chassis=5,slot=5 \
+    -device xio3130-downstream,id=dp3,bus=ext2,chassis=6,slot=6 \
+    -netdev user,id=u2 -device igb,netdev=u2,bus=dp2,romfile= \
+    -blockdev driver=file,node-name=nvf,filename=$3 -blockdev driver=raw,node-name=nv,file=nvf -device nvme,serial=fila,drive=nv,bus=dp1 \
+    -blockdev driver=file,node-name=n2f,filename=${3%.img}-seconda.img -blockdev driver=raw,node-name=n2,file=n2f
+}
 # Uno scenario AMD scrive su dischi suoi.
 NA=build/pcie-amd-nvme.img DA=build/pcie-amd-dock.img; cp $N $NA; cp $N $DA
+F=build/pcie-fila.img FA=build/pcie-amd-fila.img; cp $N $F; cp $N $FA
 IOMMU=intel-iommu run build/pcie-iommu.log "$EDU" &
 IOMMU= run build/pcie-noiommu.log "$EDU" &
 IOMMU=amd-iommu run build/pcie-amd.log "$EDU" &
@@ -127,6 +146,9 @@ nvme amd-iommu build/pcie-amd-nvme.log $NA &
 wait
 dock intel-iommu build/pcie-dock.log $D &
 dock amd-iommu build/pcie-amd-dock.log $DA &
+wait
+fila intel-iommu build/pcie-fila.log $F &
+fila amd-iommu build/pcie-amd-fila.log $FA &
 wait
 echo "--- a) con IOMMU ---"
 common build/pcie-iommu.log
@@ -168,9 +190,19 @@ hub() { # log, disco
   common $1
   for p in "[ok] disco esterno est" "[ok] USB esterno" "[ok] prova: dock: tastiera USB accesa" "[ok] prova: dock: chiavetta USB letta" "format: PwgRaster" \
     "[ok] prova: dock: nessun accesso USB fuori dalla finestra" "dentro il dock, bus" "[ok] prova: dock già collegato: il secondo SSD arriva e si legge" \
-    "[ok] prova: secondo SSD tolto, il resto del dock resta" "[ok] prova: dock: la scheda audio suona, nessun accesso fuori dalla finestra" \
+    "[ok] prova: secondo SSD tolto, il resto del dock resta" "[ok] prova: dock: la tastiera c'è ancora" "[ok] prova: dock: la scheda audio suona, nessun accesso fuori dalla finestra" \
     "[ok] prova: disco esterno: 576 KB scritti, svuotati e riletti" "[ok] prova: disco tolto: errore subito" "[ok] prova: rimosso, nessuna quota rimasta" \
     "[ok] prova: dock tolto: niente più USB, né scheda audio" "[ok] prova: dock tolto: le sue porte non ci sono più"; do
+    check $1 "$p"
+  done
+  data $2 1
+}
+due() { # log, disco
+  common $1
+  for p in "e1000e nella sua finestra" "igb nella sua finestra" "[ok] prova: dock: la scheda di rete manda e riceve dalla sua finestra" \
+    "[ok] prova: secondo dock in fila: arriva, con bus dentro quelli del primo" "[ok] prova: secondo dock: le due schede di rete rispondono" \
+    "[ok] prova: disco esterno: 576 KB scritti, svuotati e riletti" "[ok] prova: dock già collegato: il secondo SSD arriva e si legge" \
+    "[ok] prova: secondo SSD tolto, il resto del dock resta" "[ok] prova: dock in fila tolti: niente più rete, dischi e porte"; do
     check $1 "$p"
   done
   data $2 1
@@ -186,6 +218,9 @@ for p in "unità AMD-Vi accese" "IOMMU attiva, nessun accesso senza finestra" "[
 done
 echo "--- f) SSD NVMe con IOMMU AMD ---"; ssd build/pcie-amd-nvme.log $NA
 echo "--- g) dock con IOMMU AMD ---"; hub build/pcie-amd-dock.log $DA
+echo "--- h) due dock in fila ---"; due build/pcie-fila.log $F
+echo "--- i) due dock in fila con IOMMU AMD ---"; due build/pcie-amd-fila.log $FA
+check build/pcie-amd-fila.log "[ok] prova: secondo dock tolto: il primo resta e la sua rete va"
 # Torna all'immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1 || fail=1
 exit $fail

@@ -173,3 +173,43 @@ fn la_scorta_non_spegne_chi_c_e() {
     assert_eq!(assign_dock(&mut t, 0x100), 0);
     assert_eq!(given(&mut t, 0x600), (7, 9, 0, 16));
 }
+
+/// Un dock: l'ingresso, una porta con una scheda da 128 KB, e `free` porte vuote.
+fn dock(free: u16) -> Node {
+    let card = node(0, false, &[0x2_0000], vec![]);
+    node(0, true, &[], [port(0, vec![card])].into_iter().chain((1..=free).map(|i| port(i * 8, vec![]))).collect())
+}
+
+#[test]
+fn un_dock_collegato_a_un_altro_trova_posto_nella_scorta() {
+    let mut t = top(vec![dock(1)]);
+    t.0.regs[6] = 1 | 5 << 8 | 45 << 16;
+    t.0.regs[8] = 0xC7F0_C000; // 128 MB
+    assert_eq!(assign_dock(&mut t, 0x100), 1);
+    let card = t.at(0x700).unwrap().regs;
+    let mut at = 0x608;
+    let mut outer = given(&mut t, at);
+    // Uno alla volta, ognuno nella porta vuota di quello prima.
+    for n in 1..=3 {
+        t.at(at).unwrap().kids.push(dock(1));
+        assert_eq!(assign_dock(&mut t, at), 1, "dock {n}");
+        let up = (outer.0 as u16) << 8;
+        let (ports, now) = (given(&mut t, up), given(&mut t, at));
+        assert_eq!(now, outer, "lo spazio della porta non cambia");
+        assert!(ports.0 > outer.0 && ports.1 <= outer.1 && ports.2 >= outer.2 && ports.3 <= outer.3, "{ports:?} in {outer:?}");
+        at = (ports.0 as u16) << 8 | 8;
+        outer = given(&mut t, at);
+    }
+    assert_eq!(t.at(0x700).unwrap().regs, card, "chi c'era già non si sposta");
+    // Sei in fila già accesi, il massimo di Thunderbolt: partono tutti.
+    let mut one = dock(1);
+    for _ in 0..5 {
+        let mut next = dock(1);
+        next.kids[1].kids.push(one);
+        one = next;
+    }
+    let mut t = top(vec![one]);
+    t.0.regs[6] = 1 | 5 << 8 | 45 << 16;
+    t.0.regs[8] = 0xC7F0_C000;
+    assert_eq!(assign_dock(&mut t, 0x100), 6);
+}

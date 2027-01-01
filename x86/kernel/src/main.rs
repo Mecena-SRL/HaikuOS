@@ -35,6 +35,7 @@ mod io;
 mod pci;
 mod pcie;
 mod hotdisk;
+mod hotnet;
 mod agpu;
 mod ahci;
 mod timer;

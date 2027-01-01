@@ -378,7 +378,8 @@ impl<H: Hw> Nic for R8169<H> {
     }
 
     fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
-        loop {
+        // Un giro al massimo: una scheda che rimette sempre frame rotti non tiene il core per sé.
+        for _ in 0..RX_N {
             let i = self.rx;
             let o = self.hw.dma_r32(RX_RING + i * 16);
             if o & OWN != 0 || o == u32::MAX {
@@ -397,6 +398,7 @@ impl<H: Hw> Nic for R8169<H> {
                 return Some(n);
             }
         }
+        None
     }
 
     fn link(&mut self) -> bool {
