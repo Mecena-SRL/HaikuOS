@@ -3,7 +3,7 @@
 # scrive "risveglio da S3", mostra di nuovo la stessa immagine, fa lavorare il secondo core, suona e registra di nuovo (Intel HDA, AC97, virtio e USB), riaccende
 # la rete USB (audio e rete USB stanno dietro un hub), ricarica il firmware di una chiavetta Wi-Fi finta (addormentata a metà di una scansione) e prova a spegnersi (pc, q35).
 # q35: SeaBIOS al risveglio non riaccende PMBASE dell'ICH9, quindi lo spegnimento dopo S3 non
-# arriva e lo script chiude QEMU da sé. Nei primi 0,2 s dopo il risveglio l'audio perde 20-40 ms, una volta
+# arriva e lo script chiude QEMU da sé. Nel primo secondo circa dopo il risveglio l'audio perde 20-40 ms, una volta
 # sola; poi è regolare. «vuoti» e «orologio» contano da quando la scheda è aperta, quindi quella perdita si vede
 # ancora nelle misure dopo: qui conta che le schede ripartano.
 # 512 MB: con 128 il kernel ha 2 MB di heap, e le prove del suono spostano i conti di quelle dopo.
