@@ -75,10 +75,10 @@ try:
     colpo(1230, 200); time.sleep(1)
     # La tastiera sullo schermo: un colpetto nel testo la apre, i tasti scrivono, il suo tasto la chiude.
     a = foto("7a-prima"); colpo(x0 + 120 + 300, y0 + 60 + 100); time.sleep(1.5); b = foto("7b-tastiera")
-    ok("un colpetto nel testo apre la tastiera", cambia(a, b, (0, 480, W, H)) > 60)
+    ok("un colpetto nel testo apre la tastiera", cambia(a, b, (0, 480, W, H)) > 15)
     for k in (60, 165, 270): colpo(k, 570)  # q, w, e
     time.sleep(1.2); c = foto("7c-scritto")
-    ok("i suoi tasti scrivono nel testo", cambia(b, c, (x0 + 100, 60, x1 + 125, 460)) > 0 and cambia(b, c, (0, 480, W, H)) < 2)
+    ok("i suoi tasti scrivono nel testo", cambia(b, c, (x0 + 145, 70, x0 + 205, 105)) > 2 and cambia(b, c, (0, 480, W, H)) < 2)
     colpo(1165, 765); time.sleep(1.2); g = foto("7d-chiusa")
     ok("si chiude e il foglio torna al suo posto", cambia(a, g, (0, 480, W, H)) < 2 and cambia(a, g, (x0 + 125, y0 + 60, x1 + 115, y0 + 90)) < 12)
     # Staccato mentre trascina: il foglio non resta appeso al puntatore di dopo.

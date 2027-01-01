@@ -164,3 +164,54 @@ fn i_vuoti_non_premono_sotto() {
     assert!(d.tasto_schermo(Action::Enter).is_some());
     assert_eq!((d.overlay, d.window_ids().len()), (Overlay::None, 1));
 }
+
+/// Un'app che dichiara il suo campo ma non dice che ci si scrive, come quelle isolate.
+#[test]
+fn il_campo_di_un_app_isolata() {
+    use haiku_desk::app::{App, Ctx};
+    use haiku_desk::geom::Rect;
+    use haiku_desk::paint::Painter;
+    use haiku_desk::ui::TextField;
+    struct Modulo(TextField, bool);
+    impl App for Modulo {
+        fn kind(&self) -> AppKind {
+            AppKind::Calculator
+        }
+        fn title(&self, _: &haiku_desk::fs::Fs) -> String {
+            "Modulo".into()
+        }
+        fn size(&self) -> (i32, i32) {
+            (500, 300)
+        }
+        fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _: bool) {
+            if self.1 {
+                let (c, th) = (Rect::new(r.x + 20, r.y + 20, 300, 30), *cx.th);
+                self.0.scrivi(p, c, (c.x + 8, c.r() - 8), "Nome", false, true, &th);
+            }
+        }
+        fn key(&mut self, _: &mut Ctx, k: Key, m: Mods) -> bool {
+            self.1 = k != Key::Enter;
+            self.0.key(k, m)
+        }
+        fn campi(&mut self) -> Vec<&mut TextField> {
+            if self.1 { vec![&mut self.0] } else { vec![] }
+        }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Calculator, None);
+    *d.app_of(id).unwrap() = Box::new(Modulo(TextField::default(), true));
+    d.settle();
+    let mut px = vec![0u32; 1280 * 800];
+    d.draw_scene(&mut px, 1280);
+    let c = d.app_of(id).unwrap().campi()[0].vista.borrow().r;
+    // Fuori dal campo no, dentro sì, e ci resta mentre si scrive.
+    colpo(&mut d, c.x + 100, c.b() + 60);
+    assert!(d.tasto_schermo(Action::Enter).is_none());
+    colpo(&mut d, c.x + 60, c.cy());
+    scrivi(&mut d, "eva");
+    assert_eq!(d.app_of(id).unwrap().campi()[0].text, "eva");
+    // Il campo sparisce: la tastiera anche.
+    batti(&mut d, Action::Enter);
+    d.tick(d.now + 50);
+    assert!(d.tasto_schermo(Action::Enter).is_none());
+}

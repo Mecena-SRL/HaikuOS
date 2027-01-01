@@ -14,6 +14,8 @@ pub(super) struct Tastiera {
     k: Keyboard,
     /// Tasti giù: dito, tasto, prossima ripetizione.
     giu: Vec<(u8, Action, u32)>,
+    /// Aperta da un campo dell'app (`App::campi`): il foglio, che resta quello finché il campo c'è.
+    campo: Option<u32>,
     /// Foglio stretto per restare sopra i tasti: com'era e come l'abbiamo messo.
     foglio: Option<(u32, Rect, Rect)>,
 }
@@ -35,7 +37,9 @@ impl Desk {
         if self.tastiera.is_some() || self.forma == Forma::Tastierino {
             return;
         }
-        let si = match self.overlay {
+        // Un campo dichiarato dall'app: quelle isolate non sempre dicono che ci si scrive (`typing`).
+        let campo = self.top_index().filter(|_| self.overlay == Overlay::None).filter(|&i| self.wins[i].app.campi().iter().any(|c| c.sotto(x, y))).map(|i| self.wins[i].id);
+        let si = campo.is_some() || match self.overlay {
             Overlay::Lock => self.blocco_campo().is_some_and(|r| r.contains(x, y)),
             // Chiede solo una password: serve per forza.
             Overlay::Admin => true,
@@ -46,7 +50,7 @@ impl Desk {
             _ => self.campo_di_sistema().is_some_and(|c| c.sotto(x, y)),
         };
         if si {
-            self.tastiera = Some(Tastiera { k: Keyboard::new(if self.w < 500 { Form::Phone } else { Form::Tablet }), giu: Vec::new(), foglio: None });
+            self.tastiera = Some(Tastiera { k: Keyboard::new(if self.w < 500 { Form::Phone } else { Form::Tablet }), giu: Vec::new(), campo, foglio: None });
             self.tasti_foglio();
             self.scene_ok = false;
         }
@@ -142,7 +146,9 @@ impl Desk {
             g.2 = now.wrapping_add(OGNI);
             self.tasti_batti(Out::Del);
         }
-        let campo = self.campo_di_sistema().is_some();
+        let suo = self.tastiera.as_ref().and_then(|v| v.campo);
+        let suo = self.overlay == Overlay::None && suo.is_some() && self.top_index().is_some_and(|i| Some(self.wins[i].id) == suo && !self.wins[i].app.campi().is_empty());
+        let campo = suo || self.campo_di_sistema().is_some();
         if !campo && !self.scrive() || self.overlay == Overlay::Lock && self.blocco_campo().is_none() {
             return self.tasti_via();
         }
