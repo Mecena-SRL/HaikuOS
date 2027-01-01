@@ -166,6 +166,7 @@ pub fn suspend() -> bool {
     crate::gpus::sleep();
     let ps2 = crate::input::sleep();
     crate::smp::arm();
+    crate::smp::park();
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
         ((facs + 12) as *mut u32).write_volatile(0x6000);
