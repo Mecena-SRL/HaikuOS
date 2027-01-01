@@ -9,6 +9,10 @@ pub const FH_INT: u32 = 0x010;
 pub const RESET: u32 = 0x020;
 pub const GP_CNTRL: u32 = 0x024;
 pub const HW_REV: u32 = 0x028;
+/// Da scrivere con `SCRATCH_START` prima di avviare BE200 e BE201.
+pub const FUNC_SCRATCH: u32 = 0x02c;
+/// `MAC_ADDR` di BE200 e BE201.
+pub const MAC_ADDR_BZ: u32 = 0x030;
 pub const GIO: u32 = 0x03c;
 pub const CTXT_INFO_BA: u32 = 0x040;
 pub const DRV_GP1_CLR: u32 = 0x05c;
@@ -56,8 +60,23 @@ pub const GP_SLEEPING: u32 = 0x10;
 /// Acceso = la radio può trasmettere (interruttore della macchina non premuto).
 pub const GP_RADIO_ON: u32 = 0x0800_0000;
 
+/// `GP_CNTRL` di BE200 e BE201: acceso, avvio, pronto e sveglio, richiesta di restare sveglio, DMA
+/// fermo e richiesta di fermarlo, reset.
+pub const BZ_INIT: u32 = 1 << 6;
+pub const BZ_START: u32 = 1 << 7;
+pub const BZ_READY: u32 = 1 << 20;
+pub const BZ_ACCESS_REQ: u32 = 1 << 21;
+pub const BZ_MASTER_OFF: u32 = 1 << 28;
+pub const BZ_STOP_MASTER: u32 = 1 << 29;
+pub const BZ_RESET: u32 = 1 << 31;
+pub const SCRATCH_START: u32 = 0x0101_0101;
+/// Numero della coda dei buffer liberi nel campanello di BE200 e BE201.
+pub const RX_QUEUE: u32 = 512 << 16;
+
 /// Registri interni, dietro le finestre PRPH.
 pub mod prph {
+    /// Passo del chip di rete nel chipset (bit 24-27).
+    pub const CNVI_CHIP: u32 = 0xa2_00b0;
     pub const HPM_DEBUG: u32 = 0xa0_3440;
     pub const HPM_GEN_CFG: u32 = 0xa0_3458;
     pub const HPM_UMAC_LTR: u32 = 0xa0_3480;
@@ -81,10 +100,15 @@ pub const fn window3(a: u32) -> u32 {
     a + 0x30_0000 | 3 << 24
 }
 
+/// Registro fuori dal processore UMAC, per intero (dalla generazione 3).
+pub const fn window_far(a: u32) -> u32 {
+    a | 3 << 24
+}
+
 use prph::*;
 
 /// La scheda non riceve altri indirizzi DMA dai registri che quelli delle informazioni di
-/// contesto e del caricatore; i registri interni raggiungibili sono dieci. Flash, OTP e SRAM restano fuori.
+/// contesto e del caricatore; i registri interni raggiungibili sono undici. Flash, OTP e SRAM restano fuori.
 pub static POLICY: Policy = Policy {
     name: "iwlwifi",
     regs: &[
@@ -94,6 +118,8 @@ pub static POLICY: Policy = Policy {
         reg(RESET, 4, Acc::Rw),
         reg(GP_CNTRL, 4, Acc::Rw),
         reg(HW_REV, 4, Acc::Ro),
+        reg(FUNC_SCRATCH, 4, Acc::Values(&[SCRATCH_START])),
+        reg(MAC_ADDR_BZ, 12, Acc::Ro),
         reg(GIO, 4, Acc::Rw),
         reg(CTXT_INFO_BA, 4, Acc::Dma32 { span: 4096 }),
         reg(CTXT_INFO_BA + 4, 4, Acc::DmaHi),
@@ -113,10 +139,10 @@ pub static POLICY: Policy = Policy {
         reg(LINK_PWR, 4, Acc::Rw),
         reg(MAC_ADDR, 16, Acc::Ro),
         reg(PRPH_WADDR, 4, Acc::Values(&[window(HPM_DEBUG), window(HPM_GEN_CFG), window(HPM_UMAC_LTR), window(HPM_MAC_LTR), window(CHICK), window(CPU_INIT_RUN), window3(CHICK), window3(DOORBELL), window3(CPU_INIT_RUN)])),
-        reg(PRPH_RADDR, 4, Acc::Values(&[window(HPM_DEBUG), window(HPM_GEN_CFG), window(WPROT)])),
+        reg(PRPH_RADDR, 4, Acc::Values(&[window(HPM_DEBUG), window(HPM_GEN_CFG), window(WPROT), window_far(CNVI_CHIP)])),
         reg(PRPH_WDAT, 4, Acc::Rw),
         reg(PRPH_RDAT, 4, Acc::Ro),
-        reg(WRPTR, 4, Acc::Bits(0x01ff_ffff)),
+        reg(WRPTR, 4, Acc::Bits(0x03ff_ffff)),
         reg(RX_WIDX, 4, Acc::Bits(0x1f8)),
         reg(HW_CAUSES, 4, Acc::Values(&[CAUSE_LOADER])),
     ],
