@@ -1,4 +1,4 @@
-//! Scheda AX200 o AX210 finta: registri, anelli e firmware (API 77), con un access point dietro.
+//! Scheda AX200, AX210 o BE200 finta: registri, anelli e firmware (API 77 o 92), con un access point dietro.
 //! Controlla quello che il driver scrive; la cifratura vera non c'è, solo i suoi segni.
 #![allow(dead_code)]
 use haiku_iwl::regs::*;
@@ -44,6 +44,10 @@ pub struct Queue {
 pub struct Fake {
     /// AX210: generazione 3.
     pub gen3: bool,
+    /// BE200 e BE201, con `gen3`.
+    pub bz: bool,
+    /// Il legame con la radio è acceso, e la stazione ha le sue velocità.
+    pub ready: [bool; 2],
     /// Regole del paese che vietano 802.11ax.
     pub no_ax: bool,
     /// Firmware API 72: code e chiusura dei gruppi nella forma vecchia.
@@ -104,11 +108,15 @@ pub fn le64(b: &[u8], o: usize) -> u64 {
 
 /// File `.ucode` finto: 2 sezioni LMAC, 3 UMAC, 2 di pagine.
 pub fn firmware() -> Vec<u8> {
-    build(false)
+    build(false, &[])
 }
 /// Lo stesso per la AX210, col caricatore.
 pub fn firmware3() -> Vec<u8> {
-    build(true)
+    build(true, &[])
+}
+/// Lo stesso per la BE200: dichiara le capacità 32 (dati della radio a pezzi) e 114.
+pub fn firmware4() -> Vec<u8> {
+    build(true, &[(1, 1), (3, 1 << 18)])
 }
 pub fn loader() -> Vec<u8> {
     (0..13944).map(|i| (i % 251) as u8).collect()
@@ -123,9 +131,9 @@ pub fn pnvm() -> Vec<u8> {
         f.resize(f.len().next_multiple_of(4), 0);
     };
     let sku = |a: u32| [a.to_le_bytes(), [0; 4], [0; 4]].concat();
-    for (s, rf, k) in [(7, 0x10c, 1u8), (7, 0x10d, 2), (8, 0x10d, 3)] {
+    for (s, rf, k) in [(7, 0x10c, 1u8), (7, 0x10d, 2), (8, 0x10d, 3), (7, 0x112, 4)] {
         tlv(64, &sku(s));
-        for mac in [0x42, 0x37] {
+        for mac in [0x42, 0x37, 0x47, 0x46, 0x4b] {
             tlv(58, &[mac, 0, rf as u8, (rf >> 8) as u8, 0, 0, 0, 0, 0, 0, 0, 0]);
         }
         tlv(62, &[1, 2, 3, 4]);
@@ -136,13 +144,13 @@ pub fn pnvm() -> Vec<u8> {
     f
 }
 pub fn firmware72() -> Vec<u8> {
-    let mut f = build(true);
+    let mut f = build(true, &[]);
     // Ultimo campo: le versioni. Manca il comando nuovo delle code.
     let at = f.len() - 8;
     f[at..].copy_from_slice(&[0x16, 5, 1, 1, 0x1d, 1, 2, 2]);
     f
 }
-fn build(gen3: bool) -> Vec<u8> {
+fn build(gen3: bool, capable: &[(u32, u32)]) -> Vec<u8> {
     let mut f = vec![0u8; 88];
     f[4..8].copy_from_slice(&0x0a4c_5749u32.to_le_bytes());
     f[72..76].copy_from_slice(&77u32.to_le_bytes());
@@ -154,6 +162,9 @@ fn build(gen3: bool) -> Vec<u8> {
     };
     if gen3 {
         tlv(52, &loader());
+    }
+    for (set, bits) in capable {
+        tlv(30, &[set.to_le_bytes(), bits.to_le_bytes()].concat());
     }
     tlv(23, &0x0033_0024u32.to_le_bytes());
     let sec = |at: u32, n: usize| [at.to_le_bytes().to_vec(), (0..n).map(|i| (i as u32 ^ at) as u8).collect()].concat();
@@ -180,6 +191,8 @@ impl Fake {
     pub fn new() -> Fake {
         let mut f = Fake {
             gen3: false,
+            bz: false,
+            ready: [false; 2],
             old: false,
             no_ax: false,
             sku: [0; 3],
@@ -243,6 +256,25 @@ impl Fake {
         f.regs.insert(HW_REV, 0x370);
         f
     }
+    /// Una BE200: stesse trame della AX210, altra accensione e altri comandi.
+    pub fn new4() -> Fake {
+        let mut f = Fake::new3();
+        f.bz = true;
+        f.regs.insert(HW_REV, 0x472);
+        f.regs.insert(HW_RF_ID, 0x112 << 12);
+        for i in [0, 4] {
+            let v = f.regs.remove(&(MAC_ADDR + i)).unwrap();
+            f.regs.insert(MAC_ADDR_BZ + i, v);
+        }
+        f
+    }
+    /// Una BE201, il cui passo lo dice il chip di rete.
+    pub fn new_bz() -> Fake {
+        let mut f = Fake::new4();
+        f.regs.insert(HW_REV, 0x460);
+        f.prph.insert(window_far(prph::CNVI_CHIP), 2 << 24 | 0x930);
+        f
+    }
     fn index(&self) -> u16 {
         if self.gen3 { 0xffff } else { 0xff }
     }
@@ -258,7 +290,11 @@ impl Fake {
 
     fn start_cpu(&mut self) {
         assert!(!self.running);
-        assert_eq!(self.regs[&GP_CNTRL] & 0xc, 0xc, "orologio acceso e MAC sveglio");
+        if self.bz {
+            assert_eq!((self.regs[&GP_CNTRL] & BZ_INIT, self.regs[&FUNC_SCRATCH]), (BZ_INIT, SCRATCH_START));
+        } else {
+            assert_eq!(self.regs[&GP_CNTRL] & 0xc, 0xc, "orologio acceso e MAC sveglio");
+        }
         let table = if self.gen3 { self.context3() } else { self.context() };
         // Il firmware arrivato è quello del file, nelle tabelle giuste.
         let fw = firmware();
@@ -275,6 +311,7 @@ impl Fake {
         assert_eq!(n, [3, 2, 2]);
         (self.rx_free, self.rx_used, self.rb, self.cmd_read) = (0, 0, None, 0);
         self.radio = None;
+        self.ready = [false; 2];
         self.queues.clear();
         self.keys.clear();
         self.later.clear();
@@ -302,7 +339,7 @@ impl Fake {
         let d = &self.dma;
         let s = self.off(le64(d, c + 88));
         self.ctxt = s;
-        assert_eq!((le16(d, s), le16(d, s + 4), le32(d, s + 8), le32(d, c + 96)), (self.regs[&HW_REV] as u16, 415, 0xf_0000, 1660));
+        assert_eq!((le16(d, s), le16(d, s + 4), le32(d, s + 8), le32(d, c + 96)), (if self.regs[&HW_REV] == 0x460 { 0x462 } else { self.regs[&HW_REV] as u16 }, 415, 0xf_0000, 1660));
         self.rx = [s + 48, c + 60, c + 16].map(|o| self.off(le64(d, o)));
         self.cmd_ring = self.off(le64(d, c + 52));
         assert_eq!((le16(d, c + 68), le16(d, c + 70)), (4, 9), "128 comandi, 512 buffer");
@@ -315,7 +352,15 @@ impl Fake {
 
     fn doorbell_radio(&mut self) {
         let (a, n) = (le64(&self.dma, self.ctxt + 16), le32(&self.dma, self.ctxt + 24) as usize);
-        self.radio = (n > 0).then(|| self.mem(a, n));
+        self.radio = (n > 0).then(|| {
+            if !self.bz {
+                return self.mem(a, n);
+            }
+            // Una tabella di 64 indirizzi, un pezzo del file ciascuno.
+            let t: Vec<u64> = self.mem(a, 512).chunks(8).map(|c| le64(c, 0)).collect();
+            assert!(t[0] % 4096 == 0 && t[1] % 4096 == 0 && t[2..].iter().all(|a| *a == 0));
+            [self.mem(t[0], 1657), self.mem(t[1], n - 1657)].concat()
+        });
         self.later.push_back((self.now + 1000, 0xc, 0xfe, 0x8000, vec![0; 4]));
     }
 
@@ -369,7 +414,10 @@ impl Fake {
     fn close_as(&mut self, more: bool) {
         let Some((_, id, _)) = self.rb.take() else { return };
         let id = if self.wrong_vid { 999 } else { id };
-        if self.gen3 {
+        if self.bz {
+            let u = self.rx[1] + 4 * self.rx_used;
+            self.dma[u..u + 4].copy_from_slice(&[id as u8, (id >> 8) as u8, 0xEE | more as u8, 0xEE]);
+        } else if self.gen3 {
             let u = self.rx[1] + 32 * self.rx_used;
             self.dma[u..u + 32].fill(0xEE);
             self.dma[u + 4..u + 8].copy_from_slice(&[id as u8, (id >> 8) as u8, 0xEE | more as u8, 0xEE]);
@@ -438,7 +486,47 @@ impl Fake {
         let action = if body.len() >= 8 { le32(&body, 4) } else { 0 };
         let size = |n: usize| assert_eq!(body.len(), n, "comando {g}/{cmd:#x}");
         let mut reply = vec![0u8; 4];
+        let old = [(0, 0x28), (0, 0x2b), (0, 0x18), (0, 0x17), (5, 7)].contains(&(g, cmd));
+        assert!(!(self.bz && old), "{g}/{cmd:#x}: la BE200 non lo conosce più");
         match (g, cmd) {
+            (3, 8) if self.bz => {
+                size(52);
+                let on = body[36] == 1;
+                assert_eq!((le32(&body, 8), &body[12..18], body[32]), (5, &OWN[..], 1));
+                assert_eq!((le32(&body, 20), le16(&body, 40)), if on { (4, 5) } else { (12, 0) });
+                assert!(!on || action == modify && self.ready == [true; 2]);
+                self.associated = on;
+            }
+            (3, 9) if self.bz => {
+                size(208);
+                let (what, mask, active) = (le32(&body, 0), le32(&body, 24), le32(&body, 28) == 1);
+                assert_eq!((le32(&body, 4), le32(&body, 8), &body[16..22]), (0, 0, &OWN[..]));
+                assert_eq!(le32(&body, 12), if what == add { u32::MAX } else { 0 }, "radio scelta dopo");
+                if what == modify {
+                    assert!(self.tuned != 0);
+                    assert_eq!((le32(&body, 36), le32(&body, 40)), (if self.tuned > 14 { 0 } else { 0xf }, 0x15));
+                    assert_eq!([65, 73, 81, 89].map(|o| body[o]), [1, 2, 4, 8], "code di trasmissione della famiglia");
+                    assert_eq!(mask & 1 != 0, active && !self.ready[0], "acceso una volta sola");
+                    assert!(active || mask == 0);
+                    self.ready[0] = active;
+                }
+                if mask & 0x10 != 0 {
+                    assert!(self.associated);
+                    assert_eq!((le32(&body, 136), le32(&body, 140)), (100, 300));
+                }
+            }
+            (3, 10) if self.bz => {
+                size(96);
+                assert!(self.ready[0], "stazione su un legame acceso");
+                assert_eq!((le32(&body, 0), le32(&body, 4), &body[8..14], &body[16..22]), (0, 0, &AP[..], &AP[..]));
+                assert!([0, 5].contains(&le32(&body, 28)));
+            }
+            (5, 0x18) if self.bz => {
+                size(80);
+                assert_eq!((le32(&body, 0), le32(&body, 4)), (add, 1));
+                assert!(body[32..].iter().all(|b| *b == 0));
+                self.keys.push((body[8], le16(&body, 12), body[16..32].try_into().unwrap()));
+            }
             (2, 3) | (0x77, _) => size(4),
             (0x0c, 0) => {
                 size(4);
@@ -453,7 +541,7 @@ impl Fake {
             (0, 0xd1) => size(92),
             (0, 0x98) => assert_eq!(body, [3, 0, 0, 0], "due antenne"),
             (0, 0x9b) => size(8),
-            (2, 1) => assert_eq!(body, if self.old { [10, 0, 0, 0, 0xe0, 0x2e, 0, 0] } else if self.gen3 { [4, 0, 0, 0, 0xf4, 1, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }, "AX200 fuori dal chipset"),
+            (2, 1) => assert_eq!(body, if self.bz && self.regs[&HW_REV] >> 4 == 0x47 { [3, 0, 0, 0, 0xe0, 0x2e, 0, 0] } else if self.old || self.bz { [10, 0, 0, 0, 0xe0, 0x2e, 0, 0] } else if self.gen3 { [4, 0, 0, 0, 0xf4, 1, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }, "AX200 fuori dal chipset"),
             (4, 4) => size(20),
             (0, 0x77) => size(4),
             (0, 0xc8) => {
@@ -469,6 +557,10 @@ impl Fake {
                         18..=41 => 0x11,
                         _ => 0,
                     };
+                }
+                if self.bz {
+                    // Capacità in 4 byte e divieto più su.
+                    reply.splice(6..8, [0, 0, 0, (self.no_ax as u8) << 5, 0, 0]);
                 }
             }
             (0, 0x0c) => assert_eq!((body.len(), body[4], body[8]), (12, 3, 3)),
@@ -488,7 +580,14 @@ impl Fake {
             (0, 0x0d) => {
                 size(1940);
                 let n = body[45] as usize;
-                let list: Vec<_> = (0..n).map(|i| (body[52 + 8 * i], body[53 + 8 * i], body[48 + 8 * i])).collect();
+                let list: Vec<_> = (0..n)
+                    .map(|i| {
+                        let (flags, low) = (le32(&body, 48 + 8 * i), body[53 + 8 * i]);
+                        let band = if self.bz { (flags >> 30) as u8 } else { low };
+                        assert!(if self.bz { low == 0 } else { flags < 2 });
+                        (body[52 + 8 * i], band, flags as u8)
+                    })
+                    .collect();
                 assert_eq!(n, 41);
                 assert!(list.contains(&(13, 1, 1)) && list.contains(&(36, 0, 1)) && list.contains(&(100, 0, 0)));
                 assert!(!list.iter().any(|c| c.0 == 14 || c.0 > 144));
@@ -559,7 +658,10 @@ impl Fake {
                 size(24);
                 self.later.push_back((self.now + 900_000, 3, 0xfb, 0x8000, vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
             }
-            (5, 0x0f) => assert_eq!((body.len(), body[6], le16(&body, 10)), (28, 3, if self.tuned <= 14 { 0xfff } else { 0xff0 })),
+            (5, 0x0f) => {
+                assert_eq!((body.len(), body[6], le16(&body, 10)), (28, 3, if self.tuned <= 14 { 0xfff } else { 0xff0 }));
+                self.ready[1] = true;
+            }
             (0, 0xa9) => size(40),
             (0, 0x17) => {
                 size(76);
@@ -584,8 +686,10 @@ impl Fake {
         assert_eq!(qos, frame[0] & 0xc == 8 && !self.ap.fast.is_empty(), "priorità solo con 802.11n");
         let mgmt = frame[0] & 0xc == 0;
         assert_eq!(mgmt, q == 0);
-        assert_eq!(flags & 1 != 0, mgmt, "velocità fissa solo alla gestione");
-        if mgmt {
+        assert_eq!(flags & 1 != 0, mgmt && !self.bz, "velocità fissa solo alla gestione");
+        if self.bz {
+            assert!(rate == 0 && self.ready == [true; 2], "la velocità la sceglie il firmware");
+        } else if mgmt {
             assert_eq!(rate, if self.tuned > 14 { 1 << 14 | 1 << 8 } else { 1 << 14 });
         }
         assert_eq!(frame[1] & 0x40 != 0, flags & 2 == 0, "bit protetto e cifratura insieme");
@@ -718,8 +822,13 @@ impl Fake {
     }
 
     fn doorbell(&mut self, v: u32) {
-        assert!(self.running);
         let (q, w) = ((v >> 16) as usize, v as u16);
+        if q == 512 {
+            assert!(self.bz && v % 8 == 0);
+            self.regs.insert(RX_WIDX, w as u32);
+            return;
+        }
+        assert!(self.running);
         assert!(w <= self.index());
         if q == 0 {
             while self.cmd_read != w {
@@ -791,6 +900,7 @@ impl Hw for Fake {
             HW_CAUSES => *self.regs.entry(HW_CAUSES).or_default() &= !v,
             INT => *self.regs.entry(INT).or_default() &= !v,
             RESET => {
+                assert!(!self.bz);
                 if v & RESET_SW != 0 {
                     self.running = false;
                     self.regs.insert(RESET, 0);
@@ -799,6 +909,28 @@ impl Hw for Fake {
                     self.regs.insert(RX_WIDX, 0);
                 } else {
                     self.regs.insert(RESET, v | RESET_MASTER_OFF);
+                }
+            }
+            RX_WIDX if self.bz => panic!("campanello della generazione 3"),
+            GP_CNTRL if self.bz => {
+                assert_eq!(v & (GP_INIT_DONE | GP_ACCESS_REQ), 0, "bit di altre schede");
+                let was = self.regs[&GP_CNTRL];
+                let mut n = v & !BZ_READY;
+                if v & BZ_RESET != 0 {
+                    self.running = false;
+                    n &= GP_RADIO_ON;
+                    for r in [HW_IF_CONFIG, RX_WIDX, FUNC_SCRATCH] {
+                        self.regs.insert(r, 0);
+                    }
+                } else if v & BZ_STOP_MASTER != 0 {
+                    n |= BZ_MASTER_OFF;
+                }
+                if n & BZ_INIT != 0 && n & BZ_ACCESS_REQ != 0 {
+                    n |= BZ_READY;
+                }
+                self.regs.insert(off, n);
+                if n & !was & BZ_START != 0 {
+                    self.start_cpu();
                 }
             }
             GP_CNTRL => {
@@ -810,6 +942,7 @@ impl Hw for Fake {
                 self.prph.insert(a, v);
                 let at = if self.gen3 { window3 } else { window };
                 if a == at(prph::CPU_INIT_RUN) {
+                    assert!(!self.bz);
                     self.start_cpu();
                 } else if a == window3(prph::DOORBELL) {
                     assert!(self.gen3 && self.running && v == DOORBELL_PNVM);

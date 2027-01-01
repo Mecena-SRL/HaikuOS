@@ -42,7 +42,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
 | ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225/I226 e RTL8125/8126 scritti in `nicdrv/`, da provare su scheda |
-| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211 (iwlwifi), Realtek RTL8851BE e RTL8852BE/BTE (rtw89) e MediaTek MT7921/MT7922/MT7920/MT7902/MT7925 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
+| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211/BE200/BE201 (iwlwifi), Realtek RTL8851BE e RTL8852BE/BTE (rtw89) e MediaTek MT7921/MT7922/MT7920/MT7902/MT7925 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
@@ -73,7 +73,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
-3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211, rtw89 per RTL8851BE, RTL8852BE e RTL8852BTE, mt76 per MT7921/MT7922/MT7920/MT7902/MT7925, sezioni sotto; segue brcmfmac).
+3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211/BE200/BE201, rtw89 per RTL8851BE, RTL8852BE e RTL8852BTE, mt76 per MT7921/MT7922/MT7920/MT7902/MT7925, sezioni sotto; segue brcmfmac).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
 6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
@@ -133,9 +133,9 @@ Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, veloci
 
 Non fatto su EHCI, OHCI e UHCI: collegamento a caldo, un traduttore per porta (si usa quello unico), sovracorrente.
 
-## Wi-Fi Intel AX200, AX201, AX210 e AX211 (iwlwifi)
+## Wi-Fi Intel AX200, AX201, AX210, AX211, BE200 e BE201 (iwlwifi)
 
-Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wireless/intel/iwlwifi/` di Linux v6.8 (GPL-2.0 o BSD-3-Clause, a scelta), da cui vengono registri, ordine dell'avvio e forma dei comandi; il codice è nostro. Firmware in `firmware/iwlwifi/`, con origine, impronte e licenza in `SOURCE.md`.
+Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wireless/intel/iwlwifi/` di Linux v6.8, e v6.12 per BE200 e BE201 (GPL-2.0 o BSD-3-Clause, a scelta), da cui vengono registri, ordine dell'avvio e forma dei comandi; il codice è nostro. Firmware in `firmware/iwlwifi/`, con origine, impronte e licenza in `SOURCE.md`.
 
 **Come funziona.** La scheda carica da sé il firmware da un elenco di indirizzi in memoria e poi parla a comandi e avvisi su anelli DMA. Il driver fa scansione (2,4 e 5 GHz, solo i canali che le regole del paese nella scheda permettono), associazione, WPA2 e WPA3 (`wifi/`), cambio della chiave di gruppo e dati. La cifratura CCMP la fa la scheda; il driver controlla che ogni trama sia garantita e con un numero mai visto, e non reinstalla mai una chiave già in uso (KRACK). Con WPA3 un addio in chiaro si ignora.
 
@@ -143,17 +143,19 @@ Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wire
 
 **La AX211** è una AX210 col MAC nel chipset (So, da Alder Lake in poi): stesso avvio, altri tempi del quarzo. Il suo firmware è API 72, con forme vecchie per aprire le code e chiudere i gruppi in ricezione: il driver le sceglie dalle versioni scritte nel file. Lo stesso MAC con la radio HR è una AX201.
 
+**BE200 e BE201** (MAC Gl e Bz, radio FM) hanno gli anelli e le trame della AX210, ma altri bit per accendersi, resettarsi e partire; i buffer liberi si annunciano sul campanello delle code, e i dati della radio vanno in due pezzi dietro una tabella di indirizzi. I comandi vecchi per MAC, legame con la radio, stazione, chiavi e 802.11ax non ci sono più: al loro posto `MAC_CONFIG`, `LINK_CONFIG`, `STA_CONFIG` e `SEC_KEY`. La velocità delle trame di gestione la sceglie il firmware. Il driver le usa come schede Wi-Fi 6: niente Wi-Fi 7 (802.11be), quindi niente 320 MHz, 4096-QAM né più legami insieme.
+
 Le tabelle di potenza ridotta che alcune macchine tengono in UEFI non si leggono.
 
-**Nel kernel.** Una zona DMA da 2 MB (4 MB per la AX210), registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. `wifi.rs`, comune alla chiavetta AR9271 e alle schede PCI, tiene la fila dei lavori, la rete scelta e i ricollegamenti da soli; se all'avvio c'è una chiavetta si usa quella. Il driver aspetta girando a vuoto, quindi ogni lavoro sta su una pila sua (`fibra.rs`) e cede il posto ogni millisecondo: la scrivania non si ferma. Collegata, è la scheda "wifi" della rete unica. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
+**Nel kernel.** Una zona DMA da 4 MB, registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. `wifi.rs`, comune alla chiavetta AR9271 e alle schede PCI, tiene la fila dei lavori, la rete scelta e i ricollegamenti da soli; se all'avvio c'è una chiavetta si usa quella. Il driver aspetta girando a vuoto, quindi ogni lavoro sta su una pila sua (`fibra.rs`) e cede il posto ogni millisecondo: la scrivania non si ferma. Collegata, è la scheda "wifi" della rete unica. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
 
 **Velocità.** 802.11n, ac e ax (Wi-Fi 6) fino a 80 MHz e due flussi (1201 Mbit/s nominali), se l'AP li offre e il paese permette il canale largo; a 2,4 GHz sempre 20 MHz. `wifi/src/ht.rs` (uguale per ogni scheda) legge gli elementi dell'AP, decide il modo e rimette in ordine le trame a gruppi: il numero di pacchetto si controlla dopo il riordino, per priorità, così una trama ripetuta non passa. In uscita i gruppi li fa il firmware. Più pacchetti nella stessa trama (A-MSDU) si rifiutano: è la strada di FragAttacks e su reti di casa rende poco.
 
 **802.11ax**: `wifi/src/he.rs` legge gli elementi 35, 36 e 38 dell'AP; il firmware riceve code di riempimento, colore della rete e attese per le trasmissioni su invito, e fa da sé il resto (OFDMA, inviti). Si usa se la scheda e le regole del paese lo permettono. Non si dichiara il campo di controllo nelle trame, né orari concordati (TWT).
 
-**Limiti.** Niente 160 MHz, risparmio energetico, 6 GHz; priorità una sola in uscita. Durante una scansione la rete in uso non passa dati. AX411 (due radio insieme), BE200, 9560 e 7000-9000 non sono gestite. Il firmware arriva dal modulo GRUB `nvfw` (ISO live e disco installato): senza, la scheda resta ferma e il registro lo dice.
+**Limiti.** Niente 160 MHz, risparmio energetico, 6 GHz; priorità una sola in uscita. Durante una scansione la rete in uso non passa dati. AX411 (due radio insieme), BE211 (radio Wh), 9560 e 7000-9000 non sono gestite. Il firmware arriva dal modulo GRUB `nvfw` (ISO live e disco installato): senza, la scheda resta ferma e il registro lo dice.
 
-**Provato**: 17 test host contro una scheda finta delle due generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
+**Provato**: 19 test host contro una scheda finta delle tre generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
 
 ## Wi-Fi Realtek RTL8851BE, RTL8852BE e RTL8852BTE (rtw89)
 

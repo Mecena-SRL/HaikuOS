@@ -1,4 +1,4 @@
-//! Schede servite: AX200 e AX210 (a sé), AX201 e AX211 (radio accanto a un MAC nel chipset Intel).
+//! Schede servite: AX200, AX210 e BE200 (a sé), AX201, AX211 e BE201 (radio accanto a un MAC nel chipset Intel).
 
 /// Come trattare la scheda trovata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,8 @@ pub struct Chip {
     pub fw: &'static str,
     /// Generazione 3 (AX210, AX211): altro avvio, altri anelli.
     pub gen3: bool,
+    /// Dopo la 3 (BE200, BE201, con `gen3`): altri bit di accensione e altri comandi.
+    pub bz: bool,
     /// Dati della radio a parte, per la radio GF.
     pub pnvm: Option<&'static str>,
     /// MAC trattato come dentro il chipset.
@@ -19,7 +21,7 @@ pub struct Chip {
 }
 
 /// ID PCI (Intel) e dati del chipset: (dispositivo, quarzo, LTR, bassa latenza).
-const IDS: [(u16, u32, u32, bool); 15] = [
+const IDS: [(u16, u32, u32, bool); 19] = [
     (0x2723, 0, 0, false),
     // Per la AX210 Linux usa i valori di un MAC nel chipset, anche se è una scheda a sé.
     (0x2725, 500, 1, false),
@@ -37,6 +39,11 @@ const IDS: [(u16, u32, u32, bool); 15] = [
     (0x51f0, 12000, 2, true),
     (0x51f1, 12000, 2, true),
     (0x54f0, 12000, 2, true),
+    // BE200, poi il MAC delle BE201 (Lunar Lake e dopo).
+    (0x272b, 12000, 0, true),
+    (0xa840, 12000, 2, true),
+    (0x7740, 12000, 2, true),
+    (0x4d40, 12000, 2, true),
 ];
 
 /// Perché una scheda riconosciuta non si può usare.
@@ -50,6 +57,11 @@ pub enum Unsupported {
 
 pub fn known(vendor: u16, device: u16) -> bool {
     vendor == 0x8086 && IDS.iter().any(|i| i.0 == device)
+}
+
+/// MAC della famiglia di BE200 e BE201, che si accende con bit suoi.
+pub fn is_bz(hw_rev: u32) -> bool {
+    matches!(hw_rev >> 4 & 0xffff, 0x46 | 0x47 | 0x4b)
 }
 
 /// Zona DMA per il dispositivo: contigua, 2 MB o 4 MB (generazione 3).
@@ -70,7 +82,16 @@ impl Chip {
                 (0x37 | 0x43, 0x10a | 0x10c, 0) => ("AX201", "iwlwifi-so-a0-hr-b0-72.ucode", None),
                 _ => return Err(Unsupported::Radio(rf)),
             };
-            return Ok(Chip { name, fw, gen3: true, pnvm, integrated: true, xtal, ltr, low_latency });
+            return Ok(Chip { name, fw, gen3: true, bz: false, pnvm, integrated: true, xtal, ltr, low_latency });
+        }
+        // MAC Gl, e Bz nelle due varianti.
+        if is_bz(hw_rev) {
+            let (name, fw, pnvm) = match (mac, rf, rf_id >> 28 & 1) {
+                (0x47, 0x112, 0) => ("BE200", "iwlwifi-gl-c0-fm-c0-92.ucode", "iwlwifi-gl-c0-fm-c0.pnvm"),
+                (_, 0x112, 0) => ("BE201", "iwlwifi-bz-b0-fm-c0-93.ucode", "iwlwifi-bz-b0-fm-c0.pnvm"),
+                _ => return Err(Unsupported::Radio(rf)),
+            };
+            return Ok(Chip { name, fw, gen3: true, bz: true, pnvm: Some(pnvm), integrated: mac != 0x47, xtal, ltr, low_latency });
         }
         let discrete = device == 0x2723;
         // HR1 e HR2; la AX200 ha la radio nel chip.
@@ -85,6 +106,6 @@ impl Chip {
             _ => return Err(Unsupported::Mac(mac)),
         };
         let name = if discrete { "AX200" } else { "AX201" };
-        Ok(Chip { name, fw, gen3: false, pnvm: None, integrated: !discrete, xtal, ltr, low_latency })
+        Ok(Chip { name, fw, gen3: false, bz: false, pnvm: None, integrated: !discrete, xtal, ltr, low_latency })
     }
 }

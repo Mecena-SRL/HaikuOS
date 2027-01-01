@@ -1,6 +1,6 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{firmware, firmware3, firmware72, pnvm, Fake, AP, OWN};
+use common::{firmware, firmware3, firmware4, firmware72, pnvm, Fake, AP, OWN};
 use haiku_iwl::chip::{dma_len, Chip, Unsupported};
 use haiku_iwl::{identify, regs, Error, Iwl};
 use haiku_nicdrv::cage::Cage;
@@ -10,10 +10,10 @@ use haiku_wifi::wpa::{ap, Gtk};
 type Card = Iwl<'static, Cage<Fake>>;
 
 fn start(f: Fake) -> Result<Card, Error> {
-    let (gen3, old) = (f.gen3, f.old);
+    let (gen3, old, bz, rev) = (f.gen3, f.old, f.bz, f.regs[&regs::HW_REV]);
     let mut hw = Cage::new(f, regs::POLICY);
-    let chip = identify(&mut hw, if old { 0x51f0 } else if gen3 { 0x2725 } else { 0x2723 })?;
-    let (file, radio) = if old { (firmware72(), pnvm()) } else if gen3 { (firmware3(), pnvm()) } else { (firmware(), vec![]) };
+    let chip = identify(&mut hw, if bz { if rev >> 4 == 0x47 { 0x272b } else { 0xa840 } } else if old { 0x51f0 } else if gen3 { 0x2725 } else { 0x2723 })?;
+    let (file, radio) = if bz { (firmware4(), pnvm()) } else if old { (firmware72(), pnvm()) } else if gen3 { (firmware3(), pnvm()) } else { (firmware(), vec![]) };
     Iwl::start(hw, chip, file.leak(), radio.leak())
 }
 fn fake(w: &mut Card) -> &mut Fake {
@@ -45,6 +45,13 @@ fn schede() {
     let c = Chip::detect(0x7af0, 0x430, 0x10c << 12).unwrap();
     assert_eq!((c.name, c.fw, c.pnvm, c.gen3), ("AX201", "iwlwifi-so-a0-hr-b0-72.ucode", None, true));
     assert_eq!(Chip::detect(0x51f0, 0x370, 0x1010d << 12), Err(Unsupported::Radio(0x10d)), "AX411: due radio insieme");
+    let c = Chip::detect(0x272b, 0x472, 0x112 << 12).unwrap();
+    assert_eq!((c.name, c.fw, c.pnvm, c.gen3, c.bz, c.integrated), ("BE200", "iwlwifi-gl-c0-fm-c0-92.ucode", Some("iwlwifi-gl-c0-fm-c0.pnvm"), true, true, false));
+    for (d, rev) in [(0xa840, 0x460), (0x7740, 0x4b0), (0x4d40, 0x4b0)] {
+        let c = Chip::detect(d, rev, 0x112 << 12).unwrap();
+        assert_eq!((c.name, c.fw, c.pnvm, c.integrated, c.ltr), ("BE201", "iwlwifi-bz-b0-fm-c0-93.ucode", Some("iwlwifi-bz-b0-fm-c0.pnvm"), true, 2));
+        assert_eq!(Chip::detect(d, rev, 0x113 << 12), Err(Unsupported::Radio(0x113)), "BE211: altro firmware");
+    }
     assert!(Chip::detect(0x1234, 0x351, 0x10a << 12).is_err());
 }
 
@@ -67,6 +74,12 @@ fn wpa2_fino_ai_dati() {
     wpa2(Fake::new());
     wpa2(Fake::new3());
     wpa2(Fake::new_so());
+    wpa2(Fake::new4());
+    wpa2(Fake::new_bz());
+}
+/// La gestione protetta nei comandi STA_CONFIG, in ordine.
+fn protected(w: &mut Card) -> Vec<u8> {
+    fake(w).cmds.iter().filter(|c| (c.0, c.1) == (3, 10)).map(|c| c.2[36]).collect()
 }
 fn wpa2(mut f: Fake) {
     f.ap.repeat_m3 = 2; // il primo messaggio 4 si perde
@@ -76,7 +89,11 @@ fn wpa2(mut f: Fake) {
     assert_eq!(w.recv(&mut out), None);
     // Chiavi: una di coppia e una di gruppo, mai rimesse per il messaggio 3 ripetuto.
     let tk = fake(&mut w).ap.ptk.as_ref().unwrap().tk;
-    assert_eq!(fake(&mut w).keys, [(0, 0x0a, tk), (1, 0x410a, [0x77; 16])]);
+    let bz = fake(&mut w).bz;
+    assert_eq!(fake(&mut w).keys, if bz { [(0, 2, tk), (1, 0x42, [0x77; 16])] } else { [(0, 0x0a, tk), (1, 0x410a, [0x77; 16])] });
+    if bz {
+        assert_eq!(protected(&mut w), [1, 1, 0], "gestione protetta finché non si sa che l'AP non la usa");
+    }
     // Uscita: Ethernet → 802.11 cifrata.
     let e = [&AP[..3], &[9, 9, 9], &OWN, &[8, 0], &[0x45; 100]].concat();
     fake(&mut w).ap.got.clear();
@@ -99,13 +116,19 @@ fn wpa2(mut f: Fake) {
 
 #[test]
 fn wpa3_e_gestione_protetta() {
-    let mut f = Fake::new();
+    wpa3(Fake::new());
+    wpa3(Fake::new4());
+}
+fn wpa3(mut f: Fake) {
+    let bz = f.bz;
     f.ap.wpa3 = true;
     let mut w = joined(f);
     let mut out = [0u8; 1514];
     let f = fake(&mut w);
     let tk = f.ap.ptk.as_ref().unwrap().tk;
-    assert_eq!(f.keys[0], (0, 0x800a, tk), "chiave di coppia anche per la gestione");
+    assert_eq!(f.keys[0], (0, if bz { 0x22 } else { 0x800a }, tk), "chiave di coppia anche per la gestione");
+    assert!(protected(&mut w).iter().all(|m| *m == 1));
+    let f = fake(&mut w);
     // Un addio in chiaro è falso; quello cifrato vale.
     let bye = f.frame([0xc0, 0], OWN, AP, &[7, 0]);
     f.air(&bye, None);
@@ -130,6 +153,7 @@ fn wpa3_e_gestione_protetta() {
 fn trame_da_scartare() {
     scarta(Fake::new());
     scarta(Fake::new3());
+    scarta(Fake::new4());
 }
 fn scarta(f: Fake) {
     let mut w = joined(f);
@@ -170,6 +194,7 @@ fn scarta(f: Fake) {
 fn molte_trame_nei_due_versi() {
     molte(Fake::new());
     molte(Fake::new3());
+    molte(Fake::new4());
 }
 fn molte(mut f: Fake) {
     f.ap.channel = 6;
@@ -206,7 +231,12 @@ fn molte(mut f: Fake) {
 
 #[test]
 fn rinnovo_chiave_di_gruppo() {
-    let mut w = joined(Fake::new());
+    rinnovo(Fake::new());
+    rinnovo(Fake::new4());
+}
+fn rinnovo(f: Fake) {
+    let bz = f.bz;
+    let mut w = joined(f);
     let mut out = [0u8; 1514];
     let all = [0xff; 6];
     let body = [0xaa, 0xaa, 3, 0, 0, 0, 8, 6, 1, 2];
@@ -222,7 +252,7 @@ fn rinnovo_chiave_di_gruppo() {
         f.ap.got.clear();
         assert_eq!(w.recv(&mut out), None);
         let f = fake(&mut w);
-        assert_eq!(f.keys.last(), Some(&(slot, flags, new.key)));
+        assert_eq!(f.keys.last(), Some(&if bz { (id, 0x42, new.key) } else { (slot, flags, new.key) }));
         assert_eq!(f.ap.got[0][1], 0x41, "conferma cifrata");
         // Il numero 3 l'AP dice di averlo già usato: chi lo ripete non passa.
         (f.ap.gtk, f.pn_group) = (new, 2);
@@ -236,7 +266,10 @@ fn rinnovo_chiave_di_gruppo() {
 
 #[test]
 fn rete_aperta_e_perdita() {
-    let mut f = Fake::new();
+    aperta(Fake::new());
+    aperta(Fake::new4());
+}
+fn aperta(mut f: Fake) {
     f.ap.password = b"";
     let mut w = joined(f);
     let mut out = [0u8; 1514];
@@ -339,9 +372,39 @@ fn ax210_dati_della_radio() {
 }
 
 #[test]
+fn be200_avvio() {
+    let mut w = start(Fake::new4()).unwrap();
+    assert_eq!((w.mac(), w.chip().name, w.channels().len()), (OWN, "BE200", 41));
+    assert_eq!(fake(&mut w).radio, Some([vec![4; 1657], vec![0x14; 12000]].concat()), "a pezzi, quelli della sua radio");
+    assert_eq!(w.scan().unwrap().iter().count(), 2);
+    clean(&mut w);
+    w.stop();
+    assert_eq!(fake(&mut w).regs[&regs::GP_CNTRL] & (regs::BZ_INIT | regs::BZ_ACCESS_REQ), 0, "spenta");
+    clean(&mut w);
+    let mut f = Fake::new4();
+    f.no_alive = true;
+    assert_eq!(start(f).err(), Some(Error::NoAlive));
+    // Comando rifiutato col firmware che cade: il prossimo collegamento lo ricarica.
+    let mut w = joined(Fake::new_bz());
+    fake(&mut w).regs.insert(regs::INT, regs::INT_ERR);
+    fake(&mut w).now += 200_000;
+    assert_eq!((w.recv(&mut [0; 1514]), w.link()), (None, false));
+    fake(&mut w).regs.insert(regs::INT, 0);
+    let p = &mut fake(&mut w).ap;
+    (p.ptk, p.repeat_m3) = (None, 1);
+    w.connect(b"Casa", b"una password", [3; 96]).unwrap();
+    assert_eq!(fake(&mut w).boots, 2);
+    clean(&mut w);
+}
+
+#[test]
 fn ax210_guasti() {
+    guasti(Fake::new3());
+    guasti(Fake::new4());
+}
+fn guasti(f: Fake) {
     // Un pacchetto su due buffer si butta, quello dopo no.
-    let mut w = joined(Fake::new3());
+    let mut w = joined(f);
     let mut out = [0u8; 1514];
     let ok = [&[0xaa, 0xaa, 3, 0, 0, 0, 8, 0][..], &[7; 28]].concat();
     fake(&mut w).long();
@@ -392,16 +455,23 @@ fn file_firmware() {
     b[4] ^= 1;
     assert!(Image::parse(&b).is_none());
     // File veri della cartella firmware/, se ci sono: devono stare nella zona DMA.
-    for (n, fixed, id) in [("cc-a0-77", 236 + 256, 0x2723), ("QuZ-a0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-b0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-c0-hr-b0-77", 236 + 256, 0x02f0), ("ty-a0-gf-a0-77", 271 + 256, 0x2725), ("so-a0-gf-a0-72", 271 + 256, 0x51f0), ("so-a0-hr-b0-72", 271 + 256, 0x51f0)] {
+    for (n, fixed, id) in [("cc-a0-77", 236 + 256, 0x2723), ("QuZ-a0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-b0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-c0-hr-b0-77", 236 + 256, 0x02f0), ("ty-a0-gf-a0-77", 271 + 256, 0x2725), ("so-a0-gf-a0-72", 271 + 256, 0x51f0), ("so-a0-hr-b0-72", 271 + 256, 0x51f0), ("gl-c0-fm-c0-92", 271 + 256, 0x272b), ("bz-b0-fm-c0-93", 271 + 256, 0xa840)] {
         let p = format!("{}/../firmware/iwlwifi/iwlwifi-{n}.ucode", env!("CARGO_MANIFEST_DIR"));
         let b = std::fs::read(&p).expect(&p);
         let i = Image::parse(&b).unwrap();
         assert!(i.pages > 300 && (fixed + i.pages) * 4096 <= dma_len(id), "{n}: {} pagine", i.pages);
         assert_eq!((i.phy >> 16 & 15, i.phy >> 20 & 15), (3, 3), "{n}: due antenne");
-        let gen3 = [0x2725, 0x51f0].contains(&id);
+        let bz = [0x272b, 0xa840].contains(&id);
+        let gen3 = bz || [0x2725, 0x51f0].contains(&id);
+        assert_eq!((i.capable(32), i.capable(114)), (bz, bz), "{n}: dati della radio a pezzi, gestione protetta");
+        assert!(!bz || i.loader.len() <= 4 * 4096);
         assert_eq!(i.loader.is_empty(), !gen3, "{n}");
         // Le forme dei comandi che il driver sa scrivere.
         let (queue, groups) = (i.version((5, 0x17)), i.version((5, 0x16)));
+        if bz {
+            let v = [(3, 8), (3, 9), (3, 10), (5, 0x18), (0, 0x0d), (0, 8), (5, 0x0f), (3, 5)].map(|c| i.version(c));
+            assert_eq!(v, [Some(2), Some(2), None, Some(1), Some(17), Some(5), Some(4), Some(2)], "{n}");
+        }
         assert_eq!((queue, groups), if n.ends_with("72") { (None, Some(1)) } else { (Some(3), Some(2)) }, "{n}");
     }
     // Dati della radio: le quattro dotazioni del file vero, due pezzi l'una.
@@ -417,6 +487,17 @@ fn file_firmware() {
     for (s, mac) in [([0x0610d1, 0, 0], 0x37), ([0x0610d1, 3, 0], 0x43), ([0x0a10d1, 0, 0], 0x37), ([0x0510d1, 0, 0], 0x43)] {
         let [x, y] = haiku_iwl::fw::pnvm(&so, s, mac, 0x10d).unwrap();
         assert!(x.len() == 1656 && (11984..=12184).contains(&y.len()), "{s:x?}: {} {}", x.len(), y.len());
+    }
+    // Quelli di BE200 e BE201: il primo pezzo sta in tre pagine, il secondo in otto.
+    for (n, macs) in [("gl-c0-fm-c0", &[0x47][..]), ("bz-b0-fm-c0", &[0x46, 0x4b])] {
+        let p = format!("{}/../firmware/iwlwifi/iwlwifi-{n}.pnvm", env!("CARGO_MANIFEST_DIR"));
+        let b = std::fs::read(&p).expect(&p);
+        for mac in macs {
+            for s in [[0x051120, 0, 0], [0x061120, 0, 0], [0x051121, 0, 0], [0x061121, 0, 0], [0x0a1121, 0, 0]] {
+                let [x, y] = haiku_iwl::fw::pnvm(&b, s, *mac, 0x112).unwrap_or_else(|| panic!("{n} {mac:#x} {s:x?}"));
+                assert!(x.len() == 1656 && x.len() + y.len() <= 8 * 4096, "{n} {s:x?}: {}", y.len());
+            }
+        }
     }
     assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 0, 0], 0x42, 0x10a), None);
     assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 1, 0], 0x42, 0x10d), None);
@@ -464,20 +545,28 @@ const OPEN: [u8; 9] = [3, 0, 7, 3, 0x10, 0, 0, 0xe0, 0xff]; // priorità 0, 64 t
 
 #[test]
 fn ac_a_80_mhz() {
-    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true)] {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true), (Fake::new4(), false), (Fake::new_bz(), true)] {
+        let bz = f.bz;
         let mut w = quick(f, wpa3);
         let p = *w.plan().unwrap();
         assert_eq!((p.width, p.center, p.streams(), p.top()), (80, 42, 2, 866));
         let f = fake(&mut w);
         let last = |g, c| f.cmds.iter().rfind(|x| (x.0.max(1), x.1) == (g, c)).unwrap().2.clone();
         assert_eq!(last(1, 8)[8..15], [44, 0, 0, 0, 0, 2, 4], "80 MHz, canale appena sopra il centro");
-        let s = last(1, 0x18);
-        assert_eq!(common::le32(&s, 20), 2 << 26 | 1 << 28 | 7 << 19 | 4 << 23);
-        assert_eq!(common::le32(&s, 24), 3 << 26 | 3 << 28 | 1 << 17 | 15 << 19 | 7 << 23);
+        if bz {
+            let s = last(3, 10);
+            assert_eq!([28, 36, 40, 48, 56, 60, 64].map(|o| common::le32(&s, o)), [5, wpa3 as u32, 1, 0, 4, 7, 128]);
+            let l = last(3, 9);
+            assert_eq!([24, 28, 52, 56].map(|o| common::le32(&l, o)), [0x1e, 1, 6, 3], "schede vecchie intorno");
+        } else {
+            let s = last(1, 0x18);
+            assert_eq!(common::le32(&s, 20), 2 << 26 | 1 << 28 | 7 << 19 | 4 << 23);
+            assert_eq!(common::le32(&s, 24), 3 << 26 | 3 << 28 | 1 << 17 | 15 << 19 | 7 << 23);
+            let m = last(1, 0x28);
+            assert_eq!((common::le32(&m, 40), common::le32(&m, 56)), (0x180_0000, 3), "schede vecchie intorno");
+        }
         let t = last(5, 0x0f);
         assert_eq!((&t[4..10], &t[12..14], &t[18..20]), (&[2, 2, 3, 7, 3, 0][..], &[0xff, 3][..], &[0xff, 3][..]));
-        let m = last(1, 0x28);
-        assert_eq!((common::le32(&m, 40), common::le32(&m, 56)), (0x180_0000, 3), "schede vecchie intorno");
         // La richiesta di associazione porta gli elementi nuovi.
         let a = f.ap.got.iter().find(|g| g[0] == 0).unwrap();
         assert!(a.windows(3).any(|x| x == [45, 26, 0x6f]) && a.windows(3).any(|x| x == [191, 12, 0x30]));
@@ -500,25 +589,34 @@ fn wifi_6() {
         &[255, 7, 36, 0xf4, 0x3f, 0, 0x2a, 0xfc, 0xff, 255, 14, 38, 0, 3, 0xa4, 8, 0x27, 0xa4, 9, 0x42, 0x43, 10, 0x62, 0x32, 11],
     ]
     .concat();
-    for (mut f, no_ax) in [(Fake::new(), false), (Fake::new3(), false), (Fake::new_so(), false), (Fake::new3(), true)] {
+    for (mut f, no_ax) in [(Fake::new(), false), (Fake::new3(), false), (Fake::new_so(), false), (Fake::new3(), true), (Fake::new4(), false), (Fake::new4(), true)] {
         (f.ap.channel, f.ap.fast, f.no_ax) = (44, [vht(), ax.clone()].concat(), no_ax);
-        let gen3 = f.gen3;
+        let (gen3, bz) = (f.gen3, f.bz);
         let mut w = joined(f);
         assert_eq!(w.plan().unwrap().top(), if no_ax { 866 } else { 1201 });
         let f = fake(&mut w);
         let find = |g, c| f.cmds.iter().rfind(|x| (x.0.max(1), x.1) == (g, c)).map(|x| x.2.clone());
-        let mac = common::le32(&find(1, 0x28).unwrap(), 52);
+        // Filtri del MAC col segno di 802.11ax: un campo suo nella BE200.
+        let mac = if bz { find(3, 8).map(|m| common::le32(&m, 20) | (m[24] as u32) << 14) } else { find(1, 0x28).map(|m| common::le32(&m, 52)) }.unwrap();
         let asked = f.ap.got.iter().find(|g| g[0] == 0).unwrap().clone();
         let ours = asked.windows(3).position(|x| x == [255, 22, 35]);
         if no_ax {
             assert_eq!((find(5, 7), mac, ours), (None, 4, None));
+            assert!(!bz || common::le32(&find(3, 9).unwrap(), 24) & 0x20 == 0);
             continue;
         }
-        let h = find(5, 7).unwrap();
-        assert_eq!((h[..2].to_vec(), common::le32(&h, 4)), (vec![0, 8], 1 << 7 | 1 << 8 | 1 << 11 | 1 << 12 | 1 << 13));
-        assert_eq!((&h[24..40], &h[40..44]), (&[0, 7].repeat(8)[..], &[0x2a, 4, 0xff, 3][..]));
-        let w16 = |o: usize| u16::from_le_bytes([h[o], h[o + 1]]);
-        assert_eq!([48, 50, 52, 54, 56, 58, 60, 62].map(w16), [4, 10, 7, 9, 4, 10, 3, 8], "prima BK, poi BE");
+        let (h, at) = if bz { (find(3, 9).unwrap(), 104) } else { (find(5, 7).unwrap(), 48) };
+        if bz {
+            let s = find(3, 10).unwrap();
+            assert_eq!((common::le32(&s, 48), &s[72..92]), (1, &[[0, 7].repeat(4), vec![7, 7]].concat().repeat(2)[..]));
+            assert_eq!((h[100], h[165], common::le16(&h, 146)), (4, 0x2a, 1023));
+            assert_eq!([24, 148, 152].map(|o| common::le32(&h, o)), [0x3e, 2, 2]);
+        } else {
+            assert_eq!((h[..2].to_vec(), common::le32(&h, 4)), (vec![0, 8], 1 << 7 | 1 << 8 | 1 << 11 | 1 << 12 | 1 << 13));
+            assert_eq!((&h[24..40], &h[40..44]), (&[0, 7].repeat(8)[..], &[0x2a, 4, 0xff, 3][..]));
+        }
+        let w16 = |o: usize| u16::from_le_bytes([h[at + o], h[at + o + 1]]);
+        assert_eq!([0, 2, 4, 6, 8, 10, 12, 14].map(w16), [4, 10, 7, 9, 4, 10, 3, 8], "prima BK, poi BE");
         let t = find(5, 0x0f).unwrap();
         assert_eq!((&t[4..10], &t[12..14], &t[18..20]), (&[2, 3, 3, 0, 0xb, 0][..], &[0xff, 0xf][..], &[0xff, 0xf][..]));
         assert_eq!(mac, 4 | 1 << 14);
@@ -530,7 +628,7 @@ fn wifi_6() {
 
 #[test]
 fn gruppi_e_riordino() {
-    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true)] {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true), (Fake::new4(), true)] {
         let mut w = quick(f, wpa3);
         let pn = wpa3.then_some(900);
         action(&mut w, &OPEN, pn);
