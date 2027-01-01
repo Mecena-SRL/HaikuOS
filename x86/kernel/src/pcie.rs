@@ -314,7 +314,8 @@ fn nhi(f: &Function) -> bool {
 
 /// Prima di ogni driver PCI: le porte rivolte all'esterno del computer si chiudono, con ciò che hanno già
 /// attaccato. Quei bus non sono dei driver di avvio e non fanno DMA; `init` poi li tratta come appena inseriti.
-/// Solo se la protezione è richiesta: con la voce normale non si potrebbe usarli, e si dice soltanto.
+/// Dove la IOMMU manca, o non è sicura per quella porta, ciò che è già attaccato resta interno, con un avviso: spegnerlo
+/// toglierebbe tastiera e disco a chi usa un dock. Chi arriva dopo resta bloccato.
 pub fn early() {
     let s = st();
     scan(s);
@@ -329,9 +330,10 @@ pub fn early() {
     for (i, f) in ports {
         let below: Vec<Bdf> = s.topo.as_slice().filter(|g| (f.secondary..=f.subordinate).contains(&g.bdf.bus)).map(|g| g.bdf).collect();
         let who = format!("porta {} rivolta all'esterno, {} dispositivi", name(f.bdf), below.len());
-        if !iommu::wanted() {
+        let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
+        if !(iommu::wanted() && iommu::init() && covered(root, &f) && iommu::deny_buses(f.secondary, f.subordinate)) {
             if !below.is_empty() {
-                log(format!("[avviso] PCIe: {}: senza la voce «protezione DMA» valgono come interni\n", who));
+                log(format!("[avviso] PCIe: {}: senza protezione DMA valgono come interni\n", who));
             }
             continue;
         }
@@ -339,17 +341,9 @@ pub fn early() {
         let open = [bar::mem_window(r(reg::MEM_WINDOW)), bar::pref_window(r(reg::PREF_WINDOW), r(reg::PREF_BASE_HI), r(reg::PREF_LIMIT_HI))];
         let screen = crate::fb::map_span().is_some_and(|(at, _)| open.iter().flatten().any(|w| (w.0..w.1).contains(&at)));
         pci::set_external(f.secondary, f.subordinate);
-        let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
-        let safe = iommu::init() && covered(root, &f) && iommu::deny_buses(f.secondary, f.subordinate);
-        if !safe {
-            for d in below.iter().chain([&f.bdf]) {
-                command(&mut s.cfg, *d, 0, reg::CMD_MASTER);
-            }
-        }
         log(format!(
-            "[ok] PCIe: {}: chiusa prima dei driver, {}{}{}\n",
+            "[ok] PCIe: {}: chiusa prima dei driver, DMA negato dalla IOMMU{}{}\n",
             who,
-            if safe { "DMA negato dalla IOMMU" } else { "bus master spento" },
             if screen { ", lo schermo è lì e resta acceso" } else { "" },
             if f.hotplug_port() { "" } else { ", senza hotplug: ciò che c'è resta spento" },
         ));

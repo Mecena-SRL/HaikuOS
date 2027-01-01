@@ -92,6 +92,7 @@ mod usbtouch;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
+mod usbser;
 mod usbvol;
 mod uart;
 mod uvc;
@@ -625,6 +626,7 @@ pub extern "C" fn kmain() -> ! {
                 desk::run_fuori(&f);
                 desk::run(Some(&f));
             }
+            update::started();
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);

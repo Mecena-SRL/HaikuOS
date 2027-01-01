@@ -302,6 +302,29 @@ fn power_cut_on_our_format() {
     all_cuts(&base(formatted(17 * MB), 75));
 }
 
+/// Il record di una cartella col nome lungo passa il primo settore: cambiarlo vuol dire scriverne due.
+#[test]
+fn power_cut_on_a_two_sector_folder() {
+    for img in [formatted(17 * MB), mkntfs(17 * MB, &["-c", "4096"])] {
+        let mut v = Ntfs::open(Mem::new(img)).unwrap();
+        let d = format!("/{}", "una cartella con un nome lungo ".repeat(4).trim_end());
+        v.mkdir(&d).unwrap();
+        let (a, b, c) = (format!("{d}/a.txt"), format!("{d}/b.txt"), format!("{d}/c.txt"));
+        for i in 0..12 {
+            v.write(&format!("{d}/file {i} con un nome lungo per riempire la cartella"), &blob(i, 0)).unwrap();
+        }
+        v.write(&a, b"vecchia").unwrap();
+        v.write("/fuori.txt", b"fuori").unwrap();
+        let x = v.disk.data;
+        power_cut(&x, &[(&b, None)], &|v| v.write(&b, b"nuova"));
+        power_cut(&x, &[(&a, None)], &|v| v.write(&a, b"cambiata"));
+        power_cut(&x, &[(&a, None)], &|v| v.remove(&a));
+        power_cut(&x, &[(&a, Some(&c))], &|v| v.rename(&a, &c));
+        power_cut(&x, &[(&a, Some("/a.txt"))], &|v| v.rename(&a, "/a.txt"));
+        power_cut(&x, &[("/fuori.txt", Some(&c))], &|v| v.rename("/fuori.txt", &c));
+    }
+}
+
 #[test]
 fn power_cut_on_mkntfs_and_mft_growth() {
     let b = base(mkntfs(17 * MB, &["-c", "4096"]), 30);
@@ -435,22 +458,13 @@ fn big_directory() {
     let mut v = Ntfs::open(Mem::new(formatted(160 * MB))).unwrap();
     v.mkdir("/d").unwrap();
     let mut want = BTreeMap::from([("/d/".to_string(), Vec::new())]);
-    let mut full = 0;
-    for i in 0..9000 {
-        let p = format!("/d/un file dal nome piuttosto lungo per riempire l'indice {:05}", (i * 1009) % 9000);
+    // Prima il record della cartella, a cavallo di due settori, si fermava tra 4000 e 5000.
+    for i in 0..6000 {
+        let p = format!("/d/un file dal nome piuttosto lungo per riempire l'indice {:05}", (i * 1009) % 6000);
         let data = blob(if i % 20 == 0 { 5000 } else { 10 }, i as u8);
-        match v.write(&p, &data) {
-            Ok(()) => drop(want.insert(p, data)),
-            // Il record della cartella è pieno: rifiuto pulito, il volume resta scrivibile.
-            Err(Error::Unsupported(_)) => {
-                full = i;
-                break;
-            }
-            Err(e) => panic!("{i}: {e:?}"),
-        }
+        v.write(&p, &data).unwrap_or_else(|e| panic!("{i}: {e:?}"));
+        want.insert(p, data);
     }
-    println!("cartella piena dopo {full} file");
-    assert!(full > 4000, "{full}");
     assert_eq!(v.info().unwrap().read_only, None);
     v.write("/fuori", b"ancora").unwrap();
     want.insert("/fuori".into(), b"ancora".to_vec());

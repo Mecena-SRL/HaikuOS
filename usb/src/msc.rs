@@ -5,6 +5,7 @@
 
 use crate::pipe::{Pipes, XferError};
 use crate::setup;
+use crate::uas::{Job, Move, Outcome, DEPTH, JOB_MAX};
 
 const CBW_SIG: u32 = 0x4342_5355;
 const CSW_SIG: u32 = 0x5342_5355;
@@ -72,10 +73,19 @@ pub const READ_10: u8 = 0x28;
 pub const MODE_SENSE_6: u8 = 0x1A;
 pub const WRITE_10: u8 = 0x2A;
 pub const SYNCHRONIZE_CACHE_10: u8 = 0x35;
+pub const READ_16: u8 = 0x88;
+pub const WRITE_16: u8 = 0x8A;
+/// SERVICE ACTION IN(16): qui solo READ CAPACITY(16).
+pub const SERVICE_IN_16: u8 = 0x9E;
+const CAPACITY_16: u8 = 0x10;
 
 /// Comandi che leggono soltanto: gli unici ammessi durante la scoperta.
-pub fn scsi_read_only(op: u8) -> bool {
-    matches!(op, TEST_UNIT_READY | REQUEST_SENSE | INQUIRY | READ_CAPACITY_10 | READ_10 | MODE_SENSE_6)
+pub fn scsi_read_only(cb: &[u8]) -> bool {
+    match cb {
+        [SERVICE_IN_16, a, ..] => a & 0x1F == CAPACITY_16,
+        [op, ..] => matches!(*op, TEST_UNIT_READY | REQUEST_SENSE | INQUIRY | READ_CAPACITY_10 | READ_10 | READ_16 | MODE_SENSE_6),
+        [] => false,
+    }
 }
 
 pub fn inquiry(len: u8) -> [u8; 6] {
@@ -102,11 +112,32 @@ pub fn read10(lba: u32, blocks: u16) -> [u8; 10] {
     [READ_10, 0, l[0], l[1], l[2], l[3], 0, n[0], n[1], 0]
 }
 
-/// WRITE(10): come READ(10), coi dati verso il disco.
-pub fn write10(lba: u32, blocks: u16) -> [u8; 10] {
-    let mut c = read10(lba, blocks);
-    c[0] = WRITE_10;
-    c
+/// READ o WRITE con l'indirizzo che serve: a 10 byte finché basta (tutti i dischi lo conoscono), a 16
+/// oltre 2^32 blocchi.
+pub struct Rw([u8; 16], usize);
+
+impl Rw {
+    pub fn new(write: bool, lba: u64, blocks: u16) -> Rw {
+        let mut b = [0u8; 16];
+        if lba + blocks as u64 <= 1 << 32 {
+            b[..10].copy_from_slice(&read10(lba as u32, blocks));
+            b[0] = if write { WRITE_10 } else { READ_10 };
+            return Rw(b, 10);
+        }
+        b[0] = if write { WRITE_16 } else { READ_16 };
+        b[2..10].copy_from_slice(&lba.to_be_bytes());
+        b[10..14].copy_from_slice(&(blocks as u32).to_be_bytes());
+        Rw(b, 16)
+    }
+    pub fn cb(&self) -> &[u8] {
+        &self.0[..self.1]
+    }
+}
+
+pub fn read_capacity16() -> [u8; 16] {
+    let mut b = [0u8; 16];
+    (b[0], b[1], b[13]) = (SERVICE_IN_16, CAPACITY_16, 32);
+    b
 }
 
 /// SYNCHRONIZE CACHE(10) su tutto il disco.
@@ -164,9 +195,28 @@ pub fn parse_capacity(b: &[u8]) -> Result<(u32, u32), Error> {
     Ok((last, size))
 }
 
-/// (chiave, ASC, ASCQ) da REQUEST SENSE (formato fisso 0x70/0x71).
+/// (ultimo LBA, byte per blocco) da READ CAPACITY(16).
+pub fn parse_capacity16(b: &[u8]) -> Result<(u64, u32), Error> {
+    if b.len() < 12 {
+        return Err(Error::Short);
+    }
+    let mut c = [0u8; 8];
+    c[4..].copy_from_slice(&b[8..12]);
+    let (_, size) = parse_capacity(&c)?;
+    let last = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    if last > 1 << 52 {
+        return Err(Error::Short); // nessun disco è così grande: i conti in byte non devono traboccare
+    }
+    Ok((last, size))
+}
+
+/// (chiave, ASC, ASCQ) di un errore: formato fisso (0x70/0x71) o a descrittori (0x72/0x73).
 pub fn parse_sense(b: &[u8]) -> Option<(u8, u8, u8)> {
-    (b.len() >= 14 && matches!(b[0] & 0x7F, 0x70 | 0x71)).then(|| (b[2] & 0x0F, b[12], b[13]))
+    match b.first()? & 0x7F {
+        0x70 | 0x71 if b.len() >= 14 => Some((b[2] & 0x0F, b[12], b[13])),
+        0x72 | 0x73 if b.len() >= 4 => Some((b[1] & 0x0F, b[2], b[3])),
+        _ => None,
+    }
 }
 
 /// Fase dati di un comando.
@@ -207,7 +257,7 @@ impl Bot {
 
     /// Un comando completo. Byte di dati trasferiti.
     pub fn command(&mut self, p: &mut impl Pipes, cb: &[u8], data: Data<'_>) -> Result<usize, Error> {
-        if cb.is_empty() || (self.read_only && !scsi_read_only(cb[0])) {
+        if cb.is_empty() || (self.read_only && !scsi_read_only(cb)) {
             return Err(Error::Refused);
         }
         let tag = self.tag;
@@ -271,10 +321,61 @@ impl Bot {
     }
 }
 
-/// Un disco aperto: BOT + SCSI, con la geometria letta.
+/// Il trasporto di un disco. La parte SCSI sopra è la stessa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Bot(Bot),
+    /// Con l'ultimo errore, che in UAS arriva insieme allo stato, e la regola di sola lettura.
+    Uas { read_only: bool, sense: Option<(u8, u8, u8)> },
+}
+
+impl Link {
+    fn read_only(&mut self) -> &mut bool {
+        match self {
+            Link::Bot(b) => &mut b.read_only,
+            Link::Uas { read_only, .. } => read_only,
+        }
+    }
+
+    /// Un comando completo. Byte di dati trasferiti.
+    pub fn command(&mut self, p: &mut impl Pipes, cb: &[u8], data: Data<'_>) -> Result<usize, Error> {
+        let (read_only, sense) = match self {
+            Link::Bot(b) => return b.command(p, cb, data),
+            Link::Uas { read_only, sense } => (*read_only, sense),
+        };
+        if cb.is_empty() || (read_only && !scsi_read_only(cb)) {
+            return Err(Error::Refused);
+        }
+        let data = match data {
+            Data::None => Move::None,
+            Data::In(b) => Move::In(b),
+            Data::Out(b) => Move::Out(b),
+        };
+        let mut j = [Job::new(1, cb, data)];
+        p.uas(&mut j)?;
+        match j[0].outcome() {
+            Outcome::Good => Ok(j[0].got),
+            Outcome::Check(s) => {
+                *sense = s;
+                Err(Error::Failed(s))
+            }
+            Outcome::Busy => Err(Error::NotReady),
+            Outcome::Broken => Err(Error::Phase),
+        }
+    }
+
+    fn sense(&mut self, p: &mut impl Pipes) -> Option<(u8, u8, u8)> {
+        match self {
+            Link::Bot(b) => b.sense(p),
+            Link::Uas { sense, .. } => sense.take(),
+        }
+    }
+}
+
+/// Un disco aperto: trasporto + SCSI, con la geometria letta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Disk {
-    pub bot: Bot,
+    pub link: Link,
     pub info: Inquiry,
     pub blocks: u64,
     pub block_size: u32,
@@ -286,24 +387,33 @@ pub struct Disk {
 /// Apre il disco con soli comandi di lettura: GET_MAX_LUN, INQUIRY, TEST UNIT READY (con
 /// REQUEST SENSE e nuovi tentativi per "unit attention" e "in avvio"), READ CAPACITY.
 pub fn open(p: &mut impl Pipes, iface: u8, ep_in: u8, ep_out: u8) -> Result<Disk, Error> {
-    let mut bot = Bot::new(iface, ep_in, ep_out);
+    let bot = Bot::new(iface, ep_in, ep_out);
     // GET_MAX_LUN: stallo = un solo LUN (BOT 3.2).
     let mut l = [0u8; 1];
     let max_lun = match p.control(setup::msc_get_max_lun(iface), &mut l) {
         Ok(1) => l[0].min(15),
         _ => 0,
     };
+    start(p, Link::Bot(bot), max_lun)
+}
+
+/// Lo stesso su UAS, coi tubi già pronti (`Pipes::uas`).
+pub fn open_uas(p: &mut impl Pipes) -> Result<Disk, Error> {
+    start(p, Link::Uas { read_only: true, sense: None }, 0)
+}
+
+fn start(p: &mut impl Pipes, mut link: Link, max_lun: u8) -> Result<Disk, Error> {
     let mut b = [0u8; 36];
-    let n = bot.command(p, &inquiry(36), Data::In(&mut b))?;
+    let n = link.command(p, &inquiry(36), Data::In(&mut b))?;
     let info = parse_inquiry(&b[..n])?;
     let mut ready = false;
     for _ in 0..5 {
-        match bot.command(p, &[TEST_UNIT_READY, 0, 0, 0, 0, 0], Data::None) {
+        match link.command(p, &[TEST_UNIT_READY, 0, 0, 0, 0, 0], Data::None) {
             Ok(_) => {
                 ready = true;
                 break;
             }
-            Err(Error::Failed(_)) => match bot.sense(p) {
+            Err(Error::Failed(_)) => match link.sense(p) {
                 // Unit attention (6) o in avvio (2/04): si riprova. Supporto assente (2/3A): fermo.
                 Some((6, _, _)) | Some((2, 0x04, _)) | None => continue,
                 Some(s) => return Err(Error::Failed(Some(s))),
@@ -315,24 +425,31 @@ pub fn open(p: &mut impl Pipes, iface: u8, ep_in: u8, ep_out: u8) -> Result<Disk
         return Err(Error::NotReady);
     }
     let mut c = [0u8; 8];
-    let n = bot.command(p, &read_capacity10(), Data::In(&mut c))?;
-    let (last, block_size) = parse_capacity(&c[..n])?;
-    Ok(Disk { bot, info, blocks: last as u64 + 1, block_size, max_lun, no_sync: false })
+    let n = link.command(p, &read_capacity10(), Data::In(&mut c))?;
+    let (last, mut block_size) = parse_capacity(&c[..n])?;
+    let mut last = last as u64;
+    // Più di 2^32 blocchi: la misura vera la dice il comando a 16 byte.
+    if last == u32::MAX as u64 {
+        let mut c = [0u8; 32];
+        let n = link.command(p, &read_capacity16(), Data::In(&mut c))?;
+        (last, block_size) = parse_capacity16(&c[..n])?;
+    }
+    Ok(Disk { link, info, blocks: last + 1, block_size, max_lun, no_sync: false })
 }
 
 impl Disk {
     /// Legge `buf.len() / block_size` blocchi da `lba`. Byte letti.
-    pub fn read(&mut self, p: &mut impl Pipes, lba: u32, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn read(&mut self, p: &mut impl Pipes, lba: u64, buf: &mut [u8]) -> Result<usize, Error> {
         let blocks = buf.len() / self.block_size as usize;
-        if blocks == 0 || blocks > u16::MAX as usize || lba as u64 + blocks as u64 > self.blocks {
+        if blocks == 0 || blocks > u16::MAX as usize || lba.checked_add(blocks as u64).is_none_or(|e| e > self.blocks) {
             return Err(Error::Short);
         }
         let len = blocks * self.block_size as usize;
         for last in [false, true] {
-            match self.bot.command(p, &read10(lba, blocks as u16), Data::In(&mut buf[..len])) {
+            match self.link.command(p, Rw::new(false, lba, blocks as u16).cb(), Data::In(&mut buf[..len])) {
                 Ok(n) if n == len => return Ok(n),
                 Ok(_) => return Err(Error::Short),
-                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                Err(Error::Failed(_)) => match self.link.sense(p) {
                     Some((6, _, _)) if !last => {}
                     s => return Err(Error::Failed(s)),
                 },
@@ -342,44 +459,106 @@ impl Disk {
         Err(Error::NotReady)
     }
 
+    /// Legge o scrive quanto si vuole, a pezzi di `max` byte. In UAS fino a `DEPTH` comandi insieme; quelli
+    /// non riusciti si rifanno da soli, uno per volta, con le regole di `read` e `write`.
+    pub fn transfer(&mut self, p: &mut impl Pipes, lba: u64, data: Data<'_>, max: usize) -> Result<(), Error> {
+        let bs = self.block_size as usize;
+        let depth = if matches!(self.link, Link::Uas { .. }) { p.uas_depth().clamp(1, DEPTH) } else { 1 };
+        let max = if depth > 1 { max.min(JOB_MAX) } else { max } / bs * bs;
+        if max == 0 {
+            return Err(Error::Short);
+        }
+        let at = |k: usize| lba + (k * max / bs) as u64;
+        match data {
+            Data::None => {}
+            Data::In(b) => {
+                for (g, group) in b.chunks_mut(max * depth).enumerate() {
+                    let mut good = [false; DEPTH];
+                    if depth > 1 && group.len() > max {
+                        self.together(p, group.chunks_mut(max).map(Move::In), |k| at(g * depth + k), false, &mut good)?;
+                    }
+                    for (k, c) in group.chunks_mut(max).enumerate().filter(|c| !good[c.0]) {
+                        self.read(p, at(g * depth + k), c)?;
+                    }
+                }
+            }
+            Data::Out(b) => {
+                for (g, group) in b.chunks(max * depth).enumerate() {
+                    let mut good = [false; DEPTH];
+                    if depth > 1 && group.len() > max && self.writable() {
+                        self.together(p, group.chunks(max).map(Move::Out), |k| at(g * depth + k), true, &mut good)?;
+                    }
+                    for (k, c) in group.chunks(max).enumerate().filter(|c| !good[c.0]) {
+                        self.write(p, at(g * depth + k), c)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Un gruppo di comandi UAS; in `good` quelli riusciti per intero.
+    fn together<'a>(&mut self, p: &mut impl Pipes, mut parts: impl Iterator<Item = Move<'a>>, at: impl Fn(usize) -> u64, write: bool, good: &mut [bool; DEPTH]) -> Result<(), Error> {
+        let (bs, blocks) = (self.block_size as usize, self.blocks);
+        let (mut n, mut len) = (0, [0usize; DEPTH]);
+        let mut jobs: [Job; DEPTH] = core::array::from_fn(|k| {
+            let Some(m) = parts.next() else { return Job::new(0, &[], Move::None) };
+            let l = match &m {
+                Move::In(b) => b.len(),
+                Move::Out(b) => b.len(),
+                Move::None => 0,
+            };
+            // Un pezzo storto (non a blocchi interi, oltre la fine) lo rifiuta poi `read` o `write`.
+            if l % bs == 0 && at(k).checked_add((l / bs) as u64).is_some_and(|e| e <= blocks) && n == k {
+                (n, len[k]) = (k + 1, l);
+            }
+            Job::new(k as u16 + 1, Rw::new(write, at(k), (l / bs) as u16).cb(), m)
+        });
+        p.uas(&mut jobs[..n])?;
+        for (k, j) in jobs[..n].iter().enumerate() {
+            good[k] = j.outcome() == Outcome::Good && j.got == len[k];
+        }
+        Ok(())
+    }
+
     /// Permette di scrivere, se il disco non è protetto (interruttore, sola lettura di fabbrica).
     /// Va chiesto: un disco appena aperto si può solo leggere. `false`: resta così.
     pub fn enable_write(&mut self, p: &mut impl Pipes) -> bool {
         let mut b = [0u8; 192];
-        match self.bot.command(p, &mode_sense6(192), Data::In(&mut b)) {
+        match self.link.command(p, &mode_sense6(192), Data::In(&mut b)) {
             // Byte 2, bit 7: protetto dalla scrittura.
-            Ok(n) if n >= 4 => self.bot.read_only = b[2] & 0x80 != 0,
+            Ok(n) if n >= 4 => *self.link.read_only() = b[2] & 0x80 != 0,
             // Molte chiavette non conoscono MODE SENSE: se è protetta lo dirà la prima scrittura.
             Ok(_) | Err(Error::Failed(_)) => {
-                let _ = self.bot.sense(p);
-                self.bot.read_only = false;
+                let _ = self.link.sense(p);
+                *self.link.read_only() = false;
             }
             Err(_) => {}
         }
-        !self.bot.read_only
+        !*self.link.read_only()
     }
 
-    pub fn writable(&self) -> bool {
-        !self.bot.read_only
+    pub fn writable(&mut self) -> bool {
+        !*self.link.read_only()
     }
 
     /// Scrive `buf` (blocchi interi) da `lba`. Riscrivere gli stessi blocchi non fa danni: dopo una
     /// "unit attention" si riprova una volta.
-    pub fn write(&mut self, p: &mut impl Pipes, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    pub fn write(&mut self, p: &mut impl Pipes, lba: u64, buf: &[u8]) -> Result<(), Error> {
         let bs = self.block_size as usize;
         let blocks = buf.len() / bs;
-        if blocks == 0 || buf.len() % bs != 0 || blocks > u16::MAX as usize || lba as u64 + blocks as u64 > self.blocks {
+        if blocks == 0 || buf.len() % bs != 0 || blocks > u16::MAX as usize || lba.checked_add(blocks as u64).is_none_or(|e| e > self.blocks) {
             return Err(Error::Short);
         }
         for last in [false, true] {
-            match self.bot.command(p, &write10(lba, blocks as u16), Data::Out(buf)) {
+            match self.link.command(p, Rw::new(true, lba, blocks as u16).cb(), Data::Out(buf)) {
                 Ok(n) if n == buf.len() => return Ok(()),
                 Ok(_) => return Err(Error::Short),
-                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                Err(Error::Failed(_)) => match self.link.sense(p) {
                     Some((6, _, _)) if !last => {}
                     Some(s) => {
                         // Protetto (7): da qui in poi si legge soltanto.
-                        self.bot.read_only |= s.0 == 7;
+                        *self.link.read_only() |= s.0 == 7;
                         return Err(Error::Failed(Some(s)));
                     }
                     None => return Err(Error::Failed(None)),
@@ -396,9 +575,9 @@ impl Disk {
             if self.no_sync {
                 break;
             }
-            match self.bot.command(p, &synchronize_cache10(), Data::None) {
+            match self.link.command(p, &synchronize_cache10(), Data::None) {
                 Ok(_) => break,
-                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                Err(Error::Failed(_)) => match self.link.sense(p) {
                     // Comando sconosciuto: niente cache.
                     Some((5, _, _)) => self.no_sync = true,
                     Some((6, _, _)) if !last => {}
@@ -413,8 +592,8 @@ impl Disk {
     /// Pagine VPD supportate (scoperta, sola lettura). Numero di pagine scritte in `out`.
     pub fn vpd_pages(&mut self, p: &mut impl Pipes, out: &mut [u8]) -> usize {
         let mut b = [0u8; 64];
-        let Ok(n) = self.bot.command(p, &inquiry_vpd(0, 64), Data::In(&mut b)) else {
-            let _ = self.bot.sense(p); // azzera la condizione di errore
+        let Ok(n) = self.link.command(p, &inquiry_vpd(0, 64), Data::In(&mut b)) else {
+            let _ = self.link.sense(p); // azzera la condizione di errore
             return 0;
         };
         if n < 4 || b[1] != 0 {

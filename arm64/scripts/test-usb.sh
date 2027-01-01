@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # La scrivania ARM64 comandata dall'USB (xHCI sul PCI): tastiera dietro un hub, mouse e due controller
-# di gioco finti (Xbox 360 e uno che si descrive da sé), poi il mouse si stacca e si attacca un puntatore assoluto. `uefi`: avviata da firmware con solo ACPI, come un server
+# di gioco finti (Xbox 360 e uno che si descrive da sé) e un ricevitore senza protocollo boot, poi il mouse si stacca e si attacca un puntatore assoluto. `uefi`: avviata da firmware con solo ACPI, come un server
 # (servono le cose di avvio/scripts/test-uefi.sh). PRONTO=1 per non ricompilare. KEEP=prefisso tiene le foto.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,10 @@ for k in x360 hid; do
   mkfifo "$D/$k"
   python3 ../x86/scripts/usb-pad-finto.py $k "$D/$k.sock" <>"$D/$k" >/dev/null &
 done
-for _ in $(seq 50); do [ -S "$D/x360.sock" ] && [ -S "$D/hid.sock" ] && break; sleep 0.1; done
+# Un ricevitore senza fili: tastiera e mouse in un'interfaccia sola, senza protocollo boot.
+mkfifo "$D/tasti"
+python3 ../x86/scripts/usb-tocco-finto.py "$D/tasti.sock" tasti <>"$D/tasti" >/dev/null &
+for _ in $(seq 50); do [ -S "$D/x360.sock" ] && [ -S "$D/hid.sock" ] && [ -S "$D/tasti.sock" ] && break; sleep 0.1; done
 rm -f "$LOG"
 # Un thread solo per tutti i core: con più d'uno `device_add` di QEMU 8.2 può non tornare mai, perché
 # aspetta che i core escano dall'emulazione e i nostri, che girano sempre (`wfe` lì non dorme), non lo fanno.
@@ -28,7 +31,8 @@ timeout -k 5 170 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -smp 
   -device qemu-xhci,id=x,p2=8,p3=8 -device usb-hub,bus=x.0,port=1,id=hub -device usb-kbd,bus=x.0,port=1.2,id=kbd \
   -device usb-mouse,bus=x.0,port=2,id=mouse \
   -chardev "socket,id=c1,path=$D/x360.sock" -device usb-redir,chardev=c1,bus=x.0,port=4 \
-  -chardev "socket,id=c2,path=$D/hid.sock" -device usb-redir,chardev=c2,bus=x.0,port=5 -qmp "unix:$D/q,server=on,wait=off" >/dev/null 2>&1 </dev/null &
+  -chardev "socket,id=c2,path=$D/hid.sock" -device usb-redir,chardev=c2,bus=x.0,port=5 \
+  -chardev "socket,id=c3,path=$D/tasti.sock" -device usb-redir,chardev=c3,bus=x.0,port=6 -qmp "unix:$D/q,server=on,wait=off" >/dev/null 2>&1 </dev/null &
 pid=$!
 python3 - "$D" "$LOG" <<'PY'
 import json, os, shutil, socket, sys, time
@@ -99,6 +103,22 @@ for k in "x360", "hid":
     v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"{k}: il pulsante centrale apre il menu ({v:.0%})")
     pad("premi b"); pad("lascia")
     v = becomes(lambda v: v < 0.05); ok(v < 0.05, f"{k}-b: il menu si chiude ({v:.0%})")
+def radio(*b): # un report del ricevitore
+    with open(f"{d}/tasti", "w") as p: p.write(bytes(b).hex() + "\n")
+    time.sleep(0.15)
+def tasto(mod, usage=None):
+    m = bytearray(15)
+    if usage: m[usage >> 3] |= 1 << (usage & 7)
+    radio(1, mod, *m); radio(1, 0, *bytes(15))
+tasto(8)
+v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"senza-boot: Super apre il menu ({v:.0%})")
+tasto(0, 0x29)
+v = becomes(lambda v: v < 0.05); ok(v < 0.05, f"senza-boot-esc: il menu si chiude ({v:.0%})")
+sposta = lambda x, y, b=0: radio(2, b, *x.to_bytes(2, "little", signed=True), *y.to_bytes(2, "little", signed=True), 0)
+for _ in range(4): sposta(-500, 500)
+sposta(12, -12); sposta(0, 0, 1); sposta(0, 0)
+v = becomes(lambda v: v > 0.2); ok(v > 0.2, f"senza-boot-mouse: un clic apre il menu ({v:.0%})")
+tasto(0, 0x29); becomes(lambda v: v < 0.05)
 cmd("device_del", id="mouse")
 ok(wait("[usb] staccato"), "staccato il mouse")
 cmd("device_add", driver="usb-tablet", bus="x.0", port="3", id="tab")
@@ -117,7 +137,8 @@ check() { if grep -aqE "$1" "$LOG"; then echo "OK    $1"; else echo "FALLITO $1"
 check "\[ok\] hub USB alla porta 9: 8 porte"
 check "\[ok\] tastiera USB"
 check "\[ok\] mouse USB"
+check "\[ok\] mouse o tastiera USB senza protocollo boot"
 check "\[ok\] controller di gioco: .*Xbox 360"
-check "\[ok\] USB: 1 controller xHCI, 4 dispositivi per la scrivania"
+check "\[ok\] USB: 1 controller xHCI, 5 dispositivi per la scrivania"
 if grep -aqE "ERRORE|\[errore\]|PANIC" "$LOG"; then echo "FALLITO errori nel seriale"; fail=1; fi
 exit $fail

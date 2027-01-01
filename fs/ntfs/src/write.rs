@@ -224,6 +224,15 @@ pub(crate) fn index_root(blk: usize, cs: u64, node: &Node) -> Vec<u8> {
     v
 }
 
+/// Un record da riscrivere in due settori si mette prima qui: la firma, il numero e la somma in un
+/// settore, poi il record. Windows non lo legge (il journal è vuoto); `repair` sì.
+const REDO: u64 = 8192;
+const REDO_SIGN: &[u8; 8] = b"HAIKUREC";
+
+fn sum(n: u64, b: &[u8]) -> u64 {
+    b.iter().fold(0xCBF2_9CE4_8422_2325 ^ n, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3))
+}
+
 /// Il file in scrittura a pezzi. I suoi cluster sono presi solo in memoria: sul disco non cambia
 /// nessun metadato fino alla chiusura, e se manca la corrente prima non resta niente.
 pub(crate) struct Open {
@@ -278,29 +287,79 @@ impl<D: Disk> Ntfs<D> {
         Ok(())
     }
 
-    /// Settori da scrivere, in un ordine in cui il record è sempre il vecchio o il nuovo.
-    fn plan(&mut self, n: u64, new: &[u8]) -> Res<(Vec<u8>, Vec<usize>)> {
-        let mut old = vec![0; self.rs];
-        let m = self.mft.clone();
-        self.read_runs(&m, n * self.rs as u64, &mut old)?;
+    /// Settori da scrivere, in un ordine in cui il record è sempre il vecchio o il nuovo. Vero se un
+    /// ordine così non c'è: prima il record va messo al sicuro (`save_redo`).
+    fn plan(&mut self, n: u64, new: &[u8]) -> Res<(Vec<u8>, Vec<usize>, bool)> {
+        let old = self.raw(n)?;
+        let mut two = false;
         let mut new = new.to_vec();
         protect(&mut new);
         let mut d: Vec<usize> = (0..self.rs / 512).filter(|i| old[i * 512..][..512] != new[i * 512..][..512]).collect();
         // Se tutto ciò che conta sta nel primo settore (dopo c'è al più la coda del segno di fine),
         // è quel settore che decide.
         if d.len() > 1 && g32(&new, 24) > 512 {
-            if &old[..4] == b"FILE" && g16(&old, 22) & 1 != 0 && g32(&old, 24) > 512 {
+            two = &old[..4] == b"FILE" && g16(&old, 22) & 1 != 0 && g32(&old, 24) > 512;
+            // I primi record servono per trovare `$LogFile`: per loro non c'è rete.
+            if two && (n < 4 || self.redo_place()?.is_none()) {
                 return Err(Error::Unsupported("record troppo pieno per cambiarlo senza rischi"));
             }
             let k = (d[0] == 0) as usize;
             d.rotate_left(k);
         }
-        Ok((new, d))
+        Ok((new, d, two))
+    }
+
+    /// In fondo a `$LogFile`, che durante una modifica è vuoto (`begin`): da dove, e in quali tratti.
+    fn redo_place(&mut self) -> Res<Option<(Runs, u64)>> {
+        let s = stream(&self.file(2)?, DATA, "")?.ok_or(Error::Corrupt)?;
+        Ok((s.res.is_none() && s.size >= 65536).then(|| (s.runs, (s.size - REDO) & !511)))
+    }
+
+    /// Il record `n` com'era deciso, se una scrittura si è fermata tra i suoi settori.
+    pub(crate) fn load_redo(&mut self) -> Res<Option<(u64, Vec<u8>)>> {
+        let Some((runs, at)) = self.redo_place()? else { return Ok(None) };
+        let mut b = vec![0; 512 + self.rs];
+        self.read_runs(&runs, at, &mut b)?;
+        let n = g64(&b, 8);
+        let ok = &b[..8] == REDO_SIGN && n >= 4 && n < self.records && g64(&b, 16) == sum(n, &b[512..]);
+        Ok(ok.then(|| (n, b.split_off(512))))
+    }
+
+    fn save_redo(&mut self, n: u64, new: &[u8]) -> Res<()> {
+        let (runs, at) = self.redo_place()?.ok_or(Error::Corrupt)?;
+        let mut b = vec![0; 512];
+        b[..8].copy_from_slice(REDO_SIGN);
+        put(&mut b, 8, &n.to_le_bytes());
+        put(&mut b, 16, &sum(n, new).to_le_bytes());
+        b.extend_from_slice(new);
+        self.write_runs(&runs, at, &b)?;
+        self.sync()
+    }
+
+    /// `$LogFile` torna vuoto anche in fondo.
+    fn clear_redo(&mut self) -> Res<()> {
+        let Some((runs, at)) = self.redo_place()? else { return Ok(()) };
+        self.write_runs(&runs, at, &vec![0xFF; 512 + self.rs])?;
+        self.redo = None;
+        self.sync()
+    }
+
+    /// Finisce la scrittura interrotta tra due settori (`repair`).
+    pub(crate) fn finish_redo(&mut self) -> Res<()> {
+        if let Some((n, new)) = self.redo.clone() {
+            let m = self.mft.clone();
+            self.write_runs(&m, n * self.rs as u64, &new)?;
+            self.sync()?;
+        }
+        self.clear_redo()
     }
 
     pub(crate) fn commit(&mut self, n: u64, r: &[u8]) -> Res<()> {
-        let (new, d) = self.plan(n, r)?;
+        let (new, d, two) = self.plan(n, r)?;
         let m = self.mft.clone();
+        if two {
+            self.save_redo(n, &new)?;
+        }
         for &i in &d {
             // Barriera prima e dopo il settore che decide.
             if i == 0 {
@@ -310,6 +369,10 @@ impl<D: Disk> Ntfs<D> {
             if i == 0 {
                 self.sync()?;
             }
+        }
+        if two {
+            self.sync()?;
+            self.clear_redo()?;
         }
         if n < self.mirrored {
             self.disk.write(self.mirror * self.cs + n * self.rs as u64, &new)?;
@@ -448,9 +511,7 @@ impl<D: Disk> Ntfs<D> {
         let map = self.load(0, BITMAP, "")?;
         for n in FIRST_USER..self.records {
             if map.get(n as usize / 8).is_some_and(|b| b >> (n % 8) & 1 == 0) {
-                let mut r = vec![0; self.rs];
-                let m = self.mft.clone();
-                self.read_runs(&m, n * self.rs as u64, &mut r)?;
+                let r = self.raw(n)?;
                 if &r[..4] != b"FILE" || g16(&r, 22) & 1 == 0 {
                     self.mft_bit(n, true)?;
                     return Ok((n, if &r[..4] == b"FILE" { g16(&r, 16).max(1) } else { 1 }));

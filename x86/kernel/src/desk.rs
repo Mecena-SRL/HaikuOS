@@ -124,6 +124,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::adb::set_ganci(crate::usbadb::hooks());
     haiku_desk::tbolt::set_ganci(crate::tbolt::hooks());
+    haiku_desk::seriali::set_ganci(crate::usbser::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
@@ -579,6 +580,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts(" ms dall'accensione, memoria usata ");
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
+                if crate::update::started() {
+                    d.notify(haiku_desk::app::AppKind::Settings, "Protezione dai dispositivi esterni spenta", "Due avvii di fila non sono riusciti. Per riaccenderla scegli dal menu di avvio «HaikuOS (riprova la protezione DMA)»");
+                }
             }
             accounts_save(&mut d);
             server_save(&mut d);

@@ -897,3 +897,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 2026-12-31 Recupero dentro HaikuOS: `apps/disks/src/relitto.rs` (`Relitto`), `kfs::{recupera, relitto}`, `usbvol` (`Filo`, `RELITTO`), `Sblocco::casa`, esempio `rovina`, prova `x86/scripts/test-recupero.sh`.
 - 2026-12-31 Audio: `Engine::rest` non chiude una porta appena ripresa (prova `ripresa_all_ultimo_momento`).
 - 2026-12-31 Memoria veloce su SSD: `kintsugi/src/scia.rs` (`Scia`, `Io::{scia_find, scia_put, scia_scan}`), `Pool::{add_scia, scia, scie, set_scia}`, `PoolReq::AddFast`, `pool::Use`, `kfs::add_fast`, prova `kintsugi/tests/scia.rs`.
+- 31/12: protezione DMA accesa di serie: `protetto` in `x86/scripts/grub.cfg`, `haiku_dma` in `grubenv` (`slots::{Env::dma, started}`), `update::started`; senza IOMMU gli esterni già attaccati valgono come interni (`pcie::early`).

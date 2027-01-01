@@ -70,7 +70,15 @@ fn installa_su_disco_vuoto() {
     e.tried = Some(b'a');
     slots::write(&d, &e).unwrap();
     assert_eq!(slots::confirm(&d), Ok(slots::Confirm::RolledBack(b'a')));
-    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None });
+    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None, dma: None });
+    // Protezione DMA: i tentativi di GRUB si azzerano solo se era accesa, e chi conferma uno slot non li tocca.
+    for (dma, on, off, then) in [(b'1', true, false, None), (b'2', true, false, None), (b'2', false, false, Some(b'2')), (b'n', false, true, Some(b'n')), (b'n', true, false, None)] {
+        slots::write(&d, &slots::Env { slot: b'b', tried: Some(b'b'), dma: Some(dma), ..Default::default() }).unwrap();
+        slots::confirm(&d).unwrap();
+        assert_eq!(slots::read(&d).unwrap().dma, Some(dma));
+        assert_eq!(slots::started(&d, on), off);
+        assert_eq!(slots::read(&d).unwrap().dma, then);
+    }
     if Command::new("mtype").arg("--version").output().is_err() {
         return; // senza mtools: solo la tabella
     }

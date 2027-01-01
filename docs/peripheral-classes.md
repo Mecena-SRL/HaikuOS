@@ -41,7 +41,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su, `Pointer` assoluto, modo del dispositivo | 11 |
-| `adb/` | messaggi, `Host` (CNXN, AUTH, flussi), `client` (comandi e file), `rsakey` (chiave del computer, col crate `rsa`), interfaccia USB | 17 |
+| `adb/` | messaggi, `Host` (CNXN, AUTH, flussi), `client` (comandi e file), `rsakey` (chiave del computer, col crate `rsa`), interfaccia USB | 18 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
 | `uvc/` | **già su main** (PR #795, usato dall'app fotocamera). Non toccato qui | — |
 
@@ -195,7 +195,7 @@ Limiti:
 - Un telefono alla volta. Solo USB, niente rete.
 - Niente shell interattiva: ogni comando per conto suo. Un comando che non finisce mostra il testo solo alla fine.
 - Un file sta tutto in memoria. Niente cartelle intere.
-- La prima volta la scrivania si ferma mentre prepara la chiave: circa 6 secondi in QEMU senza accelerazione. Su un computer vero è **da misurare**.
+- La chiave nasce una volta sola, su un altro core, da un seme della casualità del kernel: qualche secondo in QEMU senza accelerazione, **da misurare** su un computer vero. Con un core solo la scrivania aspetta. Su un processore senza RDRAND la qualità del seme è **da verificare** (`rng.rs`).
 - Un telefono che fa da modem USB resta alla rete: lì `adb` non c'è.
 
 Prove: `desk/tests/shell.rs` (`comando_adb`); `x86/scripts/test-adb.sh` in QEMU con `usb-telefono-finto.py`.

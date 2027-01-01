@@ -21,7 +21,7 @@ pub enum Cap {
     Keys,
     Pointer,
     HidReports,
-    BotTransport,
+    ScsiTransport,
     Blocks,
     Serial,
     HubPorts,
@@ -50,7 +50,7 @@ impl Cap {
             Cap::Keys => "tasti",
             Cap::Pointer => "puntatore",
             Cap::HidReports => "report HID",
-            Cap::BotTransport => "trasporto Bulk-Only",
+            Cap::ScsiTransport => "trasporto SCSI",
             Cap::Blocks => "blocchi",
             Cap::Serial => "seriale",
             Cap::HubPorts => "porte di hub",
@@ -94,6 +94,7 @@ pub enum AtomId {
     HidBootMouse,
     HidReport,
     MscBot,
+    Uas,
     Scsi,
     CdcAcm,
     Hub,
@@ -126,7 +127,7 @@ const fn atom(id: AtomId, name: &'static str, layer: Layer, requires: &'static [
     Atom { id, name, layer, requires, provides, recognize_only: false }
 }
 
-pub static CATALOG: [Atom; 24] = [
+pub static CATALOG: [Atom; 25] = [
     atom(A::Control, "controllo", L::Transport, &[], &[C::Control]),
     atom(A::BulkIn, "bulk-in", L::Transport, &[C::Control], &[C::BulkIn]),
     atom(A::BulkOut, "bulk-out", L::Transport, &[C::Control], &[C::BulkOut]),
@@ -140,8 +141,9 @@ pub static CATALOG: [Atom; 24] = [
     atom(A::HidBootKeyboard, "hid-tastiera-boot", L::Class, &[C::Control, C::IntIn, C::BootProtocol], &[C::Keys]),
     atom(A::HidBootMouse, "hid-mouse-boot", L::Class, &[C::Control, C::IntIn, C::BootProtocol], &[C::Pointer]),
     atom(A::HidReport, "hid-report", L::Class, &[C::Control, C::IntIn, C::HidDescriptor], &[C::HidReports]),
-    atom(A::MscBot, "msc-bulk-only", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::BotTransport]),
-    atom(A::Scsi, "scsi", L::Protocol, &[C::BotTransport], &[C::Blocks]),
+    atom(A::MscBot, "msc-bulk-only", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::ScsiTransport]),
+    atom(A::Uas, "uas", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::ScsiTransport]),
+    atom(A::Scsi, "scsi", L::Protocol, &[C::ScsiTransport], &[C::Blocks]),
     atom(A::CdcAcm, "cdc-acm", L::Class, &[C::Control, C::CdcUnion, C::BulkIn, C::BulkOut], &[C::Serial]),
     atom(A::Hub, "hub", L::Class, &[C::Control, C::IntIn], &[C::HubPorts]),
     Atom { id: A::Audio, name: "audio", layer: L::Class, requires: &[C::Control], provides: &[C::AudioStream], recognize_only: true },
@@ -181,7 +183,7 @@ mod tests {
     fn catalogo_completo_e_coerente() {
         let all = [
             A::Control, A::BulkIn, A::BulkOut, A::InterruptIn, A::InterruptOut, A::IsoIn, A::IsoOut, A::HidDesc,
-            A::BootSubclass, A::CdcUnionDesc, A::HidBootKeyboard, A::HidBootMouse, A::HidReport, A::MscBot, A::Scsi,
+            A::BootSubclass, A::CdcUnionDesc, A::HidBootKeyboard, A::HidBootMouse, A::HidReport, A::MscBot, A::Uas, A::Scsi,
             A::CdcAcm, A::Hub, A::Audio, A::Video, A::Printer, A::IppUsb, A::Ptp, A::Adb, A::Raw,
         ];
         assert_eq!(all.len(), CATALOG.len());

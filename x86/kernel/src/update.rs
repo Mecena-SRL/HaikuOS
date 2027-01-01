@@ -241,6 +241,17 @@ fn rollback() -> bool {
     ok.is_some()
 }
 
+/// La scrivania c'è: la protezione DMA, se accesa, ha funzionato. Vero se l'ha spenta GRUB, dopo due avvii che
+/// non ci sono arrivati.
+pub fn started() -> bool {
+    // Dalla chiavetta live non si scrive sui dischi del computer.
+    let off = !crate::mem::live() && disk().is_some_and(|d| slots::started(&d, crate::iommu::wanted()));
+    if off {
+        crate::console::puts("[avviso] protezione DMA spenta: due avvii di fila non sono arrivati alla scrivania\n");
+    }
+    off
+}
+
 /// Avvio sano (scrivania in piedi da un minuto): lo slot avviato diventa quello buono.
 /// Se l'ultima prova non è partita, dà la build rimasta indietro (per l'avviso).
 pub fn confirm() -> Option<u32> {
