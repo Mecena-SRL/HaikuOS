@@ -243,7 +243,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 | Cosa | Stato |
 |---|---|
 | Controller xHCI (USB 3.x, e tutte le velocità più lente collegate lì) | c'è, solo in QEMU |
-| Controller UHCI, OHCI, EHCI (PC di prima del 2012 circa) | manca; sui chipset Intel 7 e 8 le porte passano dall'EHCI all'xHCI |
+| Controller UHCI, OHCI, EHCI (PC di prima del 2012 circa) | scritti, solo in QEMU, e spenti di serie ([driver-sources.md](driver-sources.md)); sui chipset Intel 7 e 8 le porte passano dall'EHCI all'xHCI |
 | USB 1.x e 2.0 dietro xHCI, hub compresi | c'è; hub 2.0 e 3.x provati solo contro hub finti |
 | USB 3.x a 5, 10 e 20 Gbit/s | l'xHCI le negozia da sé; velocità vere mai misurate |
 | Dischi UAS e oltre 2 TB | ci sono; velocità su dischi veri mai misurata |
@@ -252,8 +252,8 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 | Telefoni Android (ADB) | comandi, file e app ([peripheral-classes.md](peripheral-classes.md) §11); mai un telefono vero |
 | Seriali USB | CDC-ACM, FTDI, CP210x e CH340 dal Terminale |
 | Dispositivi col protocollo segreto del produttore | non si possono usare senza documentazione |
-| USB4 e Thunderbolt 3, 4, 5 | sui PC Intel fino a Meteor Lake il firmware apre i tunnel col permesso della persona (comando `thunderbolt`), mai provato su un PC vero; AMD, Intel più recenti e Thunderbolt 5: da fare ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
-| Dispositivi esterni che leggono la memoria (DMA) | bloccati: nell'immagine normale chi arriva a caldo su PCIe non parte |
+| USB4 e Thunderbolt 3, 4, 5 | sui PC Intel fino a Meteor Lake il firmware apre i tunnel col permesso della persona (comando `thunderbolt`), mai provato su un PC vero; AMD, Intel più recenti e Thunderbolt 5: scritto ma spento (feature `usb4`), mai provato su un PC vero ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
+| Dispositivi esterni che leggono la memoria (DMA) | con una IOMMU sicura vedono solo la memoria data loro, e si possono inserire a caldo; senza, chi arriva dopo l'avvio non parte ([thunderbolt-usb4.md](thunderbolt-usb4.md) §4). Protezione accesa di serie, provata solo in QEMU |
 
 QEMU non emula Thunderbolt: quella parte si prova solo su un computer vero.
 

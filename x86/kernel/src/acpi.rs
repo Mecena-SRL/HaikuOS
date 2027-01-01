@@ -208,6 +208,7 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    crate::smp::hush();
     if spoiled {
         crate::console::puts("[acpi] memoria bassa cambiata dal firmware durante S3: rimessa com'era\n");
     }
