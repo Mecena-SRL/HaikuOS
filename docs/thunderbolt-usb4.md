@@ -180,7 +180,7 @@ Limiti:
 Molti dock hanno la rete su PCIe invece che su USB. I driver sono quelli di sempre (`nicdrv/`), nella loro corazza di registri; cambia da dove prendono la memoria.
 
 - **Finestra da 128 KB:** code e buffer stanno lì. Ogni frame si copia, quindi la scheda non vede altra memoria.
-- **Modelli:** Intel I210, I211 e I350 (igb), I225 e I226 (igc), e1000e, Realtek a 1 e 2,5 Gb/s. Provati in QEMU: 82576 (igb) e 82574 (e1000e). Gli altri sono **da verificare**. Le schede a 10 Gb/s di Aquantia non hanno ancora un driver: il log e Impostazioni lo dicono.
+- **Modelli:** Intel I210, I211 e I350 (igb), I225 e I226 (igc), e1000e, Realtek a 1 e 2,5 Gb/s. Provati in QEMU: 82576 (igb) e 82574 (e1000e). Gli altri sono **da verificare**. Le schede a 10 Gb/s di Aquantia non hanno ancora un driver: il log e Impostazioni le elencano come sconosciute.
 - **Arrivo:** la scheda entra nella rete e chiede un indirizzo da sola. Se torna la stessa, riprende il suo posto.
 - **Rimozione:** prima esce dalla rete, poi si spegne, poi perde la finestra. Le connessioni aperte cadono.
 - **Non è creduta:** i suoi registri devono stare nella sua BAR; lunghezze e frame rotti si scartano; consegna al massimo 512 frame al millesimo, così non tiene il core per sé.
