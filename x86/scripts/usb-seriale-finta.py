@@ -22,6 +22,7 @@ if CH340:
     CONFIG = bytes([9, 2]) + struct.pack("<H", len(BODY) + 9) + bytes([1, 1, 0, 0x80, 50]) + BODY
     DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x110, 0xFF, 0, 0, 8, 0x1A86, 0x7523, 0x254, 0, 2, 0, 1)
 CLS, VID, PID, REV = ((0xFF, 0, 0), 0x1A86, 0x7523, 0x254) if CH340 else ((0xEF, 2, 1), 0x1209, 0x0004, 0x100)
+IN = 0x82 if CH340 else 0x83
 sock = sys.argv[1]
 srv = socket.socket(socket.AF_UNIX)
 if os.path.exists(sock): os.unlink(sock)
@@ -78,7 +79,7 @@ def answer():
     global out
     while waits and out:
         id, n = waits.pop(0); d, out = out[:n], out[n:]
-        send(101, id, struct.pack("<BBHIH", 0x83, 0, len(d), 0, 0), d)
+        send(101, id, struct.pack("<BBHIH", IN, 0, len(d), 0, 0), d)
 
 def packet(kind, id, b):
     global ready, out, line, deaf
@@ -90,7 +91,7 @@ def packet(kind, id, b):
     elif kind in (15, 16): send(17, id, bytes([0, b[0]]))
     elif kind == 21:
         if any(w[0] == id for w in waits):
-            waits[:] = [w for w in waits if w[0] != id]; send(101, id, struct.pack("<BBHIH", 0x83, 1, 0, 0, 0))
+            waits[:] = [w for w in waits if w[0] != id]; send(101, id, struct.pack("<BBHIH", IN, 1, 0, 0, 0))
     elif kind == 100:
         ep, req, typ, _, val, idx, n = struct.unpack("<BBBBHHH", b[:10])
         r = control(req, typ, val, idx, b[10:])
