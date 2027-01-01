@@ -398,7 +398,7 @@ pub const LINK_SET: u32 = 4 | 8;
 pub const LINK_BEACON: u32 = 0x10;
 const LINK_HE: u32 = 0x20;
 
-/// Il legame sulla radio 0: con `LINK_SET` come l'AP vuole che si parli, poi anche il suo beacon.
+/// Il legame sulla radio 0. Con `beacon`, a MAC già collegato, anche 802.11ax: prima il firmware non lo vuole.
 /// `radar` come in `he_station`.
 pub fn link(own: Mac, channel: u8, p: &Plan, change: u32, active: bool, beacon: Option<Beacon>) -> Buf<208> {
     let mut b = Buf::new();
@@ -413,7 +413,7 @@ pub fn link(own: Mac, channel: u8, p: &Plan, change: u32, active: bool, beacon: 
         b.w32(136, k.interval as u32).w32(140, k.interval as u32 * k.dtim_period as u32);
     }
     let (mut flags, mut he) = (0, 0);
-    if let Some(h) = p.he.filter(|_| change & LINK_SET != 0) {
+    if let Some(h) = p.he.filter(|_| beacon.is_some()) {
         he = LINK_HE;
         b.w8(100, h.tail).w16(146, h.rts).w8(165, h.color);
         flags = (h.color == 0) as u32 | (radar(channel) as u32) << 2;

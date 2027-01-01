@@ -510,6 +510,7 @@ impl Fake {
                     assert!(active || mask == 0);
                     self.ready[0] = active;
                 }
+                assert!(mask & 0x20 == 0 || self.associated, "802.11ax solo a MAC collegato");
                 if mask & 0x10 != 0 {
                     assert!(self.associated);
                     assert_eq!((le32(&body, 136), le32(&body, 140)), (100, 300));
