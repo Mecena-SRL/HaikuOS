@@ -1,6 +1,7 @@
 //! Seriali USB da usare: CDC-ACM (Arduino, Pico, modem) e i due convertitori di cui il produttore pubblica il
-//! protocollo, FTDI (AN232B-05, FT_000053) e Silicon Labs CP210x (AN571). Qui come si riconoscono e quali
-//! richieste li aprono: **solo quando la persona apre la porta**, mai alla scoperta. Gli altri (CH340) no.
+//! protocollo, FTDI (AN232B-05, FT_000053) e Silicon Labs CP210x (AN571). Il WCH CH340/CH341, che non ha un
+//! documento, viene dal driver libero di FreeBSD e NetBSD (`uchcom.c`, BSD-2-Clause). Qui come si riconoscono e
+//! quali richieste li aprono: **solo quando la persona apre la porta**, mai alla scoperta.
 
 use haiku_serial::{Line, Parity, Stop};
 
@@ -14,6 +15,7 @@ pub enum Chip {
     Acm,
     Ftdi,
     Cp210x,
+    Ch34x,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub fn find(id: (u16, u16), cfg: &Config) -> Option<Port> {
         // FT232B/R e FT-X: gli altri hanno più porte e un altro conto per la velocità.
         (0x0403, 0x6001 | 0x6015) => return bulk(Chip::Ftdi, 0, 0),
         (0x10C4, 0xEA60) => return bulk(Chip::Cp210x, 0, 0),
+        // CH340, CH341 e le loro copie. I CH343 e CH9102 parlano anche CDC-ACM: bastano le regole sotto.
+        (0x1A86, 0x7523 | 0x7522 | 0x5523) | (0x4348, 0x5523) => return bulk(Chip::Ch34x, 0, 0),
         _ => {}
     }
     // Il protocollo 0xFF è di RNDIS, che non è una seriale.
@@ -68,6 +72,12 @@ impl Port {
                 let bits = (line.data_bits as u16) << 8 | shape(&Line { data_bits: 0, ..line }, 4, 0);
                 to(0x00, 1, &[]) && to(0x1E, 0, &line.baud.to_le_bytes()) && to(0x03, bits, &[]) && to(0x07, 0x0303, &[])
             }
+            Chip::Ch34x => {
+                let (Some(speed), Some(form)) = (ch34x_divisor(line.baud), ch34x_form(&line)) else { return false };
+                let mut to = |req, value, index| ask(Setup::new(VENDOR | DEVICE, req, value, index, 0), &[]);
+                // Reset, due registri come li vuole il chip, forma e velocità, DTR e RTS (attivi a zero).
+                to(0xA1, 0, 0) && to(0x9A, 0x1312, 0xD982) && to(0x9A, 0x0F2C, 0x0007) && to(0xA1, form, speed) && to(0xA4, 0x9F, 0)
+            }
         }
     }
 
@@ -77,6 +87,7 @@ impl Port {
             Chip::Acm => ask(Setup::new(CLASS | INTERFACE, setup::CDC_SET_CONTROL_LINE_STATE, 0, self.iface as u16, 0), &[]),
             Chip::Ftdi => ask(Setup::new(VENDOR | DEVICE, 1, 0x0300, 0, 0), &[]),
             Chip::Cp210x => ask(Setup::new(VENDOR | INTERFACE, 0x00, 0, self.iface as u16, 0), &[]),
+            Chip::Ch34x => ask(Setup::new(VENDOR | DEVICE, 0xA4, 0xFF, 0, 0), &[]),
         };
     }
 
@@ -125,6 +136,32 @@ fn ftdi_divisor(baud: u32) -> Option<(u16, u16)> {
     (real.abs_diff(baud) <= baud / 33 && code >> 17 == 0).then_some((code as u16, (code >> 16) as u16))
 }
 
+/// Velocità di un CH340: orologio da scegliere (byte basso) e `256 - divisore` (byte alto). `None` oltre il 3%.
+fn ch34x_divisor(baud: u32) -> Option<u16> {
+    // Dal più preciso; quello da 12 MHz serve solo dove 6 MHz non basta (921600).
+    [(3, 6_000_000), (7, 12_000_000), (2, 750_000), (1, 93_750), (0, 11_719)].into_iter().find_map(|(clock, hz)| {
+        let n = (hz + baud / 2).checked_div(baud)?;
+        ((2..=256).contains(&n) && (hz / n).abs_diff(baud) <= baud / 33).then(|| ((256 - n) << 8 | 0x80 | clock) as u16)
+    })
+}
+
+/// Forma dei dati di un CH340. Parità fissa e uno stop e mezzo no: nessuna fonte li conferma.
+fn ch34x_form(l: &Line) -> Option<u16> {
+    let parity = match l.parity {
+        Parity::None => 0,
+        Parity::Odd => 0x08,
+        Parity::Even => 0x18,
+        _ => return None,
+    };
+    let stop = match l.stop {
+        Stop::One => 0,
+        Stop::Two => 0x04,
+        _ => return None,
+    };
+    let bits = l.data_bits.checked_sub(5).filter(|b| *b < 4)? as u16;
+    Some(0x9C | (0xC0 | parity | stop | bits) << 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +182,19 @@ mod tests {
     }
 
     #[test]
+    fn divisori_ch340() {
+        for (baud, want) in [(1200, 0xB281), (9600, 0xB282), (115_200, 0xCC83), (921_600, 0xF387), (1_000_000, 0xFA83), (2_000_000, 0xFD83)] {
+            assert_eq!(ch34x_divisor(baud), Some(want), "{baud}");
+        }
+        assert_eq!((ch34x_divisor(0), ch34x_divisor(30), ch34x_divisor(8_000_000)), (None, None, None));
+        for baud in (50..230_400).step_by(97) {
+            assert!(ch34x_divisor(baud).is_some(), "{baud}");
+        }
+        assert_eq!(ch34x_form(&Line::DEFAULT), Some(0xC39C));
+        assert_eq!(ch34x_form(&Line { parity: Parity::Mark, ..Line::DEFAULT }), None);
+    }
+
+    #[test]
     fn richieste_di_apertura() {
         let l = Line { baud: 9600, data_bits: 7, parity: Parity::Even, stop: Stop::Two };
         let p = |chip| Port { chip, iface: 1, input: (0x81, 64), out: (2, 64) };
@@ -162,6 +212,8 @@ mod tests {
         assert_eq!(f, [(0x40, 0, 0), (0x40, 3, 0x4138), (0x40, 4, 0x1207), (0x40, 1, 0x303), (0x40, 2, 0)]);
         let c: Vec<_> = log(Chip::Cp210x).iter().map(|x| (x.0, x.1, x.2)).collect();
         assert_eq!(c, [(0x41, 0, 1), (0x41, 0x1E, 0), (0x41, 3, 0x0722), (0x41, 7, 0x303)]);
+        let w: Vec<_> = log(Chip::Ch34x).iter().map(|x| (x.0, x.1, x.2, x.3)).collect();
+        assert_eq!(w, [(0x40, 0xA1, 0, 0), (0x40, 0x9A, 0x1312, 0xD982), (0x40, 0x9A, 0x0F2C, 7), (0x40, 0xA1, 0xDE9C, 0xB282), (0x40, 0xA4, 0x9F, 0)]);
         // Un rifiuto ferma tutto; i byte di stato di FTDI si tolgono, anche se mancano.
         assert!(!p(Chip::Cp210x).open(l, |s, _| s.request != 3));
         assert_eq!((p(Chip::Ftdi).payload(&[1, 0x60, 65]), p(Chip::Ftdi).payload(&[1]), p(Chip::Acm).payload(&[1])), (&[65][..], &[][..], &[1][..]));

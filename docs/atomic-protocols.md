@@ -74,7 +74,7 @@ Gli atomi di classe parlano solo con il trait `Pipes` (`usb/src/pipe.rs`): contr
 
 **Non si riconosce da solo:**
 
-- **Dispositivi vendor (classe 0xFF)** senza documentazione. Esempio: un adattatore FTDI. I descrittori dicono "due endpoint bulk" e nient'altro. Nessun registro dice "questo è il baud rate". L'atomo grezzo espone endpoint e descrittori **senza inventare significati**. FTDI e CP210x hanno un protocollo pubblico e una tabella di codici loro (`usb/src/serial.rs`); CH340 no, e resta grezzo.
+- **Dispositivi vendor (classe 0xFF)** senza documentazione. Esempio: un adattatore FTDI. I descrittori dicono "due endpoint bulk" e nient'altro. Nessun registro dice "questo è il baud rate". L'atomo grezzo espone endpoint e descrittori **senza inventare significati**. FTDI e CP210x hanno un protocollo pubblico e una tabella di codici loro (`usb/src/serial.rs`). Anche il CH340 ha una tabella: il produttore non pubblica il protocollo, che viene dal driver libero di FreeBSD e NetBSD (`uchcom.c`).
 - Varianti di classe senza atomo: mass storage CBI, CDC rete (ECM, NCM), RNDIS. Si dichiarano e restano spente.
 - Per usare un dispositivo vendor serve la sua documentazione, o un atomo scritto apposta come tabella di dati (vocabolario hardware, §5).
 
@@ -108,7 +108,7 @@ Il trait `Serial` (`serial/src/lib.rs`) ha nome, impostazione della linea, lettu
   - MCR e LCR tornano com'erano. Senza loopback la porta non si apre (fail closed).
 - **CDC-ACM** (`usb/src/cdc.rs`): `SET_LINE_CODING`, DTR/RTS, bulk. Stessa `Line`, codificata in formato CDC.
 
-- **Seriali USB del kernel** (`usb/src/serial.rs`, `usbser.rs`): CDC-ACM, FTDI e CP210x, §8.
+- **Seriali USB del kernel** (`usb/src/serial.rs`, `usbser.rs`): CDC-ACM, FTDI, CP210x e CH340, §8.
 
 Un test sull'host scrive sulla porta CDC attraverso `&mut dyn Serial`, come per la UART.
 
@@ -150,7 +150,7 @@ Molti ricevitori senza fili mettono tastiera, mouse e tasti multimediali in una 
 
 ### Porte seriali USB
 
-`usbser.rs` riconosce CDC-ACM (Arduino e simili), FTDI e CP210x. Collegarne una non le dice niente: le richieste partono quando la persona la apre. Nel Terminale:
+`usbser.rs` riconosce CDC-ACM (Arduino e simili), FTDI, CP210x e CH340/CH341. Collegarne una non le dice niente: le richieste partono quando la persona la apre. Nel Terminale:
 
 ```text
 seriale                      le porte collegate
@@ -188,6 +188,8 @@ Media di due giri, a macchina libera. Su una chiavetta vera: **da verificare**.
 
 **UAS.** Se il disco lo offre si usa al posto di Bulk-Only. In SuperSpeed partono fino a 4 comandi insieme, da 128 KB, ognuno col suo flusso. In USB 2 i flussi non esistono: un comando per volta. Se il controller non ha flussi, o UAS non parte, si resta su Bulk-Only; un disco che si rompe in UAS torna in Bulk-Only al ricollegamento. In QEMU non è più veloce di Bulk-Only, perché lì il disco risponde subito; su un disco vero il guadagno è **da verificare**.
 
+**Lettori di schede.** Ogni fessura (LUN) è un disco a sé, anche vuota: la scheda può arrivare dopo. Un lettore non avvisa, quindi ogni due secondi si chiede ai supporti rimovibili se sono ancora quelli. «Nessun supporto» e «il supporto può essere cambiato» (ASC 0x3A e 0x28) chiudono il disco: nessun comando si ritenta, perché finirebbe sulla scheda nuova. Sui supporti rimovibili le scritture UAS vanno una per volta: in un gruppo solo il primo comando lo scoprirebbe. In UAS si usa solo la prima unità.
+
 **Oltre 2 TB.** Si chiede la misura con READ CAPACITY (16) e si usano comandi a 16 byte.
 
 **Un trasferimento mai finito** (10 s) spegne il disco finché non lo si ricollega: il controller potrebbe avere ancora in coda i suoi pezzi, e riusare la memoria manderebbe al disco dati sbagliati.
@@ -202,7 +204,8 @@ Media di due giri, a macchina libera. Su una chiavetta vera: **da verificare**.
 - QEMU: `x86/scripts/test-usb-file.sh`. Quattro chiavette (FAT12, FAT16, FAT32, exFAT): nomi e contenuti giusti (somme calcolate a parte), `conti.csv` aperto dalla ricerca della scrivania, una chiavetta staccata e una collegata a macchina accesa, immagini identiche alla fine.
 - `fatfs/tests/modello.rs`: operazioni a caso contro un modello per FAT16, FAT32, exFAT, NTFS, ext4 e HFS+, con riaperture e il giudizio finale degli strumenti originali.
 - QEMU: `x86/scripts/test-usb-scrivi.sh [exfat|fat32|ext4|ntfs|hfs] [bot|uas|uas2]`, e `GRANDE=1` per un disco da 3 TB col volume oltre i 2 TB. 24 MB scritti a pezzi e riletti, macchina spenta senza espellere, `fsck` pulito; una chiavetta protetta lo dice e non cambia di un byte.
-- QEMU: `x86/scripts/test-usb-seriale.sh`. Un ricevitore senza protocollo boot finto scrive i comandi nel Terminale. Una scheda CDC-ACM finta e l'FTDI di QEMU: velocità, righe nei due versi, 20000 byte di fila senza perdite, porta che rifiuta, cavo staccato. CP210x: solo il crate.
+- QEMU: `x86/scripts/test-usb-seriale.sh`. Un ricevitore senza protocollo boot finto scrive i comandi nel Terminale. Una scheda CDC-ACM finta e l'FTDI di QEMU: velocità, righe nei due versi, 20000 byte di fila senza perdite, porta che rifiuta, cavo staccato; poi una scheda con un CH340 finto. CP210x: solo il crate.
+- QEMU: `x86/scripts/test-usb-lettore.sh`. Un lettore finto a due fessure: una vuota, schede messe, tolte, cambiate al volo e a metà di una scrittura. Quella nuova non cambia di un byte.
 
 Righe attese, tutte viste in QEMU 8.2.2:
 
@@ -227,11 +230,11 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 ## 10. Limiti e da verificare
 
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
-- Dischi USB: un LUN per dispositivo (un lettore con più schede mostra la prima). Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
+- Dischi USB: fino a 16 fessure per lettore in Bulk-Only, una in UAS. Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
 - Sui controller EHCI, OHCI e UHCI gli hub li apre `usbhost/`: solo USB 2 e solo all'avvio (driver-sources.md, "Hub USB").
-- Seriali USB: provate con una scheda CDC-ACM finta e con l'FTDI di QEMU; CP210x mai eseguito. Solo 8N1, senza controllo di flusso.
+- Seriali USB: provate con una scheda CDC-ACM finta e una CH340, e con l'FTDI di QEMU; CP210x mai eseguito. I CH340 di prima serie (versione sotto 0x20) muovono DTR e RTS in un altro modo, non gestito. Solo 8N1, senza controllo di flusso.
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).
 
@@ -247,7 +250,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 | Tastiere e mouse | ci sono, anche senza protocollo boot |
 | Stampanti | quelle con IPP su USB ([peripheral-classes.md](peripheral-classes.md) §9); le altre riconosciute, non attive |
 | Telefoni Android (ADB) | comandi, file e app ([peripheral-classes.md](peripheral-classes.md) §11); mai un telefono vero |
-| Seriali USB | CDC-ACM, FTDI, CP210x dal Terminale; CH340 no |
+| Seriali USB | CDC-ACM, FTDI, CP210x e CH340 dal Terminale |
 | Dispositivi col protocollo segreto del produttore | non si possono usare senza documentazione |
 | USB4 e Thunderbolt 3, 4, 5 | sui PC Intel fino a Meteor Lake il firmware apre i tunnel col permesso della persona (comando `thunderbolt`), mai provato su un PC vero; AMD, Intel più recenti e Thunderbolt 5: da fare ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
 | Dispositivi esterni che leggono la memoria (DMA) | bloccati: nell'immagine normale chi arriva a caldo su PCIe non parte |
@@ -256,7 +259,7 @@ QEMU non emula Thunderbolt: quella parte si prova solo su un computer vero.
 
 ## 11. Prossimi passi
 
-1. ~~Scrittura sui dischi USB~~ (fatto, anche UAS e oltre 2 TB); restano più LUN.
+1. ~~Scrittura sui dischi USB~~ (fatto, anche UAS, oltre 2 TB e lettori a più fessure).
 2. ~~Atomo hub nel kernel~~ (fatto); resta un traduttore per porta (Multi-TT).
 3. ~~`hid-report` nel kernel~~ (fatto).
 4. Registro su disco, accanto al profilo macchina.
