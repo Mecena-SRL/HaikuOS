@@ -156,6 +156,16 @@ pub fn at_risk(volumes: &[(String, Protection)]) -> Vec<&str> {
     volumes.iter().filter(|(_, p)| p.tolerates() == 0).map(|(n, _)| n.as_str()).collect()
 }
 
+/// A che cosa serve un disco che entra nel pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    Space,
+    /// Di scorta.
+    Spare,
+    /// Memoria veloce dei dischi rotanti.
+    Fast,
+}
+
 /// Un disco del pool.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolDev {
@@ -164,6 +174,10 @@ pub struct PoolDev {
     pub failed: bool,
     /// Di scorta: vuoto, entra da solo al posto di un disco rotto.
     pub spare: bool,
+    /// Memoria veloce (anche `spare`: niente di ciò che ha conta): un SSD con una copia di ciò che si legge spesso.
+    pub fast: bool,
+    /// Disco rotante: con uno così serve la memoria veloce.
+    pub slow: bool,
     /// Appena entrato (o tornato): i suoi blocchi si stanno ricostruendo.
     pub rebuilding: bool,
     /// Sta uscendo dal pool: i suoi dati passano sugli altri.
@@ -309,6 +323,8 @@ pub enum PoolReq {
     AddDisk { disk: usize, guid: Guid },
     /// Come `AddDisk`, ma di scorta: non dà spazio, sostituisce da solo un disco rotto.
     AddSpare { disk: usize, guid: Guid },
+    /// Come `AddDisk`, ma è un SSD che fa da memoria veloce: non dà spazio, e se si perde non si perde niente.
+    AddFast { disk: usize, guid: Guid },
     /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
     ReplaceDisk { n: usize, disk: usize, guid: Guid },
     /// Cambia la protezione di un volume esistente, dati già scritti compresi, in sottofondo.
@@ -397,7 +413,11 @@ impl PoolInfo {
     }
     /// Scorte pronte.
     pub fn spares(&self) -> usize {
-        self.devs.iter().filter(|d| d.spare && !d.failed).count()
+        self.devs.iter().filter(|d| d.spare && !d.fast && !d.failed).count()
+    }
+    /// A che cosa può servire un disco nuovo.
+    pub fn uses(&self) -> &'static [Use] {
+        if self.members().any(|d| d.slow) && !self.devs.iter().any(|d| d.fast) { &[Use::Space, Use::Spare, Use::Fast] } else { &[Use::Space, Use::Spare] }
     }
     /// Un disco sta uscendo dal pool.
     pub fn leaving(&self) -> bool {

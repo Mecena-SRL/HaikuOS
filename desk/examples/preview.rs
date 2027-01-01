@@ -3356,9 +3356,9 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
-        use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()), cover: |_, _, _| Ok(None) };
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_veloce", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
+        use haiku_desk::apps::dischi::{set_host, Host, ADDD, D_PROT, DISK, POOL, ROW, TOOL, VOLR};
+        let host = Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), add_fast: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()), cover: |_, _, _| Ok(None) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -3504,6 +3504,40 @@ fn main() {
             warm(&mut d);
             dclick(&mut d, id, POOL);
             shot(&mut d, &dir, "dischi_scorta");
+        }
+        if want("dischi_veloce") {
+            // Un SSD fa da memoria veloce dei dischi rotanti; prima, il foglio per aggiungerlo.
+            let host = Host { disks: || {
+                let mut v = haiku_disks::demo::disks();
+                v.push(haiku_disks::demo::empty_ssd());
+                v
+            }, pool: || {
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| (d.failed, d.slow) = (false, true));
+                p
+            }, ..host };
+            set_host(host);
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            dclick(&mut d, id, ADDD);
+            dclick(&mut d, id, D_PROT);
+            dclick(&mut d, id, D_PROT);
+            shot(&mut d, &dir, "dischi_veloce_aggiungi");
+            let host = Host { pool: || {
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| (d.failed, d.slow) = (false, true));
+                p.devs.push(haiku_disks::pool::PoolDev { name: "Samsung 990 EVO 1 TB".into(), bytes: 1_000_000_000_000, spare: true, fast: true, ..Default::default() });
+                p
+            }, ..host };
+            set_host(host);
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            shot(&mut d, &dir, "dischi_veloce");
+            set_host(host);
         }
         set_host(host);
         if want("dischi_salute") {

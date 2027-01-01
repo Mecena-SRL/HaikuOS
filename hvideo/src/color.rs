@@ -2,7 +2,9 @@
 //! alla fine si cambiano i colori: il costo segue i pixel dello schermo, non quelli del filmato.
 //!
 //! A grandezza naturale la crominanza è interpolata 9-3-3-1 e i conti sono quelli di libwebp, bit per bit. Se no ogni
-//! pixel è la media pesata dei campioni che copre: a triangolo fino a dimezzare, piatta oltre.
+//! pixel è la media pesata dei campioni che copre: a triangolo fino a dimezzare, piatta oltre. Di solito prima fra le righe e
+//! poi lungo la riga; se le righe dello schermo sono più di quelle del filmato al contrario, così ogni riga già allargata serve a
+//! tutte quelle che ne nascono.
 
 use crate::simd::V;
 use crate::{Frame, Team};
@@ -167,19 +169,21 @@ impl Axis {
         self.k[(j / 4 * self.at.len() + i) * 4 + j % 4]
     }
 
-    /// Una riga dal pixel `da` (di otto in otto): `src` comincia dal campione `lo` e ha 7 bit di frazione, in uscita sono 8.
-    fn row(&self, src: &[i16], lo: usize, da: usize, out: &mut [i16]) {
-        for (i, (at, o)) in (da / 8..).zip(self.at[da..].chunks_exact(8).zip(out.chunks_exact_mut(8))) {
-            let at: [u32; 8] = core::array::from_fn(|j| at[j] - lo as u32);
-            assert!(at.iter().all(|&a| a as usize + self.n <= src.len()));
+    /// Una riga dal pixel `da` (di otto in otto): `src` comincia dal campione `lo` e ha 7 bit di frazione, in uscita ne ha `N` in più.
+    fn row<const N: i32>(&self, src: &[i16], lo: usize, da: usize, out: &mut [i16]) {
+        let (at, len) = (&self.at[da..da + out.len()], self.at.len());
+        // `at` non torna mai indietro: bastano il primo e l'ultimo.
+        assert!(out.len() % 8 == 0 && da % 8 == 0 && at.first().is_some_and(|&a| a as usize >= lo) && at.last().is_some_and(|&a| a as usize - lo + self.n <= src.len()));
+        let src = src.as_ptr().wrapping_sub(lo);
+        for (i, (at, o)) in (da / 8..).zip(at.chunks_exact(8).zip(out.chunks_exact_mut(8))) {
             // SAFETY: da ogni `at` ci sono `n` numeri; di pesi ce ne sono `n` per ogni `at`.
-            unsafe { V::gather(src.as_ptr(), &at, self.k.as_ptr().add(i * 32), self.n / 4, self.at.len()) }.shl::<1>().save(o.try_into().unwrap());
+            unsafe { V::gather(src, at.try_into().unwrap(), self.k.as_ptr().add(i * 32), self.n / 4, len) }.shl::<N>().save(o.try_into().unwrap());
         }
     }
 
     /// I primi `len` pixel per una scheda video: per ognuno il primo campione e `n` pesi, due per parola, senza gli zeri che
-    /// non servono a nessuno. Ritorna `n`; `have` sono i campioni che ci sono.
-    fn words(&self, len: usize, have: usize, out: &mut Vec<u32>) -> u32 {
+    /// non servono a nessuno. Ritorna `n`; `have` sono i campioni che ci sono, `via` i bit che i pesi hanno di troppo.
+    fn words(&self, len: usize, have: usize, via: u32, out: &mut Vec<u32>) -> u32 {
         let used = |i: usize| {
             let mut w = (0..self.n).filter(|&j| self.weight(i, j) != 0);
             let a = w.next().unwrap_or(0);
@@ -188,7 +192,7 @@ impl Axis {
         let n = (0..len).map(used).map(|(a, b)| b - a).max().unwrap_or(1);
         for i in 0..len {
             let at = (self.at[i] as usize + used(i).0).min(have - n);
-            let w = |k: usize| (at + k).checked_sub(self.at[i] as usize).filter(|&j| k < n && j < self.n).map_or(0, |j| self.weight(i, j) as u32);
+            let w = |k: usize| (at + k).checked_sub(self.at[i] as usize).filter(|&j| k < n && j < self.n).map_or(0, |j| self.weight(i, j) as u32 >> via);
             out.push(at as u32);
             out.extend((0..n).step_by(2).map(|k| w(k) | w(k + 1) << 16));
         }
@@ -203,14 +207,23 @@ pub struct Pieghe {
     r: [usize; 4],
     /// Luma e crominanza, in orizzontale e in verticale: solo se la misura cambia.
     axes: Option<[[Axis; 2]; 2]>,
+    /// Prima lungo la riga e poi fra le righe: conviene quando le righe crescono.
+    lungo: bool,
 }
 
-/// Lo spazio per dipingere una riga: si riusa per le altre.
+/// Bit in più dei pesi che sommano a 2^8, quando servono a [`Axis::row`] che ne vuole 2^14.
+const DI_PIU: u32 = 6;
+
+/// Lo spazio per dipingere una riga: si riusa per le altre dello **stesso fotogramma**, di cui tiene qualche conto.
 #[derive(Default)]
 pub struct Riga {
     line: [Vec<i16>; 3],
     t: Vec<i16>,
+    /// Le ultime due righe di ogni piano già allargate, e quali sono: riga, primo pixel, quanti.
+    larghe: [[Larga; 2]; 3],
 }
+
+type Larga = (Option<[usize; 3]>, Vec<i16>);
 
 impl Pieghe {
     /// Il pezzo `r` (x, y, w, h) di un fotogramma `video` portato a `size`. `None` se è vuoto o ne esce.
@@ -219,15 +232,22 @@ impl Pieghe {
         if video.0 == 0 || video.1 == 0 || pw == 0 || ph == 0 || px + pw > size.0 || py + ph > size.1 {
             return None;
         }
+        let lungo = size.1 > video.1;
+        let (ox, oy) = if lungo { (1 << 8, 1 << 14) } else { (1 << 14, 1 << 8) };
         let axes = (size != video).then(|| {
             let two = |len: usize, size: usize, from: usize, n: usize, one: i64| [2 * len, len].map(|half| Axis::new(half.div_ceil(2), half, size, from, n, one));
-            [two(video.0, size.0, px, pw, 1 << 14), two(video.1, size.1, py, ph, 1 << 8)]
+            let mut x = two(video.0, size.0, px, pw, ox);
+            if lungo {
+                x.iter_mut().flat_map(|a| &mut a.k).for_each(|k| *k <<= DI_PIU);
+            }
+            [x, two(video.1, size.1, py, ph, oy)]
         });
-        Some(Pieghe { video, r, axes })
+        Some(Pieghe { video, r, axes, lungo })
     }
 
     /// Lo stesso per una scheda video: i fattori dei colori in quattro parole, poi le colonne di luma e di crominanza e le
-    /// righe di luma e di crominanza ([`Axis::words`]). Con le parole, quanti pesi hanno; zero a grandezza naturale.
+    /// righe di luma e di crominanza ([`Axis::words`]). Con le parole, quanti pesi hanno; zero a grandezza naturale. I pesi
+    /// sommano a 2^8 per chi va prima e a 2^14 per chi va dopo: prima le righe, o le colonne se [`Pieghe::lungo`].
     pub fn words(&self, bt709: bool, full: bool) -> (Vec<u32>, [u32; 4]) {
         let (k, o) = matrix(bt709, full);
         let due = |a: u16, b: u16| a as u32 | (b as u32) << 16;
@@ -236,10 +256,15 @@ impl Pieghe {
         if let Some([x, y]) = &self.axes {
             for (i, a) in x.iter().chain(y).enumerate() {
                 let have = [self.video.0, self.video.1][i / 2];
-                n[i] = a.words(self.r[2 + i / 2], if i % 2 == 0 { have } else { have.div_ceil(2) }, &mut v);
+                n[i] = a.words(self.r[2 + i / 2], if i % 2 == 0 { have } else { have.div_ceil(2) }, if self.lungo && i < 2 { DI_PIU } else { 0 }, &mut v);
             }
         }
         (v, n)
+    }
+
+    /// Si sommano prima le colonne, arrotondando per eccesso la metà, e poi le righe.
+    pub fn lungo(&self) -> bool {
+        self.lungo
     }
 }
 
@@ -313,7 +338,7 @@ impl Yuv<'_> {
 
     /// I pixel della riga `y` del pezzo di `f`, da `x` (di otto in otto) finché ce ne sono in `out`. I piani sono interi
     /// ([`Yuv::whole`]) e della misura di `f`.
-    pub fn riga(&self, f: &Pieghe, Riga { line, t }: &mut Riga, (x, y): (usize, usize), out: &mut [u32]) {
+    pub fn riga(&self, f: &Pieghe, Riga { line, t, larghe }: &mut Riga, (x, y): (usize, usize), out: &mut [u32]) {
         let n = out.len();
         assert!(f.video == (self.w, self.h) && x % 8 == 0 && x + n <= f.r[2] && y < f.r[3]);
         line.iter_mut().for_each(|l| l.resize(l.len().max(n + 32), 0));
@@ -324,9 +349,34 @@ impl Yuv<'_> {
             for (k, line) in line.iter_mut().enumerate() {
                 let (ax, ay) = (&ax[k.min(1)], &ay[k.min(1)]);
                 let (lo, hi) = (ax.at[x] as usize, (ax.at[x + n - 1] as usize + ax.n).min(self.size(k).0));
+                if f.lungo {
+                    // Le righe crescono: ognuna nasce da due al massimo, e sono quasi sempre quelle di prima.
+                    let mut due = (0..ay.n).filter(|&g| ay.weight(y, g) != 0).map(|g| (ay.at[y] as usize + g, ay.weight(y, g)));
+                    let a = due.next().unwrap_or((0, 0));
+                    let b = due.next().unwrap_or((a.0, 0));
+                    let [prima, dopo] = &mut larghe[k];
+                    if prima.0 != Some([a.0, x, n]) {
+                        core::mem::swap(prima, dopo);
+                    }
+                    for ((quale, l), r) in [prima, dopo].into_iter().zip([a.0, b.0]) {
+                        if *quale != Some([r, x, n]) {
+                            let s = &self.row(k, r)[lo..hi];
+                            eights(s.len(), t, |i, last| read(s, i, last).shl::<7>());
+                            l.resize(n.next_multiple_of(8), 0);
+                            ax.row::<0>(t, lo, x, l);
+                            *quale = Some([r, x, n]);
+                        }
+                    }
+                    let [(_, p), (_, q)] = &larghe[k];
+                    for (o, (p, q)) in line.chunks_exact_mut(8).zip(p.chunks_exact(8).zip(q.chunks_exact(8))) {
+                        let (p, q) = (V::load(p.try_into().unwrap()), V::load(q.try_into().unwrap()));
+                        p.dot2(q, [a.1, b.1, 0, 0]).0.shl::<1>().save(o.try_into().unwrap());
+                    }
+                    continue;
+                }
                 let rows: Vec<_> = (0..ay.n).filter(|&g| ay.weight(y, g) != 0).map(|g| (&self.row(k, ay.at[y] as usize + g)[lo..hi], V::all(ay.weight(y, g)))).collect();
                 blend(&rows, hi - lo, t);
-                ax.row(t, lo, x, &mut line[..n.next_multiple_of(8)]);
+                ax.row::<1>(t, lo, x, &mut line[..n.next_multiple_of(8)]);
             }
         } else {
             let (px, py) = (f.r[0] + x, f.r[1] + y);

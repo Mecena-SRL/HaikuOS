@@ -937,6 +937,13 @@ fn refs_enc(refs: &[(u64, u64)]) -> Vec<u8> {
     w.0
 }
 
+/// A che cosa serve un disco che entra nel pool.
+enum Use {
+    Data,
+    Spare,
+    Scia,
+}
+
 fn ref_of(refs: &[(u64, u64)], birth: u64) -> Option<usize> {
     refs.iter().position(|r| r.1 == birth).or_else(|| refs.iter().position(|r| r.1 == ANY_BIRTH))
 }
@@ -1055,7 +1062,11 @@ impl Pool {
     /// Come `mount`, ma per guardare soltanto: sui dischi non si scrive niente, nemmeno per riapplicare il
     /// registro. Serve per un disco che potrebbe essere solo una parte del suo pool.
     pub fn peek(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
-        Self::mount(devs.into_iter().map(|d| d.map(|d| Box::new(crate::dev::Peek::new(d)) as Box<dyn BlockDevice>)).collect(), seed)
+        Self::mount(devs.into_iter().map(|d| d.map(|d| Box::new(crate::dev::Peek::new(d)) as Box<dyn BlockDevice>)).collect(), seed).map(|mut p| {
+            // Riempirla sarebbe scrivere, e ciò che si scrive qui resta in memoria.
+            p.io.scia = None;
+            p
+        })
     }
 
     fn mount_base(mut devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<(Pool, Vec<Vec<u8>>), Error> {
@@ -1113,6 +1124,9 @@ impl Pool {
                 io.devs[d].tier = sd.tier;
                 io.devs[d].removed = sd.removed;
                 io.devs[d].spare = sd.spare;
+                if sd.scia && !sd.removed {
+                    io.devs[d].lend();
+                }
                 io.devs[d].rebuilding = sd.rebuilding;
                 io.devs[d].partial = sd.partial;
                 io.devs[d].leaving = sd.leaving;
@@ -1153,6 +1167,7 @@ impl Pool {
                         p.io.forget_newer(txg);
                     }
                     let log = p.io.open_log(sb.log.clone(), txg);
+                    p.io.open_scia(crate::scia::RAM, false);
                     return Ok((p, log));
                 }
                 Err((e, mut io)) => {
@@ -5328,7 +5343,7 @@ impl Pool {
     /// piccola che basta.
     pub fn spare_for(&self, idx: usize) -> Option<usize> {
         let old = self.io.devs.get(idx).filter(|s| !s.removed && !s.spare && !s.leaving)?;
-        let fit = self.io.devs.iter().enumerate().filter(|(_, s)| s.alive() && s.spare && s.blocks >= old.blocks);
+        let fit = self.io.devs.iter().enumerate().filter(|(_, s)| s.alive() && s.spare && !s.scia && s.blocks >= old.blocks);
         fit.min_by_key(|(_, s)| (s.tier != old.tier, s.blocks)).map(|(i, _)| i)
     }
 
@@ -5543,10 +5558,10 @@ impl Pool {
         self.io.devs.get(idx).filter(|s| !s.removed).map(|s| s.guid)
     }
 
-    /// Toglie una scorta, anche se non risponde più.
+    /// Toglie una scorta, o la memoria veloce, anche se non risponde più.
     pub fn remove_spare(&mut self, idx: usize) -> Result<(), Error> {
         let s = self.io.devs.get_mut(idx).filter(|s| s.spare && !s.removed).ok_or(Error::Invalid)?;
-        (s.spare, s.removed, s.dev) = (false, true, None);
+        (s.spare, s.scia, s.removed, s.dev) = (false, false, true, None);
         self.sync()
     }
 
@@ -5563,7 +5578,7 @@ impl Pool {
 
     /// Dischi di scorta, con vero se rispondono.
     pub fn spares(&self) -> Vec<(usize, bool)> {
-        self.io.devs.iter().enumerate().filter(|(_, s)| s.spare && !s.removed).map(|(i, s)| (i, s.alive())).collect()
+        self.io.devs.iter().enumerate().filter(|(_, s)| s.spare && !s.scia && !s.removed).map(|(i, s)| (i, s.alive())).collect()
     }
 
     /// A un disco presente mancano blocchi: tornato dopo un'assenza, oppure sostituito e non ancora
@@ -5574,16 +5589,48 @@ impl Pool {
 
     /// Aggiunge un disco al pool (qualsiasi taglia): lo spazio è subito disponibile.
     pub fn add_device(&mut self, dev: Box<dyn BlockDevice>) -> Result<usize, Error> {
-        self.join(dev, false)
+        self.join(dev, Use::Data)
     }
 
     /// Aggiunge un disco di scorta: resta vuoto finché [`Pool::use_spare`] non lo mette al posto di
     /// uno rotto.
     pub fn add_spare(&mut self, dev: Box<dyn BlockDevice>) -> Result<usize, Error> {
-        self.join(dev, true)
+        self.join(dev, Use::Spare)
     }
 
-    fn join(&mut self, dev: Box<dyn BlockDevice>, spare: bool) -> Result<usize, Error> {
+    /// Aggiunge un SSD come memoria veloce dei dischi lenti ([`crate::scia`]): tiene una copia in più di ciò che si
+    /// legge spesso, e si può perdere o togliere ([`Pool::remove_spare`]) quando si vuole. Uno per pool.
+    pub fn add_scia(&mut self, dev: Box<dyn BlockDevice>) -> Result<usize, Error> {
+        if self.scia().is_some() {
+            return Err(Error::Exists);
+        }
+        if dev.rotational() || !crate::scia::fits(dev.blocks()) || !self.io.devs.iter().any(|s| s.active() && s.tier == Tier::Slow) {
+            return Err(Error::Invalid);
+        }
+        let i = self.join(dev, Use::Scia)?;
+        self.io.open_scia(crate::scia::RAM, true);
+        Ok(i)
+    }
+
+    /// Il posto della memoria veloce, con vero se risponde.
+    pub fn scia(&self) -> Option<(usize, bool)> {
+        self.io.devs.iter().position(|s| s.scia && !s.removed).map(|i| (i, self.io.devs[i].alive()))
+    }
+
+    /// Quanto è servita la memoria veloce dall'avvio.
+    pub fn scie(&self) -> crate::scia::Scie {
+        self.io.scia.as_ref().map(|s| s.stats).unwrap_or_default()
+    }
+
+    /// Memoria per l'indice della memoria veloce al massimo; 0 la spegne. Si riparte da ciò che c'è sul disco.
+    pub fn set_scia(&mut self, ram: usize) {
+        self.io.scia = None;
+        if ram > 0 {
+            self.io.open_scia(ram, false);
+        }
+    }
+
+    fn join(&mut self, dev: Box<dyn BlockDevice>, to: Use) -> Result<usize, Error> {
         if self.io.devs.iter().filter(|d| !d.removed).count() >= crate::io::MAX_DEVS || dev.blocks() < 4 * LABEL + 64 {
             return Err(Error::Invalid);
         }
@@ -5591,7 +5638,11 @@ impl Pool {
         let g = self.rng.bytes();
         let tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         let i = self.io.add_device(dev, g, tier);
-        self.io.devs[i].spare = spare;
+        match to {
+            Use::Data => {}
+            Use::Spare => self.io.devs[i].spare = true,
+            Use::Scia => self.io.devs[i].lend(),
+        }
         self.sync()?;
         Ok(i)
     }
@@ -5803,7 +5854,7 @@ impl Pool {
     /// Riducendo, i blocchi oltre la nuova fine vengono spostati prima. A caldo.
     pub fn resize_device(&mut self, idx: usize, new_blocks: u64) -> Result<(), Error> {
         let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
-        if !s.alive() || new_blocks < 4 * LABEL + 64 {
+        if !s.alive() || s.scia || new_blocks < 4 * LABEL + 64 {
             return Err(Error::Invalid);
         }
         if new_blocks > s.dev.as_ref().unwrap().blocks() {

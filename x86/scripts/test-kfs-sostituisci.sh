@@ -217,4 +217,22 @@ check build/sost16.log "montato, avvio n. 2"
 check build/sost16.log "[avviso] Kintsugi: manca il disco 2 del pool"
 check build/sost16.log "riparati, 0 persi"
 absent build/sost16.log "[PANIC]"
+echo "--- avvio 17: un SSD come memoria veloce di dischi rotanti ---"
+immagini 2 lenti
+boot build/sost17.log "${tre[@]},rotation_rate=1"
+# «Aggiungi un disco», «Uso» fino a «Memoria veloce», «Aggiungi»; poi l'SSD muore e non manca niente.
+passi click=285,373 click=588,197 click=700,381 click=700,381 shot=31 key=ret sleep=3 shot=32 "hmp=drive_del s2" sleep=1 click=905,197 sleep=6 shot=33
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost17.log "[ok] Kintsugi: memoria veloce: ahci1"
+check build/sost17.log " 0 riparati, 0 persi"
+absent build/sost17.log "non risponde più: si va avanti senza"
+absent build/sost17.log "[PANIC]"
+echo "--- avvio 18: torna da sola, e la si può togliere ---"
+boot build/sost18.log "${tre[@]},rotation_rate=1"
+passi click=285,373 key=down key=down click=700,373 shot=34 click=738,197 shot=35 key=ret sleep=2 shot=36
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost18.log "[ok] Kintsugi: il disco 3 fa da memoria veloce"
+absent build/sost18.log "manca il disco"
+check build/sost18.log "[ok] Kintsugi: disco 3 tolto dal pool"
+absent build/sost18.log "[PANIC]"
 exit $fail

@@ -875,7 +875,9 @@ impl Engine {
             }
             for (p, l) in s.lines.iter_mut().enumerate() {
                 let phone = s.card.ports().get(p).is_some_and(|p| p.input && p.kind == Kind::Bluetooth);
-                if l.as_ref().is_some_and(|l| l.idle_us > if phone { Self::EAR_US } else { Self::REST_US }) {
+                // Chi l'ha appena ripresa può non aver ancora avuto il suo giro, che azzera il riposo.
+                let used = self.streams.iter().any(|s| s.seat.dev == Dev { card: k as u8, port: p as u8 } && !s.still());
+                if !used && l.as_ref().is_some_and(|l| l.idle_us > if phone { Self::EAR_US } else { Self::REST_US }) {
                     s.card.close(p);
                     *l = None;
                 }
