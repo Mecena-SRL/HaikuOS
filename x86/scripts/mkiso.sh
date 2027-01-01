@@ -67,22 +67,25 @@ mkdir -p build/sb && openssl x509 -in "$HAIKU_SB_CERT" -outform der -out build/s
 # (come slot.tar degli aggiornamenti, docs/aggiornamenti.md §4).
 rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/boot/grub
 grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI \
-    part_gpt fat normal search test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain smbios reboot halt serial \
+    part_gpt fat normal search probe test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain smbios reboot halt serial \
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
 # AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
-# processore audio dei portatili Intel (firmware/sof/SOURCE.md).
-# Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu bluetooth nvidia sof)
-(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} +)
-tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
+# processore audio dei portatili Intel (firmware/sof/SOURCE.md),
+# Wi-Fi Intel, MediaTek e Realtek (SOURCE.md in firmware/iwlwifi, mt7921 e rtw89).
+# `bluetooth/pacco` sta nel pacco di sistema (sistema/lista.txt). Il disco BIOS non cambia.
+FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi mt7921 nvidia rtw89 sof)
+(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} \;)
+# I driver Realtek e MediaTek sono scritti a partire da codice BSD: l'avviso viaggia col sistema.
+cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
+cp ../mt7921/LICENSE-BSD build/iso/boot/LICENSE.mt7921-driver
+bash scripts/mkfw.sh build/nvfw.tar "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp build/kernel.lz4 build/esp/boot/kernel.bin
 # Cosa di Kintsugi legge questo sistema (`slots::FORMAT`): sta nello slot, anche negli aggiornamenti.
-echo 2 > build/esp/boot/formato.txt
+echo 3 > build/esp/boot/formato.txt
 # Microcodice delle CPU (docs/microcode.md): file dei produttori con la loro licenza, modulo GRUB "ucod".
 # Sta anche nel disco installato e negli aggiornamenti, che copiano boot/.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
@@ -109,12 +112,17 @@ limite build/kernel.bin $((108 << 20)) "FS_LBA in mkimage.py"
 # Il loader scioglie il kernel a 1 MB, e quello compresso (col pacco in coda) lo tiene subito sotto di sé, a 68 MB:
 # non si devono toccare. Quanto occupano dopo lo controlla build.sh.
 limite build/kernel.nudo $((0x4400000 - 0x101000 - $(stat -c %s build/kernel.lz4))) "spazio fra kernel e loader"
+# L'aggiornamento (`mkrelease.sh`: lo slot senza microcodice): un sistema installato non ne scarica di più. Va visto qui,
+# prima di unire: nel rilascio è tardi. Un file finto, lungo uguale, per usare la stessa misura.
+truncate -s "$(tar --format=ustar -cf - -C build/esp $(cd build/esp && find boot -maxdepth 1 -type f ! -name 'ucode.tar*' | sort) | wc -c)" build/aggiornamento.tar
+limite build/aggiornamento.tar $((64 << 20)) "IMAGE_MAX e MAX_BODY_BYTES dei sistemi già installati"
+rm build/aggiornamento.tar
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
 printf '%s\n' 'search --no-floppy --label HAIKUOS --set=root' 'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/bios/early.cfg
 grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k build/boot.pub -p /boot/grub -o build/bios/core.img \
-    biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
+    biosdisk part_gpt fat normal configfile search search_label probe test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 # Firmware e microcodice sono già in memoria coi loro moduli: l'installer li prende da lì.

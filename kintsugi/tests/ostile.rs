@@ -154,8 +154,30 @@ fn visit(p: &mut Pool, ds: DsId, dir: &str, depth: usize, out: &mut Vec<(String,
     }
 }
 
+/// Il recupero d'emergenza, che non si fida di niente.
+fn salvage(d: &[Shared]) {
+    let devs = d.iter().map(|d| Some(Box::new(d.clone()) as Box<dyn BlockDevice>)).collect();
+    let Ok(mut r) = kintsugi::rescue::Rescue::open(devs, None, b"r") else { return };
+    for ds in r.pool.datasets().iter().take(8).map(|i| i.id) {
+        let _ = r.pool.load_key(ds, b"chiave");
+        let _ = r.mend(ds);
+        let _ = r.pool.unlock(ds, "/cassa", b"chiave");
+        let mut all = Vec::new();
+        visit(&mut r.pool, ds, "/", 0, &mut all);
+        for (path, _) in &all {
+            if let Ok(ino) = r.pool.lookup(ds, path) {
+                let size = r.pool.stat(ds, ino).map_or(0, |s| s.size);
+                let _ = r.read(ds, ino, 0, 200_000);
+                let _ = r.read(ds, ino, size.saturating_sub(10), 100);
+                let _ = r.read(ds, ino, u64::MAX - 5, 100);
+            }
+        }
+    }
+}
+
 /// Tutto ciò che il sistema fa con un pool: leggere, scrivere, controllare, spostare.
 fn exercise(d: &[Shared], r: &mut Rnd) -> bool {
+    salvage(d);
     let Some(mut p) = mount(d) else { return false };
     let sets: Vec<(DsId, DsKind)> = p.datasets().into_iter().map(|i| (i.id, i.kind)).collect();
     for &(ds, kind) in sets.iter().take(8) {

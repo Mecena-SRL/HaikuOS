@@ -23,9 +23,34 @@ use crate::{pci, timer};
 
 /// Registri della scheda (porte I/O o memoria) e zona DMA, come li vede un driver sans-io.
 pub struct KHw {
+    dev: pci::Dev,
     io: Option<u16>,
     mmio: usize,
     dma: Dma,
+    /// Chi aspetta può cedere il posto (`fibra.rs`).
+    calm: bool,
+}
+
+impl KHw {
+    /// Per i driver che aspettano a lungo su una fibra.
+    pub fn calm(mut self) -> KHw {
+        self.calm = true;
+        self
+    }
+}
+
+/// Toglie il bus master: da qui la scheda non scrive più in memoria, qualunque cosa stesse facendo.
+pub fn quiet(d: pci::Dev) {
+    pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) & 0xffff & !4);
+    // La lettura aspetta che le scritture già partite siano arrivate.
+    pci::read(d.bus, d.dev, d.func, 4);
+}
+
+impl Drop for KHw {
+    /// La zona DMA torna a tutti (avvio fallito, scheda spenta): prima la scheda deve smettere di usarla.
+    fn drop(&mut self) {
+        quiet(self.dev);
+    }
 }
 
 impl Hw for KHw {
@@ -74,7 +99,12 @@ impl Hw for KHw {
         }
     }
     fn now_us(&mut self) -> u64 {
-        timer::now_us()
+        // L'ora di prima della pausa: chi aspetta guarda ancora una volta prima di dire che il tempo è finito.
+        let t = timer::now_us();
+        if self.calm {
+            crate::fibra::pass(t);
+        }
+        t
     }
 }
 
@@ -158,8 +188,13 @@ fn mem_bar(d: pci::Dev) -> Option<u8> {
 }
 
 /// Registri e DMA per la scheda: `io` vuole la BAR0 di I/O, altrimenti BAR0 di memoria lunga `len`.
-fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
+pub fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
     machine_bar(d, 0, io, len, dma)
+}
+
+/// Come `machine`, con la prima BAR di memoria.
+pub fn machine_mem(d: pci::Dev, len: u64, dma: usize) -> Option<KHw> {
+    machine_bar(d, mem_bar(d)?, false, len, dma)
 }
 
 fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw> {
@@ -175,7 +210,7 @@ fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
     pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | if io { 0x5 } else { 0x6 });
     let dma = Dma::new(order_for(dma))?;
-    Some(KHw { io: io.then_some(base as u16), mmio, dma })
+    Some(KHw { dev: d, io: io.then_some(base as u16), mmio, dma, calm: false })
 }
 
 fn report(name: &str, e: Error) {
@@ -234,8 +269,9 @@ fn unverified(name: &str, ok: &[(u16, u16)], key: (u16, u16)) {
 }
 
 /// Cerca le schede dei driver sans-io e le avvia; per ogni altra scheda di rete o modem PCI
-/// scrive cosa è e cosa manca.
-pub fn probe() -> Vec<Box<dyn Port>> {
+/// scrive cosa è e cosa manca. `rtl8168`: la prima RTL8168 è già di `r8169.rs`
+/// (8168g e h, con l'avvio completo); le altre revisioni e le altre schede partono qui.
+pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
     let mut found = Vec::new();
     pci::scan(|d| {
         let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
@@ -244,6 +280,9 @@ pub fn probe() -> Vec<Box<dyn Port>> {
     let mut ports = Vec::new();
     for (d, v, id) in found {
         let key = (v, id);
+        if key == (0x10EC, 0x8168) && core::mem::take(&mut rtl8168) {
+            continue;
+        }
         let family = catalog::pci(v, id).map(|f| f.linux);
         let p = if rtl8139::IDS.contains(&key) {
             start(machine(d, true, 0x100, rtl8139::DMA_LEN), rtl8139::POLICY, rtl8139::Rtl8139::init, rtl8139::Rtl8139::hw, "rtl8139")
@@ -261,7 +300,7 @@ pub fn probe() -> Vec<Box<dyn Port>> {
             start(machine(d, false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
         } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
             unverified("r8169", r8169::VERIFIED, key);
-            let mem = |len| machine_bar(d, mem_bar(d)?, false, len, r8169::DMA_LEN);
+            let mem = |len| machine_mem(d, len, r8169::DMA_LEN);
             if r8169::MULTI.contains(&key) {
                 start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
             } else {
@@ -269,7 +308,7 @@ pub fn probe() -> Vec<Box<dyn Port>> {
                 start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
             }
         } else {
-            if !ELSEWHERE.contains(&key) {
+            if !ELSEWHERE.contains(&key) && !crate::wifi::present(key) {
                 tell(v, id, d.class, d.sub);
             }
             continue;

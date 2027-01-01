@@ -46,23 +46,48 @@ pub struct Setup {
     pub english: bool,
     pub name: String,
     pub password: String,
+    /// I dischi nascono cifrati, con la password dell'utente.
+    pub cover: Option<Cover>,
+}
+
+/// La cifratura del disco: la chiave di recupero (come la vede la persona), il costo della password e l'indizio
+/// in chiaro per chi la chiede all'avvio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cover {
+    pub recovery: String,
+    pub kdf: kintsugi::argon2::Params,
+    pub hint: Vec<u8>,
+}
+
+/// Il pool dei dati del disco appena installato; `secret` se è cifrato.
+pub fn dati(d: &Dev, secret: Option<&str>) -> Result<kintsugi::Pool, String> {
+    let (v, _) = View::load(d, Default::default());
+    let p = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
+    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
+    let devs = vec![Some(Box::new(pd) as Box<dyn kintsugi::BlockDevice>)];
+    match secret {
+        Some(s) => kintsugi::Pool::mount_locked(devs, b"dischi", s.as_bytes()),
+        None => kintsugi::Pool::mount(devs, b"dischi"),
+    }
+    .map_err(|e| format!("pool: {e:?}"))
 }
 
 /// Scrive nel pool appena creato `/Library/Accounts` (Argon2id) e `/Library/Language`; la casa
 /// cifrata e la chiave di recupero nascono al primo accesso, come sempre.
-/// Il pool dei dati del disco appena installato.
-pub fn dati(d: &Dev) -> Result<kintsugi::Pool, String> {
-    let (v, _) = View::load(d, Default::default());
-    let p = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
-    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
-    kintsugi::Pool::mount(vec![Some(Box::new(pd) as Box<dyn kintsugi::BlockDevice>)], b"dischi").map_err(|e| format!("pool: {e:?}"))
-}
-
 fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<(), String> {
     use kintsugi::{BlockDevice, Pool};
     let e = |e: kintsugi::Error| format!("pool: {e:?}");
     let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
-    let mut pool = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").map_err(e)?;
+    let pd = Box::new(pd) as Box<dyn BlockDevice>;
+    let mut pool = match &s.cover {
+        Some(c) => {
+            use kintsugi::velo::SlotKind;
+            let key = haiku_accounts::recovery::normalize(&c.recovery).ok_or("chiave di recupero non valida")?;
+            Pool::format_covered(vec![pd], &[(SlotKind::Password, s.password.as_bytes()), (SlotKind::Recovery, key.as_bytes())], c.kdf, seed, &c.hint)
+        }
+        None => Pool::mount(vec![Some(pd)], b"dischi"),
+    }
+    .map_err(e)?;
     let fs = pool.find("root").ok_or("pool senza volume root")?;
     pool.mkdir_all(fs, "/Library").map_err(e)?;
     let mut acc = Accounts::new();
@@ -204,6 +229,10 @@ pub fn install_live(d: &Dev, tar: &[u8], coda: &[u8], fw: Option<&[u8]>, uc: Opt
 pub fn install(d: &Dev, files: &[(&str, &[u8])], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
+    }
+    // Una firma senza il suo file: il disco partirebbe monco.
+    if let Some((n, _)) = files.iter().find(|(n, _)| n.strip_suffix(".sig").is_some_and(|f| files.iter().all(|x| x.0 != f))) {
+        return Err(format!("archivio d'installazione senza {}", &n[..n.len() - 4]));
     }
     let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
     let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();

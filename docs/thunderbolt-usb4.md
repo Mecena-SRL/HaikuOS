@@ -1,6 +1,6 @@
 # PCIe, Thunderbolt e USB4
 
-> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**, con IOMMU Intel e AMD. Il router Thunderbolt/USB4 (NHI) ha un driver solo sui Mac del 2013, e solo all'accensione ([thunderbolt.md](thunderbolt.md)). Nulla è stato provato su hardware reale.
+> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**, con IOMMU Intel e AMD. Il router Thunderbolt/USB4 (NHI) ha tre modi (§5): Mac del 2013, solo all'accensione ([thunderbolt.md](thunderbolt.md)); PC Intel fino a Meteor Lake, col firmware; USB4 comandato dal sistema, spento. Nulla è stato provato su hardware reale.
 > Legato a [hardware-vocabulary.md](hardware-vocabulary.md), [resource-microkernels.md](resource-microkernels.md), [memory-security.md](memory-security.md) e [firmware-sandbox.md](firmware-sandbox.md).
 
 ## 1. Idea
@@ -10,7 +10,7 @@ Thunderbolt e USB4 non sono un nuovo tipo di dispositivo. Sono **trasporti**: de
 - Un SSD o una GPU esterna, a tunnel aperto, è un normale dispositivo PCIe dietro una porta con hotplug.
 - Quindi il lavoro ha due metà:
   1. **PCIe con hotplug e protezione del DMA.** Vale per tutto: slot dei server, ExpressCard, Thunderbolt, USB4. È fatta (§3 e §4).
-  2. **Il router.** Va comandato per scoprire i dispositivi e aprire i tunnel. È il passo successivo (§5).
+  2. **Il router.** Va comandato per scoprire i dispositivi e aprire i tunnel. È scritto, da provare su PC veri (§5).
 
 ## 2. Generazioni a confronto
 
@@ -77,21 +77,30 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 
 ### Dispositivi già collegati all'avvio
 
-Con la voce «protezione DMA», chi è attaccato a una presa esterna già all'accensione vale come appena inserito.
+Con la protezione accesa, chi è attaccato a una presa esterna già all'accensione vale come appena inserito.
 
 - **Chi è esterno:** le porte che il firmware dichiara (`ExternalFacingPort`, letto dall'AML) e le porte con slot dei controller Thunderbolt di Intel.
 - **Quando:** prima di ogni driver PCI (`pcie::early`). La IOMMU nega il DMA a quei bus, e i driver di avvio non li vedono. Quando parte la scrivania, dischi, dock e USB ricevono la loro finestra.
-- **Senza una IOMMU sicura:** restano spenti, tastiera del dock compresa. Si riavvia con la voce normale.
+- **Senza una IOMMU sicura** (PC che non ce l'ha, spenta nel BIOS, o voce «senza protezione DMA»): valgono come interni, e il log avvisa. Spegnerli toglierebbe tastiera e disco a chi usa un dock. Chi arriva **dopo** l'avvio resta bloccato.
 - **Schermo su una scheda esterna:** la scheda resta accesa, perché è lì che si vede il sistema, ma non fa DMA. Il resto di quel dock non parte.
-- **Voce normale:** nulla cambia, valgono come interni. Il log avvisa.
-- **Sistema avviato da un SSD Thunderbolt o da una chiavetta nel dock:** con la protezione quel disco è esterno. Non si monta da solo e le impostazioni non si salvano: **usa la voce normale**. Non provato.
+- **HaikuOS installato su un SSD esterno:** GRUB passa al kernel il GUID della partizione da cui è partito. Il disco che ce l'ha si monta come uno interno, ma sempre dalla sua finestra, e gli aggiornamenti lo trovano. Il GUID è casuale: un disco estraneo non può fingersi quello di sistema.
+  - Dopo S3 il disco si ricollega prima che qualcuno lo usi. A una richiesta di rimozione (pulsante dello slot) resta acceso.
+  - Se con la protezione accesa il disco non risponde, il kernel lo dice e non crea un sistema nuovo su un altro disco vuoto.
+  - Staccare il cavo a sistema acceso equivale a togliere il disco di sistema: non provato.
+- **Chiavetta live nel dock:** il sistema è già tutto in memoria. I file grandi (modelli dell'IA) si leggono dalla chiavetta quando arriva: non provato.
 
-Prova: `test-pcie-avvio.sh`, con una tabella ACPI fatta come quella dei portatili (`porte-esterne.py`).
+Prove: `test-avvio-esterno.sh` (installazione vera su un SSD esterno, UEFI e BIOS) e `test-pcie-avvio.sh`, con una tabella ACPI fatta come quella dei portatili (`porte-esterne.py`).
 
 ### Come si accende
 
-Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce normale la IOMMU resta spenta e ogni dispositivo inserito resta bloccato.
+È accesa di serie, con la voce **«HaikuOS»** (dal 31/12/2026). Nessun PC vero l'ha ancora provata: per questo ci sono due uscite.
 
+- **Da sola:** GRUB conta gli avvii in `haiku_dma` (`grubenv`), e il kernel azzera il conto quando c'è la scrivania, o la richiesta della password dei dischi. Dopo due avvii di fila non riusciti, il terzo parte senza protezione e un avviso lo dice. Anche spegnere il PC due volte durante l'avvio conta. Non copre un blocco che arriva dopo la scrivania, né uno schermo nero con il sistema in piedi.
+- **A mano:** «HaikuOS (senza protezione DMA)» vale per quell'avvio. Dopo lo spegnimento automatico compare «HaikuOS (riprova la protezione DMA)».
+
+Dalla ISO e dalla chiavetta non si conta: c'è solo la voce a mano. **Chi ha già HaikuOS installato** non cambia: gli aggiornamenti non riscrivono GRUB, quindi resta spenta finché non si reinstalla.
+
+- **Solo se serve:** la IOMMU si accende sui computer con almeno una porta PCIe dove si collega a sistema acceso, o se un driver isolato la chiede. Senza, non cambia nulla.
 - **Intel e AMD:** la stessa voce accende VT-d o AMD-Vi, secondo la tabella ACPI che trova (DMAR o IVRS).
 - **Interni:** passaggio diretto se tutte le unità lo sanno fare (su AMD sempre), altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
 - **Firmware:** se ha lasciato accese le sue protezioni (code, interrupt rimappati, zone protette), si spengono prima di passare alle nostre.
@@ -102,12 +111,12 @@ Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce 
 
 1. Crea la ISO con `x86/scripts/mkiso.sh` e scrivila su una chiavetta (`install-usb.sh`). Dalla chiavetta i dischi interni non si montano e non si scrivono.
 2. Nel BIOS accendi VT-d (Intel) o IOMMU (AMD: «Auto» può voler dire spenta). Su un portatile cerca anche «Kernel DMA Protection».
-3. Scegli la voce «protezione DMA, in prova».
-4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese` (o `AMD-Vi`), e su Intel `interrupt rimappati`. Se c'è `[avviso] IOMMU: un'unità … non parte`, il sistema va avanti senza protezione e gli esterni restano bloccati.
-5. Controlla schermo, tastiera, rete e audio: un problema che con la voce normale non c'è viene dalla IOMMU.
+3. Avvia la voce «HaikuOS».
+4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese` (o `AMD-Vi`), e su Intel `interrupt rimappati`. Se c'è `[avviso] IOMMU: un'unità … non parte`, il sistema va avanti senza protezione.
+5. Controlla schermo, tastiera, rete e audio: un problema che con «senza protezione DMA» non c'è viene dalla IOMMU.
 6. Collega un SSD o un dock e guarda se compare in Dischi.
 
-Se qualcosa non va basta riavviare con la voce normale: la scelta non si salva.
+Se qualcosa non va, riavvia con «HaikuOS (senza protezione DMA)»: la scelta a mano non si salva.
 
 ### Dopo la sospensione
 
@@ -170,7 +179,7 @@ Chi apre i tunnel è il **connection manager**:
 | Dove sta | Computer | In HaikuOS |
 |---|---|---|
 | nel firmware | PC Intel: Alpine Ridge, Titan Ridge, Maple Ridge, integrati da Ice Lake a Meteor Lake | sì, mai provato su un PC vero |
-| nel sistema | AMD con USB4, Intel da Lunar Lake, Barlow Ridge (Thunderbolt 5) | da fare: il controller viene riconosciuto e il comando `thunderbolt` lo dice |
+| nel sistema | AMD con USB4, Intel da Lunar Lake, Barlow Ridge (Thunderbolt 5) | scritto ma **spento** (feature `usb4` del kernel) finché non è provato su un PC vero; senza, il comando `thunderbolt` lo dice |
 | nel sistema | Mac con Thunderbolt 2 | solo all'accensione ([thunderbolt.md](thunderbolt.md)) |
 
 ### PC Intel: il firmware apre, la persona decide
@@ -184,7 +193,7 @@ Chi apre i tunnel è il **connection manager**:
 
 Regole:
 
-- **Senza IOMMU il permesso non parte.** Il comando dice di riavviare con «HaikuOS (protezione DMA, in prova)». Schermi e USB del dock non passano da qui.
+- **Senza IOMMU il permesso non parte.** Il comando dice di accendere VT-d o IOMMU nel BIOS. Schermi e USB del dock non passano da qui.
 - Con livello `none` il BIOS lascia aprire tutto al firmware. Resta il blocco del DMA: senza IOMMU il dispositivo è spento.
 - Il permesso vale finché il dispositivo resta attaccato. Un altro nella stessa presa deve chiederlo di nuovo.
 - Dopo S3 si riparte da capo: il firmware ridice che cosa è attaccato.
@@ -192,6 +201,28 @@ Regole:
 - Non si aspetta mai: un giro ogni 50 ms. Un firmware che non risponde a tre tentativi si lascia stare.
 
 **Prova:** QEMU non ha un controller Thunderbolt. `x86/scripts/test-thunderbolt.sh` ne mette uno finto in memoria condivisa, col firmware in uno script: avviso, permesso, SSD letto, staccato, S3, di nuovo tutto; e senza IOMMU nessun permesso. `cargo test` in `tbolt/` prova rifiuti, scadenze, catene, messaggi rotti e firmware muto. I numeri dei registri vengono dalla lettura del driver di Linux, non da un controller vero.
+
+### USB4: apre tutto il sistema
+
+`tbolt/src/usb4.rs`, comandato dallo stesso modulo `pc`. Si accende compilando il kernel con `KERNEL_FEATURES="iommu usb4"`.
+
+1. **Prima guarda.** Se uno schermo acceso dal firmware passa dal controller, non tocca niente: nessun driver video del sistema saprebbe riaccenderlo.
+2. **Poi chiede.** Il firmware cede il comando con `_OSC` di `\_SB` (`Aml::usb4_control`). Se vieta il PCIe o l'USB 3, quelli non si aprono. Senza `_OSC` non c'è nessuno a cui chiedere.
+3. **Azzera.** I collegamenti lasciati dal firmware si chiudono: anche un disco già attaccato ha bisogno del permesso.
+4. **Accende i router** uno a uno, fino a sei in catena, e unisce le due corsie del cavo.
+5. **USB 3 da solo**, come una presa USB. **PCIe solo col permesso**, con le regole di sopra; in una catena, prima quello più vicino al computer.
+
+Va anche coi dispositivi Thunderbolt 3 attaccati a una presa USB4: per loro si apre solo il PCIe.
+
+Limiti:
+
+- **Schermi**: quelli attaccati attraverso USB4 o Thunderbolt dopo l'avvio non si accendono. Servono prima driver video che li riconoscano. Quelli collegati direttamente, anche da USB-C, non passano da qui.
+- Il dispositivo si chiama col suo numero (`USB4 8086:0b26`): il nome scritto dentro di lui non si legge ancora.
+- Niente risparmio energetico del cavo, niente rete fra due computer.
+- Il collegamento PCIe esteso di Thunderbolt 5 non si usa: va alla velocità di prima.
+- Il numero di posti in memoria di ogni percorso viene da ciò che il router chiede; coi Thunderbolt 3 è fisso.
+
+**Prova:** `cargo test` in `tbolt/` usa una rete di router finti che rifiuta i passi fuori ordine: catene, scambi, avvisi falsi, firmware che nega. `x86/scripts/test-usb4.sh` mette la stessa rete davanti al kernel vero in QEMU: USB 3, permesso, SSD letto, staccato, S3, di nuovo tutto; e senza IOMMU niente PCIe.
 
 ### Livelli di sicurezza
 
@@ -212,7 +243,7 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 
 | In QEMU | Solo su hardware reale |
 |---|---|
-| ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`) | NHI, router, tunnel |
+| ECAM, bridge, capability; dialogo col firmware Thunderbolt, con un controller finto (`test-thunderbolt.sh`), router USB4 finti (`test-usb4.sh`) | NHI, router, tunnel |
 | Hotplug nativo (`pcie-root-port`, `device_add`, `device_del`) | Rimozione a sorpresa staccando il cavo |
 | IOMMU VT-d e AMD-Vi, finestre, interrupt falsi, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
@@ -221,6 +252,6 @@ Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh
 
 ## 7. Prossimi passi, in ordine
 
-1. **Prova su PC veri**, Intel e AMD, della voce «protezione DMA» (§4). Se regge, diventa quella normale.
-2. **Connection manager nel sistema** (AMD con USB4, Intel da Lunar Lake, Thunderbolt 5): scoperta dei router e tunnel PCIe a macchina accesa. Sui PC Intel precedenti c'è il driver del firmware (§5), da provare su un PC vero.
+1. **Prova su PC veri**, Intel e AMD, della protezione accesa di serie (§4).
+2. **Prova del gestore USB4** (§5) su un PC AMD o Intel recente: se regge, si accende da sé. Poi gli schermi, quando un driver video li riconosce.
 3. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.

@@ -11,11 +11,19 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use haiku_desk::input::Dito;
+use haiku_gamepad::nav::Nav;
+use haiku_touch::apple::{Switch, Trackpad};
 use haiku_usb::hub::Hub;
 
 use crate::pci;
 use crate::usbatom::Port;
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_PORT, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+
+/// L'ultimo tasto premuto su una tastiera di Apple (µs): i palmi sul trackpad.
+pub static TYPED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Il rapporto feature 2 che chiede i dati grezzi ai trackpad nuovi.
+pub const NEW_MODE: [u8; 2] = [2, 1];
 
 /// Un'interfaccia HID boot: endpoint interrupt IN con il suo anello.
 struct Ep {
@@ -25,8 +33,10 @@ struct Ep {
     mouse: bool,
     /// Di Apple: i tasti speciali del Mac (`mac.rs`).
     apple: bool,
-    /// Trackpad del MacBook in modalità grezza.
-    pad: Option<alloc::boxed::Box<haiku_usb::trackpad::Pad>>,
+    /// Trackpad Apple coi dati grezzi delle dita.
+    pad: Option<alloc::boxed::Box<Trackpad>>,
+    /// La sua interfaccia.
+    intf: u8,
     /// Schermo a tocco o puntatore assoluto, coi report suoi e non quelli boot.
     touch: Option<alloc::boxed::Box<crate::usbtouch::Touch>>,
     /// Tasti multimediali (interfaccia HID in più della tastiera): report descriptor e tasti giù.
@@ -74,8 +84,13 @@ struct Host {
     /// Fotocamere e telefoni con la sessione aperta.
     ptps: Vec<crate::usbptp::Ptp>,
     prints: Vec<crate::usbprint::Printer>,
+    /// Controller di gioco.
+    pads: Vec<crate::usbpad::Pads>,
+    /// I tasti rimasti giù di un controller staccato, da lasciare.
+    up: Vec<Nav>,
     /// Telefoni col debug USB, anche quelli che sono già in `ptps`.
     phones: Vec<crate::usbadb::Phone>,
+    serials: Vec<crate::usbser::Ser>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -98,8 +113,6 @@ struct State {
     media: VecDeque<u16>,
     louder: u16,
     again: u64,
-    /// Il decodificatore aspetta pacchetti mouse da 4 byte (rotella).
-    wheel: bool,
     /// Ultimo rapporto della tastiera (una sola tastiera alla volta).
     last_kbd: [u8; 8],
     /// Configurazione PCI dei controller durante S3.
@@ -117,17 +130,12 @@ pub fn repeat(ritardo_ms: u32, al_secondo: u32) {
     EVERY.store(1_000_000 / al_secondo.max(1), Relaxed);
 }
 
-/// C'è un trackpad che conta le dita?
-pub fn trackpad() -> bool {
-    state().is_some_and(|s| s.hosts.iter().any(|h| h.devs.iter().any(|d| d.1.iter().any(|e| e.pad.is_some()))))
-}
-
-/// Le scelte delle Impostazioni › Trackpad.
-pub fn scelte(c: haiku_usb::trackpad::Scelte) {
+/// Le scelte delle Impostazioni › Trackpad, per ogni touchpad che conta le dita: qui, dietro il T2 e su I2C.
+/// Vero se ce n'è uno.
+pub fn scelte(c: haiku_touch::pad::Scelte) -> bool {
     let pads = state().into_iter().flat_map(|s| s.hosts.iter_mut()).flat_map(|h| h.devs.iter_mut()).flat_map(|d| d.1.iter_mut());
-    for p in pads.filter_map(|e| e.pad.as_mut()) {
-        p.scelte = c;
-    }
+    let usb = pads.filter_map(|e| e.pad.as_mut()).map(|p| p.scelte(c)).count() > 0;
+    usb | crate::bce::scelte(c) | crate::i2chid::scelte(c)
 }
 
 fn state() -> Option<&'static mut State> {
@@ -149,9 +157,18 @@ const SET1: [u8; 98] = [
 /// Modificatori del byte 0: Ctrl, Shift, Alt, Win a sinistra, poi a destra.
 const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
+/// Chi non legge (un gioco, l'installazione) non fa crescere la coda: si ricomincia da capo.
+fn metti(dita: &mut VecDeque<Dito>, e: Dito) {
+    if dita.len() >= 256 {
+        dita.clear();
+        dita.push_back(Dito::Via);
+    }
+    dita.push_back(e);
+}
+
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), dita: VecDeque::new(), held: 0, at: 0, media: VecDeque::new(), louder: 0, again: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), dita: VecDeque::new(), held: 0, at: 0, media: VecDeque::new(), louder: 0, again: 0, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -159,16 +176,6 @@ impl State {
             self.q.push_back((0xE0, false));
         }
         self.q.push_back((code & 0x7F | (up as u8) << 7, false));
-    }
-
-    /// Un tasto da un controller, con la ripetizione dei tasti veri.
-    fn pad(&mut self, code: u8, up: bool) {
-        self.key(code, up);
-        if !up {
-            (self.held, self.at) = (code, crate::timer::now_us() + DELAY.load(Relaxed) as u64);
-        } else if self.held == code {
-            self.held = 0;
-        }
     }
 
     fn keyboard(&mut self, new: [u8; 8], apple: bool) {
@@ -201,12 +208,33 @@ impl State {
                 if apple && new[0] == 0 && crate::mac::key(u) {
                     continue;
                 }
+                if apple {
+                    TYPED.store(crate::timer::now_us(), Relaxed);
+                }
                 self.key(code(u), false);
                 self.held = code(u);
                 self.at = crate::timer::now_us() + DELAY.load(Relaxed) as u64;
             }
         }
         self.last_kbd = new;
+    }
+
+    /// Un controller di gioco usato come tastiera e mouse.
+    fn nav(&mut self, n: Nav) {
+        match n {
+            Nav::Mouse(m) => self.mouse(&m),
+            Nav::Key(k, up) => {
+                self.key(k, up);
+                // Le frecce si ripetono, come sulla tastiera.
+                if matches!(k, 0xC8 | 0xD0 | 0xCB | 0xCD) {
+                    if !up {
+                        (self.held, self.at) = (k, crate::timer::now_us() + DELAY.load(Relaxed) as u64);
+                    } else if self.held == k {
+                        self.held = 0;
+                    }
+                }
+            }
+        }
     }
 
     /// I tasti multimediali passati da `old` a `new` (bit di `hid::MEDIA`), come quelli della tastiera.
@@ -226,46 +254,43 @@ impl State {
         }
     }
 
-    fn mouse(&mut self, r: &[u8]) {
-        // Tre dita: come i tasti di macOS, ⌃↑ e ⌃←/→ (li traduce la scrivania).
-        use haiku_usb::trackpad::{DESTRA, SINISTRA, SU};
-        // Il bit alto dice «col prefisso E0».
-        let gesto: &[u8] = match r[0] & (SU | SINISTRA | DESTRA) {
-            SU => &[0x1D, 0x48 | 0x80],
-            SINISTRA => &[0x1D, 0x4B | 0x80],
-            DESTRA => &[0x1D, 0x4D | 0x80],
+    /// Un rapporto dai gesti di un touchpad (`haiku_touch::pad`), tradotto in quello che la scrivania conosce.
+    fn gesture(&mut self, r: &[u8; 4]) {
+        use haiku_touch::pad::{PINCH, SIDE, TO_LEFT, TO_RIGHT, UP};
+        // Tre dita: come i tasti di macOS, ⌃↑ e ⌃←/→. Il bit alto dice «col prefisso E0».
+        let gesto: &[u8] = match r[0] & (UP | TO_LEFT | TO_RIGHT) {
+            UP => &[0x1D, 0x48 | 0x80],
+            TO_LEFT => &[0x1D, 0x4B | 0x80],
+            TO_RIGHT => &[0x1D, 0x4D | 0x80],
             _ => &[],
         };
-        for &c in gesto {
-            self.key(c, false);
+        gesto.iter().for_each(|&c| self.key(c, false));
+        gesto.iter().rev().for_each(|&c| self.key(c, true));
+        // Il pizzico è Ctrl e rotella; di lato è Maiusc e rotella, come su ogni sistema.
+        let with = match r[0] & (PINCH | SIDE) {
+            0 => None,
+            _ if !WHEEL.load(Relaxed) => return,
+            SIDE => Some(0x2A),
+            _ => Some(0x1D),
+        };
+        if let Some(k) = with {
+            self.key(k, false);
         }
-        for &c in gesto.iter().rev() {
-            self.key(c, true);
+        self.mouse(r);
+        if let Some(k) = with {
+            self.key(k, true);
         }
-        // Il pizzico del trackpad arriva alla scrivania come Ctrl e rotella.
-        let pizzico = r[0] & haiku_usb::trackpad::PIZZICO != 0 && self.wheel;
-        if pizzico {
-            self.key(0x1D, false);
-        }
-        // Di lato è Maiusc e rotella, come su ogni sistema.
-        let lato = r[0] & haiku_usb::trackpad::DI_LATO != 0 && self.wheel;
-        if lato {
-            self.key(0x2A, false);
-        }
+    }
+
+    fn mouse(&mut self, r: &[u8]) {
         let (dx, dy) = (r[1] as i8, (r[2] as i8).saturating_neg());
         let b0 = 0x08 | r[0] & 7 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
         for b in [b0, dx as u8, dy as u8] {
             self.q.push_back((b, true));
         }
-        if self.wheel {
+        if WHEEL.load(Relaxed) {
             let z = r.get(3).map_or(0, |&w| (w as i8).saturating_neg().clamp(-8, 7));
             self.q.push_back((z as u8 & 0x0F, true));
-        }
-        if pizzico {
-            self.key(0x1D, true);
-        }
-        if lato {
-            self.key(0x2A, true);
         }
     }
 }
@@ -273,7 +298,7 @@ impl State {
 impl Host {
     fn new(hc: Hc) -> Host {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        Host { id: NEXT.fetch_add(1, Relaxed), hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), phones: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { id: NEXT.fetch_add(1, Relaxed), hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), pads: Vec::new(), up: Vec::new(), phones: Vec::new(), serials: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -319,7 +344,10 @@ impl Host {
             }
         }
         while let Some(k) = self.devs.iter().position(|d| d.0.port == p) {
-            let (d, _eps) = self.devs.remove(k);
+            let (d, mut eps) = self.devs.remove(k);
+            for p in eps.iter_mut().filter_map(|e| e.pad.as_mut()) {
+                p.release(&mut |m| self.up.push(Nav::Mouse(m)));
+            }
             self.hc.disable(d);
         }
         while let Some(k) = self.cams.iter().position(|c| c.d.port == p) {
@@ -344,13 +372,22 @@ impl Host {
             let c = self.prints.remove(k);
             self.hc.free_slot(c.d.slot);
         }
+        while let Some(k) = self.pads.iter().position(|c| c.d.port == p) {
+            let mut c = self.pads.remove(k);
+            c.gone(&mut |n| self.up.push(n));
+            self.hc.free_slot(c.d.slot);
+        }
+        while let Some(k) = self.serials.iter().position(|c| c.d.port == p) {
+            let c = self.serials.remove(k);
+            self.hc.free_slot(c.d.slot);
+        }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
             crate::usbnet::stop(&mut self.hc, n.1);
         }
         while let Some(k) = self.radios.iter().position(|r| r.0 == p) {
             let r = self.radios.remove(k);
-            crate::ar9271::stop(&mut self.hc, r.1, false);
+            crate::wifi::stop(&mut self.hc, r.1, false);
             crate::btusb::stop(&mut self.hc, r.1);
         }
         // La scheda la toglie il motore, che poi libera lo slot.
@@ -394,7 +431,10 @@ impl State {
         // Una scheda di rete ferma si spegne e si riaccende.
         let moved = moved || host.nets.iter().any(|n| n.0 == p && n.2.load(Relaxed));
         if seen && (!on || moved) {
+            // I tasti che un controller di gioco teneva giù tornano su.
             host.drop_at(p);
+            let nav = core::mem::take(&mut host.up);
+            nav.into_iter().for_each(|n| self.nav(n));
             // I tasti che aveva giù non restano premuti.
             self.held = 0;
             self.keyboard([0; 8], false);
@@ -411,12 +451,13 @@ impl State {
         host.seen.insert(p);
         // Al primo giro qualche dispositivo non risponde.
         let Some(d) = host.open(p).or_else(|| host.open(p)) else { return };
+        let player = host.pads.iter().map(|p| p.count()).sum::<usize>() as u8 + crate::btusb::players();
         let mut sound = |host: &mut Host, d, c| {
             let here = Arc::new(AtomicBool::new(true));
             host.sounds.push((p, here.clone()));
             self.sounds.push((host.id, d, c, here));
         };
-        match attach(&mut host.hc, d) {
+        match attach(&mut host.hc, d, player) {
             Some(Found::Hid(d, eps)) => host.devs.push((d, eps)),
             Some(Found::Hub(x)) => {
                 host.moved.extend((1..=x.hub.ports as usize).map(|q| place(x.d.slot, q)));
@@ -435,7 +476,9 @@ impl State {
                 host.phones.extend(x);
             }
             Some(Found::Phone(x)) => host.phones.push(x),
+            Some(Found::Serial(x)) => host.serials.push(x),
             Some(Found::Print(c)) => host.prints.push(c),
+            Some(Found::Pads(c)) => host.pads.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
@@ -470,7 +513,7 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
             4 if len >= 9 => cur = (x[5] == 3 && x[6] == 1 && matches!(x[7], 1 | 2)).then_some((x[2], x[7] == 2)),
             5 if len >= 7 && x[2] & 0x80 != 0 && x[3] & 3 == 3 => {
                 if let Some((intf, mouse)) = cur.take() {
-                    let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 64) as u32;
+                    let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 1024) as u32;
                     ifs.push((intf, mouse, x[2], mps, x[6]));
                 }
             }
@@ -491,6 +534,8 @@ enum Found {
     Ptp(crate::usbptp::Ptp, Option<crate::usbadb::Phone>),
     Phone(crate::usbadb::Phone),
     Print(crate::usbprint::Printer),
+    Pads(crate::usbpad::Pads),
+    Serial(crate::usbser::Ser),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
@@ -520,7 +565,7 @@ fn hub(hc: &mut Hc, mut d: Dev, e: haiku_usb::desc::Endpoint, config: u8) -> Opt
 }
 
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse), un hub, una rete o una webcam.
-fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
+fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
     let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
@@ -533,11 +578,31 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         crate::usbatom::record(f, pl, &[]);
         return hub(hc, d, e, c[5]).map(Found::Hub);
     }
+    // Controller di gioco. Quelli conosciuti prima di tutto: qualcuno fa anche tastiera e mouse, o audio.
+    // Quelli che si descrivono da sé dopo gli schermi a tocco, e mai al posto di una tastiera.
+    let pads = plan.as_ref().map(|(f, _)| haiku_gamepad::find((f.dev.vendor, f.dev.product), &c)).unwrap_or_default();
+    let (mine, plain): (Vec<_>, Vec<_>) = pads.into_iter().partition(|p| !p.kind.described());
+    let game = |hc: &mut Hc, d: Dev, v: &[haiku_gamepad::Found]| {
+        let Some((f, pl)) = plan.as_ref().filter(|_| !v.is_empty()) else { return Err(d) };
+        let p = crate::usbpad::open(hc, d, c[5], (f.dev.vendor, f.dev.product), v, player)?;
+        crate::usbatom::record(f, pl, &[]);
+        Ok(Found::Pads(p))
+    };
+    d = match game(hc, d, &mine) {
+        Ok(p) => return Some(p),
+        Err(d) => d,
+    };
     if let Some((f, pl)) = &plan {
         if let Some((at, t, fields)) = crate::usbtouch::find(hc, &mut d, &c) {
             crate::usbatom::record(f, pl, &[]);
             return boot(hc, d, &c, &boot_ifs(&c), None, Some((at, t, fields)));
         }
+    }
+    if boot_ifs(&c).is_empty() {
+        d = match game(hc, d, &plain) {
+            Ok(p) => return Some(p),
+            Err(d) => d,
+        };
     }
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
@@ -586,6 +651,15 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         } else if crate::usbsnd::is_audio(&c) && !crate::usbatom::has_video(pl) {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
+            // Prima il disco, se c'è anche quello: un dispositivo qui fa una cosa sola.
+            let port = f.config().ok().and_then(|c| haiku_usb::serial::find((f.dev.vendor, f.dev.product), &c));
+            if let Some(port) = port.filter(|_| !crate::usbatom::has_disk(pl)) {
+                crate::usbatom::record(f, pl, &[]);
+                match crate::usbser::attach(hc, d, c[5], port, f.product.as_str()) {
+                    Ok(s) => return Some(Found::Serial(s)),
+                    Err(x) => d = x,
+                }
+            }
             return crate::usbatom::activate(hc, d, f, pl).map(Found::Disk);
         }
     }
@@ -634,13 +708,13 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     let hs = d.high();
     let mut eps = Vec::new();
     let mut cfg = Vec::new();
-    for (k, &(_, mouse, addr, mps, int)) in ifs.iter().enumerate() {
+    for (k, &(intf, mouse, addr, mps, int)) in ifs.iter().enumerate() {
         let ring = Ring::new(d.at(EP_RING[k]));
         cfg.push((addr, 7, mps, crate::xhci::interval(hs, int), ring.base() as u64));
-        let pad = apple.filter(|_| mouse).and_then(haiku_usb::trackpad::pad).map(alloc::boxed::Box::new);
+        let pad = apple.filter(|_| mouse).and_then(Trackpad::new).map(alloc::boxed::Box::new);
         // Accanto a uno schermo a tocco ognuno ha lo spazio di un suo report.
         let buf = (d.at(DEV_BUF) + if pad.is_some() { 0x200 } else if touch.is_some() { crate::usbtouch::MAX_REPORT * k } else { 64 * k }) as u64;
-        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, touch: None, media: None });
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, intf, touch: None, media: None });
     }
     // Con la sola tastiera il secondo anello è libero: i tasti multimediali stanno in un'interfaccia a parte.
     let extra = (apple.is_none() && touch.is_none() && ifs.len() == 1 && !ifs[0].1).then(|| haiku_usb::hid::extra_if(c, &[ifs[0].0])).flatten();
@@ -648,7 +722,7 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
         let ring = Ring::new(d.at(EP_RING[1]));
         cfg.push((addr, 7, mps, crate::xhci::interval(hs, int), ring.base() as u64));
         let buf = (d.at(DEV_BUF) + 64) as u64;
-        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse: false, apple: false, pad: None, touch: None, media: Some((Vec::new(), 0)) });
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse: false, apple: false, pad: None, intf: extra.map_or(0, |e| e.0), touch: None, media: Some((Vec::new(), 0)) });
     }
     if !hc.configure(&mut d, config, &cfg) {
         hc.disable(d);
@@ -656,8 +730,11 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     }
     for (k, e) in eps.iter_mut().enumerate() {
         // Il trackpad grezzo; se non ci sta, resta un mouse come gli altri.
-        if e.pad.as_ref().is_some_and(|p| p.switch) && !raw_mode(hc, &mut d) {
-            e.pad = None;
+        // Un modello nuovo può rispondere più tardi: ci si riprova al primo rapporto, che è da mouse.
+        if let Some(s) = e.pad.as_ref().map(|p| p.switch) {
+            if !raw_mode(hc, &mut d, s, e.intf) && s == Switch::Old {
+                e.pad = None;
+            }
         }
         if let Some(m) = &mut e.media {
             if let Some((intf, .., n)) = extra {
@@ -681,19 +758,31 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     Some(Found::Hid(d, eps))
 }
 
-/// Trackpad del MacBook: nel rapporto feature 0 il primo byte a 1 chiede i dati grezzi.
-fn raw_mode(hc: &mut Hc, d: &mut Dev) -> bool {
-    if hc.control(d, 0xA1, 0x01, 0x0300, 0, 8) != Some(8) {
-        return false;
+/// Chiede i dati grezzi al trackpad (`haiku_touch::apple`).
+fn raw_mode(hc: &mut Hc, d: &mut Dev, s: Switch, intf: u8) -> bool {
+    match s {
+        Switch::None => true,
+        // Prima il modo mouse (8) e poi quello grezzo (1): dopo un reset uno solo non sempre basta.
+        Switch::Old => [8, 1].into_iter().all(|m| {
+            if hc.control(d, 0xA1, 0x01, 0x0300, 0, 8) != Some(8) {
+                return false;
+            }
+            hc.ctrl_buf_mut(8)[0] = m;
+            let ok = hc.control(d, 0x21, 0x09, 0x0300, 0, 8).is_some();
+            crate::blkdev::wait_until(1_000, || false);
+            ok
+        }),
+        Switch::New => {
+            hc.ctrl_buf_mut(2).copy_from_slice(&NEW_MODE);
+            hc.control(d, 0x21, 0x09, 0x0302, intf as u16, 2).is_some()
+        }
     }
-    hc.ctrl_buf_mut(8)[0] = 1;
-    hc.control(d, 0x21, 0x09, 0x0300, 0, 8).is_some()
 }
 
 impl Ep {
     fn len(&self) -> u32 {
         match (&self.pad, &self.touch) {
-            (Some(_), _) => haiku_usb::trackpad::BUF as u32,
+            (Some(_), _) => haiku_touch::apple::BUF as u32,
             (_, Some(t)) => t.len,
             _ if self.media.is_some() => 64,
             _ => 8,
@@ -789,7 +878,7 @@ pub fn sounds() -> bool {
 pub fn radios() {
     for (h, d, c, id) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
         if crate::ar9271::is(id) {
-            crate::ar9271::start(h, d, &c);
+            crate::wifi::start(h, d, &c);
         } else {
             crate::btusb::start(h, d, &c, id);
         }
@@ -809,7 +898,7 @@ pub fn sleep() {
             crate::usbnet::stop(&mut h.hc, n.1);
         }
         for r in core::mem::take(&mut h.radios) {
-            crate::ar9271::stop(&mut h.hc, r.1, true);
+            crate::wifi::stop(&mut h.hc, r.1, true);
             crate::btusb::stop(&mut h.hc, r.1);
         }
     }
@@ -833,11 +922,20 @@ pub fn hc<R>(i: usize, f: impl FnOnce(&mut Hc) -> R) -> Option<R> {
     state()?.hosts.iter_mut().find(|h| h.id == i).map(|h| f(&mut h.hc))
 }
 
+fn always() -> &'static mut State {
+    // SAFETY: solo il core 0 legge l'ingresso.
+    unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) }
+}
+
+/// Rapporto dai gesti di un touchpad di un altro driver.
+pub fn gesture(r: [u8; 4]) {
+    always().gesture(&r);
+}
+
 /// Rapporto boot da un altro driver (tastiera e trackpad del T2, `bce.rs`). Crea lo stato se
 /// non c'erano dispositivi xHCI.
 pub fn feed(mouse: bool, r: &[u8]) {
-    // SAFETY: solo il core 0 legge l'ingresso.
-    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    let s = always();
     match (mouse, r.len()) {
         (_, 0..=2) => {}
         (true, _) => s.mouse(r),
@@ -848,6 +946,14 @@ pub fn feed(mouse: bool, r: &[u8]) {
         }
     }
 }
+
+/// Un controller di gioco Bluetooth usato come tastiera e mouse.
+pub fn feed_nav(n: Nav) {
+    always().nav(n);
+}
+
+/// Vale anche per chi arriva dopo: lo stato può nascere più tardi, da `feed`.
+static WHEEL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Un tasto del suono (tastiere e cuffie Bluetooth), giù o su.
 pub fn feed_media(usage: u16, down: bool) {
@@ -877,9 +983,19 @@ pub fn media() -> Option<u16> {
 
 /// Il decodificatore della scrivania vuole pacchetti mouse da 4 byte.
 pub fn set_wheel(on: bool) {
-    if let Some(s) = state() {
-        s.wheel = on;
-    }
+    WHEEL.store(on, Relaxed);
+}
+
+/// Ci sono byte già pronti: vanno presi prima di altri, per non spezzare un pacchetto.
+pub fn queued() -> bool {
+    state().is_some_and(|s| !s.q.is_empty())
+}
+
+/// Dito su uno schermo: da qui, o da uno su I2C (`i2chid.rs`).
+pub fn tocca(e: Dito) {
+    // SAFETY: come in `feed`.
+    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    metti(&mut s.dita, e);
 }
 
 /// Prossimo evento di uno schermo a tocco. Li raccoglie `byte`, che va chiamata prima.
@@ -891,11 +1007,13 @@ pub fn dito() -> Option<Dito> {
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
         crate::bce::poll();
+        crate::i2chid::poll();
+        crate::usbbus::poll();
         if let Some(s) = state() {
             poll(s);
         }
         radios();
-        crate::ar9271::tick();
+        crate::wifi::tick();
         crate::btusb::tick();
     }
     state()?.q.pop_front()
@@ -923,7 +1041,15 @@ fn poll(s: &mut State) {
                 p.event(&host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.serials.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&host.hc, &e);
+                continue;
+            }
             if let Some(p) = host.prints.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&mut host.hc, &e);
+                continue;
+            }
+            if let Some(p) = host.pads.iter_mut().find(|p| p.d.slot == e.slot()) {
                 p.event(&mut host.hc, &e);
                 continue;
             }
@@ -947,15 +1073,15 @@ fn poll(s: &mut State) {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA del trackpad, `got` byte scritti dal controller.
                     let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
-                    pad.feed(r, crate::timer::now_us(), |m| out.push(m));
+                    pad.typing(TYPED.load(Relaxed));
+                    pad.feed(r, crate::timer::now_us(), &mut |m| out.push(m));
                 }
                 ep.ring.push(ep.buf, ep.len(), TRB_NORMAL << 10 | ISP | IOC);
                 host.hc.ring_db(d.slot, ep.dci);
-                out.into_iter().for_each(|m| s.mouse(&m));
+                out.into_iter().for_each(|m| s.gesture(&m));
                 continue;
             }
             let len = ep.len();
-            let (mut tasti, mut n) = ([(0, false); 7], 0);
             if let Some((desc, down)) = &mut ep.media {
                 let mut new = None;
                 if matches!(e.code(), 1 | 13) {
@@ -970,27 +1096,31 @@ fn poll(s: &mut State) {
                 new.into_iter().for_each(|new| s.media(old, new));
                 continue;
             }
+            let mut boot = None;
             if let Some(t) = &mut ep.touch {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA di questo endpoint, `MAX_REPORT` byte; il controller ha finito di scriverlo.
                     let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
-                    // I controller diventano tasti, con la ripetizione dei tasti veri.
-                    let pad = t.tasti(r, |code, up| {
-                        tasti[n] = (code, up);
-                        n += 1;
-                    });
-                    if !pad { t.report(r, |x| {
-                        // Chi non legge (un gioco, l'installazione) non fa crescere la coda: si ricomincia da capo.
-                        if s.dita.len() >= 256 {
-                            s.dita.clear();
-                            s.dita.push_back(Dito::Via);
-                        }
-                        s.dita.push_back(x);
-                    }); }
+                    boot = t.boot(r);
+                    if boot.is_none() {
+                        t.report(r, |x| metti(&mut s.dita, x));
+                    }
                 }
                 ep.ring.push(ep.buf, len, TRB_NORMAL << 10 | ISP | IOC);
                 host.hc.ring_db(d.slot, ep.dci);
-                tasti[..n].iter().for_each(|&(code, up)| s.pad(code, up));
+                if cfg!(feature = "usb-test") {
+                    match &boot {
+                        Some(crate::usbtouch::Boot::Keys(k)) => trace(false, k),
+                        Some(crate::usbtouch::Boot::Mouse(v)) => v.iter().for_each(|m| trace(true, m)),
+                        _ => {}
+                    }
+                }
+                match boot {
+                    Some(crate::usbtouch::Boot::Keys(k)) => s.keyboard(k, false),
+                    Some(crate::usbtouch::Boot::Mouse(v)) => v.iter().for_each(|m| s.mouse(m)),
+                    Some(crate::usbtouch::Boot::Media(old, new)) => s.media(old, new),
+                    _ => {}
+                }
                 continue;
             }
             let mut r = [0u8; 8];
@@ -1011,16 +1141,22 @@ fn poll(s: &mut State) {
         }
     }
     let now = crate::timer::now_us();
-    let mut inerzia = Vec::new();
+    let (mut nav, mut gesti) = (Vec::new(), Vec::new());
+    crate::usbadb::tick();
     for h in &mut s.hosts {
-        for pad in h.devs.iter_mut().flat_map(|d| d.1.iter_mut()).filter_map(|e| e.pad.as_mut()) {
-            pad.tick(now, |m| inerzia.push(m));
+        for p in &mut h.pads {
+            p.tick(&mut h.hc, now, &mut |n| nav.push(n));
         }
-    }
-    inerzia.into_iter().for_each(|m| s.mouse(&m));
-    for h in &mut s.hosts {
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);
+        }
+        for (d, eps) in &mut h.devs {
+            for e in eps {
+                let Some(p) = &mut e.pad else { continue };
+                if p.tick(now, &mut |m| gesti.push(m)) && !raw_mode(&mut h.hc, d, p.switch, e.intf) {
+                    p.switch = Switch::None;
+                }
+            }
         }
         for p in &mut h.phones {
             p.tick(&h.hc, now);
@@ -1032,6 +1168,8 @@ fn poll(s: &mut State) {
             }
         }
     }
+    nav.into_iter().for_each(|n| s.nav(n));
+    gesti.into_iter().for_each(|m| s.gesture(&m));
     for h in 0..s.hosts.len() {
         s.look(h);
     }
@@ -1075,6 +1213,11 @@ pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -
     Some(f(&mut h.hc, m))
 }
 
+/// Tutti i controller di gioco attaccati.
+pub fn pads(f: impl FnMut(&mut crate::usbpad::Pads)) {
+    state().into_iter().flat_map(|s| &mut s.hosts).flat_map(|h| &mut h.pads).for_each(f);
+}
+
 /// Tutte le stampanti attaccate, ognuna con il suo controller.
 pub fn prints(mut f: impl FnMut(&mut Hc, &mut crate::usbprint::Printer)) {
     for h in state().into_iter().flat_map(|s| &mut s.hosts) {
@@ -1096,6 +1239,15 @@ pub fn phones(mut f: impl FnMut(&mut Hc, &mut crate::usbadb::Phone)) {
     for h in state().into_iter().flat_map(|s| &mut s.hosts) {
         for p in &mut h.phones {
             f(&mut h.hc, p);
+        }
+    }
+}
+
+/// Tutte le seriali USB, ognuna con il suo controller.
+pub fn serials(mut f: impl FnMut(&mut Hc, &mut crate::usbser::Ser)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for c in &mut h.serials {
+            f(&mut h.hc, c);
         }
     }
 }

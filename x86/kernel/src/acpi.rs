@@ -159,6 +159,7 @@ pub fn suspend() -> bool {
     crate::pcie::sleep();
     crate::tbolt::sleep();
     crate::usbhid::sleep();
+    crate::wifi::sleep();
     crate::snd::sleep();
     // Dopo unimem, che può ancora scrivere sul disco di scambio. Al risveglio ripartono al primo uso.
     crate::blkdev::sleep();
@@ -180,6 +181,7 @@ pub fn suspend() -> bool {
         crate::tbolt::wake();
         crate::gpus::wake();
         crate::snd::wake();
+        crate::wifi::wake();
         crate::usbhid::wake();
         crate::unimem::wake();
         crate::nic::start_core(crate::smp::count());
@@ -190,6 +192,7 @@ pub fn suspend() -> bool {
     crate::idt::init();
     crate::microcode::wake();
     crate::spectre::cpu_init();
+    crate::pstate::cpu_init();
     crate::linux::init();
     crate::kpti::cpu_init(0);
     crate::paging::pat_wc();
@@ -203,6 +206,8 @@ pub fn suspend() -> bool {
     crate::snd::wake();
     crate::usbhid::wake();
     crate::input::wake(ps2);
+    crate::i2chid::wake();
+    crate::wifi::wake();
     crate::smp::restart();
     crate::unimem::wake();
     crate::nic::start_core(crate::smp::count());
@@ -212,7 +217,7 @@ pub fn suspend() -> bool {
 
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
-    crate::ar9271::halt();
+    crate::wifi::halt();
     crate::blkdev::sleep();
     unsafe {
         outb(0xCF9, 0x06);

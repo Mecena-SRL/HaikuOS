@@ -133,6 +133,7 @@ impl Programma {
         if self.davanti != 0 && s.clip != *cx.clip {
             s.clip.clone_from(cx.clip);
         }
+        r.davanti = self.davanti != 0;
         r.step(cx.fs, 10_000_000);
         self.suona(cx.now_ms.wrapping_sub(prima));
         let Some(r) = &mut self.run else { return };
@@ -206,7 +207,8 @@ impl Programma {
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
         if matches!(origine, haiku_pkg::Origin::Linux | haiku_pkg::Origin::Mac) {
-            env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
+            // `udev` non c'è: i controller di gioco SDL li cerca da sé in `/dev/input`.
+            env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0"), ("SDL_JOYSTICK_DISABLE_UDEV", "1")].map(|(k, v)| (k.into(), v.into())));
         }
         if windows {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.

@@ -1,5 +1,9 @@
 //! I file grandi del sistema (`sistema/`): app, caratteri, voce. Arrivano in coda al kernel (`__pak`,
 //! dove comincia la BSS) e vanno spostati subito sopra lo stack, dove restano (docs/file-di-sistema.md).
+use crate::mem;
+use alloc::vec::Vec;
+use core::mem::ManuallyDrop;
+use haiku_scarta::lzma;
 use haiku_sistema::{intestazione, LEN};
 
 extern "C" {
@@ -32,7 +36,27 @@ extern "C" fn pacco_sposta() {
 /// Il pacco, se è quello di questo kernel.
 pub fn monta() -> bool {
     // SAFETY: RAM tolta all'allocatore (`mem::first_free_page`): dopo `pacco_sposta` nessuno ci scrive.
-    haiku_sistema::monta(unsafe { core::slice::from_raw_parts(posto(), LEN) })
+    haiku_sistema::monta(unsafe { core::slice::from_raw_parts(posto(), LEN) }, scioglie)
+}
+
+/// Un file del pacco, sciolto per sempre. Con poca RAM l'heap è di 2 MB: va nelle pagine fisiche.
+fn scioglie(p: u8, b: &[u8], n: usize) -> Option<&'static [u8]> {
+    if mem::big_heap() {
+        return lzma::esatti(p, b, n, n).map(|v| &*v.leak());
+    }
+    let pagine = (n + lzma::AVANZO).div_ceil(4096);
+    let ordine = pagine.next_power_of_two().trailing_zeros() as usize;
+    let da = mem::alloc_pages(ordine)?;
+    // SAFETY: pagine nostre, in identità. Lo spazio basta sempre, quindi il vettore non cresce, e `ManuallyDrop`
+    // non lo rende all'heap, da cui non viene.
+    let mut o = ManuallyDrop::new(unsafe { Vec::from_raw_parts(da as *mut u8, 0, pagine * 4096) });
+    let ok = lzma::esatti_in(p, b, n, &mut o);
+    // Quello che avanza dell'ultima potenza di due, o tutto.
+    for i in if ok { n.div_ceil(4096) } else { 0 }..1 << ordine {
+        mem::free_pages(da + (i as u64) * 4096, 0);
+    }
+    // SAFETY: `n` byte scritti, in pagine che nessuno libera più.
+    ok.then(|| unsafe { core::slice::from_raw_parts(da as *const u8, n) })
 }
 
 /// Il pacco come sta in coda a `kernel.bin`: per l'installer, che lo ricompone.

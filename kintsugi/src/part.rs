@@ -181,9 +181,9 @@ impl BlockDevice for Slice {
     }
 }
 
-/// Il dispositivo contiene superblocchi Kintsugi (un pool, su disco intero o partizione).
+/// Il dispositivo contiene superblocchi Kintsugi (un pool, su disco intero o partizione), anche cifrati.
 pub fn has_pool(d: &mut dyn BlockDevice) -> bool {
-    !crate::io::Io::scan_sbs(d).is_empty()
+    crate::velo::veiled(d) || !crate::io::Io::scan_sbs(d).is_empty()
 }
 
 /// Posto del dispositivo nel suo pool (indice in `Pool::devices`), dal suo superblocco più recente.

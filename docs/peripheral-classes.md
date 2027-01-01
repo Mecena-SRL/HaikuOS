@@ -29,7 +29,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | Webcam | UVC 1.1 e 1.5 | YUY2 e MJPEG, scelta di formato e frame, Probe/Commit, controlli standard | Unità di estensione (XU) vendor, flussi H.264, camere a infrarossi |
 | Fotocamere e telefoni | PTP (ISO 15740), MTP | DeviceInfo, elenco memorie e oggetti, info oggetto | Scatto remoto e live view (quasi tutti vendor), estensioni MTP; limiti dei telefoni **da verificare** |
 | Audio USB | UAC 1.0 e 2.0 | Suonare e registrare ([audio.md](audio.md)): terminali, unità, clock, flussi PCM, frequenze, ritorno degli endpoint asincroni, muto e volume | UAC3, DSD, mixer interni |
-| Touch | HID pagina 0x0D | Touchscreen e touchpad HID: dita, id, X, Y, palmo, modo ibrido | Touch su I2C-HID (serve ACPI), penne Wacom e simili con report vendor |
+| Touch | HID pagina 0x0D | Touchscreen e touchpad HID: dita, id, X, Y, palmo, modo ibrido; gesti del touchpad (`pad.rs`) e trasporto I2C (`i2chid/`) | Penne Wacom e simili con report vendor |
 | Android | ADB (classe 0xFF, sottoclasse 0x42, protocollo 1) | Comandi, file presi e mandati, installazione di app (§11) | Consenso della persona sul telefono; inoltro delle porte, schermo e log continuo non fatti |
 | Link cable Game Boy | Nessuno: seriale sincrona a 8 bit | Scambio di byte con un adattatore che parla HLINK | Un adattatore con firmware dedicato: non esiste uno standard **da verificare** |
 
@@ -41,7 +41,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su, `Pointer` assoluto, modo del dispositivo | 11 |
-| `adb/` | messaggi, `Host` (CNXN, AUTH, flussi), `client` (comandi e file), `rsakey` (chiave del computer, col crate `rsa`), interfaccia USB | 17 |
+| `adb/` | messaggi, `Host` (CNXN, AUTH, flussi), `client` (comandi e file), `rsakey` (chiave del computer, col crate `rsa`), interfaccia USB | 18 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
 | `uvc/` | **già su main** (PR #795, usato dall'app fotocamera). Non toccato qui | — |
 
@@ -52,7 +52,7 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 - **Stampa.** Le posizioni dei campi dell'intestazione PWG (1796 byte) vengono dalla struttura `cups_page_header2_t` e dalla PWG 5102.4: non provate su una stampante. URF non ha una specifica pubblica ufficiale: l'intestazione di 32 byte e le parole chiave (`W8`, `SRGB24`, `RS300-600`) sono da codice noto. Il PackBits è provato solo contro il nostro decodificatore. IPP-over-USB: due interfacce (richieste e stati) e l'URI `ipp://localhost/ipp/print` sono convenzioni, da verificare.
 - **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, miniature. Oggetti oltre 4 GB rifiutati.
 - **UAC.** Il driver è `haudio/src/usb.rs`; provato con schede finte e in QEMU, mai con una vera.
-- **Touch.** Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535. Un solo report di tocco per dispositivo. Un campo tiene al massimo 8 usage.
+- **Touch.** `haiku-hid` dà un campo per usage, l'applicazione che lo contiene e la misura fisica in micrometri (solo centimetri e pollici). Un solo report di tocco per dispositivo.
 - **ADB.** La chiave pubblica è confrontata con quella che calcola il vero `adb` (`adb pubkey`). La firma e il protocollo sono provati con un telefono finto che va bene anche al vero `adb`, mai con un telefono vero.
 - **Game Boy.** Il cavo ha un clock di 8192 Hz (un byte ogni 976 µs): un PC su USB non può rispondere in tempo. La parte in tempo reale deve stare nel firmware dell'adattatore. HLINK è una nostra proposta: non abbiamo verificato un protocollo comune tra gli adattatori aperti esistenti. Il comportamento a vuoto (il master legge 0xFF) è da Pan Docs, non misurato.
 - **Compilazione ARM a 32 bit.** `tools/check-archs.sh` usa `thumbv7em-none-eabi` (Cortex-M). Non copre ARMv7-A con istruzioni a 32 bit: **da verificare** se serve un quinto bersaglio.
@@ -195,9 +195,23 @@ Limiti:
 - Un telefono alla volta. Solo USB, niente rete.
 - Niente shell interattiva: ogni comando per conto suo. Un comando che non finisce mostra il testo solo alla fine.
 - Un file sta tutto in memoria. Niente cartelle intere.
-- La prima volta la scrivania si ferma mentre prepara la chiave: circa 6 secondi in QEMU senza accelerazione. Su un computer vero è **da misurare**.
+- La chiave nasce una volta sola, su un altro core, da un seme della casualità del kernel: qualche secondo in QEMU senza accelerazione, **da misurare** su un computer vero. Con un core solo la scrivania aspetta. Su un processore senza RDRAND la qualità del seme è **da verificare** (`rng.rs`).
 - Un telefono che fa da modem USB resta alla rete: lì `adb` non c'è.
 
 Prove: `desk/tests/shell.rs` (`comando_adb`); `x86/scripts/test-adb.sh` in QEMU con `usb-telefono-finto.py`.
 
 **Da verificare**: mai provato un telefono vero.
+
+## 12. Controller di gioco nel kernel x86-64
+
+`x86/kernel/src/usbpad.rs` li accende e li segue; i protocolli sono nel crate `gamepad/` ([driver-sources.md](driver-sources.md)). Molti non seguono la classe HID: si riconoscono da vendor e prodotto, o dalla classe dell'interfaccia per quelli Xbox. Solo a loro si mandano i comandi del loro protocollo. Uno sconosciuto conta solo se si descrive da sé, e non se è anche una tastiera o un mouse.
+
+- Le uscite partono una per volta, dopo la risposta di quella prima; le vibrazioni non più di una ogni 50 ms.
+- Un errore si riprova dieci volte, a un decimo di secondo l'una dall'altra.
+- Un controller staccato con un tasto giù lo lascia.
+
+Quelli Bluetooth li accende e li numera `btusb.rs`, e stanno nello stesso elenco (`usbpad::pads`).
+
+Prove: `gamepad/tests/pads.rs`, `bt/tests/{ingressi,host}.rs`, `cushion/tests/pad.rs`, `controller_windows` in `desk/tests/linux.rs`; `x86/scripts/test-controller.sh` in QEMU coi controller finti `usb-pad-finto.py`.
+
+**Da verificare**: mai provato un controller vero.

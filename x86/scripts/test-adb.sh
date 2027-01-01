@@ -24,18 +24,19 @@ else
 fi
 python3 scripts/usb-telefono-finto.py $D/a.sock --consenso 4 >$D/a.txt 2>&1 & A=$!
 python3 scripts/usb-telefono-finto.py $D/b.sock --vecchio --solo-adb >$D/b.txt 2>&1 & B=$!
-for _ in $(seq 50); do [ -S $D/a.sock ] && [ -S $D/b.sock ] && break; sleep 0.1; done
+python3 scripts/usb-telefono-finto.py $D/c.sock --muto >$D/c.txt 2>&1 & C=$!
+for _ in $(seq 50); do [ -S $D/a.sock ] && [ -S $D/b.sock ] && [ -S $D/c.sock ] && break; sleep 0.1; done
 timeout 280 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
   -smp 2 -m 768M -display none -no-reboot -serial file:$D/log -qmp unix:$D/qmp,server,nowait \
   -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 -device qemu-xhci,id=xhci \
-  -chardev socket,id=a,path=$D/a.sock -chardev socket,id=b,path=$D/b.sock >/dev/null 2>$D/qemu.err &
+  -chardev socket,id=a,path=$D/a.sock -chardev socket,id=b,path=$D/b.sock -chardev socket,id=c,path=$D/c.sock >/dev/null 2>$D/qemu.err &
 pid=$!
-trap 'kill $pid $A $B 2>/dev/null' EXIT
+trap 'kill $pid $A $B $C 2>/dev/null' EXIT
 sleep 1; kill -0 $pid 2>/dev/null || { echo "FALLITO avvio di QEMU:"; cat $D/qemu.err; exit 1; }
 for _ in $(seq 1 200); do grep -aqF -e "[desk] scrivania pronta" -e "[PANIC]" $D/log 2>/dev/null && break; sleep 0.5; done
 D=$D python3 - <<'P'
 import json, os, socket, time
-from PIL import Image
+from PIL import Image, ImageChops
 D = os.environ["D"]
 s = socket.socket(socket.AF_UNIX); s.connect(f"{D}/qmp"); f = s.makefile("rw"); f.readline()
 def cmd(c, a=None):
@@ -64,7 +65,12 @@ keys("meta_l"); time.sleep(0.5); [keys(c) for c in "terminale"]; time.sleep(0.5)
 scrivi("adb devices"); time.sleep(0.5)
 collega("a"); aspetta("log", "debug USB acceso"); time.sleep(1)
 open(f"{D}/prima.txt", "w").write(open(f"{D}/a.txt").read())  # collegato e basta: non deve aver detto niente
-scrivi("adb shell getprop ro.product.model"); aspetta("a.txt", "chiave di"); time.sleep(1); foto("1-consenso")
+scrivi("adb shell getprop ro.product.model"); time.sleep(0.8); foto("0-chiave")
+# La chiave nasce su un altro core: intanto l'Indice si apre.
+keys("meta_l"); time.sleep(1); foto("0-viva"); intanto = "chiave nuova" not in open(f"{D}/log", errors="replace").read(); keys("esc")
+d = ImageChops.difference(*(Image.open(f"{D}/0-{n}.png").convert("L") for n in ("chiave", "viva"))).point(lambda v: 255 * (v > 20)).histogram()[255]
+open(f"{D}/viva.txt", "w").write(f"{'intanto' if intanto else 'dopo'} {'mossa' if d > 50000 else 'ferma'} {d}\n")
+aspetta("a.txt", "chiave di"); time.sleep(1); foto("1-consenso")
 aspetta("a.txt", "getprop"); time.sleep(1)
 scrivi("adb shell non-esiste; echo codice"); time.sleep(1)
 scrivi("adb pull /sdcard/grande.bin"); aspetta("a.txt", "apre sync:"); time.sleep(6)
@@ -83,6 +89,9 @@ cmd("device_del", {"id": "ua"}); aspetta("log", "staccato un dispositivo", 2); t
 collega("b"); aspetta("log", "debug USB acceso", 3); time.sleep(1)
 scrivi("adb shell echo vecchio"); aspetta("b.txt", "apre shell:echo vecchio"); time.sleep(1.5)
 scrivi("adb devices"); time.sleep(1); foto("3-fine")
+# Staccato mentre gli si chiedono le memorie: non si aspettano otto secondi.
+cmd("device_del", {"id": "ub"}); aspetta("log", "staccato un dispositivo", 3); time.sleep(1)
+collega("c"); aspetta("c.txt", "chiede le memorie"); cmd("device_del", {"id": "uc"}); aspetta("log", "staccato un dispositivo", 4)
 P
 grep -aE "^\[adb\]|^\[ptp\]|PANIC" $D/log; cat $D/a.txt
 echo "--- verifica ---"
@@ -93,6 +102,8 @@ ok "fotocamera e debug sullo stesso cavo" "t 'sessione aperta' log"
 ok "comando" "t 'getprop ro.product.model' a.txt"
 ok "file preso e rimandato, lungo uguale" "t 'ricevuto /sdcard/copia.bin 3000000' a.txt"
 ok "app mandata e installata" "grep -qE 'installato /data/local/tmp/haikuos.apk [1-9]' $D/a.txt"
+ok "la scrivania va avanti mentre nasce la chiave" "grep -q 'intanto mossa' $D/viva.txt"
+ok "staccato a metà di una richiesta: niente attesa" "t 'elenco fallito (Xfer(Io))' log && ! t 'Xfer(Timeout)' log"
 ok "chiave salvata: la seconda volta non chiede" "[ \$(grep -c 'chiave di' $D/a.txt) = 1 ] && t 'firma riconosciuta' a.txt"
 ok "dopo Ctrl+C il telefono si usa ancora" "t 'raw:echo dopo' a.txt"
 ok "telefono vecchio, senza fotocamera" "t 'apre shell:echo vecchio' b.txt"

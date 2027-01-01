@@ -23,6 +23,24 @@ fn prf_vettore_ieee() {
     );
 }
 
+/// Trama di gestione protetta: IEEE 802.11-2012, M.9.2.
+#[test]
+fn ccmp_gestione_protetta() {
+    let hex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+    let tk: [u8; 16] = hex("66ed21042f9f26d7115706e40414cf2e").try_into().unwrap();
+    let head = hex("c00000000200000001000200000000000200000000006000");
+    let mut f = [&head[..], &[0; 8], &[2, 0], &[0; 8]].concat();
+    let n = f.len() - 8;
+    let n = ccmp::encrypt(&tk, 0, 1, &mut f, n).unwrap();
+    assert_eq!(f[32..n], hex("1d07cafd0409bb8bafef"));
+    let ((a, b), pn) = ccmp::decrypt(&tk, None, &mut f[..n]).unwrap();
+    assert_eq!((&f[a..b], pn), (&[2u8, 0][..], 1));
+    // Le trame di controllo non si cifrano.
+    let mut c = [0u8; 64];
+    c[0] = 0xb4;
+    assert!(ccmp::encrypt(&tk, 0, 1, &mut c, 40).is_err());
+}
+
 #[test]
 fn ccmp_vettore_ieee() {
     // IEEE 802.11i, allegato H.6.4.

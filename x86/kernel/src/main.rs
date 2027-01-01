@@ -29,7 +29,7 @@ mod e820;
 mod mem;
 mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova", feature = "prova-s3"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -52,6 +52,8 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod pstate;
+mod sdhci;
 mod fusione;
 mod gpus;
 mod vgpu;
@@ -59,9 +61,16 @@ mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
+mod iwlwifi;
+mod mt7921;
+mod rtw89;
+mod fibra;
+mod wifi;
 mod btusb;
 mod vnet;
 mod e1000;
+mod ehci;
+mod r8169;
 mod nicpci;
 mod corelock;
 mod nic;
@@ -71,19 +80,24 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usb11;
+mod usbbus;
 mod usbradio;
 mod usbhid;
 mod usbadb;
 mod usbflow;
 mod usbprint;
+mod usbpad;
 mod usbtouch;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
+mod usbser;
 mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
+mod i2chid;
 mod bcmwl;
 mod xhci;
 mod nasd;
@@ -254,8 +268,10 @@ pub extern "C" fn kmain() -> ! {
         });
     }
     if let Some(on) = battery::ac() {
+        pstate::power(!on);
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    pstate::init();
     snd::init();
     let cores = smp::start();
     misure::parti();
@@ -508,7 +524,7 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(feature = "android-test")]
     linux::prova_android();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
-    kfs::boot();
+    kfs::boot(fbo.as_ref());
     kfs::clock(timer::now_us());
     #[cfg(feature = "prova-grandi")]
     grandi::prova();
@@ -568,7 +584,7 @@ pub extern "C" fn kmain() -> ! {
             #[cfg(feature = "prova-s3")]
             {
                 #[cfg(feature = "radio-test")]
-                ar9271::test_s3(true);
+                wifi::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
                 let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
@@ -578,11 +594,16 @@ pub extern "C" fn kmain() -> ! {
                 sleep();
                 microcode::report(cores);
                 blkdev::selftest(); // i dischi, dopo che hanno perso corrente
+                // Il file system di sistema, che può stare su un disco esterno.
+                if kfs::write("/sistema/prova-s3", b"dopo il risveglio") {
+                    kfs::sync();
+                    console::puts(if kfs::read("/sistema/prova-s3").as_deref() == Some(b"dopo il risveglio") { "[acpi] file system: scritto e riletto dopo S3\n" } else { "[ERRORE] file system dopo S3\n" });
+                }
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
                 #[cfg(feature = "radio-test")]
-                ar9271::test_s3(false);
+                wifi::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();
@@ -605,6 +626,7 @@ pub extern "C" fn kmain() -> ! {
                 desk::run_fuori(&f);
                 desk::run(Some(&f));
             }
+            update::started();
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);
             let (lw, lh) = (f.w / f.scale, f.h / f.scale);
             let mut shell = haiku_gui::Shell::new(&ICONS, lw, lh);

@@ -24,10 +24,11 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 9] = [
+    let files: [(&str, &[u8]); 10] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
         ("boot/kernel.bin.sig", b"firma"),
+        ("boot/kernel32.bin", b"k32"),
         ("boot/kernel32.bin.sig", b"firma32"),
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
@@ -35,7 +36,7 @@ fn installa_su_disco_vuoto() {
         ("BIOS/mbr.bin", &[0xEB; 440]),
         ("BIOS/core.bin", &big[..70_000]),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 9);
+    assert_eq!(install::untar(&tar(&files)).len(), 10);
     let mut steps = Vec::new();
     install::install(&d, &install::untar(&tar(&files)), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
@@ -69,7 +70,15 @@ fn installa_su_disco_vuoto() {
     e.tried = Some(b'a');
     slots::write(&d, &e).unwrap();
     assert_eq!(slots::confirm(&d), Ok(slots::Confirm::RolledBack(b'a')));
-    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None });
+    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None, dma: None });
+    // Protezione DMA: i tentativi di GRUB si azzerano solo se era accesa, e chi conferma uno slot non li tocca.
+    for (dma, on, off, then) in [(b'1', true, false, None), (b'2', true, false, None), (b'2', false, false, Some(b'2')), (b'n', false, true, Some(b'n')), (b'n', true, false, None)] {
+        slots::write(&d, &slots::Env { slot: b'b', tried: Some(b'b'), dma: Some(dma), ..Default::default() }).unwrap();
+        slots::confirm(&d).unwrap();
+        assert_eq!(slots::read(&d).unwrap().dma, Some(dma));
+        assert_eq!(slots::started(&d, on), off);
+        assert_eq!(slots::read(&d).unwrap().dma, then);
+    }
     if Command::new("mtype").arg("--version").output().is_err() {
         return; // senza mtools: solo la tabella
     }
@@ -148,7 +157,7 @@ fn procedura_guidata() {
     w.handle(Act::Field(0));
     w.handle(Act::Next);
     assert_eq!(w.step, Step::Confirm);
-    let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into(), cover: None };
     assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto, user, 0)));
     w.step = Step::Done;
     assert_eq!(w.handle(Act::Next), Some(Cmd::Reboot));
@@ -188,7 +197,7 @@ fn partizione_unica_e_accanto() {
 fn utente_e_lingua_nel_pool() {
     use kintsugi::{BlockDevice, Pool};
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
-    let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into(), cover: None };
     install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
@@ -200,6 +209,53 @@ fn utente_e_lingua_nel_pool() {
     assert!(a.needs_login() && a.by_name("admin").is_none());
     assert!(a.login("ivan", "segreta", 100).is_ok());
     assert!(a.login("ivan", "sbagliata", 200).is_err());
+}
+
+/// «Cifra il disco»: nasce già tutto cifrato, si apre con la password dell'utente o con la chiave di recupero, e
+/// sul disco non resta niente di leggibile.
+#[test]
+fn installa_su_disco_cifrato() {
+    use haiku_disks::layout::Screen;
+    use haiku_disks::wizard::{Act, Step, Wizard};
+    let mut w = Wizard::new(vec![]);
+    (w.step, w.cifra, w.ia) = (Step::User, Some(false), Some((false, true)));
+    w.handle(Act::Field(4));
+    w.handle(Act::Field(5));
+    assert_eq!((w.cifra, w.ia), (Some(true), Some((true, true))));
+    // Dalla tastiera: Tab fino alla scelta, spazio la cambia; le lettere non finiscono nel nome.
+    for a in [Act::Tab, Act::Tab, Act::Tab, Act::Char(' '), Act::Char('x'), Act::Erase, Act::Take(1)] {
+        w.handle(a);
+    }
+    assert_eq!((w.field, w.cifra, w.user.name.as_str()), (4, Some(true), ""));
+    (w.user.name, w.user.password, w.again) = ("ivan".into(), "segreta".into(), "segreta".into());
+    assert!(w.problem().is_some_and(|p| p.contains("8 caratteri")));
+    // Sulla PSP nemmeno sei righe finiscono sotto i pulsanti.
+    for s in [Screen { w: 480, h: 272 }, Screen { w: 1280, h: 800 }] {
+        let r = haiku_disks::wizard::regions(&w, s);
+        let rows: Vec<_> = r.iter().filter(|x| matches!(x.1, Act::Field(_))).map(|x| x.0).collect();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.windows(2).all(|p| p[0].y + p[0].h < p[1].y) && rows[5].y + rows[5].h <= r[0].0.y, "{rows:?}");
+    }
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let recovery = haiku_accounts::recovery::format(&[7; 15]);
+    let kdf = kintsugi::argon2::Params { t: 1, m: 8, p: 1 };
+    let u = install::Setup { english: false, name: "ivan".into(), password: "segreta1".into(), cover: Some(install::Cover { recovery: recovery.clone(), kdf, hint: vec![1, 0, 0] }) };
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
+    assert!(install::dati(&d, None).is_err() && install::dati(&d, Some("sbagliata")).is_err());
+    let key = haiku_accounts::recovery::normalize(&recovery).unwrap();
+    for s in ["segreta1", &key] {
+        let mut p = install::dati(&d, Some(s)).unwrap();
+        let c = p.cover().unwrap();
+        assert!(c.on && c.done == c.total, "niente da convertire: {c:?}");
+        let fs = p.find("root").unwrap();
+        assert_eq!(p.read_file(fs, "/Library/Language").unwrap(), b"it\n");
+    }
+    let (t, _) = Table::read(&d).unwrap();
+    let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
+    let raw = sector::read(&d, p.first, p.sectors()).unwrap();
+    for word in [&b"Accounts"[..], b"Language", b"ivan", b"argon2"] {
+        assert!(!raw.windows(word.len()).any(|x| x == word), "{word:?} in chiaro");
+    }
 }
 
 #[test]
@@ -277,4 +333,15 @@ fn volume_sigillato_dallo_slot() {
     assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), bad);
     let v = p.verify().unwrap();
     assert!(v.errors.is_empty() && v.leaked == 0 && v.free_but_used == 0, "{v:?}");
+}
+
+#[test]
+fn firma_senza_il_suo_file() {
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let mut files: Vec<(&str, &[u8])> = vec![("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/nvfw.tar.sig", b"firma")];
+    let go = |f: &[(&str, &[u8])]| install::install(&d, f, b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {});
+    assert!(go(&files).unwrap_err().contains("boot/nvfw.tar"));
+    // I firmware arrivano da un altro modulo (installmode.rs).
+    files.push(("boot/nvfw.tar", b"fw"));
+    go(&files).unwrap();
 }

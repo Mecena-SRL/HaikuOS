@@ -6,6 +6,11 @@ use alloc::vec::Vec;
 /// Servizi: tastiere e simili, casse.
 pub const HID: u16 = 0x1124;
 pub const SINK: u16 = 0x110B;
+/// Chi è: produttore e modello, coi numeri di USB se `SOURCE` è 2.
+pub const PNP: u16 = 0x1200;
+pub const VENDOR: u16 = 0x0201;
+pub const PRODUCT: u16 = 0x0202;
+pub const NUMBERS: u16 = 0x0205;
 /// Il descrittore HID.
 pub const DESCRIPTORS: u16 = 0x0206;
 
@@ -47,6 +52,12 @@ pub fn attribute(answer: &[u8], id: u16) -> Option<(u8, &[u8])> {
         }
         None
     })
+}
+
+/// Produttore e modello, se sono numeri di USB.
+pub fn who(answer: &[u8]) -> Option<(u16, u16)> {
+    let n = |id| attribute(answer, id).filter(|v| v.0 == 1).map(|v| num(v.1) as u16);
+    (n(NUMBERS) == Some(2)).then_some((n(VENDOR)?, n(PRODUCT)?))
 }
 
 /// Il descrittore dei rapporti (0x22) nell'attributo `DESCRIPTORS`.

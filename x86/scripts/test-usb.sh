@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # USB a atomi di protocollo e porte seriali in QEMU (docs/atomic-protocols.md, §9).
-# xHCI con tastiera, mouse, disco USB (immagine da 1 MB), un adattatore seriale FTDI (vendor:
-# atomo grezzo) e una scheda audio USB. COM1-3 presenti, COM4 assente. Poi, a scrivania aperta, la
+# xHCI con tastiera, mouse, disco USB (immagine da 1 MB), un adattatore seriale FTDI (la
+# apre `test-usb-seriale.sh`) e una scheda audio USB. COM1-3 presenti, COM4 assente. Poi, a scrivania aperta, la
 # tastiera si stacca e se ne collega un'altra a un secondo controller, vuoto all'avvio.
 # Compila con la feature `usb-test`, poi rimette l'immagine normale.
 set -uo pipefail
@@ -67,6 +67,13 @@ print(cmd({"execute": "device_add", "arguments": {"driver": "usb-kbd", "bus": "v
 time.sleep(2)
 key("b")
 time.sleep(0.5)
+# Un hub con una tastiera dietro, attaccato a macchina accesa; poi via l'hub, e lei con lui.
+print(cmd({"execute": "device_add", "arguments": {"driver": "usb-hub", "bus": "vuoto.0", "port": "3", "id": "hub"}}))
+print(cmd({"execute": "device_add", "arguments": {"driver": "usb-kbd", "bus": "vuoto.0", "port": "3.2", "usb_version": 1, "id": "tre"}}))
+time.sleep(3)
+key("c")
+cmd({"execute": "device_del", "arguments": {"id": "hub"}})
+time.sleep(1)
 EOF
 kill "$QEMU_PID" 2>/dev/null
 wait "$QEMU_PID" 2>/dev/null
@@ -94,7 +101,7 @@ check $L "[usb] piano if 0 mass storage: pronto - controllo bulk-in bulk-out msc
 check $L "[usb] disco USB: \"QEMU\" \"QEMU HARDDISK\", 2048 blocchi da 512 byte"
 check $L "[usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta HAIKUUSB"
 check $L "[usb] piano if 0 vendor: pronto - controllo bulk-in bulk-out grezzo"
-check $L "nessun significato assegnato"
+check $L "[ok] seriale usb1 \"QEMU USB SERIAL\" (Ftdi)"
 check $L "audio: riconosciuto, non attivo"
 check $L "[usb-reg] haiku-usb-registro 1"
 check $L "[usb-reg] usb 0627:0001"
@@ -104,6 +111,10 @@ check $L "[usb-hid] tastiera: rapporto 00 00 04"
 check $L "[usb-hid] mouse: rapporto"
 check $L "[usb] staccato un dispositivo"
 check $L "[usb-hid] tastiera: rapporto 00 00 05"
+# Porta 3 del bus di QEMU: per il controller è la 7, dopo le quattro USB 3.
+check $L "[ok] hub USB alla porta 7: 8 porte"
+check $L "[usb-hid] tastiera: rapporto 00 00 06"
+if [ "$(grep -acF "[usb] staccato un dispositivo" $L)" -ge 2 ]; then echo "OK    hub staccato"; else echo "FALLITO hub staccato"; fail=1; fi
 if grep -aqF "[PANIC]" $L; then echo "FALLITO panico"; fail=1; fi
 # Immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1

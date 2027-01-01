@@ -83,5 +83,5 @@ check "\[ok\] audio HDA virtuale: 2 porte"
 if grep -aqE "ERRORE|\[errore\]|PANIC" "$LOG"; then echo "FALLITO errori nel seriale"; fail=1; fi
 
 boot muto
-check "nessun tablet virtio-input: la scrivania si vede ma non si comanda"
+check "niente per comandare la scrivania: mouse e tastiera USB si possono collegare adesso"
 exit $fail

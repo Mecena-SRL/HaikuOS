@@ -41,6 +41,8 @@ const ARRIVE_US: u64 = 1_000_000;
 const SWITCH_US: u64 = 500_000;
 /// Finestra di un controller USB esterno: 4 MB (2^10 pagine), per lui e per ciò che ha attaccato.
 const USB_ORDER: usize = 10;
+/// Attesa massima all'avvio e dopo S3 per ciò che è già attaccato. **Da verificare** con dock veri.
+const SETTLE_US: u64 = 8_000_000;
 const MAX_PORTS: usize = 16;
 const MAX_DEVS: usize = 12;
 /// Pagine che un dispositivo esterno può vedere in tutto: 4 MB.
@@ -312,7 +314,8 @@ fn nhi(f: &Function) -> bool {
 
 /// Prima di ogni driver PCI: le porte rivolte all'esterno del computer si chiudono, con ciò che hanno già
 /// attaccato. Quei bus non sono dei driver di avvio e non fanno DMA; `init` poi li tratta come appena inseriti.
-/// Solo se la protezione è richiesta: con la voce normale non si potrebbe usarli, e si dice soltanto.
+/// Dove la IOMMU manca, o non è sicura per quella porta, ciò che è già attaccato resta interno, con un avviso: spegnerlo
+/// toglierebbe tastiera e disco a chi usa un dock. Chi arriva dopo resta bloccato.
 pub fn early() {
     let s = st();
     scan(s);
@@ -327,9 +330,10 @@ pub fn early() {
     for (i, f) in ports {
         let below: Vec<Bdf> = s.topo.as_slice().filter(|g| (f.secondary..=f.subordinate).contains(&g.bdf.bus)).map(|g| g.bdf).collect();
         let who = format!("porta {} rivolta all'esterno, {} dispositivi", name(f.bdf), below.len());
-        if !iommu::wanted() {
+        let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
+        if !(iommu::wanted() && iommu::init() && covered(root, &f) && iommu::deny_buses(f.secondary, f.subordinate)) {
             if !below.is_empty() {
-                log(format!("[avviso] PCIe: {}: senza la voce «protezione DMA» valgono come interni\n", who));
+                log(format!("[avviso] PCIe: {}: senza protezione DMA valgono come interni\n", who));
             }
             continue;
         }
@@ -337,17 +341,9 @@ pub fn early() {
         let open = [bar::mem_window(r(reg::MEM_WINDOW)), bar::pref_window(r(reg::PREF_WINDOW), r(reg::PREF_BASE_HI), r(reg::PREF_LIMIT_HI))];
         let screen = crate::fb::map_span().is_some_and(|(at, _)| open.iter().flatten().any(|w| (w.0..w.1).contains(&at)));
         pci::set_external(f.secondary, f.subordinate);
-        let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
-        let safe = iommu::init() && covered(root, &f) && iommu::deny_buses(f.secondary, f.subordinate);
-        if !safe {
-            for d in below.iter().chain([&f.bdf]) {
-                command(&mut s.cfg, *d, 0, reg::CMD_MASTER);
-            }
-        }
         log(format!(
-            "[ok] PCIe: {}: chiusa prima dei driver, {}{}{}\n",
+            "[ok] PCIe: {}: chiusa prima dei driver, DMA negato dalla IOMMU{}{}\n",
             who,
-            if safe { "DMA negato dalla IOMMU" } else { "bus master spento" },
             if screen { ", lo schermo è lì e resta acceso" } else { "" },
             if f.hotplug_port() { "" } else { ", senza hotplug: ciò che c'è resta spento" },
         ));
@@ -415,6 +411,10 @@ pub fn init() {
     }
     #[cfg(feature = "pcie-test")]
     test::run();
+    // Già attaccati da fuori all'accensione: pronti prima del file system, che può stare su uno di loro.
+    if !s.outside.is_empty() {
+        settle(|| false);
+    }
 }
 
 /// Almeno una porta hotplug può dare finestre DMA: ciò che si collega da fuori può funzionare.
@@ -562,6 +562,26 @@ pub fn wake(slept: bool) {
         arm(&mut s.cfg, &mut p, known);
         s.ports[i] = Some(p);
     }
+    // Il disco di sistema deve esserci prima che qualcuno lo usi.
+    if hotdisk::missing() {
+        settle(|| !hotdisk::missing());
+        if hotdisk::missing() {
+            puts("[ERRORE] disco di sistema esterno non ritrovato dopo S3\n");
+        }
+    }
+}
+
+/// Aspetta che ciò che è già attaccato alle porte arrivi, o che `ok` sia vero; al massimo 8 secondi.
+fn settle(ok: impl Fn() -> bool) {
+    let start = timer::now_us();
+    while !ok() && timer::now_us() < start + SETTLE_US {
+        poll();
+        // Due giri bastano a vedere chi c'è; poi si aspetta solo chi sta arrivando.
+        if timer::now_us() > start + 3 * POLL_US && st().ports.iter().flatten().all(|p| p.arriving.is_none()) {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Un passo degli slot: dopo un interrupt, o ogni 50 ms.
@@ -600,6 +620,12 @@ fn step(s: &mut State, p: &mut Port, now: u64) {
         // Prima si toglie ogni accesso, poi si parla con lo slot.
         Some(Event::RemoveRequested) => {
             log(format!("[hotplug] {}: richiesta di rimozione\n", name(d)));
+            if s.devs.iter().flatten().any(|x| below(p, x.f.bdf) && matches!(&x.hot, Some(Hot::Disk(k)) if k.system)) {
+                log(format!("[avviso] hotplug {}: c'è il disco di sistema, resta acceso\n", name(d)));
+                p.slot.leaving = false;
+                slot_control(&mut s.cfg, p, p.slot.power_on(ctl));
+                return;
+            }
             p.arriving = None;
             remove(s, p, true);
             slot_control(&mut s.cfg, p, p.slot.power_off(ctl));

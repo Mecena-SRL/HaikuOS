@@ -87,6 +87,8 @@ pub struct Bond {
     irk: Option<[u8; 16]>,
     /// Classico: il descrittore HID, che al ritorno non si chiede più.
     pub(crate) map: Vec<u8>,
+    /// Gamepad classico: produttore e modello.
+    pub(crate) id: Option<(u16, u16)>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -103,10 +105,11 @@ fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
 }
 
 impl Bond {
-    /// Una riga per il file: indirizzo, tipo, cosa è, chiavi, nome, descrittore.
+    /// Una riga per il file: indirizzo, tipo, cosa è, chiavi, nome, descrittore, e di un gamepad chi è.
     pub fn line(&self) -> String {
         let l = format!("{}\t{}\t{}\t{}\t{}\t{}", hex(&rev(self.addr)), self.kind, self.what as u8, hex(&self.key), self.irk.map_or(String::from("-"), |k| hex(&k)), self.name);
-        if self.map.is_empty() { l } else { l + "\t" + &hex(&self.map) }
+        let l = if self.map.is_empty() { l } else { l + "\t" + &hex(&self.map) };
+        self.id.filter(|_| !self.map.is_empty()).map_or(l.clone(), |(v, p)| format!("{l}\t{v:04x}{p:04x}"))
     }
 
     pub fn parse(l: &str) -> Option<Bond> {
@@ -126,13 +129,14 @@ impl Bond {
                 Some(_) => return None,
                 None => Vec::new(),
             },
+            id: f.next().and_then(unhex).map(|[a, b, c, d]| (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))),
         })
     }
 
-    pub(crate) fn classic(addr: [u8; 6], name: String, what: What, link_key: [u8; 16], map: Vec<u8>) -> Bond {
+    pub(crate) fn classic(addr: [u8; 6], name: String, what: What, link_key: [u8; 16], map: Vec<u8>, id: Option<(u16, u16)>) -> Bond {
         let mut key = [0; 26];
         key[10..].copy_from_slice(&link_key);
-        Bond { addr, kind: CLASSIC, name, what, key, irk: None, map }
+        Bond { addr, kind: CLASSIC, name, what, key, irk: None, map, id }
     }
 
     fn link_key(&self) -> Option<[u8; 16]> {
@@ -196,6 +200,11 @@ pub(crate) struct Shared {
     pub(crate) answer: Option<bool>,
     pub(crate) input: Vec<Input>,
     pub(crate) inputs: Inputs,
+    /// Un controller di gioco, che allora non fa da tastiera da sé, e quando gli si può mandare altro.
+    pub(crate) game: Option<haiku_gamepad::Dev>,
+    pub(crate) again: u64,
+    /// Numero di giocatore, da 0.
+    pub(crate) player: u8,
     /// Luci della tastiera volute.
     pub(crate) leds: u8,
     pub(crate) battery: Option<u8>,
@@ -283,6 +292,8 @@ pub struct Host {
     stale: Vec<[u8; 6]>,
     dirty: bool,
     pub input: VecDeque<Input>,
+    /// Controller di gioco che ci sono già per altre vie: i nostri si numerano dopo.
+    pub players: u8,
     /// Tasti premuti sulle cuffie.
     pub keys: Vec<Key>,
 }
@@ -316,6 +327,7 @@ impl Host {
             stale: Vec::new(),
             dirty: false,
             input: VecDeque::new(),
+            players: 0,
             keys: Vec::new(),
         };
         h.call_all();
@@ -673,6 +685,15 @@ impl Host {
         }
     }
 
+    /// I controller di gioco collegati.
+    pub fn pads(&mut self, mut f: impl FnMut([u8; 6], &mut haiku_gamepad::Dev)) {
+        for c in &self.conns {
+            if let Some(g) = &mut c.link.b.borrow_mut().game {
+                f(c.who, g);
+            }
+        }
+    }
+
     /// Il nome di un classico che non lo annuncia; se non lo dice, il suo indirizzo. Non lo si chiede due volte.
     fn named(&mut self, addr: &[u8; 6], name: &[u8]) {
         self.nameless.retain(|a| a != addr);
@@ -707,7 +728,8 @@ impl Host {
         }
         self.recall.retain(|r| r.0 != addr);
         let t = self.target.take_if(|t| t.addr == addr);
-        let link = Rc::new(Link { addr, kind: if classic { CLASSIC } else { kind & 1 }, b: RefCell::new(Shared { now: self.now, leds: self.leds, ..Default::default() }) });
+        let player = self.players + self.conns.iter().filter(|c| c.link.b.borrow().game.is_some()).count() as u8;
+        let link = Rc::new(Link { addr, kind: if classic { CLASSIC } else { kind & 1 }, b: RefCell::new(Shared { now: self.now, leds: self.leds, player, ..Default::default() }) });
         let called = t.is_none() && classic && self.on && !self.busy_with(&addr) && self.bonds.iter().any(|b| b.kind == CLASSIC && b.addr == addr);
         // Annullato mentre si collegava: si lascia subito.
         let close = (t.is_none() && !called).then_some(self.now);
@@ -1070,7 +1092,8 @@ impl Link {
                 self.step(Step::Working);
             }
         }
-        let (what, sources, leds) = self.discover(&mut new).await?;
+        let (what, sources, outs) = self.discover(&mut new).await?;
+        let leds: Vec<Report> = outs.iter().copied().filter(|o| self.b.borrow().inputs.maps[o.2].leds(0).is_some_and(|l| l.0 == o.1)).collect();
         {
             let mut b = self.b.borrow_mut();
             b.ready = Some(what);
@@ -1083,11 +1106,22 @@ impl Link {
         loop {
             let got = self.wait(u64::MAX / 2, |b| match b.notes.pop_front() {
                 Some(n) => Some(Ok(n)),
-                None => (b.leds != lit && !leds.is_empty()).then_some(Err(b.leds)),
+                None => {
+                    let light = (b.leds != lit && !leds.is_empty()).then_some(Tell::Leds(b.leds));
+                    light.or_else(|| b.game_out().map(Tell::Game)).map(Err)
+                }
             });
             let (from, m) = match got.await {
                 Some(Ok(n)) => n,
-                Some(Err(on)) => {
+                // Il numero del rapporto non viaggia: lo dice l'attributo.
+                Some(Err(Tell::Game(haiku_gamepad::Out::Send(v)))) => {
+                    if let Some(&(at, ..)) = outs.iter().find(|o| Some(&o.1) == v.first()) {
+                        self.send(ATT, [&[0x52][..], &at.to_le_bytes(), &v[1..]].concat());
+                    }
+                    continue;
+                }
+                Some(Err(Tell::Game(_))) => continue,
+                Some(Err(Tell::Leds(on))) => {
                     lit = on;
                     for &(at, id, map) in &leds {
                         let r = self.b.borrow().inputs.maps[map].leds(on);
@@ -1102,7 +1136,10 @@ impl Link {
             };
             let Some(&(_, id, map)) = sources.iter().find(|s| s.0 == from) else { continue };
             let b = &mut *self.b.borrow_mut();
-            b.inputs.read(map, id, &m, &mut b.input);
+            match &mut b.game {
+                Some(g) if b.inputs.maps[map].pad() => _ = g.report(&[&[id][..(id != 0) as usize], &m].concat()),
+                _ => b.inputs.read(map, id, &m, &mut b.input),
+            }
         }
     }
 
@@ -1244,7 +1281,7 @@ impl Link {
         if self.encrypt(k).await? != 0 {
             return Err("la cifratura non si accende");
         }
-        let mut bond = Bond { addr: self.addr, kind: self.kind, name, what: What::Input, key: k, irk: None, map: Vec::new() };
+        let mut bond = Bond { addr: self.addr, kind: self.kind, name, what: What::Input, key: k, irk: None, map: Vec::new(), id: None };
         // Modo vecchio: la chiave per le prossime volte la dà lui, adesso che nessuno ascolta.
         if !modern {
             if gives & 1 == 0 {
@@ -1388,8 +1425,13 @@ impl Link {
             }
             from = last + 1;
         }
-        outs.retain(|o| maps[o.2].leds(0).is_some_and(|l| l.0 == o.1));
         let what = kind_of(&maps).filter(|_| !sources.is_empty()).ok_or("non è una tastiera, un mouse o un gamepad")?;
+        if let Some(k) = maps.iter().position(Map::pad) {
+            // Chi è (0x2A50): se i numeri sono quelli di USB.
+            let id = self.read_type(0x2A50).await?.filter(|v| v.len() >= 5 && v[0] == 2).map(|v| (u16s(&v, 1), u16s(&v, 3)));
+            let b = &mut *self.b.borrow_mut();
+            b.game = haiku_gamepad::Dev::radio(id.unwrap_or_default(), &maps[k].fields, b.player);
+        }
         self.b.borrow_mut().inputs.maps = maps;
         if let Some(n) = new.as_mut().filter(|n| n.name.is_empty()) {
             n.name = self.read_type(0x2A00).await?.map_or(String::new(), |v| clean(&v));
@@ -1397,6 +1439,22 @@ impl Link {
         let battery = self.read_type(0x2A19).await?.and_then(|v| v.first().copied()).filter(|b| *b <= 100);
         self.b.borrow_mut().battery = battery;
         Ok((what, sources, outs))
+    }
+}
+
+/// Cosa c'è da dire a un ingresso.
+pub(crate) enum Tell {
+    Leds(u8),
+    Game(haiku_gamepad::Out),
+}
+
+impl Shared {
+    /// La prossima cosa per il controller di gioco: con calma, e mai se la radio è indietro.
+    pub(crate) fn game_out(&mut self) -> Option<haiku_gamepad::Out> {
+        let g = self.game.as_mut().filter(|_| self.now >= self.again && self.out.is_empty())?;
+        let o = g.next(self.now * 1000)?;
+        self.again = self.now + 8;
+        Some(o)
     }
 }
 

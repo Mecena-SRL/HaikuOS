@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# La voce «protezione DMA, in prova» del menu di avvio, con l'immagine vera (build/haikuos.iso, mkiso.sh):
+# La protezione DMA accesa di serie, con l'immagine vera (build/haikuos.iso, mkiso.sh):
 # da GRUB fino alla scrivania con la IOMMU accesa, poi un SSD NVMe inserito e tolto a caldo.
-# Uso: test-iso-iommu.sh [bios|uefi|amd] (amd: BIOS con IOMMU AMD). UEFI richiede ovmf.
+# Uso: test-iso-iommu.sh [bios|uefi|amd|spenta] (amd: BIOS con IOMMU AMD; spenta: la voce «senza protezione DMA»). UEFI richiede ovmf.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 fail=0
-[ $# -gt 0 ] || set -- bios uefi amd
+[ $# -gt 0 ] || set -- bios uefi amd spenta
 one() {
   local fw=$1 L K N bios unit=intel-iommu q
   [ $fw = amd ] && unit=amd-iommu
@@ -41,8 +41,8 @@ def wait(p, secs):
     return False
 def key(k): cmd("send-key", keys=[{"type": "qcode", "data": k}]); time.sleep(0.4)
 cmd("qmp_capabilities")
-# Il menu di GRUB esce anche sulla seriale: terza voce.
-if wait(b"protezione DMA", 60):
+# Di serie parte la prima voce. Il menu di GRUB esce anche sulla seriale: «senza protezione DMA» è la terza.
+if "spenta" in sys.argv[1] and wait(b"protezione DMA", 60):
     key("down"); key("down"); key("ret")
 # Si esce dall'installazione: la prova vale nel ciclo della scrivania.
 if wait("installazione aperta".encode(), 200):
@@ -50,7 +50,7 @@ if wait("installazione aperta".encode(), 200):
 if wait("installazione chiusa".encode(), 30):
     time.sleep(8)
     cmd("device_add", driver="nvme", id="ext0", serial="esterno", drive="nv", bus="rp1")
-    if wait(b"[ok] disco esterno", 30):
+    if wait(b"BLOCCATO" if "spenta" in sys.argv[1] else b"[ok] disco esterno", 30):
         time.sleep(3); cmd("screendump", filename=sys.argv[3], format="png")
         cmd("device_del", id="ext0"); wait(b"slot vuoto", 30); time.sleep(1)
 cmd("quit")
@@ -62,6 +62,10 @@ wait
 for fw in "$@"; do
   L=build/iso-iommu-$fw.log; N=build/iso-iommu-$fw.img
   echo "--- $fw ---"; grep -aE "IOMMU|hotplug|esterno|Thunder|PANIC|ECCEZ" $L
+  if [ $fw = spenta ]; then # chi arriva dopo resta bloccato
+    grep -qa "BLOCCATO, senza IOMMU sicura" $L && ! grep -qaE "\[ok\] IOMMU|disco esterno est|PANIC" $L && echo "OK    voce senza protezione: SSD bloccato" || { echo "FALLITO voce senza protezione"; fail=1; }
+    continue
+  fi
   for p in "[ok] IOMMU: " "DMA esterno: IOMMU attiva" "[ok] installazione chiusa" "[ok] disco esterno" "driver fermo, finestre revocate 1" "slot vuoto"; do
     if grep -qaF -- "$p" $L; then echo "OK    $p"; else echo "FALLITO $p"; fail=1; fi
   done

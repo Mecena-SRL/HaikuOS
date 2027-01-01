@@ -29,7 +29,7 @@ pub struct Disks {
 impl Disks {
     pub fn new(w: i32, h: i32) -> Box<Disks> {
         let disks = disk_list();
-        let seed = timer::now_us().to_le_bytes();
+        let seed = crate::rng::bytes32();
         let mut app = App::new(disks, &seed);
         app.pool = kfs::pool_info().unwrap_or_default();
         Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true, seen: kfs::changes() })
@@ -144,6 +144,15 @@ impl Disks {
                         Err(e) => (format!("Non tolto dal pool: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::Cover { act, now, new } => {
+                    let r = kfs::cover(act, &now, &new);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    match r {
+                        Ok(Some(k)) => self.app.dialog = haiku_disks::app::Dialog::Secret(k),
+                        Ok(None) => self.app.status = Some((format!("{}: fatto", act.name()), false)),
+                        Err(e) => self.app.status = Some((format!("{}: {e}", act.name()), true)),
+                    }
+                }
                 haiku_disks::pool::PoolReq::Check => {
                     self.app.dialog = haiku_disks::app::Dialog::Report(alloc::vec![match kfs::check() {
                         Ok(m) => format!("Pool di sistema: {m}"),
@@ -220,6 +229,8 @@ pub fn disk_list() -> Vec<Disk> {
                 kfs::Bus::Nvme => Bus::Nvme,
                 kfs::Bus::Ahci => Bus::Sata,
                 kfs::Bus::Ide => Bus::Ide,
+                kfs::Bus::Sd => Bus::Sd,
+                kfs::Bus::Emmc => Bus::Emmc,
             };
             let info = DiskInfo { model: e.model.clone(), bus };
             if e.dead {

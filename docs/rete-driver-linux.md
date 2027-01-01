@@ -92,6 +92,9 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | **r8125** | RTL8125, RTL8126, Killer E3000/E5000; non RTL8127 | `nicdrv/src/r8169.rs` (`multi`) | solo test host contro il modello: hardware **da verificare** |
 | **r8169** | RTL8169/8110, RTL8168/8111 (b-h), RTL810x | `nicdrv/src/r8169.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare** |
 | ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | QEMU con una chiavetta finta (`test-usb-radio.sh`): firmware, scansione, reti aperte, WPA2 e WPA3 coi dati nella rete unica, chiavi rinnovate, ritorno da soli se la rete cade o si riavvia, senza fermare la scrivania. Solo 802.11b/g (al più 54 Mbit/s): niente 802.11n, ANI né risparmio energetico; chiavetta vera **da verificare** |
+| **iwlwifi** | Intel AX200, AX201, AX210 e AX211 (firmware chiuso nella sandbox) | `iwl/`, `x86/kernel/src/iwlwifi.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
+| **rtw89** | Realtek RTL8851BE, RTL8852BE e RTL8852BTE (firmware chiuso nella sandbox) | `rtw89/`, `x86/kernel/src/rtw89.rs` | 802.11n/ac/ax fino a 80 MHz; stesse scritture di Linux 7.4 su una scheda finta, 18 test host: hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
+| **mt7921** | MediaTek MT7921, MT7922 (anche come AMD RZ608 e RZ616), MT7920, MT7902 e MT7925 (firmware chiuso nella sandbox) | `mt7921/`, `x86/kernel/src/mt7921.rs` | 802.11n/ac/ax fino a 80 MHz; stessi comandi di Linux 7.4 su una scheda finta, 16 test host: hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
 
 Le schede USB stanno sui controller di `usbhid.rs` insieme a tastiera, mouse, webcam e audio, e si attaccano e staccano a macchina accesa. Il posto nella rete unica resta: chi riattacca la stessa la ritrova, le connessioni di prima si chiudono subito. Un adattatore col chip riconosciuto conta come **cavo** nelle preferenze per app; il resto (telefoni compresi) come USB, che «No modem» evita.
 
@@ -101,14 +104,14 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 
 | # | Famiglia Linux | Perché | Licenza | Firmware | Come si prova |
 |---|---|---|---|---|---|
-| 1 | `ethernet/realtek/r8169`: **scritto** (gigabit, RTL8125/8126), da provare; resta RTL8127 (10 GbE) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
+| 1 | `ethernet/realtek/r8169`: **scritto** (RTL8168g/gu/h con l'avvio completo in `rtl8169/`, le altre revisioni e RTL8125/8126 in `nicdrv/`), da provare; resta RTL8127 (10 GbE) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
 | 2 | `ethernet/intel/e1000e`: **scritto**, I217/I218/I219 da provare | portatili e desktop Intel 2013-oggi | GPL → datasheet (Intel pubblica i datasheet) | no | QEMU 82574L già, I219 hardware |
 | 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE): **scritto**, da provare | schede madri 2019-oggi | GPL → datasheet | no | hardware |
 | 4 | `usb/r8152` (RTL8152/8153/8156): **coperti dalla configurazione standard**, da provare; il protocollo privato (più veloce, con stato del cavo) resta | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
 | 5 | `usb/cdc_ncm`, `usb/rndis_host`: **scritti**; resta `ipheth` (iPhone, protocollo di Apple) | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
-| 6 | `wireless/intel/iwlwifi` | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
-| 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
-| 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
+| 6 | `wireless/intel/iwlwifi` (AX200, AX201, AX210 e AX211 scritte; restano BE200 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
+| 7 | `wireless/mediatek/mt76` (MT7921, MT7922, MT7920, MT7902 e MT7925 scritte; restano MT7927 e le USB) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
+| 8 | `wireless/realtek/rtw88`, `rtw89` (RTL8851BE, RTL8852BE e BTE scritte; restano le altre) | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
 | 9 | `ethernet/stmicro/stmmac` (DesignWare GMAC) | quasi tutti i SoC ARM e RISC-V (Allwinner, Rockchip, Amlogic, StarFive) | GPL → manuale Synopsys/SoC | no | QEMU no; schede |
 | 10 | `ethernet/broadcom/genet`, `ethernet/cadence/macb` | Raspberry Pi 4 e 5 (RP1) | GPL → datasheet Broadcom/RP1 | no | Raspberry Pi |
 | 11 | `wireless/broadcom/brcm80211` (brcmfmac) | Wi-Fi di Raspberry Pi, Mac Intel, molti ARM | **ISC** → si porta | chiuso (FullMAC), nella corazza | Raspberry Pi |
@@ -160,7 +163,8 @@ Bluetooth:
 - `btusb` (USB, classe E0/01/01) copre quasi tutti i portatili: Intel, Realtek, MediaTek, Qualcomm, Broadcom vogliono un **programma chiuso** a ogni accensione; poi il protocollo HCI è standard.
 - Fatto (27/12/2026): il programma lo carica `bt/src/vendor.rs`, dalla sandbox dei firmware (archivi, modelli e licenze: [firmware/bluetooth/SOURCE.md](../firmware/bluetooth/SOURCE.md)). Intel dai 7260 (2013) ai BE200, Realtek dagli 8723A agli 8922A e le chiavette 8761, MediaTek MT7921, MT7922 e MT7925, Qualcomm QCA6174, QCA9377, WCN6855 e WCN7850. Le procedure non aspettano mai: la scrivania cede al più 4 ms per giro, e un Intel è pronto in circa un secondo (emulatore). Se il file manca o il controller lo rifiuta si prova lo stesso ad accenderlo, e la console dice perché.
 - Prove: `bt/tests/vendor.rs`, un controller finto severo per marca coi file veri (i Realtek ricevono gli stessi byte che manderebbe il programma di FreeBSD); in QEMU un Intel e un Realtek finti (`test-usb-radio.sh`), anche dalla chiavetta e dal disco installato (`test-installer.sh`).
-- Mancano: gli Atheros AR3012, i MediaTek MT7668, MT7902 e MT7920, gli Intel con caricamento in due tempi (BE201 e dopo), i Broadcom (licenza da chiarire).
+- Fatto (28/12/2026): gli Intel dei Core Ultra (AX211, BE201), anche quelli che vogliono due programmi (Lunar Lake e dopo), i MediaTek MT7663, MT7668, MT7902 e MT7920, i Qualcomm con ROM 2.0 e 3.0. I loro archivi (4,5 MB) stanno nel pacco di sistema ([file-di-sistema.md](file-di-sistema.md)), perché il modulo dei firmware è pieno.
+- Mancano: gli Atheros AR3012, i MediaTek MT7927 e MT7935, i Broadcom dei PC (licenza da chiarire).
 - `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
 - `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
 - Fatto (22/12/2026): controller USB standard, ricerca, abbinamento e uso di tastiere e mouse LE (`bt/`, `btusb.rs`; limiti in [rete-fusione.md](rete-fusione.md)).

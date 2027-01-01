@@ -62,7 +62,7 @@ pub fn init() {
     if let Some(e) = crate::e1000::probe() {
         ports.push(Box::new(e));
     }
-    ports.extend(crate::nicpci::probe());
+    ports.extend(crate::nicpci::probe(false));
     for port in ports {
         let name = port.name();
         let mut link = Link::new(PortNic { port }, now_ms(), crate::rng::u64());

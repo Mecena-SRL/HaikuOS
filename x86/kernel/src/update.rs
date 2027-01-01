@@ -31,8 +31,8 @@ fn disk() -> Option<Dev> {
             .clone()
     };
     let has = |d: &Dev| slots::read(d).is_some();
-    // Mai un disco collegato da fuori: potrebbe fingersi quello di sistema.
-    crate::kfs::disks().iter().filter(|e| !e.external).map(|e| e.dev.clone()).find(has).or_else(|| ide0().filter(has))
+    // Mai un disco collegato da fuori, che potrebbe fingersi quello di sistema; tranne quello da cui si è partiti.
+    crate::kfs::disks().iter().filter(|e| !e.external || e.system).map(|e| e.dev.clone()).find(has).or_else(|| ide0().filter(has))
 }
 
 /// Slot avviato ora (`haiku_boot`, scritto da GRUB) e quello libero.
@@ -61,6 +61,11 @@ pub fn zstd_ok() -> bool {
 /// Kintsugi può tenere i salvataggi nel registro: un sistema che non lo conosce li perderebbe.
 pub fn registro_ok() -> bool {
     disk().is_none_or(|d| slots::all_read(&d, 2))
+}
+
+/// Il pool si può cifrare: un sistema che non lo sa fare non lo aprirebbe più.
+pub fn velo_ok() -> bool {
+    disk().is_none_or(|d| slots::all_read(&d, 3))
 }
 
 /// Diario: una riga con data e ora, anche sulla seriale.
@@ -234,6 +239,17 @@ fn rollback() -> bool {
     });
     log(if ok.is_some() { "ritorno alla versione precedente al prossimo avvio" } else { "ritorno non possibile: l'altra copia è vuota" });
     ok.is_some()
+}
+
+/// La scrivania c'è: la protezione DMA, se accesa, ha funzionato. Vero se l'ha spenta GRUB, dopo due avvii che
+/// non ci sono arrivati.
+pub fn started() -> bool {
+    // Dalla chiavetta live non si scrive sui dischi del computer.
+    let off = !crate::mem::live() && disk().is_some_and(|d| slots::started(&d, crate::iommu::wanted()));
+    if off {
+        crate::console::puts("[avviso] protezione DMA spenta: due avvii di fila non sono arrivati alla scrivania\n");
+    }
+    off
 }
 
 /// Avvio sano (scrivania in piedi da un minuto): lo slot avviato diventa quello buono.

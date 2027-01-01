@@ -68,7 +68,16 @@ impl Tubes<'_> {
         self.rings[k].push(self.buf.phys, len as u32, TRB_NORMAL << 10 | ISP | IOC);
         self.hc.ring_db(slot, target);
         let mine = |e: &crate::xhci::Event| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target;
-        let e = self.hc.wait(self.wait, mine).ok_or(XferError::Timeout)?;
+        // A pezzi: chi stacca il cavo mentre si aspetta non deve fermare la scrivania fino in fondo.
+        let end = crate::timer::now_us() + self.wait;
+        let e = loop {
+            match self.hc.wait(50_000, mine) {
+                Some(e) => break e,
+                None if self.hc.gone(self.d) => return Err(XferError::Io),
+                None if crate::timer::now_us() > end => return Err(XferError::Timeout),
+                None => {}
+            }
+        };
         match e.code() {
             1 | 13 => Ok(len.saturating_sub((e.status & 0xFF_FFFF) as usize)),
             6 => Err(XferError::Stall),

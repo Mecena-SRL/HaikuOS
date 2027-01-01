@@ -92,7 +92,7 @@ pub fn init() {
 pub use pc::{alerts, hooks, poll, sleep, wake};
 
 /// PC Intel: il firmware del controller apre i collegamenti, il sistema dà il permesso
-/// (`haiku_tbolt::icm`). Ciò che compare lo prende `pcie.rs`, come ogni dispositivo inserito a caldo:
+/// (`haiku_tbolt::icm`). Con la feature `usb4`, sui PC con USB4 li apre il sistema (`haiku_tbolt::usb4`). Ciò che compare lo prende `pcie.rs`, come ogni dispositivo inserito a caldo:
 /// senza IOMMU resta bloccato, quindi il permesso non si dà nemmeno.
 mod pc {
     use super::{Dma, Hw};
@@ -102,6 +102,7 @@ mod pc {
     use alloc::vec::Vec;
     use haiku_desk::tbolt::{Dispositivo, Ganci, Stato};
     use haiku_tbolt::icm::{family, Family, Icm, Level, Tunnel};
+    use haiku_tbolt::usb4::{Cm, Refused};
 
     /// Registri del controller usati qui: fino a `FW_STS`.
     const BAR_LEN: u64 = 0x4_0000;
@@ -116,14 +117,19 @@ mod pc {
         /// Il firmware si accende, fino a.
         Power(Hw, u64),
         Run(Icm<Hw>),
+        /// Lo comanda il sistema.
+        System(Cm<Hw>),
         /// Prima di S3.
         Asleep(Hw, pci::Kept),
         Dead,
+        /// Il sistema non lo comanda, e perché.
+        No(&'static str),
     }
 
     struct Pc {
         d: pci::Dev,
-        family: Family,
+        /// `None`: lo comanda il sistema.
+        family: Option<Family>,
         stage: Stage,
         /// Dispositivi già annunciati.
         told: Vec<u32>,
@@ -145,13 +151,46 @@ mod pc {
     }
 
     /// Accende il controller. Quelli integrati vanno svegliati; gli altri sono già accesi.
-    fn power(d: pci::Dev, f: Family, hw: Hw) -> Stage {
+    fn power(d: pci::Dev, f: Option<Family>, hw: Hw) -> Stage {
         pci::wake(d);
-        if f == Family::Integrated {
+        if f.is_none() {
+            return system(hw);
+        }
+        if f == Some(Family::Integrated) {
             let v = pci::read(d.bus, d.dev, d.func, POWER) & 0x00FF_FFFF;
             pci::write(d.bus, d.dev, d.func, POWER, v | 0x22 << 24 | 2);
         }
         Stage::Power(hw, timer::now_us() + POWER_US)
+    }
+
+    /// USB4, PCIe e schermi si chiedono insieme: il controller è uno solo. Senza `_OSC` non c'è nessuno a cui chiedere.
+    fn grant() -> u32 {
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // Una volta sola.
+        static GRANT: AtomicU32 = AtomicU32::new(u32::MAX);
+        if GRANT.load(Relaxed) == u32::MAX {
+            GRANT.store(crate::battery::usb4_control(7).unwrap_or(7), Relaxed);
+        }
+        GRANT.load(Relaxed)
+    }
+
+    /// Prende il comando del controller. Subito, prima dei driver: ciò che il firmware ha aperto si chiude.
+    fn system(hw: Hw) -> Stage {
+        match Cm::new(hw, || Some(grant()).filter(|g| g & 5 != 0).map(|g| g & 1 != 0)) {
+            Ok(c) => {
+                console::puts("[ok] USB4: controller comandato dal sistema\n");
+                Stage::System(c)
+            }
+            Err((_, why)) => {
+                let why = match why {
+                    Refused::Screen => "uno schermo passa da questo controller USB4: resta com'e'",
+                    Refused::Firmware => "il firmware non cede il controller USB4",
+                    Refused::Silent => "il controller USB4 non risponde",
+                };
+                console::puts(&format!("[avviso] USB4: {why}\n"));
+                Stage::No(why)
+            }
+        }
     }
 
     pub fn init() {
@@ -161,9 +200,11 @@ mod pc {
             let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
             // Nella prova il controller è un pezzo di memoria condivisa (`ivshmem` di QEMU).
             let test = cfg!(feature = "tbolt-test") && (d.vendor, id) == (0x1AF4, 0x1110);
-            match if test { Some(Family::Titan) } else { family(id).filter(|_| d.vendor == 0x8086) } {
-                Some(f) if found.len() < MAX => found.push((d, f, id)),
-                None if (d.class, d.sub, d.prog_if) == (0x0C, 3, 0x40) => s.software = true,
+            let usb4 = (d.class, d.sub, d.prog_if) == (0x0C, 3, 0x40) || test && cfg!(feature = "usb4-test");
+            match if test && !usb4 { Some(Family::Titan) } else { family(id).filter(|_| d.vendor == 0x8086) } {
+                Some(f) if found.len() < MAX => found.push((d, Some(f), id)),
+                None if usb4 && cfg!(feature = "usb4") && found.len() < MAX => found.push((d, None, id)),
+                None if usb4 => s.software = true,
                 _ => {}
             }
         });
@@ -171,7 +212,9 @@ mod pc {
             let (at, len) = pci::bar(d, if cfg!(feature = "tbolt-test") { 2 } else { 0 });
             let Some(bar) = (len >= BAR_LEN).then(|| super::window(at, BAR_LEN)).flatten() else { continue };
             let Some(mem) = Dma::new(0) else { continue };
-            console::puts(&format!("[ok] Thunderbolt: controller {:04x}, comandato dal suo firmware\n", id));
+            if f.is_some() {
+                console::puts(&format!("[ok] Thunderbolt: controller {:04x}, comandato dal suo firmware\n", id));
+            }
             s.all.push(Pc { d, family: f, stage: power(d, f, Hw { bar, mem }), told: Vec::new() });
         }
         if s.software {
@@ -190,9 +233,10 @@ mod pc {
         for p in &mut s.all {
             match core::mem::replace(&mut p.stage, Stage::Dead) {
                 Stage::Power(hw, end) => {
-                    let up = p.family != Family::Integrated || pci::read(p.d.bus, p.d.dev, p.d.func, READY) >> 31 != 0;
+                    let Some(f) = p.family else { continue };
+                    let up = f != Family::Integrated || pci::read(p.d.bus, p.d.dev, p.d.func, READY) >> 31 != 0;
                     p.stage = if up {
-                        Stage::Run(Icm::new(hw, p.family))
+                        Stage::Run(Icm::new(hw, f))
                     } else if now > end {
                         console::puts("[avviso] Thunderbolt: il firmware non si accende\n");
                         Stage::Dead
@@ -206,7 +250,7 @@ mod pc {
                         if i.on() && !was {
                             console::puts(&format!("[ok] Thunderbolt: firmware pronto, livello {:?}\n", i.level));
                         }
-                        news(&i, &mut p.told, &mut s.alerts);
+                        news(firmware(&i), &mut p.told, &mut s.alerts);
                     }
                     if i.off() {
                         console::puts("[avviso] Thunderbolt: il firmware non risponde\n");
@@ -214,6 +258,12 @@ mod pc {
                     } else {
                         p.stage = Stage::Run(i);
                     }
+                }
+                Stage::System(mut c) => {
+                    if c.poll() {
+                        news(system_list(&c), &mut p.told, &mut s.alerts);
+                    }
+                    p.stage = Stage::System(c);
                 }
                 other => p.stage = other,
             }
@@ -249,14 +299,38 @@ mod pc {
     }
 
     /// Un avviso per ogni dispositivo nuovo che aspetta il permesso.
-    fn news(i: &Icm<Hw>, told: &mut Vec<u32>, out: &mut Vec<(String, String)>) {
-        told.retain(|id| i.devices().any(|d| d.id == *id));
-        for d in i.devices().filter(|d| d.tunnel == Tunnel::Waiting) {
-            if i.level == Level::Ask && !told.contains(&d.id) {
+    fn news(all: Vec<Dispositivo>, told: &mut Vec<u32>, out: &mut Vec<(String, String)>) {
+        told.retain(|id| all.iter().any(|d| d.id == *id));
+        for d in all.into_iter().filter(|d| d.stato == Stato::Aspetta) {
+            if !told.contains(&d.id) {
                 told.push(d.id);
-                out.push(("Dispositivo Thunderbolt".into(), format!("{}: se ti fidi, scrivi «thunderbolt consenti» nel Terminale", called(d.name()))));
+                out.push(("Dispositivo Thunderbolt".into(), format!("{}: se ti fidi, scrivi «thunderbolt consenti» nel Terminale", d.nome)));
             }
         }
+    }
+
+    /// I dispositivi di un controller comandato dal firmware, col numero che dà lui.
+    fn firmware(i: &Icm<Hw>) -> Vec<Dispositivo> {
+        let state = |t| match t {
+            Tunnel::Waiting if i.level == Level::NoPcie => Stato::Vietato,
+            Tunnel::Waiting if i.level == Level::Open => Stato::Apre,
+            Tunnel::Waiting => Stato::Aspetta,
+            Tunnel::Opening => Stato::Apre,
+            Tunnel::Open => Stato::Aperto,
+            Tunnel::Failed => Stato::Fallito,
+        };
+        i.devices().map(|d| Dispositivo { id: d.id, nome: called(d.name()), stato: state(d.tunnel) }).collect()
+    }
+
+    /// E di uno comandato dal sistema. Chi non ha PCIe non aspetta niente: è solo USB.
+    fn system_list(c: &Cm<Hw>) -> Vec<Dispositivo> {
+        let state = |d: &haiku_tbolt::usb4::Device| match d.tunnel {
+            Tunnel::Open => Stato::Aperto,
+            _ if !d.pcie => Stato::Aperto,
+            _ if grant() & 4 == 0 => Stato::Vietato,
+            _ => Stato::Aspetta,
+        };
+        c.devices().map(|d| Dispositivo { id: d.id, nome: format!("USB4 {:04x}:{:04x}", d.vendor, d.device), stato: state(&d) }).collect()
     }
 
     fn called(name: &str) -> String {
@@ -272,6 +346,7 @@ mod pc {
         for p in &mut st().all {
             p.stage = match core::mem::replace(&mut p.stage, Stage::Dead) {
                 Stage::Run(i) => Stage::Asleep(i.stop(), pci::save(p.d)),
+                Stage::System(c) => Stage::Asleep(c.stop(), pci::save(p.d)),
                 Stage::Power(hw, _) => Stage::Asleep(hw, pci::save(p.d)),
                 other => other,
             };
@@ -294,33 +369,30 @@ mod pc {
     fn list() -> Result<Vec<Dispositivo>, &'static str> {
         let s = st();
         let mut out = Vec::new();
-        let (mut on, mut starting) = (false, false);
+        let (mut on, mut starting, mut no) = (false, false, None);
         for (n, p) in s.all.iter().enumerate() {
             match &p.stage {
                 Stage::Run(i) if i.on() => {
                     on = true;
-                    out.extend(i.devices().map(|d| Dispositivo {
-                        id: number(n, d.id),
-                        nome: called(d.name()),
-                        stato: match d.tunnel {
-                            Tunnel::Waiting if i.level == Level::NoPcie => Stato::Vietato,
-                            Tunnel::Waiting if i.level == Level::Open => Stato::Apre,
-                            Tunnel::Waiting => Stato::Aspetta,
-                            Tunnel::Opening => Stato::Apre,
-                            Tunnel::Open => Stato::Aperto,
-                            Tunnel::Failed => Stato::Fallito,
-                        },
-                    }));
+                    out.extend(firmware(i).into_iter().map(|d| Dispositivo { id: number(n, d.id), ..d }));
+                }
+                Stage::System(c) => {
+                    on = true;
+                    out.extend(system_list(c).into_iter().map(|d| Dispositivo { id: number(n, d.id), ..d }));
                 }
                 Stage::Dead => {}
+                Stage::No(why) => no = Some(*why),
                 _ => starting = true,
             }
         }
-        match (on, starting, s.all.is_empty(), s.software) {
+        if s.software {
+            no = Some("questo controller lo comanda il sistema, non il firmware: non ancora supportato");
+        }
+        match (on, starting, s.all.is_empty(), no) {
             (true, ..) => Ok(out),
             (_, true, ..) => Err("il controller Thunderbolt si sta accendendo: riprova tra poco"),
+            (.., Some(why)) => Err(why),
             (_, _, false, _) => Err("il controller Thunderbolt non risponde"),
-            (.., true) => Err("questo controller lo comanda il sistema, non il firmware: non ancora supportato"),
             _ => Err("nessun controller Thunderbolt"),
         }
     }
@@ -333,11 +405,15 @@ mod pc {
     fn allow(num: u32) -> Result<(), &'static str> {
         // Senza una IOMMU sicura (interrupt compresi) `pcie.rs` lo terrebbe spento, ma il collegamento sarebbe già aperto: meglio di no.
         if !crate::pcie::protected() {
-            return Err("serve la protezione DMA: riavvia e scegli «HaikuOS (protezione DMA, in prova)»");
+            return Err("serve la protezione DMA: accendi VT-d o IOMMU nel BIOS e avvia «HaikuOS»");
         }
         let (n, id) = ((num.wrapping_sub(1) as usize) % MAX, num.wrapping_sub(1) / MAX as u32 + 1);
         let ok = match st().all.get_mut(n).map(|p| &mut p.stage) {
             Some(Stage::Run(i)) => i.approve(id),
+            Some(Stage::System(_)) if grant() & 4 == 0 => return Err("il firmware di questo computer vieta il PCIe sull'USB4"),
+            Some(Stage::System(c)) if c.devices().any(|d| d.id == id && d.pcie && d.tunnel != Tunnel::Open) => {
+                return c.approve(id).then_some(()).ok_or("il collegamento non si apre: se sta dietro un altro dispositivo, consenti prima quello");
+            }
             _ => false,
         };
         ok.then_some(()).ok_or("il dispositivo non aspetta un permesso")

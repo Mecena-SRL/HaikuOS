@@ -1,7 +1,7 @@
 # Firmware dei controller Bluetooth
 
 - Chiusi, dei produttori: girano nel controller, mai sulla CPU. Qui non si guardano dentro, tranne le intestazioni che dicono come mandarli.
-- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026.
+- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026. `mt7920` e `mt7902`: commit `217ca6e4`, dal pacchetto Ubuntu detto in [../mt7921/SOURCE.md](../mt7921/SOURCE.md).
 - Licenze, accanto ai file come chiedono: tutte permettono di ridistribuirli in forma binaria e vietano di decompilarli.
 - Un archivio per famiglia. Di file uguali con nomi diversi ce n'è uno solo: i nomi li sa `bt/src/vendor.rs`.
 
@@ -17,7 +17,20 @@
 | `mt7961`, `mt7922`, `mt7925` | MT7921, MT7922 (AMD RZ616), MT7925 (RZ717) | `mediatek/` | `LICENCE.mediatek` |
 | `qualcomm` | QCA6174, QCA9377, WCN6855, WCN7850 | `qca/` | `LICENSE.QualcommAtheros-ath10k`, `NOTICE.qca` |
 
-- Fuori: gli Atheros AR3012 (2011-2014), i MediaTek MT7668, MT7902 e MT7920, gli Intel che prendono il programma in due tempi (BE201 e dopo), i Broadcom dei PC (i loro `.hcd` non hanno una licenza che permetta di ridistribuirli; quelli dei Mac non ne vogliono).
+
+Il modulo `nvfw` è pieno: questi stanno in `pacco/` e viaggiano nel pacco di sistema (`sistema/lista.txt`), con le stesse licenze.
+
+| Archivio in `pacco/` | Controller | Cartella d'origine | Licenza |
+|---|---|---|---|
+| `intel-ax211` | AX211 dei Core Ultra (Meteor e Arrow Lake); 9462 e 9560 dei Core dal 2021 | `intel/` | `LICENCE.ibt-firmware` |
+| `intel-be201` | Wi-Fi 7 BE200 e BE201 su Arrow Lake | `intel/` | la stessa |
+| `intel-0190` | Lunar, Panther e Wildcat Lake collegati via USB, con AX211 o BE201: due programmi | `intel/` | la stessa |
+| `intel-02a2` | Scorpius 2 (dopo Panther Lake): due programmi, due firme | `intel/` | la stessa |
+| `mt7668` | MT7663, MT7668 | `mediatek/` | `LICENCE.mediatek` |
+| `mt7902`, `mt7920` | MT7902, MT7920 | `mediatek/` | la stessa |
+| `qualcomm-2` | QCA6174 con ROM 2.0, 2.1 e 3.0 | `qca/` | `LICENSE.QualcommAtheros-ath10k`, `NOTICE.qca` |
+
+- Fuori: gli Atheros AR3012 (2011-2014), i MediaTek MT7927 (nessun file nell'origine) e MT7935, gli Intel collegati via PCIe (non è USB: altro driver), i Broadcom dei PC (i loro `.hcd` non hanno una licenza che permetta di ridistribuirli; quelli dei Mac non ne vogliono).
 - Rifare un archivio, dalla cartella coi suoi file: `tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 --sort=name -cf - * | xz --format=lzma --lzma1=preset=9e,lc=0,lp=2,pb=2 > NOME.tar.lzma`.
 - Misure e impronte (BLAKE2s-256) stanno in `x86/kernel/src/fwbox.rs`; le confronta la prova `elenco` di `bt/tests/vendor.rs`, che apre gli archivi come il kernel.
 

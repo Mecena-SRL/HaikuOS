@@ -28,6 +28,7 @@ Variabili di `grubenv`:
 |---|---|---|
 | `haiku_slot` | kernel, dopo l'avvio sano | slot buono (`a`/`b`) |
 | `haiku_try` | kernel, dopo uno scaricamento verificato | slot da provare **una** volta |
+| `haiku_dma` | GRUB (`1`, `2`, `n`) e kernel (vuoto) | avvii con la protezione DMA che non sono arrivati alla scrivania; `n` = spenta ([thunderbolt-usb4.md](thunderbolt-usb4.md) §4) |
 | `haiku_boot` | GRUB, prima di avviare | slot avviato ora |
 
 ## 3. Avvio e ritorno indietro
@@ -61,7 +62,7 @@ Il piano delle copie automatiche e la data che le blocca un sistema vecchio inve
    `haiku-update v1 / build / sha256`, `updfetch::signed_message`). Chiave pubblica fissata nel
    kernel a compilazione (`HAIKU_RELEASE_PUBKEY`); senza chiave nessun aggiornamento è accettato.
 2. Build ≤ quella in uso: rifiutata (niente ritorno forzato a versioni vecchie con difetti noti).
-3. `slot.tar` (ustar dei file dello slot, con `kernel.bin` compresso in LZ4 che il loader dello stesso slot scioglie, meno il microcodice, che passa dallo slot avviato; al massimo 64 MB, ma i sistemi installati prima del 22/12 ne scaricano 32: oggi sono 22): SHA-256 uguale al manifest **prima** di scrivere il disco.
+3. `slot.tar` (ustar dei file dello slot, con `kernel.bin` compresso in LZ4 che il loader dello stesso slot scioglie, meno il microcodice, che passa dallo slot avviato; al massimo 64 MB, ma i sistemi installati prima del 22/12 ne scaricano 32: il 31/12/2026 sono 62, e `mkiso.sh` si ferma se non ci sta; i sistemi dal 28/12 al 31/12/2026 rifiutano oltre un quarto della memoria libera, circa 35 MB: vanno reinstallati una volta; da lì in poi 96): SHA-256 uguale al manifest **prima** di scrivere il disco.
 4. Con Secure Boot (ISO e, in futuro, disco installato) GRUB controlla ancora la firma GPG di ogni
    file: `slot.tar` porta anche i `.sig`, firmati con la chiave ricavata dalla frase segreta (secure-boot.md). Coerente con [secure-boot.md](secure-boot.md) e con
    [firmware-sandbox.md](firmware-sandbox.md): il firmware chiuso resta nel suo modulo, firmato come il resto.

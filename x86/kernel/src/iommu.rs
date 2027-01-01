@@ -12,7 +12,7 @@
 //!   dispositivo. Un esterno non ne ha: non può fingere un interrupt scrivendo in `0xFEEx_xxxx`.
 //! - `confine`: una scheda interna col driver isolato vede solo la zona del suo driver.
 //!
-//! Formati in `haiku_mk::vtd`. Accesa con la voce «protezione DMA» del menu di avvio, con la feature
+//! Formati in `haiku_mk::vtd`. Accesa da GRUB (voce «HaikuOS»), con la feature
 //! `iommu` (prove), o quando un driver isolato la chiede: su hardware vero è **da verificare**.
 
 use alloc::vec::Vec;

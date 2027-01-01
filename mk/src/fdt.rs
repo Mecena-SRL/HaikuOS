@@ -52,6 +52,8 @@ pub struct Gic {
     pub dist: Area,
     /// Interfaccia CPU (v2, una zona) o ridistributori (v3).
     pub cpu: Few<Area, 8>,
+    /// Passo fra due ridistributori, se la scheda lo dice; 0: quello normale.
+    pub stride: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +167,7 @@ struct Node<'a> {
     sc: usize,
     irq_cells: usize,
     redist: usize,
+    stride: u64,
     shift: Option<u8>,
     width: Option<u8>,
     /// Schermo: larghezza, altezza, byte per riga; formato dei punti.
@@ -188,6 +191,7 @@ const NODE: Node = Node {
     sc: 1,
     irq_cells: 3,
     redist: 1,
+    stride: 0,
     shift: None,
     width: None,
     dim: [0; 3],
@@ -319,6 +323,7 @@ fn walk<'a>(b: &'a [u8], prop: &mut dyn FnMut(&[Node<'a>], &'a [u8], &'a [u8]), 
                     b"#size-cells" => n.sc = num.min(4),
                     b"#interrupt-cells" => n.irq_cells = num.clamp(1, 8),
                     b"#redistributor-regions" => n.redist = num.max(1),
+                    b"redistributor-stride" => n.stride = cells(v, 0, (v.len() / 4).min(2)).unwrap_or(0),
                     b"reg-shift" => n.shift = Some(num.min(4) as u8),
                     b"reg-io-width" => n.width = Some(if num == 4 { 4 } else { 1 }),
                     b"width" => n.dim[0] = num as u32,
@@ -411,7 +416,7 @@ pub fn board(b: &[u8]) -> Option<Board> {
                 let mut cpu = Few::new((0, 0));
                 (1..=if v3 { n.redist } else { 1 }).map_while(|i| area(p, at, i)).for_each(|a| cpu.push(a));
                 icells = n.irq_cells;
-                r.gic = Some(Gic { v3, dist, cpu });
+                r.gic = Some(Gic { v3, dist, cpu, stride: n.stride });
             }
         } else if let Some(kind) = uart_kind(n) {
             let named = !out.is_empty() && same_path(p, out);
@@ -543,6 +548,7 @@ mod tests {
                     w.p("compatible", b"arm,gic-v3\0");
                     w.c("#interrupt-cells", &[4]);
                     w.c("#redistributor-regions", &[2]);
+                    w.c("redistributor-stride", &[0, 0x4_0000]);
                     w.c("reg", &[0x80_0000, 0x1_0000, 0x90_0000, 0x4_0000, 0xa0_0000, 0x4_0000, 0xb0_0000, 0x1000]);
                 });
                 for (name, reg, st) in [("serial@180000", 0x18_0000, "okay\0"), ("serial@190000", 0x19_0000, "disabled\0"), ("serial@1a0000", 0x1a_0000, "okay\0")] {
@@ -567,7 +573,7 @@ mod tests {
         assert_eq!(r.ram_bytes(), 5 << 30);
         assert_eq!(&r.hidden[..], [(0x8600_0000, 0x20_0000)]); // la zona CMA resta RAM
         let g = r.gic.unwrap();
-        assert_eq!((g.v3, g.dist), (true, (0xff80_0000, 0x1_0000)));
+        assert_eq!((g.v3, g.dist, g.stride), (true, (0xff80_0000, 0x1_0000), 0x4_0000));
         assert_eq!(&g.cpu[..], [(0xff90_0000, 0x4_0000), (0xffa0_0000, 0x4_0000)]);
         assert_eq!(r.uart, Some(Uart { kind: UartKind::Pl011, base: 0xff1a_0000, irq: 0x1a + 32 })); // quella dell'alias, non la prima
         assert_eq!((r.timer, r.psci_smc, r.fwcfg), (Some(27), Some(true), None));

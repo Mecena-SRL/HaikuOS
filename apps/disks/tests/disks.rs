@@ -1,6 +1,6 @@
 //! Dischi: tabella GPT, riconoscimento, FAT32, operazioni in coda, app a clic.
 
-use haiku_disks::app::{Action, App, Bus, Dialog, Disk, DiskInfo, Row, Tool};
+use haiku_disks::app::{Action, App, Bus, Dialog, Disk, DiskInfo, Field, Row, Tool};
 use haiku_disks::gpt::{Guid, Kind, Part, Table, ALIGN};
 use haiku_disks::layout::{self, Screen, HD, LAPTOP, PSP};
 use haiku_disks::ops::{self, Format, Op, OpError, View};
@@ -149,6 +149,33 @@ fn fat32_format_is_valid_for_other_systems() {
     // Troppo piccolo per FAT32: rifiutato prima di scrivere.
     let small = Part { first: 2048 + 100 * MB, last: 2048 + 110 * MB - 1, ..p };
     assert!(haiku_disks::fat32::format(&d, &small, "X", 1).is_err());
+}
+
+#[test]
+fn file_grandi_a_pezzi() {
+    let d = mem(64);
+    let v: Vec<u8> = (0..5 * sector::PIECE / 2).map(|i| (i * 31 >> 7) as u8).collect();
+    // Da un settore a metà blocco, più di un pezzo: intorno non cambia niente.
+    sector::write(&d, 0, &vec![0xEE; 4 << 20]).unwrap();
+    sector::write(&d, 803, &v[..v.len() - 512]).unwrap();
+    let all = image(&d);
+    let (a, b) = (803 * 512, 803 * 512 + v.len() - 512);
+    assert!(all[a..b] == v[..v.len() - 512] && all[..a].iter().chain(&all[b..4 << 20]).all(|x| *x == 0xEE));
+    assert!(sector::read(&d, 803, 5).unwrap() == v[..2560]);
+    // File con misure a cavallo di settori, cluster e pezzi.
+    let p = Part { kind: Kind::Efi, guid: Guid::ZERO, first: 2048, last: 2048 + 50 * MB - 1, attrs: 0, name: "".into() };
+    haiku_disks::fat32::format(&d, &p, "PROVA", 1).unwrap();
+    let sizes = [0, 1, 511, 4096, sector::PIECE, sector::PIECE + 1, v.len() - 3, v.len()];
+    let names: Vec<String> = sizes.iter().map(|n| format!("boot/F{n}")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().zip(sizes).map(|(n, s)| (&n[..], &v[..s])).collect();
+    haiku_disks::fat32::write_files(&d, &p, &files).unwrap();
+    for (n, b) in &files {
+        assert!(haiku_disks::fat32::read_file(&d, &p, n).unwrap() == *b, "{n}");
+        assert!(haiku_disks::fat32::same(&d, &p, n, b) && !haiku_disks::fat32::same(&d, &p, n, b"altro"), "{n}");
+    }
+    let (lba, _) = haiku_disks::fat32::find(&d, &p, "boot/F4096").unwrap();
+    sector::write(&d, lba + 7, &[0; 512]).unwrap();
+    assert!(!haiku_disks::fat32::same(&d, &p, "boot/F4096", &v[..4096]));
 }
 
 fn view_with_table(mb: u64) -> (Dev, View) {
@@ -442,7 +469,7 @@ fn pool_view_new_volume_and_clicks() {
     let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed, ..Default::default() };
     for s in [PSP, LAPTOP, HD] {
         let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false, to: None, ..Default::default() }], work: None };
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false, to: None, ..Default::default() }], work: None, cover: None };
         // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
         let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
         click(&mut app, s, |_, _| center(r));
@@ -495,7 +522,7 @@ fn new_encrypted_volume_needs_a_long_passphrase() {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, Protection};
     let dev = |n: &str| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed: false, ..Default::default() };
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![], work: None };
+    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![], work: None, cover: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::Tool(Tool::New));
     for c in "Segreti".chars() {
@@ -521,7 +548,7 @@ fn locked_volume_asks_for_its_passphrase() {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
     let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false, ..Default::default() };
-    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true, to: None, ..Default::default() }], work: None };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true, to: None, ..Default::default() }], work: None, cover: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::SelectVol(0));
     assert!(matches!(app.dialog, Dialog::Unlock { .. }));
@@ -540,6 +567,7 @@ struct Host {
     /// Per ogni dispositivo del pool: (disco, GUID della partizione).
     members: Vec<(usize, Guid)>,
     devs: Vec<Dev>,
+    cover: Option<haiku_disks::pool::Covered>,
 }
 
 impl Host {
@@ -551,7 +579,7 @@ impl Host {
         PoolInfo { devs, vols: vec![{
             let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
             PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, copies: Copies::of(&self.pool, i.id), ..Default::default() }
-        }], work: None }
+        }], work: None, cover: self.cover }
     }
     fn disks(&self) -> Vec<Disk> {
         let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
@@ -609,6 +637,19 @@ impl Host {
                     let ds = self.pool.find("root").unwrap();
                     self.pool.set_plan(ds, every.plan(hold)).unwrap();
                 }
+                haiku_disks::pool::PoolReq::Cover { act, now, new } => {
+                    use haiku_disks::pool::{Cover, Covered};
+                    use kintsugi::velo::SlotKind::*;
+                    let par = kintsugi::argon2::Params { t: 1, m: 8, p: 1 };
+                    assert_eq!(act != Cover::Encrypt, self.pool.cover_opens(now.as_bytes()));
+                    match act {
+                        Cover::Encrypt | Cover::Password => self.pool.encrypt(&[(Password, new.as_bytes())], par, b"caso", b"").unwrap(),
+                        Cover::Recovery => self.pool.encrypt(&[(Recovery, b"scorta")], par, b"caso", b"").unwrap(),
+                        Cover::Decrypt => self.pool.decrypt().unwrap(),
+                    }
+                    self.pool.cover_finish().unwrap();
+                    self.cover = self.pool.cover().map(|c| Covered { on: c.on, percent: 100 });
+                }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
                     if self.pool.missing().contains(&n) {
@@ -648,7 +689,7 @@ fn system_pool_grows_and_shrinks_from_the_app() {
         pool.write_file(fs, &format!("/f{i}"), &pat(2_000_000, i)).unwrap();
     }
     pool.sync().unwrap();
-    let mut host = Host { pool, members: vec![(0, sys)], devs: vec![a.clone(), b.clone()] };
+    let mut host = Host { pool, members: vec![(0, sys)], devs: vec![a.clone(), b.clone()], cover: None };
     let mut app = App::new(host.disks(), b"p");
     app.pool = host.info();
     let before = app.pool.raw();
@@ -708,7 +749,7 @@ fn boot_disk_is_read_only() {
     sample(512 * MB).write(&d).unwrap();
     let before = image(&d);
     let mut app = App::new(vec![Disk::new(DiskInfo { model: "Avvio".into(), bus: Bus::Ide }, d.clone(), BTreeSet::new()).boot()], b"x");
-    app.pool = haiku_disks::pool::PoolInfo { devs: vec![haiku_disks::pool::PoolDev { name: "x".into(), bytes: 1 << 30, failed: false, ..Default::default() }], vols: vec![], work: None };
+    app.pool = haiku_disks::pool::PoolInfo { devs: vec![haiku_disks::pool::PoolDev { name: "x".into(), bytes: 1 << 30, failed: false, ..Default::default() }], vols: vec![], work: None, cover: None };
     for t in [Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::Init] {
         app.handle(Action::SelectRow(0));
         app.handle(Action::Tool(t));
@@ -747,7 +788,7 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
     for i in 0..5 {
         pool.write_file(fs, &format!("/f{i}"), &pat(1_000_000, i)).unwrap();
     }
-    let mut host = Host { pool, members: vec![(0, part(0))], devs: devs.clone() };
+    let mut host = Host { pool, members: vec![(0, part(0))], devs: devs.clone(), cover: None };
     let mut app = App::new(host.disks(), b"p");
     app.pool = host.info();
     app.handle(Action::Tool(Tool::Pool));
@@ -807,10 +848,32 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
     app.handle(Action::Ok);
     host.serve(&mut app);
     assert_eq!(app.pool.vols[0].copies, Copies { every: Every::Never, hold: 0, ..c });
+    // Tutto il pool cifrato: password, password nuova, chiave di recupero nuova, e di nuovo in chiaro.
+    use haiku_disks::pool::Cover;
+    let write = |app: &mut App, f: Field, t: &str| {
+        app.handle(Action::Focus(f));
+        t.chars().for_each(|c| app.handle(Action::Key(c)));
+    };
+    for (steps, now, new) in [(0, "", "segreta1"), (0, "segreta1", "segreta2"), (1, "segreta2", ""), (2, "scorta", "")] {
+        app.handle(Action::Cover);
+        (0..steps).for_each(|_| app.handle(Action::NextProtection));
+        write(&mut app, Field::Name, now);
+        write(&mut app, Field::Pass, new);
+        app.handle(Action::Ok);
+        if !new.is_empty() {
+            assert!(matches!(app.dialog, Dialog::Cover { .. }), "manca la ripetizione");
+            write(&mut app, Field::Again, new);
+            app.handle(Action::Ok);
+        }
+        assert_eq!(app.dialog, Dialog::None, "{:?}", app.status);
+        host.serve(&mut app);
+        assert_eq!(app.pool.cover.is_some(), steps != 2);
+        assert_eq!(app.pool.covers()[0] == Cover::Encrypt, steps == 2);
+    }
     // Il primo disco si rompe.
     drop(host);
     let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();
-    let mut host = Host { pool, members: vec![(9, part(0)), (1, part(1))], devs: devs.clone() };
+    let mut host = Host { pool, members: vec![(9, part(0)), (1, part(1))], devs: devs.clone(), cover: None };
     let mut app = App::new(host.disks(), b"p");
     app.pool = host.info();
     assert_eq!(app.pool.health(), Health::Degraded);
@@ -850,7 +913,7 @@ fn a_spare_disk_from_the_app() {
         Box::new(haiku_disks::probe::part_dev(&devs[i], v.part(id(i as u8)).unwrap()).unwrap()) as Box<dyn BlockDevice>
     };
     let pool = Pool::format(vec![part(0), part(1)], b"t").unwrap();
-    let mut host = Host { pool, members: vec![(0, id(0)), (1, id(1))], devs: devs.clone() };
+    let mut host = Host { pool, members: vec![(0, id(0)), (1, id(1))], devs: devs.clone(), cover: None };
     let mut app = App::new(host.disks(), b"p");
     app.pool = host.info();
     let (raw, use2) = (app.pool.raw(), app.pool.usable(haiku_disks::pool::Protection::Copies2));
