@@ -394,6 +394,9 @@ pub fn nmi(core: usize) {
     send(unsafe { APIC }, apic_id(core), 1 << 14 | 4 << 8);
 }
 
+/// INIT a tutti i core tranne sé (shorthand 0b11).
+const INIT_OTHERS: u32 = 0x000C_4500;
+
 fn icr(apic: u64, lo: u32) {
     send(apic, 0, lo);
     // SAFETY: base APIC mappata (apic::init l'ha verificata).
@@ -452,6 +455,16 @@ pub fn park() {
     unsafe { core::ptr::copy_nonoverlapping(CODE.as_ptr(), 0x1_0000 as *mut u8, CODE.len()) };
 }
 
+/// Appena svegli: ferma i core secondari dove il firmware li ha lasciati, in attesa di `restart`. SeaBIOS a volte li
+/// avvia due volte, e chi arriva tardi gira a vuoto su un suo lucchetto: rallentava tutto il risveglio.
+pub fn hush() {
+    // SAFETY: APIC != 0 solo se `start` ha avviato i secondari.
+    let apic = unsafe { APIC };
+    if apic != 0 {
+        icr(apic, INIT_OTHERS);
+    }
+}
+
 /// Dopo S3 i core secondari sono spenti: si riavviano da capo, senza lavori: quello della
 /// rete lo rimette `nic::start_core`. Restituisce i core attivi.
 pub fn restart() -> u32 {
@@ -469,8 +482,8 @@ pub fn restart() -> u32 {
 
 /// Sveglia i core secondari; `goal` = quanti se ne aspettano (0 = non si sa).
 fn sipi(apic: u64, goal: usize) -> u32 {
-    // INIT a tutti tranne sé (shorthand 0b11), poi due SIPI (Intel MP spec).
-    icr(apic, 0x000C_4500);
+    // INIT a tutti, poi due SIPI (Intel MP spec).
+    icr(apic, INIT_OTHERS);
     wait_us(10_000);
     for _ in 0..2 {
         icr(apic, 0x000C_4600 | (BASE >> 12) as u32);
