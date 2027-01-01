@@ -211,6 +211,29 @@ fn utente_e_lingua_nel_pool() {
     assert!(a.login("ivan", "sbagliata", 200).is_err());
 }
 
+/// Dalla chiavetta «Recupera i file» c'è solo se c'è qualcosa da recuperare, e non copre gli altri pulsanti.
+#[test]
+fn recupera_i_file() {
+    use haiku_disks::layout::Screen;
+    use haiku_disks::wizard::{hit, regions, Act, Cmd, Step, Wizard};
+    let mut w = Wizard::new(vec![]);
+    assert!(w.handle(Act::Recover).is_none());
+    for s in [Screen { w: 480, h: 272 }, Screen { w: 1280, h: 800 }, Screen { w: 3840, h: 2160 }] {
+        w.recupera = false;
+        assert!(regions(&w, s).iter().all(|r| r.1 != Act::Recover));
+        w.recupera = true;
+        let r = regions(&w, s);
+        assert_eq!(r.len(), 3);
+        for (q, a) in &r {
+            assert_eq!(hit(&w, s, q.x + 1, q.y + 1), Some(*a));
+            assert_eq!(hit(&w, s, q.x + q.w - 1, q.y + q.h - 1), Some(*a));
+        }
+    }
+    assert_eq!(w.handle(Act::Recover), Some(Cmd::Recover));
+    w.step = Step::Disk;
+    assert!(w.handle(Act::Recover).is_none());
+}
+
 /// «Cifra il disco»: nasce già tutto cifrato, si apre con la password dell'utente o con la chiave di recupero, e
 /// sul disco non resta niente di leggibile.
 #[test]

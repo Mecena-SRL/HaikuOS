@@ -30,6 +30,7 @@ impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
         let mut wizard = Wizard::new(choices());
         wizard.cifra = Some(false);
+        wizard.recupera = crate::kfs::da_recuperare();
         wizard.ia = crate::grandi::apri(crate::ia::MEDIO).map(|f| { let c = crate::ia::ci_sta(f.len()); (c, c) });
         Box::new(Installer { w: wizard, s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None, seen: crate::kfs::changes() })
     }
@@ -46,6 +47,7 @@ impl Installer {
                 (0x0D, _) => self.act(Act::Next),
                 (0x09, _) => self.act(Act::Tab),
                 (0x08 | 0x7F, _) => self.act(Act::Erase),
+                (0x52 | 0x72, _) if self.w.step == Step::Welcome => self.act(Act::Recover),
                 (c, _) if c >= 0x20 && self.w.step == Step::User => self.act(Act::Char(c as u8 as char)),
                 (0x1B, _) => self.act(Act::Back),
                 (_, Some(Key::Up | Key::Down)) if self.w.step == Step::Disk => {
@@ -94,6 +96,7 @@ impl Installer {
         if now != self.seen && !matches!(self.w.step, Step::Work(_) | Step::Done | Step::Failed(_)) {
             self.seen = now;
             self.w.disks = choices();
+            self.w.recupera = crate::kfs::da_recuperare();
             self.w.sel = None;
             self.cmd = None;
             if self.w.step != Step::Welcome {
@@ -103,6 +106,10 @@ impl Installer {
         }
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
+            Some(Cmd::Recover) => {
+                crate::kfs::recupera_dalla_chiavetta(f);
+                return true;
+            }
             Some(Cmd::Reboot) => crate::acpi::reboot(),
             Some(Cmd::Install(i, mode, mut user, take)) => {
                 self.paint(f);

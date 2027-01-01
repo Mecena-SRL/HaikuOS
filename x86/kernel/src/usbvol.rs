@@ -463,7 +463,9 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
         say(&format!("[ok] da recuperare: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
         #[cfg(feature = "usb-test")]
         sums(RELITTO);
-        return Some(("Il disco è rovinato, ma i file si recuperano".into(), format!("{} file in File, sotto «{}»: copiali su un altro disco{}", u.files, u.names[0], if u.cut { ". Qualche cartella non si legge" } else { "" })));
+        // Dalla chiavetta può essere anche un disco sano.
+        let title = if crate::mem::live() { "Ecco i file del computer" } else { "Il disco è rovinato, ma i file si recuperano" };
+        return Some((title.into(), format!("{} file in File, sotto «{}»: copiali su un altro disco{}", u.files, u.names[0], if u.cut { ". Qualche cartella non si legge" } else { "" })));
     }
     let names = u.names.join(", ");
     say(&format!("[usb] chiavetta {names}: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
@@ -491,7 +493,7 @@ impl Usb {
         let i = r.info().ok()?;
         let mut u = Usb::new(Disk::new(Src { id: RELITTO, sector: 512, sectors: 0 })?);
         let node = fs.mount(&i.label, now);
-        fs.montato(node, Some("Da qui si copia soltanto: il disco è rovinato"));
+        fs.montato(node, Some(if crate::mem::live() { "Da qui si copia soltanto" } else { "Da qui si copia soltanto: il disco è rovinato" }));
         u.names.push(fs.display_name(node));
         u.roots.push(node);
         u.paths.push_back((0, String::new(), node, 0));
