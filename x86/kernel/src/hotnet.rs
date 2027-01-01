@@ -176,6 +176,14 @@ pub fn test() {
             let r = crate::netio::fetch_test(i, [10, 0, 2, 2], 8098);
             let ms = (crate::timer::now_us() - t) / 1000;
             crate::kprintln!(&alloc::format!("[ok] prova {name} posto {i}: {r} byte giusti in {ms} ms"));
+            // Con `opt/prova/rete-s3` il computer dorme una volta, con la scheda collegata (test-pcie-rete.sh).
+            #[cfg(feature = "usbnet-test")]
+            {
+                static SLEPT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+                if !crate::fwcfg::file("rete-s3").is_empty() && !SLEPT.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                    crate::kprintln!(if crate::acpi::suspend() { "[ok] prova: risveglio da S3" } else { "[ERRORE] sospensione S3" });
+                }
+            }
         }
     }
 }

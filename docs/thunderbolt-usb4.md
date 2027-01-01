@@ -124,6 +124,8 @@ Se qualcosa non va, riavvia con «HaikuOS (senza protezione DMA)»: la scelta a 
 
 Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri PCIe. SeaBIOS non lo fa: il ripristino delle porte andava nel vuoto e nessun dispositivo inserito dopo il risveglio compariva. Ora il kernel salva il registro dell'host bridge Intel (0x60, solo se contiene proprio quell'indirizzo) e lo rimette. Se la finestra resta spenta usa le porte classiche e lo scrive nel log. Prova: `test-thunderbolt.sh` inserisce un SSD prima e dopo S3.
 
+Il firmware può anche scrivere nella memoria bassa, dove il loader ha lasciato la mappa della RAM. Succedeva in QEMU: la mappa risultava rotta e il piano dei microkernel rifiutava ogni dispositivo esterno fino al riavvio. Ora il kernel la salva prima di dormire e la rimette subito dopo (`acpi::suspend`). Prova: `test-pcie-rete.sh`.
+
 ### Limiti noti
 
 - **Già collegati all'avvio, casi rimasti aperti:**
@@ -186,9 +188,9 @@ Molti dock hanno la rete su PCIe invece che su USB. I driver sono quelli di semp
 - **Non è creduta:** i suoi registri devono stare nella sua BAR; lunghezze e frame rotti si scartano; consegna al massimo 512 frame al millesimo, così non tiene il core per sé.
 - **Nessun interrupt:** la guarda il timer, ogni millesimo. Risponde un po' più tardi di una scheda interna. Velocità e latenza **da verificare**.
 
-Provato in QEMU con IOMMU Intel e AMD: 2 MB scaricati, scheda tolta, rimessa allo stesso posto, tolta appena accesa, scambiata con un altro modello. Senza IOMMU resta spenta.
+Provato in QEMU con IOMMU Intel e AMD: 2 MB scaricati, di nuovo dopo la sospensione S3, scheda tolta, rimessa allo stesso posto, tolta appena accesa, scambiata con un altro modello. Senza IOMMU resta spenta.
 
-Non provato: schede e dock veri, cavo staccato durante un trasferimento, il risveglio da S3 con una scheda esterna collegata. Le schede Wi-Fi PCIe esterne restano spente.
+Non provato: schede e dock veri, cavo staccato durante un trasferimento. Le schede Wi-Fi PCIe esterne restano spente.
 
 ## 5. Il router e l'NHI
 

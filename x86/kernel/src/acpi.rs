@@ -140,6 +140,11 @@ pub fn can_suspend() -> Option<usize> {
 /// Sospende in RAM (S3). Vero dopo il risveglio, falso se non si può (`can_suspend`) o qualcuno rifiuta.
 /// Al risveglio si rifanno CPU, seriale, tempo, APIC, core secondari e schermo; gli altri dispositivi no.
 pub fn suspend() -> bool {
+    // Ciò che il loader ha lasciato in basso (mappa della memoria a 0x0A00, moduli, partizione di avvio): il kernel lo
+    // rilegge anche dopo, ma al risveglio il firmware può averci scritto sopra.
+    const LOW: (usize, usize) = (0x600, 0xA00);
+    // SAFETY: memoria bassa in identità, sotto le tabelle di pagina; i dati del BIOS (0x400..0x600) restano fuori.
+    let low = || unsafe { core::slice::from_raw_parts_mut(LOW.0 as *mut u8, LOW.1) };
     let Some(facs) = can_suspend() else { return false };
     // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
     // Poi la rete.
@@ -173,6 +178,7 @@ pub fn suspend() -> bool {
             ((facs + 24) as *mut u64).write_volatile(0);
         }
     }
+    let kept = low().to_vec();
     let t = crate::timer::cycles();
     // Il suono ha già lasciato i suoi core: restano al più lavori brevi già cominciati.
     if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
@@ -190,6 +196,8 @@ pub fn suspend() -> bool {
     }
     crate::fpu::init();
     crate::idt::init();
+    let spoiled = low() != &kept[..];
+    low().copy_from_slice(&kept);
     crate::microcode::wake();
     crate::spectre::cpu_init();
     crate::pstate::cpu_init();
@@ -199,6 +207,9 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    if spoiled {
+        crate::console::puts("[acpi] memoria bassa cambiata dal firmware durante S3: rimessa com'era\n");
+    }
     // Prima dei driver: l'IOMMU è spenta, e i loro dispositivi stanno per fare DMA.
     crate::pcie::wake(true);
     crate::tbolt::wake();
