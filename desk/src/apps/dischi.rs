@@ -29,7 +29,7 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Cover, Covered, Every, Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
+use haiku_disks::pool::{Cover, Covered, Every, Health, PoolInfo, PoolReq, Protection, Seal, Use, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
 
@@ -67,6 +67,8 @@ pub struct Host {
     pub add_disk: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
     /// Come `add_disk`, ma di scorta.
     pub add_spare: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
+    /// Come `add_disk`, ma fa da memoria veloce.
+    pub add_fast: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
     /// Mette la partizione (disco, GUID) al posto del disco `n` che manca; i dati si ricostruiscono dopo.
     pub replace_disk: fn(usize, usize, haiku_disks::gpt::Guid) -> Result<String, String>,
     /// Cambia la protezione di un volume: nome, copie, parità.
@@ -383,6 +385,14 @@ impl Dischi {
                     m.reload((h.disks)(), (h.pool)());
                     m.status = Some(match r {
                         Ok(()) => (say("Disco di scorta pronto: entra da solo se un altro si rompe", "Spare disk ready: it steps in by itself if another one fails").into(), false),
+                        Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
+                    });
+                }
+                PoolReq::AddFast { disk, guid } => {
+                    let r = (h.add_fast)(disk, guid);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(()) => (say("Memoria veloce pronta: ci finisce da solo ciò che leggi spesso", "Fast cache ready: what you read often goes there by itself").into(), false),
                         Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
                     });
                 }
@@ -1012,6 +1022,7 @@ impl Dischi {
             let st = format!("{} · {}", human(d.bytes), match d {
                 _ if d.leaving => say("sta uscendo", "leaving"),
                 _ if d.failed => say("manca", "missing"),
+                _ if d.fast => say("memoria veloce", "fast cache"),
                 _ if d.spare => say("di scorta", "spare"),
                 _ if d.rebuilding => say("si ricostruisce", "rebuilding"),
                 _ => say("sano", "healthy"),
@@ -1225,15 +1236,19 @@ impl Dischi {
                 ],
                 "Sostituisci",
             ),
-            Dialog::AddDisk { choices, pick, spare, .. } => (
+            Dialog::AddDisk { choices, pick, to, .. } => (
                 say("Aggiungi un disco al pool", "Add a disk to the pool").into(),
                 alloc::vec![
                     Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
-                    Ln::Pick("Uso", if *spare { say("Di scorta", "Spare") } else { say("Più spazio", "More space") }.into(), D_PROT),
-                    if *spare {
-                        Ln::Note(say("Resta vuoto. Se un disco si rompe prende il suo posto da solo e i dati si ricostruiscono. Deve essere grande almeno quanto gli altri.", "It stays empty. If a disk fails it takes its place by itself and the data is rebuilt. It must be at least as large as the others.").into(), false)
-                    } else {
-                    Ln::Note(say("Entra nel pool a caldo: lo spazio cresce subito. Diventa di tipo Kintsugi e resta protetta finché è nel pool.", "It joins the pool live: space grows at once. It becomes a Kintsugi partition, protected while in the pool.").into(), false)
+                    Ln::Pick("Uso", match to {
+                        Use::Space => say("Più spazio", "More space"),
+                        Use::Spare => say("Di scorta", "Spare"),
+                        Use::Fast => say("Memoria veloce", "Fast cache"),
+                    }.into(), D_PROT),
+                    match to {
+                        Use::Spare => Ln::Note(say("Resta vuoto. Se un disco si rompe prende il suo posto da solo e i dati si ricostruiscono. Deve essere grande almeno quanto gli altri.", "It stays empty. If a disk fails it takes its place by itself and the data is rebuilt. It must be at least as large as the others.").into(), false),
+                        Use::Fast => Ln::Note(say("Un SSD che tiene una copia di ciò che leggi spesso dai dischi rotanti, per averlo subito. Non dà spazio. Se si rompe o lo togli non perdi niente.", "An SSD that keeps a copy of what you often read from the spinning disks, to have it at once. It adds no space. If it fails or you remove it, nothing is lost.").into(), false),
+                        Use::Space => Ln::Note(say("Entra nel pool a caldo: lo spazio cresce subito. Diventa di tipo Kintsugi e resta protetta finché è nel pool.", "It joins the pool live: space grows at once. It becomes a Kintsugi partition, protected while in the pool.").into(), false),
                     },
                 ],
                 "Aggiungi",
@@ -1241,6 +1256,7 @@ impl Dischi {
             Dialog::RemoveDev(n) => (
                 format!("{} «{}»", say("Togli dal pool", "Remove from pool"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
                 alloc::vec![Ln::Note(match m.pool.devs.get(*n) {
+                    Some(d) if d.fast => say("Ha solo copie di ciò che sta sugli altri dischi. La partizione torna libera.", "It only holds copies of what is on the other disks. The partition is free again."),
                     Some(d) if d.spare => say("È una scorta: non ha dati. La partizione torna libera.", "It is a spare: it holds no data. The partition is free again."),
                     Some(d) if d.failed => say("I dati che aveva si ricostruiscono sui dischi rimasti, poi il pool va avanti senza. Se puoi, è meglio sostituirlo.", "The data it held is rebuilt on the remaining disks, then the pool goes on without it. Replacing it is better, if you can."),
                     _ => say("I suoi dati passano prima sugli altri dischi del pool; poi la partizione torna libera.", "Its data moves to the other pool disks first; then the partition is free again."),

@@ -32,4 +32,19 @@ for m in 256M 512M; do
   echo "$m, riacceso: $(grep -aE "Kintsugi: (ripresi|registro)|PANIC|ECCEZIONE" "$D/serial.log")"
   grep -aqF "[ok] Kintsugi: ripresi" "$D/serial.log" && grep -aqF "[ok] Kintsugi: registro: l'ultimo" "$D/serial.log" || fail=1
 done
+# La memoria veloce su SSD: dai due dischi segnati come rotanti si legge due volte, poi dall'SSD. Al secondo avvio c'è già.
+(cd ../apps/disks && cargo run -q --release --locked --example specchio -- "$D" 2 veloce) || { echo "ERRORE immagini"; exit 1; }
+for giro in 1 2; do
+  : > "$D/serial.log"
+  qemu-system-x86_64 -smp "${1:-4}" -accel tcg,thread=multi -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
+    -drive file="$D/os.img",format=raw,if=ide,index=0,snapshot=on -device ahci,id=h \
+    -drive file="$D/spec-a.img",format=raw,if=none,id=a -device ide-hd,drive=a,bus=h.0 \
+    -drive file="$D/spec-b.img",format=raw,if=none,id=b -device ide-hd,drive=b,bus=h.1 \
+    -drive file="$D/spec-nuovo.img",format=raw,if=none,id=v -device ide-hd,drive=v,bus=h.2,rotation_rate=1 -serial file:"$D/serial.log" &
+  q=$!
+  for _ in $(seq 240); do grep -aqE "scrivania pronta|PANIC|ECCEZIONE" "$D/serial.log" && break; sleep 0.25; done
+  kill -9 $q 2>/dev/null; wait $q 2>/dev/null
+  echo "memoria veloce, avvio $giro: $(grep -aE "Kintsugi: (memoria veloce|pool di)|PANIC|ECCEZIONE" "$D/serial.log")"
+  grep -aqF "[ok] Kintsugi: memoria veloce: 6" "$D/serial.log" || fail=1
+done
 exit $fail

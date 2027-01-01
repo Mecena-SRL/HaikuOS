@@ -5,6 +5,8 @@
 //! su FAT32, exFAT, NTFS, ext e HFS+ sani. Le chiavette si collegano e si staccano a macchina accesa: di una nuova si leggono
 //! nomi e misure, una cartella per giro; il contenuto di un file solo quando lo si apre o lo si
 //! copia (`fetch`). Come l'ingresso, solo dal core 0.
+//!
+//! Un volume in più non sta su una chiavetta: i file di un pool Kintsugi che non si monta (`kfs::relitto`).
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -19,6 +21,12 @@ use haiku_vol::Fs as Vfs;
 /// Voci mostrate al massimo per chiavetta, e cartelle una dentro l'altra.
 const MAX_ENTRIES: usize = 2000;
 const MAX_DEPTH: u8 = 16;
+/// Lo stesso limite per i file da recuperare: lì devono vedersi tutti, finché la memoria basta.
+const MAX_RELITTO: usize = 100_000;
+/// Il numero di disco dei file da recuperare: le chiavette contano da zero.
+const RELITTO: u32 = u32::MAX;
+/// Dopo quanto dall'ultimo file rovinato si dice quali sono (µs).
+const QUIETE: u64 = 3_000_000;
 /// File più grande che si apre.
 const MAX_FILE: u32 = 16 << 20;
 /// Memoria che deve restare libera dopo aver aperto un file.
@@ -178,6 +186,21 @@ fn open_volume(part: &dyn Fn() -> Part) -> Option<Box<dyn Vfs>> {
         .or_else(|| if part().rw { None } else { open_other(part) })
 }
 
+/// I file da recuperare: li tiene `kfs`, perché restino anche se cambia la persona alla scrivania.
+struct Filo(alloc::rc::Rc<core::cell::RefCell<haiku_disks::relitto::Relitto>>);
+
+impl Vfs for Filo {
+    fn info(&mut self) -> Result<haiku_vol::Info, haiku_vol::Error> {
+        self.0.borrow_mut().info()
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<haiku_vol::Entry>, haiku_vol::Error> {
+        self.0.borrow_mut().list(path)
+    }
+    fn read(&mut self, path: &str, off: u64, buf: &mut [u8]) -> Result<usize, haiku_vol::Error> {
+        self.0.borrow_mut().read(path, off, buf)
+    }
+}
+
 /// Dove sta un file mostrato.
 enum At {
     Fat(Volume, Entry),
@@ -229,11 +252,13 @@ struct State {
     /// I file aperti dal servizio (la maniglia è il posto).
     open: Vec<Option<Open>>,
     error: &'static str,
+    /// File recuperati a metà: quanti all'ultima occhiata, e quando sono cambiati.
+    buchi: (usize, u64),
 }
 
 impl State {
     const fn new() -> State {
-        State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()), open: Vec::new(), error: "" }
+        State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()), open: Vec::new(), error: "", buchi: (0, 0) }
     }
 }
 
@@ -360,7 +385,24 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
     let _t = crate::misure::qui(crate::misure::USB);
     let s = state();
     let here = crate::usbhid::disks();
-    let gone = |u: &Usb| here.iter().all(|h| h.0 != u.disk.blocks.id);
+    let gone = |u: &Usb| u.disk.blocks.id != RELITTO && here.iter().all(|h| h.0 != u.disk.blocks.id);
+    if let Some(r) = crate::kfs::relitto() {
+        if s.usbs.iter().all(|u| u.disk.blocks.id != RELITTO) {
+            s.usbs.extend(Usb::relitto(fs, Filo(r), now));
+            return None;
+        }
+        // Si dice alla fine della copia, non a ogni file.
+        let (n, t) = (r.borrow().buchi(), crate::timer::now_us());
+        if n != s.buchi.0 {
+            s.buchi = (n, t);
+        } else if n > 0 && t > s.buchi.1 + QUIETE {
+            let v = r.borrow_mut().di_buchi();
+            v.iter().for_each(|p| say(&format!("[ok] recuperato con dei buchi: {p}")));
+            let names: Vec<&str> = v.iter().take(3).map(|p| p.rsplit('/').next().unwrap_or(p)).collect();
+            let more = if v.len() > 3 { format!(" e altri {}", v.len() - 3) } else { String::new() };
+            return Some((if n == 1 { "Un file ha perso dei pezzi".into() } else { format!("{n} file hanno perso dei pezzi") }, format!("Al loro posto ci sono zeri: {}{more}", names.join(", "))));
+        }
+    }
     // Staccata, o espulsa con le cartelle ancora in mostra.
     if let Some(k) = s.usbs.iter().position(|u| gone(u) || u.ejected && !u.roots.is_empty()) {
         let detached = gone(&s.usbs[k]);
@@ -417,6 +459,12 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
     if u.names.is_empty() {
         return Some(("Chiavetta non leggibile".into(), "Si leggono i formati di Windows, Linux e Mac non cifrati. Non è stata modificata.".into()));
     }
+    if u.disk.blocks.id == RELITTO {
+        say(&format!("[ok] da recuperare: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
+        #[cfg(feature = "usb-test")]
+        sums(RELITTO);
+        return Some(("Il disco è rovinato, ma i file si recuperano".into(), format!("{} file in File, sotto «{}»: copiali su un altro disco{}", u.files, u.names[0], if u.cut { ". Qualche cartella non si legge" } else { "" })));
+    }
     let names = u.names.join(", ");
     say(&format!("[usb] chiavetta {names}: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
     let rw = u.roots.iter().any(|&r| fs.si_scrive(r));
@@ -436,6 +484,20 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
 impl Usb {
     fn new(disk: Disk<Src>) -> Usb {
         Usb { vols: Vec::new(), paths: VecDeque::new(), disk, roots: Vec::new(), names: Vec::new(), todo: VecDeque::new(), files: 0, dirs: 0, cut: false, open: false, told: false, ejected: false }
+    }
+
+    /// I file da recuperare, come volume da leggere soltanto.
+    fn relitto(fs: &mut Fs, mut r: Filo, now: u32) -> Option<Usb> {
+        let i = r.info().ok()?;
+        let mut u = Usb::new(Disk::new(Src { id: RELITTO, sector: 512, sectors: 0 })?);
+        let node = fs.mount(&i.label, now);
+        fs.montato(node, Some("Da qui si copia soltanto: il disco è rovinato"));
+        u.names.push(fs.display_name(node));
+        u.roots.push(node);
+        u.paths.push_back((0, String::new(), node, 0));
+        u.vols.push(Slot { at: 0, len: 0, view: Some(Box::new(r)), rw: false, free: None });
+        u.open = true;
+        Some(u)
     }
 
     /// Un'istanza del volume `k` per scrivere o leggere.
@@ -536,8 +598,10 @@ impl Usb {
             return;
         };
         // File di sistema di NTFS ed ext: non si mostrano.
-        for e in list.into_iter().filter(|e| !(e.name.starts_with('$') || e.name == "lost+found" || e.name == "System Volume Information")) {
-            if self.files + self.dirs >= MAX_ENTRIES {
+        let relitto = self.disk.blocks.id == RELITTO;
+        let max = if relitto && crate::mem::big_heap() { MAX_RELITTO } else { MAX_ENTRIES };
+        for e in list.into_iter().filter(|e| relitto || !(e.name.starts_with('$') || e.name == "lost+found" || e.name == "System Volume Information")) {
+            if self.files + self.dirs >= max {
                 self.cut = true;
                 self.todo.clear();
                 self.paths.clear();

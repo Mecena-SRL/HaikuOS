@@ -91,6 +91,15 @@ pub fn disks() -> Vec<Disk> {
     v
 }
 
+/// Un SSD con una partizione vuota: può entrare nel pool.
+pub fn empty_ssd() -> Disk {
+    let d = Sparse::dev(1000 * GB * 512, false);
+    let (v, _) = View::load(&d, BTreeSet::new());
+    let plan = [Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: g("C1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 900 * GB, kind: Kind::BasicData, name: "Vuota".into(), format: Format::Wipe }];
+    ops::apply(&d, &v, &plan, b"demo").unwrap();
+    Disk::new(DiskInfo { model: "Samsung 990 EVO 1 TB".into(), bus: Bus::Nvme }, d, BTreeSet::new())
+}
+
 /// Un pool su quattro dischi da 4 TB (uno guasto) con volumi di protezione diversa.
 pub fn pool() -> PoolInfo {
     let tb = 1_000_000_000_000u64;
