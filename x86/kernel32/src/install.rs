@@ -91,7 +91,8 @@ pub fn run(fb: &Fb, dec: &mut Ps2, live: &Live) {
             dirty = true;
         });
         match cmd {
-            Some(Cmd::Quit) => return,
+            // `Wizard::recupera` qui resta falso: il sistema a 32 bit non sa leggere un pool rovinato.
+            Some(Cmd::Quit | Cmd::Recover) => return,
             // Riavvio dal controllore della tastiera.
             Some(Cmd::Reboot) => outb(0x64, 0xFE),
             Some(Cmd::Install(i, mode, user, take)) => {

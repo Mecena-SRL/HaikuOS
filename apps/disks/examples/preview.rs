@@ -144,6 +144,7 @@ fn main() {
     // «Installa HaikuOS»: stessi dischi (il primo è in uso dal sistema).
     use haiku_disks::wizard::{self, Act, Step, Wizard};
     let mut w = Wizard::new(std::mem::take(&mut app.disks));
+    w.recupera = true;
     for (tag, s) in [("480x272", PSP), ("1920x1080", HD)] {
         for (name, step) in [("welcome", Step::Welcome), ("disk", Step::Disk), ("layout", Step::Layout), ("user", Step::User), ("confirm", Step::Confirm), ("work", Step::Work(2)), ("done", Step::Done)] {
             w.step = step;

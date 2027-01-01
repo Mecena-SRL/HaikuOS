@@ -1,6 +1,7 @@
 //! Immagini per `x86/scripts/test-recupero.sh`: un pool su un disco GPT con la casa di una persona chiusa a chiave,
 //! rovinato finché non si monta più. Stampa per ogni file che si recupera la somma dei suoi byte, come il
-//! nucleo con `usb-test`. Uso: `rovina <immagine>`.
+//! nucleo con `usb-test`. Uso: `rovina <immagine> [cifrato]`. `cifrato`: un disco sano, chiuso con la stessa
+//! password della casa (`segreta1`): così è quando si rompe il computer e non il disco.
 use haiku_disks::gpt::{Guid, Kind};
 use haiku_disks::ops::{self, Format, Op, View};
 use haiku_disks::probe::part_dev;
@@ -46,11 +47,18 @@ fn main() {
     let (v, _) = View::load(&d, BTreeSet::new());
     let create = Op::Create { guid: guid(1), first: 2048, sectors: (MB - 4) * 2048, kind: Kind::Kintsugi, name: "HaikuOS".into(), format: Format::Wipe };
     ops::apply(&d, &v, &[Op::NewTable { disk_guid: guid(2) }, create], b"rovina").unwrap();
-    let mut p = Pool::format(vec![part(&d)], b"rovina").unwrap();
+    let kdf = kintsugi::argon2::Params { t: 1, m: 1024, p: 1 };
+    let cifrato = std::env::args().nth(2).is_some_and(|a| a == "cifrato");
+    let mut p = if cifrato {
+        Pool::format_covered(vec![part(&d)], &[(kintsugi::velo::SlotKind::Password, b"segreta1")], kdf, b"rovina", &[0, 0, 0])
+    } else {
+        Pool::format(vec![part(&d)], b"rovina")
+    }
+    .unwrap();
     let fs = p.find("root").unwrap();
     p.mkdir_all(fs, "/Users/ivan").unwrap();
     p.mkdir_all(fs, "/prova").unwrap();
-    p.seal(fs, "/Users/ivan", b"segreta1", Some(kintsugi::argon2::Params { t: 1, m: 1024, p: 1 })).unwrap();
+    p.seal(fs, "/Users/ivan", b"segreta1", Some(kdf)).unwrap();
     p.mkdir(fs, "/Users/ivan/Documents").unwrap();
     for n in 0..24u32 {
         let data: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2_654_435_761).wrapping_add(n) >> 13) as u8).collect();
@@ -59,6 +67,20 @@ fn main() {
     }
     drop(p);
     let good = image(&d);
+    if cifrato {
+        let mut r = Relitto::open(vec![Some(part(&d))], Some(b"segreta1"), b"r").unwrap();
+        assert!(r.apri("ivan", "segreta1"));
+        let mut files = Vec::new();
+        walk(&mut r, "", &mut files);
+        for (path, size) in &files {
+            let mut data = vec![0u8; *size as usize];
+            assert_eq!(r.read(path, 0, &mut data), Ok(data.len()));
+            println!("[usb] letto {} byte {size} somma {:08x}", path.rsplit('/').next().unwrap(), haiku_blk::fnv1a(haiku_blk::FNV_SEED, &data));
+        }
+        assert!(files.len() == 24 && r.buchi() == 0);
+        std::fs::write(&to, good).unwrap();
+        return;
+    }
     let first = 2048 * 512 / 4096 + 8;
     let used: Vec<usize> = (first..first + (MB as usize - 4) * 256 - 16).filter(|b| good[b * 4096..][..4096].iter().any(|x| *x != 0)).collect();
     let mut x = 1u64;

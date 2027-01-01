@@ -45,6 +45,8 @@ pub enum Act {
     Tab,
     /// Cursore dello spazio da prendere a un altro sistema (−1 meno, +1 più).
     Take(i32),
+    /// Mostra i file dell'HaikuOS che c'è già sul computer.
+    Recover,
 }
 
 /// Cosa chiede la procedura al sistema.
@@ -53,6 +55,7 @@ pub enum Cmd {
     Install(usize, Mode, Setup, u64),
     Quit,
     Reboot,
+    Recover,
 }
 
 pub struct Wizard {
@@ -74,6 +77,8 @@ pub struct Wizard {
     pub cifra: Option<bool>,
     /// La chiave di recupero del disco cifrato: la mette chi installa, si vede alla fine.
     pub chiave: Option<String>,
+    /// Sul computer c'è già un HaikuOS, e questo sistema sa mostrarne i file.
+    pub recupera: bool,
 }
 
 /// Le righe di «Tu» oltre a lingua, nome e password.
@@ -109,7 +114,7 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0, ia: None, cifra: None, chiave: None }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0, ia: None, cifra: None, chiave: None, recupera: false }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
@@ -117,6 +122,7 @@ impl Wizard {
         match (self.step.clone(), a) {
             (Welcome, Act::Next) => self.step = Disk,
             (Welcome, Act::Back) => return Some(Cmd::Quit),
+            (Welcome, Act::Recover) if self.recupera => return Some(Cmd::Recover),
             (Disk, Act::Pick(i)) if i < self.disks.len() && refuse(&self.disks[i]).is_none() => self.sel = Some(i),
             (Disk, Act::Next) if self.sel.is_some() => {
                 // Il consigliato è già scelto.
@@ -263,6 +269,11 @@ fn buttons(g: &Geo) -> (Rect, Rect) {
     (Rect::new(right.x - bw - g.font, y, bw, bh), right)
 }
 
+/// «Recupera i file», a sinistra degli altri due.
+fn recover(g: &Geo) -> Rect {
+    Rect { x: g.card.x + g.pad, ..buttons(g).0 }
+}
+
 fn body_y(g: &Geo) -> i32 {
     g.card.y + g.pad + g.big + 8 + g.font * 3
 }
@@ -283,6 +294,9 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
     }
     if !ln.is_empty() {
         v.push((next, Act::Next));
+    }
+    if w.step == Step::Welcome && w.recupera {
+        v.push((recover(&g), Act::Recover));
     }
     if w.step == Step::Disk {
         v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
@@ -336,11 +350,16 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
     }
     let body = head.y + head.h + g.font * 3;
     match &w.step {
-        Step::Welcome => lines(c, &g, body, &[
-            "HaikuOS sta girando dalla chiavetta: niente è stato scritto sul computer.",
-            "Puoi continuare a provarlo (F8 riapre questa finestra) oppure installarlo.",
-            "L'installazione usa un disco intero: tutto ciò che contiene verrà cancellato.",
-        ], Tok::T0),
+        Step::Welcome => {
+            lines(c, &g, body, &[
+                "HaikuOS sta girando dalla chiavetta: niente è stato scritto sul computer.",
+                "Puoi continuare a provarlo (F8 riapre questa finestra) oppure installarlo.",
+                "L'installazione usa un disco intero: tutto ciò che contiene verrà cancellato.",
+            ], Tok::T0);
+            if w.recupera {
+                lines(c, &g, body + g.font * 5, &["HaikuOS c'è già ma non parte più? «Recupera i file» (R) li mostra,", "senza toccare il disco: li copi su un altro."], Tok::T0);
+            }
+        }
         Step::Disk => {
             lines(c, &g, body, &["Scegli il disco su cui installare HaikuOS:"], Tok::T0);
             for (i, (r, d)) in disk_rows(&g, w.disks.len()).into_iter().zip(&w.disks).enumerate() {
@@ -465,6 +484,9 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
     }
     let (back, next) = buttons(&g);
     let (lb, ln) = w.labels();
+    if w.step == Step::Welcome && w.recupera {
+        button(c, recover(&g), "Recupera i file", g.font, Tok::A(6), Tok::T0);
+    }
     if !lb.is_empty() {
         button(c, back, lb, g.font, Tok::A(6), Tok::T0);
     }

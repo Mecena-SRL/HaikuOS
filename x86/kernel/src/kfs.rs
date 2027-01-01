@@ -501,15 +501,51 @@ pub fn boot(fo: Option<&crate::fb::Fb>) {
     unsafe { parola.as_bytes_mut() }.fill(0);
 }
 
+/// I dischi di un pool, e dove stanno. Dalla chiavetta live anche quelli esterni: il sistema non è nostro.
+fn del_pool() -> Vec<(Place, Box<dyn BlockDevice>)> {
+    let mut roles = Vec::new();
+    for (i, e) in st().disks.iter().enumerate().filter(|(_, e)| !e.boot && !e.dead && (!e.external || e.system || crate::mem::live())) {
+        classify(i, &e.name, &e.dev, &mut roles);
+    }
+    roles.into_iter().filter_map(|(_, p, r)| if let Role::Member(d) = r { Some((p, d)) } else { None }).collect()
+}
+
+/// La chiavetta live può mostrare i file dell'HaikuOS che c'è sul computer.
+pub fn da_recuperare() -> bool {
+    crate::mem::live() && crate::mem::big_heap() && st().relitto.is_none() && !del_pool().is_empty()
+}
+
+/// «Recupera i file» dalla chiavetta live: chiede le password che servono, non scrive niente. Poi quei dischi
+/// risultano in uso: non si cancella per sbaglio ciò che si sta copiando.
+pub fn recupera_dalla_chiavetta(fo: &crate::fb::Fb) {
+    let (places, devs): (Vec<Place>, Vec<_>) = del_pool().into_iter().unzip();
+    let mut veli: Vec<_> = devs.into_iter().map(|d| Some(kintsugi::velo::Veil::wrap(d))).collect();
+    let mut parola = String::new();
+    let aperti = unlock(&mut veli, Some(fo), &mut parola);
+    drop(veli);
+    let s = st();
+    if aperti {
+        recupera(Some(fo), &parola);
+    } else {
+        s.alerts.push(("I dischi sono rimasti chiusi".into(), "Senza la loro password, o la chiave di recupero, i file non si leggono. F8 per riprovare".into()));
+    }
+    // SAFETY: gli zeri sono testo valido; la password non resta in memoria.
+    unsafe { parola.as_bytes_mut() }.fill(0);
+    if s.relitto.is_some() {
+        for (i, g) in places {
+            match g {
+                Some(g) => s.disks[i].protected.push(g),
+                None => s.disks[i].busy = true,
+            }
+        }
+    }
+}
+
 /// Il pool non si monta: i suoi file si mostrano in File in sola lettura (`usbvol`), per copiarli altrove. Le case
 /// chiuse si aprono con la password di ognuno; quella dei dischi si prova da sola, spesso è la stessa.
 fn recupera(fo: Option<&crate::fb::Fb>, parola: &str) {
     let s = st();
-    let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && (!e.external || e.system)) {
-        classify(i, &e.name, &e.dev, &mut roles);
-    }
-    let devs: Vec<_> = roles.into_iter().filter_map(|(_, _, r)| if let Role::Member(d) = r { Some(Some(d)) } else { None }).collect();
+    let devs: Vec<_> = del_pool().into_iter().map(|(_, d)| Some(d)).collect();
     if devs.is_empty() {
         return;
     }
