@@ -2,17 +2,15 @@
 //! di `usbhid.rs`, che le trova e le stacca anche a macchina accesa. I protocolli stanno in
 //! `haiku_usb::eth`; qui i trasferimenti. Ogni scheda ha un anello di eventi suo, come l'audio: la rete la
 //! fa girare da qualunque core o dal timer senza toccare il controller, che resta del ciclo principale.
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
 use haiku_usb::eth::{self, Cursor, Eth, Session, RX_MAX, TX_MAX};
 
 use crate::blkdev::Dma;
-use crate::nic::{self, Port};
+use crate::hotnet::{self, Card};
 use crate::xhci::{Dev, Events, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
 
 /// Buffer di ricezione (`RX_MAX`) e d'invio (`TX_MAX`).
@@ -43,24 +41,6 @@ pub struct UsbNet {
     next_tx: usize,
     /// Un endpoint si è fermato: `usbhid` fa ripartire la scheda da capo.
     broken: Arc<AtomicBool>,
-}
-
-/// Un posto nel registro della rete. La scheda va e viene, il posto resta: chi ricollega la stessa la
-/// ritrova dov'era.
-struct Slot {
-    name: &'static str,
-    mac: [u8; 6],
-    /// Posizione nel registro (`nic.rs`), dopo l'avvio della rete.
-    iface: Option<usize>,
-    net: Option<UsbNet>,
-}
-
-/// Solo sotto il lock della rete (`nic::locked` e il giro delle schede).
-static mut SLOTS: Vec<Slot> = Vec::new();
-
-fn slots() -> &'static mut Vec<Slot> {
-    // SAFETY: vedi `SLOTS`.
-    unsafe { &mut *core::ptr::addr_of_mut!(SLOTS) }
 }
 
 /// La funzione di rete di un dispositivo, se ne ha una: si guardano tutte le sue configurazioni.
@@ -138,50 +118,14 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
     let (name, mac) = (if adapter(id.0, id.1) { "usb-lan" } else { "usb-net" }, s.mac);
     let (v, p, how) = (id.0, id.1, e.proto.name());
     crate::kprintln!(&alloc::format!("[ok] rete USB {v:04x}:{p:04x}: {how}, {name}"));
-    let k = nic::locked(|| {
-        let v = slots();
-        let free = |x: &Slot| x.net.is_none() && x.name == name;
-        let k = v.iter().position(|x| free(x) && x.mac == mac).or_else(|| v.iter().position(free)).unwrap_or_else(|| {
-            v.push(Slot { name, mac, iface: None, net: None });
-            v.len() - 1
-        });
-        (v[k].mac, v[k].net) = (mac, Some(n));
-        k
-    });
-    // Prima di `nic::init` il posto aspetta: lo prende lei.
-    if nic::ready() {
-        plug(k);
-    }
-    Some((k, broken))
-}
-
-/// Mette nel registro la scheda del posto `k`, o la rimette dov'era.
-fn plug(k: usize) {
-    let (old, p) = nic::locked(|| (slots()[k].iface, Box::new(UsbPort { k, name: slots()[k].name, mac: slots()[k].mac })));
-    let i = match old {
-        Some(i) => {
-            nic::replace(i, p);
-            i
-        }
-        None => nic::add(p),
-    };
-    nic::locked(|| slots()[k].iface = Some(i));
-}
-
-/// Avvio della rete: le schede già collegate entrano nel registro.
-pub fn plug_all() {
-    (0..nic::locked(|| slots().len())).filter(|&k| nic::locked(|| slots()[k].net.is_some())).for_each(plug);
+    Some((hotnet::put(name, mac, Card::Usb(n)), broken))
 }
 
 /// La scheda del posto `k` non c'è più: il controller smette di usare la sua memoria, le connessioni cadono.
 pub fn stop(hc: &mut Hc, k: usize) {
-    let (n, i) = nic::locked(|| (slots()[k].net.take(), slots()[k].iface));
-    if let Some(n) = n {
+    if let Some(Card::Usb(n)) = hotnet::take(k) {
         hc.free_slot(n.d.slot);
         hc.end_lane(n.ir);
-    }
-    if let Some(i) = i {
-        nic::gone(i);
     }
 }
 
@@ -220,7 +164,7 @@ impl UsbNet {
         }
     }
 
-    fn send(&mut self, frame: &[u8]) -> bool {
+    pub fn send(&mut self, frame: &[u8]) -> bool {
         self.pump();
         // Tutti i buffer in volo: si aspetta il primo che torna.
         let end = crate::timer::now_us() + 5000;
@@ -246,7 +190,7 @@ impl UsbNet {
         true
     }
 
-    fn recv(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
+    pub fn recv(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
         loop {
             if self.cur.is_none() {
                 self.pump();
@@ -262,51 +206,6 @@ impl UsbNet {
             }
             self.cur = None;
             self.give(k);
-        }
-    }
-}
-
-/// La scheda come la vede il registro: passa dal posto, che può essere vuoto.
-struct UsbPort {
-    k: usize,
-    name: &'static str,
-    mac: [u8; 6],
-}
-
-impl Port for UsbPort {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-    fn mac(&self) -> [u8; 6] {
-        self.mac
-    }
-    fn tx(&mut self, frame: &[u8]) -> bool {
-        slots()[self.k].net.as_mut().is_some_and(|n| n.send(frame))
-    }
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
-        slots()[self.k].net.as_mut()?.recv(out)
-    }
-}
-
-/// Prova in QEMU (`usbnet-test`, scripts/test-usb-rete.sh): ogni volta che una scheda USB prende un
-/// indirizzo scarica 2 MB dall'host e dice in quanto.
-pub fn test() {
-    static mut DONE: Vec<(usize, bool)> = Vec::new();
-    // SAFETY: solo dal ciclo della scrivania.
-    let done = unsafe { &mut *core::ptr::addr_of_mut!(DONE) };
-    let now: Vec<(usize, bool, &'static str)> = nic::locked(|| slots().iter().filter_map(|s| s.iface.map(|i| (i, s.name))).collect::<Vec<_>>())
-        .into_iter()
-        .map(|(i, name)| (i, nic::with(i, |x| x.link.lease.is_some()).unwrap_or(false), name))
-        .collect();
-    for (i, up, name) in now {
-        let was = done.iter().find(|x| x.0 == i).is_some_and(|x| x.1);
-        done.retain(|x| x.0 != i);
-        done.push((i, up));
-        if up && !was {
-            let t = crate::timer::now_us();
-            let r = crate::netio::fetch_test(i, [10, 0, 2, 2], 8098);
-            let ms = (crate::timer::now_us() - t) / 1000;
-            crate::kprintln!(&alloc::format!("[ok] prova {name} posto {i}: {r} byte giusti in {ms} ms"));
         }
     }
 }
