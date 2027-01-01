@@ -23,7 +23,7 @@ pub const MT: &str = "wifi-mt7921";
 pub const SOF: &str = "audio-sof";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 60] = [
+const LIST: [(&str, &str, usize, &str); 64] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -59,6 +59,10 @@ const LIST: [(&str, &str, usize, &str); 60] = [
     (IW, "iwlwifi-so-a0-gf-a0-72.ucode", 1560532, "5b646dcc4ca194b240b1d0ea10fe8bcd760c051094db7cc76991c8a20a37cd7a"),
     (IW, "iwlwifi-so-a0-gf-a0.pnvm", 55208, "9ac38320b94a80b059b7c253f6292cd229d37a0d69731036e348395e1c553e8a"),
     (IW, "iwlwifi-so-a0-hr-b0-72.ucode", 1470384, "ef1ed372fe370eebfa9b86525cfd0ef2d497cf63d94c0e1761720e3d1c74897e"),
+    (IW, "iwlwifi-gl-c0-fm-c0-92.ucode", 1913128, "a83a91761f43970bd9e5036bf89102a58b3162caa533ddbdccced8dd2426cb83"),
+    (IW, "iwlwifi-gl-c0-fm-c0.pnvm", 295036, "51069818f2e2a21fdd64019d5c65127afc14717e9c8beef209ffadbb63cd7fbe"),
+    (IW, "iwlwifi-bz-b0-fm-c0-93.ucode", 1931432, "da8354ee6aa7d26e71468851fee764653dda1caedc1585d0329a00ac0653f7d5"),
+    (IW, "iwlwifi-bz-b0-fm-c0.pnvm", 295356, "4015038995fe6b82b71d7040883be22a004b97e1494fa9e1e6e0c4cc0e9cacaf"),
     // I controller Bluetooth, una famiglia per archivio (firmware/bluetooth/SOURCE.md).
     (BLUETOOTH, "intel-7.tar.lzma", 80480, "09d3efde86938c389b4e6a883e9b7db2547d85fb85043ede2e0d4b87498c7c44"),
     (BLUETOOTH, "intel-8.tar.lzma", 508156, "0e7568b9b3ba3e11823acd0aa5779c4aba85750aef461f0dd40711c540c7060a"),

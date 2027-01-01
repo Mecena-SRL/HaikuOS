@@ -88,6 +88,11 @@ const INFO: usize = 9 * PAGE;
 const LOADER: usize = 180 * PAGE;
 const PNVM: usize = 188 * PAGE;
 const EXTRA_LEN: usize = 8 * PAGE;
+/// Dati della radio a pezzi: in fondo al posto del caricatore la tabella degli indirizzi e il primo, a `PNVM` il secondo.
+const PIECES: usize = LOADER + 4 * PAGE;
+const PIECE: usize = PIECES + PAGE;
+/// Capacità del firmware che li vuole così.
+const CAP_PIECES: u32 = 32;
 
 /// Posti in `store`, e byte di ognuno: basta una trama con un pacchetto solo.
 pub const STORE: usize = 192;
@@ -166,12 +171,13 @@ fn prph_write<H: Hw>(hw: &mut H, at: u32, v: u32) {
 }
 
 /// Tiene sveglio il MAC finché `f` usa i registri interni.
-fn awake<H: Hw, R>(hw: &mut H, f: impl FnOnce(&mut H) -> R) -> Result<R, Error> {
-    set(hw, GP_CNTRL, GP_ACCESS_REQ);
+fn awake<H: Hw, R>(hw: &mut H, bz: bool, f: impl FnOnce(&mut H) -> R) -> Result<R, Error> {
+    let (ask, mask, ready) = if bz { (BZ_ACCESS_REQ, BZ_READY, BZ_READY) } else { (GP_ACCESS_REQ, GP_CLOCK_READY | GP_SLEEPING, GP_CLOCK_READY) };
+    set(hw, GP_CNTRL, ask);
     sleep(hw, 2);
-    let ok = hw.wait(15_000, |h| h.r32(GP_CNTRL) & (GP_CLOCK_READY | GP_SLEEPING) == GP_CLOCK_READY);
+    let ok = hw.wait(15_000, |h| h.r32(GP_CNTRL) & mask == ready);
     let r = ok.then(|| f(hw));
-    clear(hw, GP_CNTRL, GP_ACCESS_REQ);
+    clear(hw, GP_CNTRL, ask);
     r.ok_or(Error::Silent)
 }
 
@@ -207,41 +213,57 @@ fn prepare<H: Hw>(hw: &mut H) -> Result<(), Error> {
     Err(Error::Busy)
 }
 
-fn reset<H: Hw>(hw: &mut H) -> Result<(), Error> {
-    set(hw, RESET, RESET_SW);
-    sleep(hw, 5500);
+fn reset_only<H: Hw>(hw: &mut H, bz: bool) {
+    if bz {
+        set(hw, GP_CNTRL, BZ_RESET);
+        sleep(hw, 10_000);
+    } else {
+        set(hw, RESET, RESET_SW);
+        sleep(hw, 5500);
+    }
+}
+
+fn reset<H: Hw>(hw: &mut H, bz: bool) -> Result<(), Error> {
+    reset_only(hw, bz);
     prepare(hw)
 }
 
-fn clock_on<H: Hw>(hw: &mut H) -> Result<(), Error> {
-    set(hw, GP_CNTRL, GP_INIT_DONE);
-    hw.wait(25_000, |h| h.r32(GP_CNTRL) & GP_CLOCK_READY != 0).then_some(()).ok_or(Error::Silent)
+fn clock_on<H: Hw>(hw: &mut H, bz: bool) -> Result<(), Error> {
+    let (on, ready) = if bz { (BZ_INIT | BZ_ACCESS_REQ, BZ_READY) } else { (GP_INIT_DONE, GP_CLOCK_READY) };
+    set(hw, GP_CNTRL, on);
+    hw.wait(25_000, |h| h.r32(GP_CNTRL) & ready != 0).then_some(()).ok_or(Error::Silent)
 }
 
-fn apm_init<H: Hw>(hw: &mut H) -> Result<(), Error> {
+fn apm_init<H: Hw>(hw: &mut H, bz: bool) -> Result<(), Error> {
     set(hw, GIO_CHICKEN, 0x0080_0000);
     set(hw, HPET_MEM, 0xffff_0000);
     set(hw, HW_IF_CONFIG, IF_HAP_WAKE);
     set(hw, GIO, 2);
-    clock_on(hw)
+    clock_on(hw, bz)
 }
 
 /// Ferma il DMA e spegne il MAC. Dopo, la zona DMA è di nuovo nostra.
-fn stop<H: Hw>(hw: &mut H) {
+fn stop<H: Hw>(hw: &mut H, bz: bool) {
     hw.w32(INT_MASK, 0);
-    set(hw, RESET, RESET_STOP_MASTER);
-    hw.wait(100, |h| h.r32(RESET) & RESET_MASTER_OFF != 0);
-    set(hw, RESET, RESET_SW);
-    sleep(hw, 5500);
-    clear(hw, GP_CNTRL, GP_INIT_DONE);
+    if bz {
+        clear(hw, GP_CNTRL, BZ_ACCESS_REQ);
+        set(hw, GP_CNTRL, BZ_STOP_MASTER);
+        hw.wait(100, |h| h.r32(GP_CNTRL) & BZ_MASTER_OFF != 0);
+        sleep(hw, 10_000);
+    } else {
+        set(hw, RESET, RESET_STOP_MASTER);
+        hw.wait(100, |h| h.r32(RESET) & RESET_MASTER_OFF != 0);
+    }
+    reset_only(hw, bz);
+    clear(hw, GP_CNTRL, if bz { BZ_INIT } else { GP_INIT_DONE });
 }
 
 /// Sveglia la scheda fino all'orologio acceso.
 fn power_up<H: Hw>(hw: &mut H, chip: &Chip) -> Result<(), Error> {
     prepare(hw)?;
     if chip.gen3 {
-        reset(hw)?;
-        return apm_init(hw);
+        reset(hw, chip.bz)?;
+        return apm_init(hw, chip.bz);
     }
     // Bit che farebbe sopravvivere il vecchio stato al reset.
     let hpm = prph_read(hw, window(prph::HPM_DEBUG));
@@ -251,10 +273,10 @@ fn power_up<H: Hw>(hw: &mut H, chip: &Chip) -> Result<(), Error> {
         }
         prph_write(hw, window(prph::HPM_DEBUG), hpm & !(1 << 12));
     }
-    reset(hw)?;
+    reset(hw, false)?;
     if chip.integrated {
-        clock_on(hw)?;
-        awake(hw, |h| {
+        clock_on(hw, false)?;
+        awake(hw, false, |h| {
             let at = window(prph::HPM_GEN_CFG);
             let v = prph_read(h, at);
             prph_write(h, at, v | 1 << 10);
@@ -263,27 +285,30 @@ fn power_up<H: Hw>(hw: &mut H, chip: &Chip) -> Result<(), Error> {
             sleep(h, 20);
             prph_write(h, at, v & !(1 << 10) | 3);
         })?;
-        reset(hw)?;
+        reset(hw, false)?;
     }
-    apm_init(hw)
+    apm_init(hw, false)
 }
 
 /// Accende la scheda quanto basta per sapere che cos'è.
 pub fn identify<H: Hw>(hw: &mut H, device: u16) -> Result<Chip, Error> {
-    if hw.r32(HW_REV) == u32::MAX {
+    let rev = hw.r32(HW_REV);
+    if rev == u32::MAX {
         return Err(Error::Silent);
     }
+    let bz = crate::chip::is_bz(rev);
     prepare(hw)?;
-    apm_init(hw)?;
-    let (rev, rf) = (hw.r32(HW_REV), awake(hw, |h| h.r32(HW_RF_ID))?);
+    apm_init(hw, bz)?;
+    let rf = awake(hw, bz, |h| h.r32(HW_RF_ID))?;
     Chip::detect(device, rev, rf).map_err(Error::Unsupported)
 }
 
-fn read_mac<H: Hw>(hw: &mut H) -> Option<[u8; 6]> {
+fn read_mac<H: Hw>(hw: &mut H, at: u32) -> Option<[u8; 6]> {
     [8, 0].into_iter().find_map(|o| {
-        let (a, b) = (hw.r32(MAC_ADDR + o).to_be_bytes(), hw.r32(MAC_ADDR + o + 4).to_le_bytes());
+        let (a, b) = (hw.r32(at + o).to_be_bytes(), hw.r32(at + o + 4).to_le_bytes());
         let m = [a[0], a[1], a[2], a[3], b[1], b[0]];
-        haiku_nicdrv::mac_ok(&m).then_some(m)
+        // Nella BE200 il secondo registro del valore imposto è anche `GIO`, che scriviamo noi: da solo non conta.
+        (a != [0; 4] && haiku_nicdrv::mac_ok(&m)).then_some(m)
     })
 }
 
@@ -293,7 +318,8 @@ impl<'f, H: Hw> Card<'f, H> {
         if hw.dma_len() < m.rx_buf + (m.rx_bufs + fw.pages) * PAGE || hw.dma_base() % PAGE as u64 != 0 {
             return Err(Error::Memory);
         }
-        if chip.gen3 && !(1..=EXTRA_LEN - 1).contains(&fw.loader.len()) {
+        let room = if chip.bz { PIECES - LOADER } else { EXTRA_LEN - 1 };
+        if chip.gen3 && !(1..=room).contains(&fw.loader.len()) {
             return Err(Error::Firmware);
         }
         Ok(Card { hw, chip, fw, pnvm, m, mac: [0; 6], pkt: [0; PAGE], rx_read: 0, rx_write: 0, open: None, broken: false, cmd_write: 0, q: Default::default(), dead: true, next_check: 0 })
@@ -323,13 +349,13 @@ impl<'f, H: Hw> Card<'f, H> {
     /// Accende la scheda da qualunque stato, carica il firmware e aspetta che si dica vivo.
     pub fn boot(&mut self) -> Result<(), Error> {
         self.dead = true;
-        stop(&mut self.hw);
+        stop(&mut self.hw, self.chip.bz);
         power_up(&mut self.hw, &self.chip)?;
-        let gen3 = self.chip.gen3;
+        let (gen3, bz) = (self.chip.gen3, self.chip.bz);
         let umac = if gen3 { window3 } else { window };
         let hw = &mut self.hw;
-        awake(hw, |h| prph_write(h, umac(prph::CHICK), 1 << 24))?;
-        self.mac = read_mac(hw).ok_or(Error::Mac)?;
+        awake(hw, bz, |h| prph_write(h, umac(prph::CHICK), 1 << 24))?;
+        self.mac = read_mac(hw, if bz { MAC_ADDR_BZ } else { MAC_ADDR }).ok_or(Error::Mac)?;
         if hw.r32(GP_CNTRL) & GP_RADIO_ON == 0 {
             return Err(Error::RadioOff);
         }
@@ -354,7 +380,7 @@ impl<'f, H: Hw> Card<'f, H> {
             self.give(vid as u16);
         }
         if gen3 {
-            self.context3();
+            self.context3()?;
             self.kick3()?;
         } else {
             self.context();
@@ -387,14 +413,24 @@ impl<'f, H: Hw> Card<'f, H> {
         let (mac, rf) = (self.hw.r32(HW_REV) >> 4, self.hw.r32(HW_RF_ID) >> 12 & 0xfff);
         let parts = crate::fw::pnvm(self.pnvm, sku, mac as u16, rf as u16).filter(|[a, b]| a.len() + b.len() <= EXTRA_LEN);
         if let Some([a, b]) = parts {
-            self.hw.dma_write(PNVM, a);
-            self.hw.dma_write(PNVM + a.len(), b);
-            let at = self.at(PNVM);
+            let (first, second, table) = if self.fw.capable(CAP_PIECES) { (PIECE, PNVM, PIECES) } else { (PNVM, PNVM + a.len(), PNVM) };
+            if table == PIECES {
+                if a.len() > PNVM - PIECE {
+                    return Err(Error::Firmware);
+                }
+                for (i, p) in [first, second].into_iter().enumerate() {
+                    let p = self.at(p);
+                    self.hw.dma_w64(PIECES + 8 * i, p);
+                }
+            }
+            self.hw.dma_write(first, a);
+            self.hw.dma_write(second, b);
+            let at = self.at(table);
             self.hw.dma_w64(SCRATCH + 16, at);
             self.hw.dma_w32(SCRATCH + 24, (a.len() + b.len()) as u32);
         }
         // Il campanello va suonato anche senza dati: il firmware lo aspetta per andare avanti.
-        awake(&mut self.hw, |h| prph_write(h, window3(prph::DOORBELL), DOORBELL_PNVM))?;
+        awake(&mut self.hw, self.chip.bz, |h| prph_write(h, window3(prph::DOORBELL), DOORBELL_PNVM))?;
         self.wait_for(500_000, 0xfe, 0xc).map(|_| ()).ok_or(Error::NoAlive)
     }
 
@@ -406,14 +442,14 @@ impl<'f, H: Hw> Card<'f, H> {
         // Latenza dichiarata al bus durante l'avvio: 250 µs.
         const LTR: u32 = 0x8000_0000 | 2 << 26 | 250 << 16 | 0x8000 | 2 << 10 | 250;
         if self.chip.integrated {
-            awake(hw, |h| {
+            awake(hw, false, |h| {
                 prph_write(h, window(prph::HPM_MAC_LTR), 0xf);
                 prph_write(h, window(prph::HPM_UMAC_LTR), LTR);
             })?;
         } else {
             hw.w32(LTR_LONG, LTR);
         }
-        awake(hw, |h| prph_write(h, window(prph::CPU_INIT_RUN), 1))
+        awake(hw, false, |h| prph_write(h, window(prph::CPU_INIT_RUN), 1))
     }
 
     /// Generazione 3: la scheda copia ed esegue prima il caricatore, che carica il resto.
@@ -424,8 +460,13 @@ impl<'f, H: Hw> Card<'f, H> {
         let hw = &mut self.hw;
         hw.w32(LOADER_SIZE, self.fw.loader.len() as u32);
         set(hw, HW_IF_CONFIG, IF_SELF_BOOT);
+        if self.chip.bz {
+            hw.w32(FUNC_SCRATCH, SCRATCH_START);
+            set(hw, GP_CNTRL, BZ_START);
+            return Ok(());
+        }
         hw.w32(HW_CAUSES, CAUSE_LOADER);
-        awake(hw, |h| {
+        awake(hw, false, |h| {
             prph_write(h, window3(prph::CPU_INIT_RUN), 1);
             // La latenza dichiarata al bus qui non si può cambiare: finché il caricatore non è
             // copiato si tiene il bus occupato leggendo. Se non si vede la fine, decide l'avviso.
@@ -455,10 +496,16 @@ impl<'f, H: Hw> Card<'f, H> {
     }
 
     /// Contesto della generazione 3: qui gli anelli, in `SCRATCH` il resto.
-    fn context3(&mut self) {
+    fn context3(&mut self) -> Result<(), Error> {
         const DRAM: usize = 124;
         const LEN: usize = DRAM + 3 * 8 * MAX_SECTIONS;
-        let rev = self.hw.r32(HW_REV);
+        let mut rev = self.hw.r32(HW_REV);
+        if self.chip.bz && self.chip.integrated {
+            // Questo MAC non dice il suo passo: lo sa il chip di rete. Si vende dal passo B (1) in poi, anche
+            // quando si dice A.
+            let step = if rev >> 4 == 0x46 { awake(&mut self.hw, true, |h| prph_read(h, window_far(prph::CNVI_CHIP)))? >> 24 & 0xf } else { 1 };
+            rev |= step.max(1);
+        }
         self.hw.dma_write(SCRATCH, &(rev as u16).to_le_bytes());
         self.hw.dma_write(SCRATCH + 4, &((LEN / 4) as u16).to_le_bytes());
         // Buffer da 4 KB, comandi nell'anello, descrittori da 256 byte.
@@ -477,6 +524,7 @@ impl<'f, H: Hw> Card<'f, H> {
         self.hw.dma_write(ctxt + 70, &(RX_RING.ilog2() as u16).to_le_bytes());
         self.hw.dma_w32(ctxt + 96, LEN as u32);
         self.hw.dma_write(LOADER, self.fw.loader);
+        Ok(())
     }
 
     /// Copia il firmware dopo i buffer di ricezione e ne scrive gli indirizzi in tabella a `table`.
@@ -512,7 +560,12 @@ impl<'f, H: Hw> Card<'f, H> {
 
     /// Dice alla scheda i buffer liberi, a gruppi di otto.
     fn ring_rx(&mut self) {
-        self.hw.w32(RX_WIDX, self.rx_write as u32 & !7);
+        let w = self.rx_write as u32 & !7;
+        if self.chip.bz {
+            self.hw.w32(WRPTR, RX_QUEUE | w);
+        } else {
+            self.hw.w32(RX_WIDX, w);
+        }
     }
 
     /// Prossimo pacchetto, copiato in `pkt`.
@@ -529,7 +582,10 @@ impl<'f, H: Hw> Card<'f, H> {
                         self.check();
                         return None;
                     }
-                    let (vid, more) = if self.chip.gen3 {
+                    let (vid, more) = if self.chip.bz {
+                        let v = self.hw.dma_r32(self.m.rx_used + 4 * self.rx_read);
+                        (v as u16, v >> 16 & 1 != 0)
+                    } else if self.chip.gen3 {
                         let d = self.m.rx_used + 32 * self.rx_read;
                         let v = self.hw.dma_r32(d + 4);
                         (v as u16, v >> 16 & 1 != 0)
@@ -776,6 +832,6 @@ impl<'f, H: Hw> Card<'f, H> {
     /// Ferma la scheda: dopo, niente DMA.
     pub fn stop(&mut self) {
         self.dead = true;
-        stop(&mut self.hw);
+        stop(&mut self.hw, self.chip.bz);
     }
 }

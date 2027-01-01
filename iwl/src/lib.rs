@@ -1,11 +1,11 @@
-//! Wi-Fi Intel AX200, AX201 (famiglia 22000), AX210 e AX211 (generazione 3), sans-io. Il driver accende la scheda, le dà il
-//! firmware chiuso di Intel (non modificato, API 72 o 77) e gli parla a comandi: scansione, collegamento
+//! Wi-Fi Intel AX200, AX201 (famiglia 22000), AX210, AX211 (generazione 3), BE200 e BE201, sans-io. Il driver accende la scheda, le dà il
+//! firmware chiuso di Intel (non modificato, API 72, 77, 92 o 93) e gli parla a comandi: scansione, collegamento
 //! a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati Ethernet cifrati dalla scheda.
 //!
 //! Scritto dai fatti del driver iwlwifi di Linux (formati, ordine dei comandi), non dal suo
 //! codice. Velocità fino a 802.11ax a 80 MHz e due flussi (1201 Mbit/s), a gruppi di trame nei due
 //! versi. Limiti voluti: niente 160 MHz, un pacchetto per trama, una coda dati, niente risparmio energetico, niente
-//! 6 GHz. Mai provato su una scheda vera: i test usano una scheda finta.
+//! 6 GHz, niente Wi-Fi 7 (BE200 e BE201 vanno come schede Wi-Fi 6). Mai provato su una scheda vera: i test usano una scheda finta.
 #![no_std]
 
 pub mod card;
@@ -293,7 +293,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         self.cmd(id::TX_ANT, &(tx as u32).to_le_bytes())?;
         // Convivenza col Bluetooth: di rete, con la banda alta libera.
         self.cmd(id::BT_CONFIG, &[1, 0, 0, 0, 0x10, 0, 0, 0])?;
-        let c = self.card.chip;
+        let (c, bz) = (self.card.chip, self.card.chip.bz);
         let flags = !c.integrated as u32 | (c.low_latency as u32) << 1 | c.ltr << 2;
         self.cmd(id::SOC_CONFIG, &cmds::Buf::<8>::new().w32(0, flags).w32(4, c.xtal).0)?;
         self.cmd(id::TEMP_THS, &[0; 20])?;
@@ -301,15 +301,23 @@ impl<'f, H: Hw> Iwl<'f, H> {
         // Regole del paese: se la scheda risponde coi canali, valgono quelli.
         let n = self.cmd(id::MCC_UPDATE, &cmds::mcc_update().0)?;
         if n >= 20 {
-            self.ax &= self.card.u16(6) & 1 << 10 == 0;
-            let count = (self.card.u32(16) as usize).min(110);
-            let t = cmds::channels(self.card.pkt[..n].get(20..20 + 4 * count).unwrap_or(&[]));
+            // Il campo delle capacità si è allargato, e il resto è sceso di 4 byte.
+            let (no_ax, at) = if bz { (self.card.u32(8) & 1 << 13, 24) } else { (self.card.u32(4) & 1 << 26, 20) };
+            self.ax &= no_ax == 0;
+            let count = (self.card.u32(at - 4) as usize).min(110);
+            let t = cmds::channels(self.card.pkt[..n].get(at..at + 4 * count).unwrap_or(&[]));
             if t.1 > 0 {
                 self.channels = t;
             }
         }
         self.cmd(id::SCAN_CFG, &cmds::Buf::<12>::new().w32(4, tx as u32).w32(8, rx as u32).0)?;
-        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::ADD, self.card.mac, None, None).0)?;
+        let own = self.card.mac;
+        if bz {
+            self.cmd(id::MAC_CONFIG, &cmds::mac_config(cmds::ADD, own, false, None).0)?;
+            self.cmd(id::LINK_CONFIG, &cmds::link_add(own).0)?;
+        } else {
+            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::ADD, own, None, None).0)?;
+        }
         Ok(())
     }
 
@@ -537,7 +545,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
         let (chans, n) = self.channels;
         (self.nets, self.scan_done) = (Some(Scan::default()), None);
-        let r = self.cmd(id::SCAN_REQ, &cmds::scan(self.card.mac, &chans[..n], self.join.is_some()).0);
+        let r = self.cmd(id::SCAN_REQ, &cmds::scan(self.card.mac, &chans[..n], self.join.is_some(), self.card.chip.bz).0);
         let end = self.card.hw.now_us() + 15_000_000;
         while r.is_ok() && self.scan_done.is_none() && !self.card.dead && self.card.hw.now_us() < end {
             if let Some(p) = self.card.poll() {
@@ -612,9 +620,16 @@ impl<'f, H: Hw> Iwl<'f, H> {
         // Radio sul canale, poi MAC, AP come stazione e code.
         self.cmd(id::PHY_CONTEXT, &cmds::phy_context(cmds::ADD, bss.channel, &plan).0)?;
         self.cmd(id::RLC_CONFIG, &cmds::rlc(rx).0)?;
-        self.cmd_status(id::BINDING, &cmds::binding().0, 0)?;
-        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), None).0)?;
-        self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, None).0, 1)?;
+        if self.card.chip.bz {
+            // Prima la radio, che a legame acceso non si cambia più.
+            self.link(0, false, None)?;
+            self.link(cmds::LINK_ACTIVE | cmds::LINK_RATES, true, None)?;
+            self.cmd(id::STA_CONFIG, &cmds::sta_config(bss.bssid, None, true).0)?;
+        } else {
+            self.cmd_status(id::BINDING, &cmds::binding().0, 0)?;
+            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), None).0)?;
+            self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, None).0, 1)?;
+        }
         for q in [MGMT, DATA] {
             let n = if self.card.version(id::QUEUE_CONFIG).is_some() {
                 self.cmd(id::QUEUE_CONFIG, &self.card.queue_request(q))?
@@ -622,6 +637,10 @@ impl<'f, H: Hw> Iwl<'f, H> {
                 self.cmd(id::QUEUE_OLD, &self.card.queue_request_old(q))?
             };
             self.card.queue_ready(q, n)?;
+        }
+        if self.card.chip.bz {
+            // Qui la velocità la sceglie il firmware anche per la gestione: intanto le più vecchie.
+            self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, self.ants.0, &Plan::default()).0)?;
         }
         self.session = false;
 
@@ -658,9 +677,20 @@ impl<'f, H: Hw> Iwl<'f, H> {
             }
             if j.synced && j.link.up() && (j.bss.security == Security::Open || j.tk.is_some()) {
                 j.up = true;
+                let (bss, plan, aid) = (j.bss, j.plan, j.link.bss().1);
+                if self.card.chip.bz && bss.security != Security::Wpa3 {
+                    // Ora si sa che l'AP non protegge la gestione.
+                    self.cmd(id::STA_CONFIG, &cmds::sta_config(bss.bssid, Some((aid, plan)), false).0)?;
+                }
                 return Ok(());
             }
         }
+    }
+
+    /// BE200 e BE201: aggiorna `change` del legame con la radio.
+    fn link(&mut self, change: u32, active: bool, beacon: Option<Beacon>) -> Result<(), Error> {
+        let Some((channel, plan)) = self.join.as_ref().map(|j| (j.bss.channel, j.plan)) else { return Ok(()) };
+        self.cmd(id::LINK_CONFIG, &cmds::link(self.card.mac, channel, &plan, change, active, beacon).0).map(|_| ())
     }
 
     /// Tiene la radio sul canale finché il MAC non è agganciato ai beacon.
@@ -675,15 +705,20 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// Dopo la risposta di associazione: numero dell'AP, velocità, aggancio al beacon.
     fn associate(&mut self) -> Result<(), Error> {
         let Some(j) = &self.join else { return Ok(()) };
-        let (bss, plan, aid) = (j.bss, j.plan, j.link.bss().1);
+        let (bss, plan, aid, bz) = (j.bss, j.plan, j.link.bss().1, self.card.chip.bz);
         if aid == 0 || j.synced {
             return Ok(());
         }
         if !j.numbered {
-            self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some((aid, plan))).0, 1)?;
             let (tx, _) = self.ants;
-            if let Some(h) = &plan.he {
-                self.cmd(id::HE_STATION, &cmds::he_station(h, (52..=144).contains(&bss.channel)).0)?;
+            if bz {
+                self.link(cmds::LINK_RATES | cmds::LINK_SET, true, None)?;
+                self.cmd(id::STA_CONFIG, &cmds::sta_config(bss.bssid, Some((aid, plan)), true).0)?;
+            } else {
+                self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some((aid, plan))).0, 1)?;
+                if let Some(h) = &plan.he {
+                    self.cmd(id::HE_STATION, &cmds::he_station(h, cmds::radar(bss.channel)).0)?;
+                }
             }
             self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, tx, &plan).0)?;
             if let Some(j) = &mut self.join {
@@ -692,7 +727,12 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
         if let Some(b) = self.beacon {
             let own = self.card.mac;
-            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), Some((b, aid))).0)?;
+            if bz {
+                self.cmd(id::MAC_CONFIG, &cmds::mac_config(cmds::MODIFY, own, plan.he.is_some(), Some(aid)).0)?;
+                self.link(cmds::LINK_RATES | cmds::LINK_SET | cmds::LINK_BEACON, true, Some(b))?;
+            } else {
+                self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), Some((b, aid))).0)?;
+            }
             self.cmd(id::SF_CFG, &cmds::smart_fifo(true).0)?;
             self.cmd(id::MAC_POWER, &cmds::mac_power().0)?;
             if let Some(j) = &mut self.join {
@@ -791,6 +831,9 @@ impl<'f, H: Hw> Iwl<'f, H> {
 
     fn install(&mut self, slot: u8, keyid: u8, group: bool, k: &[u8; 16]) -> Result<(), Error> {
         let mfp = self.join.as_ref().is_some_and(|j| j.bss.security == Security::Wpa3) && !group;
+        if self.card.chip.bz {
+            return self.cmd(id::SEC_KEY, &cmds::sec_key(keyid, group, mfp, k).0).map(|_| ());
+        }
         self.cmd_status(id::ADD_STA_KEY, &cmds::key(slot, keyid, group, mfp, k).0, 1)
     }
 
@@ -820,11 +863,12 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
     }
 
-    /// Trama di gestione alla velocità più bassa della banda.
+    /// Trama di gestione alla velocità più bassa della banda (BE200 e BE201: la sceglie il firmware).
     fn manage(&mut self, f: &[u8], channel: u8, protect: bool) {
         let ant = 1u32 << (14 + self.ants.0.trailing_zeros().min(1));
         let rate = ant | if channel <= 14 { 0 } else { 1 << 8 };
-        self.transmit(MGMT, f, &[], TX_URGENT | TX_FIXED_RATE | if protect { 0 } else { TX_CLEAR }, rate);
+        let (fixed, rate) = if self.card.chip.bz { (0, 0) } else { (TX_FIXED_RATE, rate) };
+        self.transmit(MGMT, f, &[], TX_URGENT | fixed | if protect { 0 } else { TX_CLEAR }, rate);
     }
 
     /// Trama con i 24 byte d'intestazione in testa a `f`, poi `more`. Falso: coda piena.

@@ -9,6 +9,8 @@ const TLV_SECTION: u32 = 19;
 const TLV_LOADER: u32 = 52;
 /// Versioni dei comandi: numero, gruppo, versione, versione dell'avviso.
 const TLV_VERSIONS: u32 = 48;
+/// Capacità del firmware: numero del gruppo di 32, poi i bit.
+const TLV_CAPABLE: u32 = 30;
 const TLV_HW_TYPE: u32 = 58;
 const TLV_SKU: u32 = 64;
 /// Separatori tra le sezioni: prima LMAC, poi UMAC, poi le pagine del firmware.
@@ -79,6 +81,11 @@ impl<'f> Image<'f> {
         v.chunks_exact(4).find(|v| v[0] == cmd && v[1] == group.max(1)).map(|v| v[2])
     }
 
+    /// Il firmware dichiara la capacità `n`.
+    pub fn capable(&self, n: u32) -> bool {
+        Tlvs(&self.data[HEADER..]).any(|t| t.0 == TLV_CAPABLE && u32_at(t.1, 0) == Some(n / 32) && u32_at(t.1, 4).is_some_and(|b| b >> (n % 32) & 1 != 0))
+    }
+
     /// Sezioni in ordine, senza l'indirizzo che le precede.
     pub fn sections(&self) -> impl Iterator<Item = (Part, &'f [u8])> {
         let mut part = Part::Lmac;
@@ -94,7 +101,7 @@ impl<'f> Image<'f> {
 }
 
 /// I due pezzi del file `.pnvm` (dati della radio) per la dotazione `sku`, il MAC e la radio dati.
-/// Il firmware API 77 li vuole uno dopo l'altro in memoria.
+/// Il firmware API 77 li vuole uno dopo l'altro in memoria, quello di BE200 e BE201 in buffer separati.
 pub fn pnvm(data: &[u8], sku: [u32; 3], mac: u16, rf: u16) -> Option<[&[u8]; 2]> {
     let mut all = Tlvs(data);
     while let Some((t, v)) = all.next() {

@@ -1171,6 +1171,7 @@ fn poll(s: &mut State) {
             }
         }
     }
+    crate::hotnet::watch();
     nav.into_iter().for_each(|n| s.nav(n));
     gesti.into_iter().for_each(|m| s.gesture(&m));
     for h in 0..s.hosts.len() {
