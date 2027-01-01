@@ -20,7 +20,8 @@ struct Blocco {
 
 impl Desk {
     fn blocco_layout(&self) -> Blocco {
-        let (w, h, fs) = (self.w, self.h, self.th.fs);
+        // Con la tastiera sullo schermo tutto sta sopra di lei.
+        let (w, h, fs) = (self.w, self.tasti_area().map_or(self.h, |r| r.y), self.th.fs);
         let big = (h / 5).clamp(40, 150);
         let y = h / 12;
         let eh = if h < 400 { 30 } else { 36 };
@@ -37,6 +38,11 @@ impl Desk {
             c += 64;
         }
         Blocco { y, big, carte, player: player.map(|p| Rect::new(p.x, c, p.w, p.h)), avatar: e, campo }
+    }
+
+    /// Si scrive la password qui, e non c'è la chiave di recupero da leggere.
+    pub(super) fn blocco_campo(&self) -> Option<Rect> {
+        (self.recovery.is_empty() && self.acc.needs_login()).then(|| self.blocco_layout().campo)
     }
 
     /// Il tondo di luce in fondo alla capsula: entra, come Invio.

@@ -3,7 +3,7 @@
 use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
-use crate::pool::{Cover, Every, Fit, PoolInfo, PoolReq, PoolVol, Protection};
+use crate::pool::{Cover, Every, Fit, PoolInfo, PoolReq, PoolVol, Protection, Use};
 use crate::ops::{self, human, Format, Op, View};
 use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
@@ -158,8 +158,8 @@ pub enum Dialog {
     Unlock { name: String, pass: String },
     /// Aggiunta di un disco al pool: partizioni vuote candidate (disco, GUID, nome) e la scelta.
     /// `replace`: il disco mancante del pool di cui prende il posto.
-    /// `spare`: entra come disco di scorta.
-    AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize>, spare: bool },
+    /// `to`: a che cosa servirà.
+    AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize>, to: Use },
     /// Nuova protezione (indice in `Protection::ALL`) di un volume esistente.
     Protect { name: String, prot: usize },
     /// Limite e spazio garantito di un volume, in byte (0: nessuno).
@@ -433,7 +433,7 @@ impl App {
         if choices.is_empty() {
             return self.err("Nessuna partizione vuota: in un disco crea una partizione con formato «Nessuno», poi torna qui");
         }
-        self.dialog = Dialog::AddDisk { choices, pick: 0, replace, spare: false };
+        self.dialog = Dialog::AddDisk { choices, pick: 0, replace, to: Use::Space };
     }
 
     /// Il disco del pool scelto, se manca: «Aggiungi» diventa «Sostituisci».
@@ -690,8 +690,11 @@ impl App {
             }
             (Dialog::AddDisk { choices, pick, .. }, Action::NextFormat | Action::Size(1)) => *pick = (*pick + 1) % choices.len().max(1),
             (Dialog::AddDisk { choices, pick, .. }, Action::Size(_)) => *pick = (*pick + choices.len().max(1) - 1) % choices.len().max(1),
-            (Dialog::AddDisk { replace: None, spare, .. }, Action::NextProtection) => *spare = !*spare,
-            (Dialog::AddDisk { choices, pick, replace, spare }, Action::Ok) => {
+            (Dialog::AddDisk { replace: None, to, .. }, Action::NextProtection) => {
+                let v = self.pool.uses();
+                *to = v[(v.iter().position(|u| u == to).unwrap_or(0) + 1) % v.len()];
+            }
+            (Dialog::AddDisk { choices, pick, replace, to }, Action::Ok) => {
                 if let Some(&(di, g, ref label)) = choices.get(*pick) {
                     let label = label.clone();
                     let d = &mut self.disks[di];
@@ -702,8 +705,11 @@ impl App {
                         Ok(()) => {
                             self.pool_reqs.push(match *replace {
                                 Some(n) => PoolReq::ReplaceDisk { n, disk: di, guid: g },
-                                None if *spare => PoolReq::AddSpare { disk: di, guid: g },
-                                None => PoolReq::AddDisk { disk: di, guid: g },
+                                None => match to {
+                                    Use::Space => PoolReq::AddDisk { disk: di, guid: g },
+                                    Use::Spare => PoolReq::AddSpare { disk: di, guid: g },
+                                    Use::Fast => PoolReq::AddFast { disk: di, guid: g },
+                                },
                             });
                             self.info(format!("Aggiungo al pool: {label}"));
                         }

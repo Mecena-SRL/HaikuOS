@@ -50,6 +50,8 @@ pub struct Sblocco {
     scale: i32,
     pub campo: TextField,
     pub stato: Stato,
+    /// Non il disco: la casa di questa persona, su dischi rovinati da cui si salvano i file.
+    pub casa: Option<String>,
     mostra: bool,
     tasti: Option<Keyboard>,
     mouse: Option<(i32, i32)>,
@@ -76,7 +78,7 @@ impl Sblocco {
     pub fn new(w: i32, h: i32, scale: i32) -> Sblocco {
         let (lw, lh) = (w * 256 / scale, h * 256 / scale);
         let cfg = crate::config::Config { mode: crate::config::Mode::Dark, ..crate::config::Config::from_configurator() };
-        Sblocco { w: lw, h: lh, scale, campo: TextField::default(), stato: Stato::Attesa, mostra: false, tasti: None, mouse: None, giu: false, fonts: Fonts::new(), icons: Icons::new(), th: Theme::new(&cfg, 22, lh) }
+        Sblocco { w: lw, h: lh, scale, campo: TextField::default(), stato: Stato::Attesa, casa: None, mostra: false, tasti: None, mouse: None, giu: false, fonts: Fonts::new(), icons: Icons::new(), th: Theme::new(&cfg, 22, lh) }
     }
 
     fn posti(&self) -> Posti {
@@ -203,14 +205,20 @@ impl Sblocco {
             p.shadow(z.logo, z.logo.w * 23 / 100, z.logo.w / 6, z.logo.w / 20, rgba(0, 140));
             draw_logo(&mut p, z.logo, true);
         }
-        p.text_center(z.titolo, th.fs * 5 / 4, say("Questo computer è cifrato", "This computer is encrypted"), bianco, Weight::Bold);
+        let titolo = match &self.casa {
+            Some(n) => alloc::format!("{} {n}", say("Per recuperare i file di", "To recover the files of")),
+            None => say("Questo computer è cifrato", "This computer is encrypted").into(),
+        };
+        let campo = if self.casa.is_some() { say("La sua password", "Their password") } else { say("Password del disco", "Disk password") };
+        let senza = if self.casa.is_some() { say("Salta", "Skip") } else { say("Avvia senza i miei dati", "Start without my data") };
+        p.text_center(z.titolo, th.fs * 5 / 4, &titolo, bianco, Weight::Bold);
         let attende = self.stato == Stato::Controllo;
         // La scritta finisce prima dei due tondi.
         p.rrect(z.campo, z.campo.h / 2, th.field);
         p.stroke(z.campo, z.campo.h / 2, 2, if self.stato == Stato::Sbagliata { th.red } else { th.accent });
         let pad = z.campo.h * 2 / 5;
         self.campo.fisso = self.mostra;
-        self.campo.scrivi(&mut p, z.campo, (z.campo.x + pad, z.occhio.x - z.campo.x - pad - 4), say("Password del disco", "Disk password"), !self.mostra, !attende, &th);
+        self.campo.scrivi(&mut p, z.campo, (z.campo.x + pad, z.occhio.x - z.campo.x - pad - 4), campo, !self.mostra, !attende, &th);
         draw_sym(&mut p, &mut self.icons, Sym::Eye, z.occhio.centered(15, 15), if self.mostra { th.accent } else { th.text3 });
         if !self.campo.text.is_empty() {
             p.circle(z.entra.cx(), z.entra.cy(), z.entra.h / 2, if attende { th.text3 } else { th.accent });
@@ -222,7 +230,7 @@ impl Sblocco {
             Stato::Sbagliata => (say("Password sbagliata: riprova", "Wrong password: try again"), rgb(0xFF9A84)),
         };
         p.text_center(z.sotto, th.fs, t, c, Weight::Regular);
-        for (r, t) in [(z.senza, say("Avvia senza i miei dati", "Start without my data")), (z.spegni, say("Spegni", "Shut down"))] {
+        for (r, t) in [(z.senza, senza), (z.spegni, say("Spegni", "Shut down"))] {
             let sopra = self.mouse.is_some_and(|m| r.contains(m.0, m.1));
             p.rrect(r, r.h / 2, rgba(0xFFFFFF, if sopra { 44 } else { 22 }));
             p.text_center(r, th.fs, t, bianco, Weight::Regular);

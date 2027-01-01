@@ -321,7 +321,7 @@ impl Scheda {
                     return Err(Some(Error::Unsupported));
                 }
                 (tipo, r, v[4]) = (pr::FILM, q, op);
-                v[9..16].copy_from_slice(&[4 * da, due(f.w, f.h), pieghe, f.passo as u32, due(q.x + 32768, q.y + 32768), p.pesi[2] | p.pesi[3] << 16, due(q.w, q.h)]);
+                v[9..16].copy_from_slice(&[4 * da, due(f.w, f.h) | (p.k.lungo() as u32) << 31, pieghe, f.passo as u32, due(q.x + 32768, q.y + 32768), p.pesi[2] | p.pesi[3] << 16, due(q.w, q.h)]);
                 v[3] = p.pesi[0] | p.pesi[1] << 16;
             }
             Cosa::Vetro { r: q, tinta, n, .. } => {

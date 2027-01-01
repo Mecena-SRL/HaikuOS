@@ -143,6 +143,8 @@ Prova: `x86/scripts/test-stampa.sh` in QEMU, con le stampanti finte di `usb-stam
 
 ## 10. Schermi a tocco nel kernel x86-64
 
+Questa parte è per gli schermi USB. Quelli su I2C dei portatili (`x86/kernel/src/i2chid.rs`, `i2chid/`) mandano le stesse dita alla scrivania.
+
 `x86/kernel/src/usbtouch.rs` trova gli schermi a tocco HID e i puntatori assoluti (le tavolette delle macchine virtuali). `desk/src/desk/dita.rs` traduce le dita in ciò che fa già il mouse:
 
 | Gesto | Effetto |
@@ -158,15 +160,17 @@ Prova: `x86/scripts/test-stampa.sh` in QEMU, con le stampanti finte di `usb-stam
 - Se il descrittore ha il campo "modo del dispositivo", all'accensione si imposta quello a più dita. Prima si legge il report, così gli altri campi restano com'erano.
 - Se lo schermo si stacca con un dito giù, il trascinamento finisce lì.
 
+**Tastiera sullo schermo** (`desk/src/desk/tasti.rs`, tasti di `desk/src/keyboard.rs`): compare quando un dito tocca un posto in cui si scrive, compresa la password per entrare e quella di un amministratore. Il foglio davanti sale sopra i tasti e poi torna com'era. Si chiude col suo tasto, quando non si scrive più, o appena arriva un tasto vero. Il mouse non la apre. Tutti i caratteri ASCII hanno un tasto.
+
 Limiti:
 
-- Solo USB. **Molti portatili e tablet hanno il tocco su I2C-HID: non va.** Serve ACPI.
 - Le dita valgono solo nella scrivania: non nei giochi a tutto schermo né nell'installazione.
 - Un solo schermo a tocco alla volta fa gesti sensati; vale per tutto lo schermo principale, senza scelta del monitor.
-- Niente pizzico, rotazione, penna. Niente tastiera su schermo che compare da sola: con il solo tocco una password non si scrive.
+- Niente rotazione né penna.
+- La tastiera sullo schermo non ha Ctrl, Alt, Tab, Esc né frecce. Un foglio a schermo intero non si sposta: i tasti ne coprono la parte bassa.
 - L'interfaccia non si ingrandisce da sé per le dita.
 
-Prove: `desk/tests/dita.rs` per i gesti; `x86/scripts/test-tocco.sh` in QEMU con lo schermo finto `usb-tocco-finto.py` e con `usb-tablet`, che è di QEMU.
+Prove: `desk/tests/dita.rs` per i gesti, `desk/tests/tasti.rs` per la tastiera; `x86/scripts/test-tocco.sh` in QEMU con lo schermo finto `usb-tocco-finto.py` e con `usb-tablet`, che è di QEMU.
 
 **Da verificare**: mai provato uno schermo vero.
 

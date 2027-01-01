@@ -314,6 +314,27 @@ fn quote_e_riposo() {
     assert!(!b.e.busy());
 }
 
+/// Una porta che riposa da un pezzo non si chiude in faccia a chi l'ha appena ripresa, prima ancora di un giro.
+#[test]
+fn ripresa_all_ultimo_momento() {
+    for d in [OUT, IN] {
+        let mut b = Bench::new(0, 1, |_, _| ());
+        let c = Config::new(48_000, 2, Fmt::S16);
+        let id = b.e.attach(1, To::Port(d), c, Source::Pipe(Pipe::new(4096))).unwrap();
+        b.e.detach(id);
+        (0..3100).for_each(|_| b.tick(1000));
+        let id = b.e.attach(1, To::Port(d), c, Source::Pipe(Pipe::new(4096))).unwrap();
+        b.e.rest();
+        assert!(b.e.status(id).is_some(), "porta {}", d.port);
+        // Lo stesso per chi era in pausa.
+        b.e.hold(id, true);
+        (0..3100).for_each(|_| b.tick(1000));
+        b.e.hold(id, false);
+        b.e.rest();
+        assert!(b.e.status(id).is_some(), "porta {} dopo la pausa", d.port);
+    }
+}
+
 /// La scheda di riferimento passa la prova dei driver, anche storta e a scatti.
 #[test]
 fn conformita() {
@@ -324,6 +345,54 @@ fn conformita() {
     assert_eq!((f.tried, f.jump), (16, 32));
     let bad = haudio::conform::run(&mut Soft::new(now, 20_000, 32), 0, 50, &clock);
     assert_eq!(bad, Err(("frequenza", None)));
+}
+
+/// Una scheda che ogni tanto resta ferma 140 ms, ne recupera 100 e perde gli altri, come quella USB di QEMU
+/// dopo la sospensione. Il secondo campo è l'ora vera, il terzo quella che la scheda vede.
+/// Il quarto dice ogni quanti microsecondi si ferma.
+struct Pause(Soft, Arc<AtomicU64>, Arc<AtomicU64>, u64);
+
+impl Card for Pause {
+    fn name(&self) -> &str {
+        "pause"
+    }
+    fn ports(&self) -> &[Port] {
+        self.0.ports()
+    }
+    fn open(&mut self, port: usize, cfg: Config) -> Result<(), Error> {
+        self.0.open(port, cfg)
+    }
+    fn close(&mut self, port: usize) {
+        self.0.close(port)
+    }
+    fn ring(&mut self, port: usize) -> &mut [u8] {
+        self.0.ring(port)
+    }
+    fn pos(&mut self, port: usize) -> Result<u64, Error> {
+        let t = self.1.load(Relaxed);
+        let every = self.3;
+        self.2.store(t / every * (every - 40_000) + (t % every).min(every - 140_000), Relaxed);
+        self.0.pos(port)
+    }
+    fn commit(&mut self, port: usize, at: u64) {
+        self.0.commit(port, at)
+    }
+}
+
+/// Il tempo perso in una pausa non fa sembrare sbagliata una frequenza giusta, e una sbagliata (44,1 kHz al
+/// posto di 48 e viceversa) resta sbagliata.
+#[test]
+fn conformita_con_pause() {
+    for from in 0..40u64 {
+        for (ppm, ok, every) in [(0, true), (300, true), (-300, true), (-81_250, false), (88_435, false), (-20_000, false)].iter().flat_map(|&(p, o)| [(p, o, 700_000), (p, o, 400_000)]) {
+            let (now, seen) = (Arc::new(AtomicU64::new(from * 1_234_567)), Arc::new(AtomicU64::new(0)));
+            let t = now.clone();
+            let mut c = Pause(Soft::new(seen.clone(), ppm, 192), now, seen, every);
+            c.pos(0).ok(); // l'ora della scheda parte da quella vera
+            let r = haudio::conform::run(&mut c, 0, 300, &move || t.fetch_add(97, Relaxed));
+            assert_eq!(r.map_err(|e| e.0).err(), (!ok).then_some("frequenza"), "{from} {ppm} {every} {r:?}");
+        }
+    }
 }
 
 /// Una scheda che cambia da accesa: `on` arriva alla sua uscita con l'ultima funzione, che dice se è cambiata.

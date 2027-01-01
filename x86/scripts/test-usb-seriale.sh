@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Porte seriali USB e ricevitori senza protocollo boot in QEMU (docs/atomic-protocols.md, §8): i comandi
 # `seriale` del Terminale si scrivono con una tastiera a soli report (`usb-tocco-finto.py tasti`), verso una
-# scheda CDC-ACM finta (`usb-seriale-finta.py`) e l'adattatore FTDI di QEMU (`usb-serial`).
+# scheda CDC-ACM finta e una con un CH340 (`usb-seriale-finta.py`), e l'adattatore FTDI di QEMU (`usb-serial`).
 # Usa build/haikuos.img (scripts/build.sh). Requisiti: qemu-system-x86_64 con usb-redir, python3 con PIL.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -13,11 +13,12 @@ from PIL import Image, ImageChops
 D = os.environ["D"]; W, H = 1280, 800
 tasti = subprocess.Popen([sys.executable, "scripts/usb-tocco-finto.py", f"{D}/t.sock", "tasti"], stdin=subprocess.PIPE, stdout=open(f"{D}/tasti.txt", "w"), text=True)
 scheda = subprocess.Popen([sys.executable, "scripts/usb-seriale-finta.py", f"{D}/s.sock"], stdout=open(f"{D}/scheda.txt", "w"))
+scheda2 = subprocess.Popen([sys.executable, "scripts/usb-seriale-finta.py", f"{D}/c.sock", "ch340"], stdout=open(f"{D}/ch340.txt", "w"))
 srv = socket.socket(socket.AF_UNIX); srv.bind(f"{D}/f.sock"); srv.listen(1)
-while not (os.path.exists(f"{D}/t.sock") and os.path.exists(f"{D}/s.sock")): time.sleep(0.1)
+while not (os.path.exists(f"{D}/t.sock") and os.path.exists(f"{D}/s.sock") and os.path.exists(f"{D}/c.sock")): time.sleep(0.1)
 q = subprocess.Popen(["timeout", "200", "qemu-system-x86_64", "-snapshot", "-drive", "file=build/haikuos.img,format=raw,if=ide,index=0,media=disk", "-smp", "2", "-m", "768M",
     "-display", "none", "-no-reboot", "-serial", f"file:{D}/log", "-qmp", f"unix:{D}/qmp,server,nowait", "-vga", "none", "-device", f"virtio-gpu-pci,id=vgpu,xres={W},yres={H}",
-    "-device", "qemu-xhci,id=xhci,p2=8", "-chardev", f"socket,id=t,path={D}/t.sock", "-chardev", f"socket,id=s,path={D}/s.sock", "-chardev", f"socket,id=f,path={D}/f.sock"], stderr=open(f"{D}/qemu.err", "w"))
+    "-device", "qemu-xhci,id=xhci,p2=8", "-chardev", f"socket,id=t,path={D}/t.sock", "-chardev", f"socket,id=s,path={D}/s.sock", "-chardev", f"socket,id=f,path={D}/f.sock", "-chardev", f"socket,id=c,path={D}/c.sock"], stderr=open(f"{D}/qemu.err", "w"))
 esito = 0
 def ok(nome, si):
     global esito
@@ -89,8 +90,15 @@ try:
     scrivi("seriale chiudi usb1"); ok("chiusa: DTR giù", aspetta("scheda.txt", "DTR 0"))
     cmd("device_del", {"id": "uf"}); ok("staccata", aspetta("log", "staccato un dispositivo")); time.sleep(0.5)
     scrivi("seriale scrivi usb2 niente"); scrivi("seriale"); time.sleep(1); foto("5-staccata")
+    cmd("device_add", {"driver": "usb-redir", "id": "uc", "chardev": "c", "bus": "xhci.0"})
+    ok("CH340 riconosciuto", aspetta("log", '[ok] seriale usb3 "Scheda di prova" (Ch34x)')); time.sleep(1)
+    ok("CH340: collegarlo non gli dice niente", leggi("ch340.txt") == "")
+    scrivi("seriale apri usb3 9600"); ok("CH340: aperto a 9600 8N1", aspetta("ch340.txt", "DTR 1") and "ch340 a1 c39c b282" in leggi("ch340.txt"))
+    scrivi("seriale scrivi usb3 prima riga"); ok("CH340: la riga arriva", aspetta("ch340.txt", "riga prima riga")); time.sleep(0.5)
+    scrivi("seriale scrivi usb3 $(seriale leggi usb3)"); ok("CH340: la risposta si legge", aspetta("ch340.txt", "PRIMA RIGA"))
+    scrivi("seriale chiudi usb3"); ok("CH340: chiuso, DTR giù", aspetta("ch340.txt", "DTR 0"))
     ok("niente panico", not any(x in leggi("log") for x in ("PANIC", "ECCEZIONE")))
 finally:
-    q.terminate(); tasti.kill(); scheda.kill(); q.wait()
+    q.terminate(); tasti.kill(); scheda.kill(); scheda2.kill(); q.wait()
 sys.exit(esito)
 P

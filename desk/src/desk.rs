@@ -573,6 +573,8 @@ pub struct Desk {
     proposta: Option<stampa::Proposta>,
     /// Il gesto in corso sullo schermo a tocco (`desk/dita.rs`).
     dita: dita::Dita,
+    /// La tastiera sullo schermo, se è aperta (`desk/tasti.rs`).
+    tastiera: Option<tasti::Tastiera>,
     stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
@@ -836,6 +838,7 @@ mod rapida;
 mod spiega;
 mod stampa;
 mod dita;
+mod tasti;
 mod comandi;
 mod posto;
 mod schede;
@@ -965,6 +968,7 @@ impl Desk {
             stato_lungo: false,
             proposta: None,
             dita: Default::default(),
+            tastiera: None,
             stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
@@ -3444,6 +3448,7 @@ impl Desk {
         self.process_reqs();
         self.stampa_tick();
         self.dita_tick();
+        self.tasti_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;
@@ -3890,6 +3895,8 @@ impl Desk {
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
+                // Chi ha una tastiera vera non ha bisogno di quella disegnata.
+                self.tasti_via();
                 self.key(k, m)
             }
             Event::KeyUp(k) => {
@@ -4722,6 +4729,9 @@ impl Desk {
 
     fn press(&mut self, x: i32, y: i32) {
         self.left = true;
+        if self.tasti_giu(tasti::MOUSE, x, y) {
+            return;
+        }
         let clicks = if self.now.wrapping_sub(self.last_click.0) < 450 && (x - self.last_click.1).abs() < 5 && (y - self.last_click.2).abs() < 5 { self.last_click.3 + 1 } else { 1 };
         self.last_click = (self.now, x, y, clicks);
         (self.scene_ok, self.dock_foc) = (false, 0);
@@ -5226,6 +5236,9 @@ impl Desk {
 
     fn release(&mut self, x: i32, y: i32) {
         self.left = false;
+        if self.tasti_su(tasti::MOUSE) {
+            return;
+        }
         self.scene_ok = false;
         self.ql_up();
         if self.overlay == Overlay::Capture && self.cap_drag.take().is_some() {
@@ -7836,6 +7849,7 @@ impl Desk {
 
     fn paint(&mut self, p: &mut Painter) {
         self.paint_tutto(p);
+        self.paint_tasti(p);
         self.paint_lampo(p);
     }
 

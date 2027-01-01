@@ -15,7 +15,7 @@ use haiku_nicdrv::cage::{Cage, Policy};
 use haiku_nicdrv::catalog;
 use haiku_nicdrv::{e1000e, igb, pcnet, r8169, rtl8139, Error, Hw, Nic, W};
 
-use crate::blkdev::{window, Dma};
+use crate::blkdev::{window, Dma, Mem};
 use crate::console::{put_dec, puts};
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use crate::nic::Port;
@@ -192,6 +192,30 @@ pub fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
     machine_bar(d, 0, io, len, dma)
 }
 
+/// Dove sta una scheda. `outside`: arrivata da fuori a sistema acceso; vale solo la sua BAR di memoria già misurata
+/// (indirizzo, lunghezza), e la memoria viene dalla finestra che la IOMMU le concede.
+struct Place {
+    d: pci::Dev,
+    outside: Option<((u64, u64), Mem)>,
+}
+
+impl Place {
+    fn machine(&self, io: bool, len: u64, dma: usize) -> Option<KHw> {
+        if self.outside.is_some() { self.memory(io, len, dma) } else { machine(self.d, io, len, dma) }
+    }
+    fn machine_mem(&self, len: u64, dma: usize) -> Option<KHw> {
+        if self.outside.is_some() { self.memory(false, len, dma) } else { machine_mem(self.d, len, dma) }
+    }
+    fn memory(&self, io: bool, len: u64, dma: usize) -> Option<KHw> {
+        let ((base, size), mem) = self.outside.as_ref()?;
+        // Oltre la sua BAR ci sono i registri di un altro dispositivo.
+        if io || *size < len {
+            return None;
+        }
+        open(self.d, None, window(*base, len)?, mem.alloc(order_for(dma))?)
+    }
+}
+
 /// Come `machine`, con la prima BAR di memoria.
 pub fn machine_mem(d: pci::Dev, len: u64, dma: usize) -> Option<KHw> {
     machine_bar(d, mem_bar(d)?, false, len, dma)
@@ -206,11 +230,14 @@ fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw
         puts("[rete] BAR fuori dalla mappa\n");
         return None;
     };
-    // I/O o memoria, più bus master per il DMA.
+    open(d, io.then_some(base as u16), mmio, Dma::new(order_for(dma))?)
+}
+
+/// I/O o memoria, più bus master per il DMA.
+fn open(d: pci::Dev, io: Option<u16>, mmio: usize, dma: Dma) -> Option<KHw> {
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
-    pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | if io { 0x5 } else { 0x6 });
-    let dma = Dma::new(order_for(dma))?;
-    Some(KHw { dev: d, io: io.then_some(base as u16), mmio, dma, calm: false })
+    pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | if io.is_some() { 0x5 } else { 0x6 });
+    Some(KHw { dev: d, io, mmio, dma, calm: false })
 }
 
 fn report(name: &str, e: Error) {
@@ -268,6 +295,54 @@ fn unverified(name: &str, ok: &[(u16, u16)], key: (u16, u16)) {
     }
 }
 
+/// Il driver della scheda `key`, acceso: `None` se non ce n'è uno, `Some(None)` se c'è ma non parte.
+fn drive(at: &Place, key: (u16, u16)) -> Option<Option<Box<dyn Port>>> {
+    let (v, id) = key;
+    let family = catalog::pci(v, id).map(|f| f.linux);
+    Some(if rtl8139::IDS.contains(&key) {
+        start(at.machine(true, 0x100, rtl8139::DMA_LEN), rtl8139::POLICY, rtl8139::Rtl8139::init, rtl8139::Rtl8139::hw, "rtl8139")
+    } else if pcnet::IDS.contains(&key) {
+        start(at.machine(true, 0x20, pcnet::DMA_LEN), pcnet::POLICY, pcnet::Pcnet::init, pcnet::Pcnet::hw, "pcnet")
+    } else if igb::IDS.contains(&key) {
+        unverified("igb", igb::VERIFIED, key);
+        start(at.machine(false, 0x2_0000, igb::DMA_LEN), igb::POLICY, igb::Igb::init, igb::Igb::hw, "igb")
+    } else if igb::IDS_IGC.contains(&key) {
+        unverified("igc", &[], key);
+        start(at.machine(false, 0x2_0000, igb::DMA_LEN), igb::POLICY_IGC, igb::Igb::init_igc, igb::Igb::hw, "igc")
+    } else if family == Some("ethernet/intel/e1000e") {
+        unverified("e1000e", e1000e::VERIFIED, key);
+        let kind = e1000e::variant(id);
+        start(at.machine(false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
+    } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
+        unverified("r8169", r8169::VERIFIED, key);
+        let mem = |len| at.machine_mem(len, r8169::DMA_LEN);
+        if r8169::MULTI.contains(&key) {
+            start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
+        } else {
+            let hw = at.machine(true, 0x100, r8169::DMA_LEN).or_else(|| mem(0x100));
+            start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
+        }
+    } else {
+        return None;
+    })
+}
+
+/// Pagine (2^n) che bastano al più grande dei driver delle schede esterne.
+#[cfg(target_arch = "x86_64")]
+pub fn hot_order() -> usize {
+    order_for(igb::DMA_LEN.max(e1000e::DMA_LEN).max(r8169::DMA_LEN))
+}
+
+/// Scheda arrivata a sistema acceso (`pcie.rs`): registri in `bar` (indirizzo, lunghezza), memoria solo da `mem`.
+#[cfg(target_arch = "x86_64")]
+pub fn hot(d: pci::Dev, id: u16, bar: (u64, u64), mem: Mem) -> Option<Box<dyn Port>> {
+    let p = drive(&Place { d, outside: Some((bar, mem)) }, (d.vendor, id));
+    if p.is_none() {
+        tell(d.vendor, id, d.class, d.sub);
+    }
+    p.flatten()
+}
+
 /// Cerca le schede dei driver sans-io e le avvia; per ogni altra scheda di rete o modem PCI
 /// scrive cosa è e cosa manca. `rtl8168`: la prima RTL8168 è già di `r8169.rs`
 /// (8168g e h, con l'avvio completo); le altre revisioni e le altre schede partono qui.
@@ -283,37 +358,11 @@ pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
         if key == (0x10EC, 0x8168) && core::mem::take(&mut rtl8168) {
             continue;
         }
-        let family = catalog::pci(v, id).map(|f| f.linux);
-        let p = if rtl8139::IDS.contains(&key) {
-            start(machine(d, true, 0x100, rtl8139::DMA_LEN), rtl8139::POLICY, rtl8139::Rtl8139::init, rtl8139::Rtl8139::hw, "rtl8139")
-        } else if pcnet::IDS.contains(&key) {
-            start(machine(d, true, 0x20, pcnet::DMA_LEN), pcnet::POLICY, pcnet::Pcnet::init, pcnet::Pcnet::hw, "pcnet")
-        } else if igb::IDS.contains(&key) {
-            unverified("igb", igb::VERIFIED, key);
-            start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY, igb::Igb::init, igb::Igb::hw, "igb")
-        } else if igb::IDS_IGC.contains(&key) {
-            unverified("igc", &[], key);
-            start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY_IGC, igb::Igb::init_igc, igb::Igb::hw, "igc")
-        } else if family == Some("ethernet/intel/e1000e") {
-            unverified("e1000e", e1000e::VERIFIED, key);
-            let kind = e1000e::variant(id);
-            start(machine(d, false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
-        } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
-            unverified("r8169", r8169::VERIFIED, key);
-            let mem = |len| machine_mem(d, len, r8169::DMA_LEN);
-            if r8169::MULTI.contains(&key) {
-                start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
-            } else {
-                let hw = machine(d, true, 0x100, r8169::DMA_LEN).or_else(|| mem(0x100));
-                start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
-            }
-        } else {
-            if !ELSEWHERE.contains(&key) && !crate::wifi::present(key) {
-                tell(v, id, d.class, d.sub);
-            }
-            continue;
-        };
-        ports.extend(p);
+        match drive(&Place { d, outside: None }, key) {
+            Some(p) => ports.extend(p),
+            None if !ELSEWHERE.contains(&key) && !crate::wifi::present(key) => tell(v, id, d.class, d.sub),
+            None => {}
+        }
     }
     ports
 }
@@ -322,7 +371,7 @@ pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
 static mut SENZA: Vec<String> = Vec::new();
 
 pub fn senza_driver() -> Vec<String> {
-    // SAFETY: scritto solo all'avvio (`probe`), poi solo letto.
+    // SAFETY: solo core 0: avvio (`probe`) e ciclo principale (`hot`, Impostazioni).
     unsafe { (*core::ptr::addr_of!(SENZA)).clone() }
 }
 
@@ -336,7 +385,10 @@ fn tell(v: u16, id: u16, class: u8, sub: u8) {
         None => format!("{} {v:04x}:{id:04x} · sconosciuta al catalogo", kind.name()),
     };
     // SAFETY: come sopra.
-    unsafe { (*core::ptr::addr_of_mut!(SENZA)).push(t) };
+    let list = unsafe { &mut *core::ptr::addr_of_mut!(SENZA) };
+    if !list.contains(&t) {
+        list.push(t);
+    }
     puts("[rete] ");
     puts(kind.name());
     puts(" ");
