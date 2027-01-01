@@ -12,7 +12,7 @@ use haiku_router::eth::{Arp, ARP_LEN};
 use haiku_router::fuse::{Class, Fuse, Medium, Prefer};
 
 use crate::console::{put_dec, puts};
-use crate::{e1000, misure, r8169, timer, usbnet, vnet};
+use crate::{e1000, hotnet, misure, r8169, timer, vnet};
 
 /// La scheda vista dal registro: comune col kernel a 32 bit.
 #[path = "porta.rs"]
@@ -307,7 +307,7 @@ pub fn init() -> usize {
         add(p);
     }
     READY.store(true, Ordering::Relaxed);
-    usbnet::plug_all();
+    hotnet::plug_all();
     let end = now_ms() + 5000;
     while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
         for i in ifaces().iter_mut() {

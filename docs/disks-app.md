@@ -131,6 +131,8 @@ Prossimi passi:
 
    Disco di scorta: in «Aggiungi un disco» la voce «Uso» sceglie fra «Più spazio» e «Di scorta» (`PoolReq::AddSpare` → `kfs::add_spare`). La scorta resta vuota e non conta nello spazio. Se un disco si rompe entra da sola, la pagina mostra l'avanzamento e un avviso dice quando il pool è di nuovo protetto. Si toglie in ogni momento. Schermate: `design/screens/disks/dischi_scorta_*`.
 
+   Memoria veloce: con dischi rotanti nel pool, «Uso» offre anche «Memoria veloce» (`PoolReq::AddFast` → `kfs::add_fast`), un SSD con una copia di ciò che si legge spesso ([kintsugi.md](kintsugi.md)). Una per pool; non è spazio né scorta; si toglie in ogni momento, e se si rompe un avviso dice che i dati ci sono tutti. Schermate: `design/screens/disks/dischi_veloce*`.
+
    Togliere un disco che manca: «Togli dal pool» vale anche per lui. I suoi dati si ricostruiscono sui dischi rimasti e il pool torna senza avvisi; se alcuni file erano solo lì, si rifiuta e lo dice.
 
    Per il Server mancano: volumi con protezione, disco di scorta, SMART.

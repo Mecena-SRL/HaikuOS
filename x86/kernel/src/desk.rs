@@ -185,7 +185,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules, spazio: crate::kfs::space_limit, limita: crate::kfs::set_space_limit, cerca: crate::kfs::deleted_find, cancellati: crate::kfs::deleted_next, rimetti: crate::kfs::bring_back };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check, cover: crate::kfs::cover });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, add_fast: crate::kfs::add_fast, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check, cover: crate::kfs::cover });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     // SAFETY: un solo thread, prima che la scrivania disegni.
     unsafe { haiku_desk::ritocca::ARCHIVIO = Some(crate::kfs::photo_write) };
@@ -280,7 +280,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
-            crate::usbnet::test();
+            crate::hotnet::test();
         }
         if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
             crate::wifi::test();
@@ -1161,14 +1161,15 @@ fn studio(f: &Fb, dec: &mut Ps2) {
 }
 
 /// La password dei dischi cifrati, prima della scrivania: `open` la prova. Vero se si sono aperti, falso se la
-/// persona preferisce andare avanti senza.
-pub fn unlock(fo: Option<&Fb>, open: &mut dyn FnMut(&str) -> bool) -> bool {
-    let Some(f) = fo.filter(|_| crate::mem::big_heap()) else { return unlock_serial(open) };
+/// persona preferisce andare avanti senza. `casa`: serve invece la password di questa persona (`Sblocco::casa`).
+pub fn unlock(fo: Option<&Fb>, casa: Option<&str>, open: &mut dyn FnMut(&str) -> bool) -> bool {
+    let Some(f) = fo.filter(|_| crate::mem::big_heap()) else { return unlock_serial(casa, open) };
     use haiku_desk::sblocco::{Sblocco, Scelta};
     let mut dec = Ps2::new();
     dec.wheel = init_ps2();
     crate::usbhid::set_wheel(dec.wheel);
     let mut s = Sblocco::new(f.w, f.h, if f.w >= 2560 { 512 } else { 256 });
+    s.casa = casa.map(Into::into);
     let paint = |s: &mut Sblocco| {
         s.disegna(f.back_px(), f.w, f.h, f.w as usize);
         f.flush();
@@ -1213,9 +1214,12 @@ pub fn unlock(fo: Option<&Fb>, open: &mut dyn FnMut(&str) -> bool) -> bool {
 }
 
 /// Senza schermo, o con troppo poca memoria per disegnare: una riga sulla seriale. Una riga vuota va avanti senza.
-fn unlock_serial(open: &mut dyn FnMut(&str) -> bool) -> bool {
+fn unlock_serial(casa: Option<&str>, open: &mut dyn FnMut(&str) -> bool) -> bool {
     loop {
-        console::puts("Password dei dischi (vuota: avvia senza): ");
+        match casa {
+            Some(n) => console::puts(&alloc::format!("Password di {n}, per recuperare i suoi file (vuota: salta): ")),
+            None => console::puts("Password dei dischi (vuota: avvia senza): "),
+        }
         let mut l = Vec::new();
         loop {
             match crate::console::serial_read() {

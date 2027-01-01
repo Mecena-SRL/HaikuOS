@@ -443,6 +443,15 @@ pub fn arm() {
     }
 }
 
+/// Prima di dormire: un core secondario che al risveglio parte da 0x10000 trova di che fermarsi. Lì SeaBIOS mette
+/// per un attimo il suo avvio dei core, poi rimette ciò che c'era; un core che ci ripassa dopo eseguiva gli avanzi
+/// del loader (stage2.asm, `LOAD`) e poteva cancellare il trampolino a 0x6000: il computer non si svegliava più.
+pub fn park() {
+    const CODE: [u8; 4] = [0xFA, 0xF4, 0xEB, 0xFD]; // cli; hlt; jmp hlt
+    // SAFETY: sotto il kernel, fuori dall'allocatore (mem.rs, `first_free_page`); serviva solo al loader.
+    unsafe { core::ptr::copy_nonoverlapping(CODE.as_ptr(), 0x1_0000 as *mut u8, CODE.len()) };
+}
+
 /// Dopo S3 i core secondari sono spenti: si riavviano da capo, senza lavori: quello della
 /// rete lo rimette `nic::start_core`. Restituisce i core attivi.
 pub fn restart() -> u32 {

@@ -36,6 +36,19 @@ fn tasti() {
     assert_eq!(s.evento(Event::Key(Key::Esc, Mods::NONE)), Some(Scelta::Senza));
 }
 
+/// La casa di una persona, su dischi da cui si salvano i file.
+#[test]
+fn casa() {
+    let mut s = Sblocco::new(1280, 800, 256);
+    let a = foto(&mut s, 1280, 800, "sblocco-a");
+    s.casa = Some("ivan".into());
+    assert!(a != foto(&mut s, 1280, 800, "sblocco-casa"));
+    s.casa = Some("una persona dal nome molto lungo".into());
+    let mut s2 = Sblocco::new(480, 272, 256);
+    s2.casa = s.casa.clone();
+    foto(&mut s2, 480, 272, "sblocco-casa-480");
+}
+
 #[test]
 fn mouse_e_dito() {
     for (w, h, scale) in [(480, 272, 256), (800, 600, 256), (1280, 800, 256), (3840, 2160, 512)] {

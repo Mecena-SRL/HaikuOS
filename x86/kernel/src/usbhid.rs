@@ -1161,6 +1161,9 @@ fn poll(s: &mut State) {
         for p in &mut h.phones {
             p.tick(&h.hc, now);
         }
+        for m in &mut h.disks {
+            m.look(&mut h.hc);
+        }
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
         for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {
             if h.moved.insert(n.0) {
@@ -1168,7 +1171,7 @@ fn poll(s: &mut State) {
             }
         }
     }
-    crate::usbnet::watch();
+    crate::hotnet::watch();
     nav.into_iter().for_each(|n| s.nav(n));
     gesti.into_iter().for_each(|m| s.gesture(&m));
     for h in 0..s.hosts.len() {
@@ -1203,15 +1206,18 @@ fn trace(mouse: bool, r: &[u8]) {
 /// I dischi USB accesi: numero, byte per settore, settori.
 pub fn disks() -> Vec<(u32, u32, u64)> {
     let Some(s) = state() else { return Vec::new() };
-    s.hosts.iter().flat_map(|h| &h.disks).map(|m| (m.id, m.sector_size(), m.sectors())).collect()
+    s.hosts.iter().flat_map(|h| &h.disks).flat_map(|m| m.disks()).collect()
 }
 
 /// Il disco USB numero `id` con il suo controller. `None`: è stato staccato. Come l'ingresso, solo
 /// dal core 0.
 pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -> R) -> Option<R> {
-    let h = state()?.hosts.iter_mut().find(|h| h.disks.iter().any(|m| m.id == id))?;
-    let m = h.disks.iter_mut().find(|m| m.id == id)?;
-    Some(f(&mut h.hc, m))
+    for h in &mut state()?.hosts {
+        if let Some(m) = h.disks.iter_mut().find_map(|m| m.pick(id).then_some(m)) {
+            return Some(f(&mut h.hc, m));
+        }
+    }
+    None
 }
 
 /// Tutti i controller di gioco attaccati.

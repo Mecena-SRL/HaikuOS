@@ -41,10 +41,12 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 | SSD NVMe a caldo | `x86/kernel/src/hotdisk.rs`, `nvme.rs` (`hot`) | `test-pcie.sh`, scenario c |
 | Dialogo col firmware Thunderbolt dei PC Intel, permesso della persona | `tbolt/src/icm.rs`, `x86/kernel/src/tbolt.rs` (`pc`), `desk/src/tbolt.rs` | 9 test sull'host; `test-thunderbolt.sh` |
 | Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` | `test-pcie.sh`, scenario a; `test-iommu.sh`; `test-iommu-s3.sh` |
-| Lo stesso sui PC AMD (AMD-Vi) | `mk/src/amdvi.rs`, `x86/kernel/src/amdvi.rs` | `test-pcie.sh`, scenari e, f, g; `test-iommu.sh`; `test-iommu-s3.sh`; `test-driver.sh` |
+| Lo stesso sui PC AMD (AMD-Vi) | `mk/src/amdvi.rs`, `x86/kernel/src/amdvi.rs` | `test-pcie.sh`, scenari e, f, g, i; `test-pcie-rete.sh`; `test-iommu.sh`; `test-iommu-s3.sh`; `test-driver.sh` |
 | Dispositivi già collegati all'avvio | `aml/` (`external_ports`), `pcie/src/enumerate.rs` (`outside`), `pcie.rs` (`early`) | `test-pcie-avvio.sh` |
 | Interrupt falsi scartati | `mk/src/vtd.rs`, `iommu.rs` (`msi`), `amdvi.rs` | `test-pcie.sh`, scenari a ed e |
 | Porte con slot dentro un dock, scheda audio USB dietro un dock | `pcie.rs` (`inner`), `tbolt/src/pci.rs` (`assign_dock`), `usbsnd.rs` | `test-pcie.sh`, scenari d e g |
+| Dock in fila a un altro dock | `tbolt/src/pci.rs`, `pcie.rs` (`inner`) | `test-pcie.sh`, scenari h e i; `tbolt/tests/pci.rs` |
+| Schede di rete PCIe a caldo | `nicpci.rs` (`hot`), `hotnet.rs` | `test-pcie-rete.sh`; `test-pcie.sh`, scenari h e i |
 
 **Inserimento:** interrupt della porta → bus negato nell'IOMMU → enumerazione → BAR assegnate nella finestra della porta → microkernel nel piano.
 
@@ -122,6 +124,8 @@ Se qualcosa non va, riavvia con «HaikuOS (senza protezione DMA)»: la scelta a 
 
 Il firmware dovrebbe riaccendere la finestra ECAM, da cui si leggono i registri PCIe. SeaBIOS non lo fa: il ripristino delle porte andava nel vuoto e nessun dispositivo inserito dopo il risveglio compariva. Ora il kernel salva il registro dell'host bridge Intel (0x60, solo se contiene proprio quell'indirizzo) e lo rimette. Se la finestra resta spenta usa le porte classiche e lo scrive nel log. Prova: `test-thunderbolt.sh` inserisce un SSD prima e dopo S3.
 
+Il firmware può anche scrivere nella memoria bassa, dove il loader ha lasciato la mappa della RAM. Succedeva in QEMU: la mappa risultava rotta e il piano dei microkernel rifiutava ogni dispositivo esterno fino al riavvio. Ora il kernel la salva prima di dormire e la rimette subito dopo (`acpi::suspend`). Prova: `test-pcie-rete.sh`.
+
 ### Limiti noti
 
 - **Già collegati all'avvio, casi rimasti aperti:**
@@ -158,17 +162,35 @@ Un dock è uno **switch PCIe** con dentro altri dispositivi. Il kernel aspetta m
 - **Il controller non è creduto:** i registri che dichiara devono stare nella sua BAR, e gli eventi hanno un limite per giro.
 - **Staccato:** tutti i suoi dispositivi si fermano insieme. Se smette di rispondere non si aspetta ogni volta il tempo massimo.
 - **Audio:** la scheda usa memoria della finestra. Quando il dock va via, il motore la lascia con i giri fermi, prima che la memoria torni libera. In un millesimo si leggono al massimo 512 eventi. Vale anche per il microfono di una webcam.
-- **Porte con slot del dock:** ciò che vi si collega dopo si tratta come il dock stesso, anche se è un altro dock. Il kernel divide fra loro i bus e la memoria che avanzano. Le guarda ogni 50 ms: da fuori non accetta interrupt.
+- **Porte con slot del dock:** ciò che vi si collega dopo si tratta come il dock stesso, anche se è un altro dock. Fino a sei in fila, il massimo di Thunderbolt. Il kernel divide fra loro i bus e la memoria che avanzano. Le guarda ogni 50 ms: da fuori non accetta interrupt.
 - I bus dietro le porte hotplug sono invisibili ai driver di avvio, che darebbero loro memoria di sistema.
 
 Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera, una chiavetta, una stampante e una scheda audio. A dock acceso si aggiunge un secondo SSD, si legge e si toglie; poi va via tutto mentre la scheda suona. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
 
+**Due dock in fila**, provati con Intel e AMD: una scheda di rete nel primo, un'altra e un SSD nel secondo. Il secondo si collega quando il primo è già acceso: riceve bus dentro quelli del primo, e chi c'era già non si sposta. Nella sua porta vuota si aggiunge e si toglie un altro SSD. Con AMD il secondo va via da solo e la rete del primo continua; con Intel se ne vanno insieme, perché la VT-d di QEMU 8.2 va in crash alla prima invalidazione dopo la rimozione di uno switch. Anche qui lo switch c'è dall'avvio, e il kernel di prova non lo vede finché non lo «collega». Sei dock in fila sono provati solo sull'host, con un albero finto.
+
 Limiti:
 
-- Un altro dock in seconda fila non è provato: serve che il firmware abbia riservato abbastanza bus.
+- Più dock in fila: serve che il firmware abbia riservato abbastanza bus e memoria. Ogni porta vuota riceve una parte uguale di ciò che avanza, quindi a ogni dock in fila lo spazio si riduce. Quanto ne riservano i PC veri è **da verificare**.
+- Il kernel segue al massimo 32 porte e 24 dispositivi esterni in tutto.
 - Il microfono di una webcam dietro un dock usa lo stesso codice della scheda audio, ma non è provato. **Da verificare**, come la qualità del suono con dock veri.
 - Se il firmware non ha riservato bus o memoria alla porta, il contenuto del dock resta spento e il log lo dice.
 - L'uscita video del dock passa da DisplayPort, non da PCIe: serve il driver NHI o quello del firmware.
+
+## 4-quater. Schede di rete PCIe esterne
+
+Molti dock hanno la rete su PCIe invece che su USB. I driver sono quelli di sempre (`nicdrv/`), nella loro corazza di registri; cambia da dove prendono la memoria.
+
+- **Finestra da 128 KB:** code e buffer stanno lì. Ogni frame si copia, quindi la scheda non vede altra memoria.
+- **Modelli:** Intel I210, I211 e I350 (igb), I225 e I226 (igc), e1000e, Realtek a 1 e 2,5 Gb/s. Provati in QEMU: 82576 (igb) e 82574 (e1000e). Gli altri sono **da verificare**. Le schede a 10 Gb/s di Aquantia non hanno ancora un driver: il log e Impostazioni le elencano come sconosciute.
+- **Arrivo:** la scheda entra nella rete e chiede un indirizzo da sola. Se torna la stessa, riprende il suo posto.
+- **Rimozione:** prima esce dalla rete, poi si spegne, poi perde la finestra. Le connessioni aperte cadono.
+- **Non è creduta:** i suoi registri devono stare nella sua BAR; lunghezze e frame rotti si scartano; consegna al massimo 512 frame al millesimo, così non tiene il core per sé.
+- **Nessun interrupt:** la guarda il timer, ogni millesimo. Risponde un po' più tardi di una scheda interna. Velocità e latenza **da verificare**.
+
+Provato in QEMU con IOMMU Intel e AMD: 2 MB scaricati, di nuovo dopo la sospensione S3, scheda tolta, rimessa allo stesso posto, tolta appena accesa, scambiata con un altro modello. Senza IOMMU resta spenta.
+
+Non provato: schede e dock veri, cavo staccato durante un trasferimento. Le schede Wi-Fi PCIe esterne restano spente.
 
 ## 5. Il router e l'NHI
 
@@ -248,10 +270,10 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 | IOMMU VT-d e AMD-Vi, finestre, interrupt falsi, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
 
-Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh` (con la ISO vera). Su q35 lo script spegne l'hotplug ACPI, altrimenti QEMU non usa quello nativo.
+Comandi: `test-pcie.sh`, `test-pcie-rete.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh` (con la ISO vera). Su q35 lo script spegne l'hotplug ACPI, altrimenti QEMU non usa quello nativo.
 
 ## 7. Prossimi passi, in ordine
 
 1. **Prova su PC veri**, Intel e AMD, della protezione accesa di serie (§4).
 2. **Prova del gestore USB4** (§5) su un PC AMD o Intel recente: se regge, si accende da sé. Poi gli schermi, quando un driver video li riconosce.
-3. **Rete PCIe a caldo** (molti dock hanno la rete su PCIe), poi SMMU su ARM64.
+3. **SMMU** su ARM64, poi un driver per la rete a 10 Gb/s di Aquantia, comune nei dock grandi.

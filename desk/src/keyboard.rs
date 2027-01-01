@@ -15,6 +15,8 @@ pub enum Form {
 pub enum Layer {
     Letters,
     Symbols,
+    /// Quelli che servono a chi programma, e a certe password.
+    More,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,14 +97,19 @@ const PBOT: &[Key] = &[
 // Simboli, comuni a tutte le forme.
 const S1: &[Key] = &[c('1'), c('2'), c('3'), c('4'), c('5'), c('6'), c('7'), c('8'), c('9'), c('0')];
 const S2: &[Key] = &[c('@'), c('#'), c('€'), c('&'), c('_'), c('-'), c('+'), c('('), c(')'), c('/')];
-const S3: &[Key] = &[c('*'), c('"'), c('\''), c(':'), c(';'), c('!'), c('?'), c('%'), k(3, Action::Del)];
+const S3: &[Key] = &[k(3, Action::Layer(Layer::More)), c('*'), c('"'), c('\''), c(':'), c(';'), c('!'), c('?'), c('%'), k(3, Action::Del)];
 const SBOT: &[Key] = &[
     k(4, Action::Layer(Layer::Letters)), c(','), k(14, Action::Space), c('.'), k(4, Action::Enter),
 ];
 
+const M1: &[Key] = &[c('['), c(']'), c('{'), c('}'), c('<'), c('>'), c('='), c('$'), c('£'), c('~')];
+const M2: &[Key] = &[c('\\'), c('|'), c('^'), c('`'), c('°'), c('§'), c('«'), c('»'), c('“'), c('”')];
+const M3: &[Key] = &[k(3, Action::Layer(Layer::Symbols)), c('…'), c('–'), c('•'), c('ç'), c('ñ'), c('¿'), c('¡'), k(3, Action::Del)];
+
 const DESK_LET: &[&[Key]] = &[NUM, LET1, LET2, LET3, BOT];
 const PHONE_LET: &[&[Key]] = &[P1, P2, P3, P4, PBOT];
 const SYM: &[&[Key]] = &[S1, S2, S3, SBOT];
+const MORE: &[&[Key]] = &[M1, M2, M3, SBOT];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Keyboard {
@@ -131,6 +138,7 @@ impl Keyboard {
     fn rows(&self) -> &'static [&'static [Key]] {
         match (self.layer, self.form) {
             (Layer::Symbols, _) => SYM,
+            (Layer::More, _) => MORE,
             (Layer::Letters, Form::Phone) => PHONE_LET,
             (Layer::Letters, _) => DESK_LET,
         }
@@ -180,6 +188,7 @@ impl Keyboard {
             Action::Space | Action::Blank => "",
             Action::Layer(Layer::Symbols) => "123",
             Action::Layer(Layer::Letters) => "ABC",
+            Action::Layer(Layer::More) => "#+=",
             Action::Hide => "v",
         }
     }
@@ -303,5 +312,26 @@ mod tests {
         assert_eq!(k.press(Action::Layer(Layer::Symbols)), Out::Nothing);
         assert_eq!(k.press(Action::Char('€')), Out::Text('€'));
         assert_eq!(k.press(Action::Del), Out::Del);
+    }
+
+    /// Ogni carattere ASCII che si vede ha un tasto: se no certe password non si scrivono col dito.
+    #[test]
+    fn tutto_ascii_si_scrive() {
+        for i in 0..3 {
+            let mut all = alloc::string::String::new();
+            for layer in [Layer::Letters, Layer::Symbols, Layer::More] {
+                let k = Keyboard { layer, ..kb(i) };
+                let mut out = [Placed { r: Rect::default(), a: Action::Blank }; MAX_KEYS];
+                let n = k.place(AREA[i], &mut out);
+                for p in &out[..n] {
+                    if let Action::Char(c) = p.a {
+                        all.push(c);
+                        all.push(upper(c));
+                    }
+                }
+            }
+            let manca: alloc::string::String = ('!'..='~').filter(|c| !all.contains(*c)).collect();
+            assert_eq!(manca, "", "forma {i}");
+        }
     }
 }

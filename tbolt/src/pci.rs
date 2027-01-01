@@ -20,6 +20,9 @@ const BUSES: u8 = 0x18;
 const WINDOW: u8 = 0x20;
 /// Memoria e bus master.
 const ON: u32 = 6;
+/// Ponti in fila: sei dock, il massimo di Thunderbolt, con due ponti ciascuno; il resto è di scorta. Il limite ferma
+/// un dispositivo che mostra ponti senza fine.
+const DEPTH: u8 = 14;
 
 fn bridge(c: &mut impl Cfg, bdf: u16) -> bool {
     c.read(bdf, 0x0C) >> 16 & 0x7F == 1
@@ -120,7 +123,7 @@ fn used(c: &mut impl Cfg, bus: u8, depth: u8, u: &mut Used) {
         if w & 0xFFF0 <= w >> 16 & 0xFFF0 {
             u.next = u.next.max((w & 0xFFF0_0000) as u64 + 0x10_0000);
         }
-        if sec > bus && depth < 6 {
+        if sec > bus && depth < DEPTH {
             used(&mut c, sec, depth + 1, u);
         }
     });
@@ -131,7 +134,7 @@ fn clear(c: &mut impl Cfg, bus: u8, depth: u8) {
     each(c, bus, |c, bdf, bridge| {
         let mut c = c;
         let sec = if bridge { (c.read(bdf, BUSES) >> 8) as u8 } else { 0 };
-        if sec > bus && depth < 6 {
+        if sec > bus && depth < DEPTH {
             clear(&mut c, sec, depth + 1);
         }
         let cmd = c.read(bdf, 4) & 0xFFFF;
@@ -218,7 +221,7 @@ impl Space {
     }
 
     fn bridge(&mut self, c: &mut impl Cfg, bdf: u16, bus: u8, depth: u8) {
-        if c.read(bdf, BUSES) >> 8 & 0xFF != 0 || self.bus >= self.last || depth >= 6 {
+        if c.read(bdf, BUSES) >> 8 & 0xFF != 0 || self.bus >= self.last || depth >= DEPTH {
             return; // già configurato (dal firmware), o non ci sono più bus
         }
         self.bus += 1;

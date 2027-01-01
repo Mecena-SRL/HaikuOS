@@ -29,7 +29,7 @@ use haiku_pcie::{bar, caps, msi, reg, Bdf, Config};
 
 use crate::console::puts;
 use crate::blkdev::{Arena, Mem};
-use crate::{drivers, hotdisk, iommu, mem, pci, timer, usbhid, xhci};
+use crate::{drivers, hotdisk, hotnet, iommu, mem, nicpci, pci, timer, usbhid, xhci};
 
 /// Vettore degli eventi hotplug (32..50 sono di timer, core e rete). Sotto 64: oltre, un programma
 /// Linux in corso non avrebbe l'ingresso (`linux.rs`, `VECTORS`).
@@ -43,13 +43,17 @@ const SWITCH_US: u64 = 500_000;
 const USB_ORDER: usize = 10;
 /// Attesa massima all'avvio e dopo S3 per ciò che è già attaccato. **Da verificare** con dock veri.
 const SETTLE_US: u64 = 8_000_000;
-const MAX_PORTS: usize = 16;
-const MAX_DEVS: usize = 12;
+/// Bastano a più dock in fila: ognuno porta qualche porta e qualche dispositivo.
+const MAX_PORTS: usize = 32;
+const MAX_DEVS: usize = 24;
 /// Pagine che un dispositivo esterno può vedere in tutto: 4 MB.
 const QUOTA_PAGES: u64 = 1024;
 const X86: &[Arch] = &[Arch::X86_64];
-const NAMES: [&str; MAX_DEVS] =
-    ["pcie-ext0", "pcie-ext1", "pcie-ext2", "pcie-ext3", "pcie-ext4", "pcie-ext5", "pcie-ext6", "pcie-ext7", "pcie-ext8", "pcie-ext9", "pcie-ext10", "pcie-ext11"];
+const NAMES: [&str; MAX_DEVS] = [
+    "pcie-ext0", "pcie-ext1", "pcie-ext2", "pcie-ext3", "pcie-ext4", "pcie-ext5", "pcie-ext6", "pcie-ext7",
+    "pcie-ext8", "pcie-ext9", "pcie-ext10", "pcie-ext11", "pcie-ext12", "pcie-ext13", "pcie-ext14", "pcie-ext15",
+    "pcie-ext16", "pcie-ext17", "pcie-ext18", "pcie-ext19", "pcie-ext20", "pcie-ext21", "pcie-ext22", "pcie-ext23",
+];
 
 #[no_mangle]
 static PCIE_IRQS: AtomicU64 = AtomicU64::new(0);
@@ -92,6 +96,10 @@ impl Cfg {
 
 impl Config for Cfg {
     fn read32(&mut self, f: Bdf, r: u16) -> u32 {
+        #[cfg(feature = "pcie-test")]
+        if test::hidden(self, f) {
+            return u32::MAX;
+        }
         match self.at(f, r & !3) {
             // SAFETY: finestra ECAM verificata mappata in `find_ecam`, `addr` resta nei suoi bus.
             Some(a) => unsafe { core::ptr::read_volatile(a as *const u32) },
@@ -146,6 +154,8 @@ struct Port {
 enum Hot {
     Disk(hotdisk::Disk),
     Usb(usize),
+    /// Posto in `hotnet.rs`.
+    Net(usize),
 }
 
 struct Dev {
@@ -674,7 +684,7 @@ fn kind(f: &Function) -> Kind {
 }
 
 /// Misura le BAR di `f` e le assegna nella finestra della porta. Decodifica spenta durante la prova.
-/// Torna indirizzo e lunghezza della BAR 0 (0 se manca), `None` se le BAR non entrano tutte.
+/// Torna indirizzo e lunghezza della prima BAR di memoria (0 se manca), `None` se le BAR non entrano tutte.
 fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> Option<(u64, u64)> {
     let d = f.bdf;
     command(c, d, 0, reg::CMD_IO | reg::CMD_MEM | reg::CMD_MASTER);
@@ -707,7 +717,7 @@ fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> Option<(u64, u
         let r = reg::BAR0 + b.index as u16 * 4;
         match a {
             Some(a) => {
-                if b.index == 0 {
+                if first.1 == 0 {
                     first = (a, b.size);
                 }
                 c.write32(d, r, a as u32);
@@ -832,31 +842,37 @@ impl haiku_tbolt::pci::Cfg for Tree<'_> {
     }
 }
 
-/// BAR 0 di un dispositivo già sistemato da `haiku_tbolt::pci`: indirizzo e lunghezza. Gli si toglie il
+/// Prima BAR di memoria di un dispositivo già sistemato da `haiku_tbolt::pci`: indirizzo e lunghezza. Gli si toglie il
 /// bus master, che avrà con la finestra. `None` se la memoria non è bastata.
 fn placed(c: &mut Cfg, f: &Function) -> Option<(u64, u64)> {
     let d = f.bdf;
     let on = c.read16(d, reg::COMMAND) & reg::CMD_MEM != 0;
     command(c, d, 0, reg::CMD_MEM | reg::CMD_MASTER);
-    let orig = c.read32(d, reg::BAR0);
-    c.write32(d, reg::BAR0, u32::MAX);
-    let probe = c.read32(d, reg::BAR0);
-    c.write32(d, reg::BAR0, orig);
-    // L'assegnazione mette le BAR a 64 bit sotto 4 GB: la parte alta è 0, la misura piena.
-    let size = bar::decode(0, orig, probe, (orig & 7 == 4).then_some(u32::MAX)).filter(|b| !b.io).map_or(0, |b| b.size);
+    // Le schede Realtek hanno prima una BAR di I/O.
+    let first = (0..6u8).find_map(|i| {
+        let r = reg::BAR0 + i as u16 * 4;
+        let orig = c.read32(d, r);
+        c.write32(d, r, u32::MAX);
+        let probe = c.read32(d, r);
+        c.write32(d, r, orig);
+        // L'assegnazione mette le BAR a 64 bit sotto 4 GB: la parte alta è 0, la misura piena.
+        let b = bar::decode(i, orig, probe, (orig & 7 == 4).then_some(u32::MAX)).filter(|b| !b.io)?;
+        Some(((orig & !0xF) as u64, b.size))
+    });
     if on {
         command(c, d, reg::CMD_MEM | reg::CMD_INTX_OFF, 0);
     }
-    on.then_some(((orig & !0xF) as u64, size))
+    on.then_some(first.unwrap_or((0, 0)))
 }
 
-/// Driver di classe per il dispositivo `k` appena ammesso: NVMe e USB (xHCI).
+/// Driver di classe per il dispositivo `k` appena ammesso: NVMe, USB (xHCI) e schede di rete Ethernet.
 fn attach(s: &mut State, k: usize, bar: (u64, u64)) {
     let Some(f) = s.devs[k].as_ref().map(|d| d.f) else { return };
     // Finestra, e quante delle sue pagine può prendere il driver.
     let (order, pages) = match (f.class, f.sub, f.prog_if) {
         (1, 8, 2) => (hotdisk::ORDER, hotdisk::HALF / 4096),
         (0x0C, 3, 0x30) => (USB_ORDER, 1 << USB_ORDER),
+        (2, 0, _) => (nicpci::hot_order(), 1 << nicpci::hot_order()),
         _ => return,
     };
     let (b, rid) = (f.bdf, f.bdf.rid());
@@ -866,8 +882,13 @@ fn attach(s: &mut State, k: usize, bar: (u64, u64)) {
             d.arena = Some(arena.clone());
         }
         let mem = Mem::Window(arena);
+        let dev = pci::Dev { bus: b.bus, dev: b.dev, func: b.func, vendor: f.vendor, class: f.class, sub: f.sub, prog_if: f.prog_if };
+        if f.class == 2 {
+            let n = nicpci::hot(dev, f.device, bar, mem).ok_or(haiku_blk::Error::Controller)?;
+            log(format!("[ok] rete esterna {}: {} nella sua finestra\n", name(b), n.name()));
+            return Ok(Hot::Net(hotnet::put(n.name(), n.mac(), hotnet::Card::Pcie(n))));
+        }
         if f.class == 1 {
-            let dev = pci::Dev { bus: b.bus, dev: b.dev, func: b.func, vendor: f.vendor, class: f.class, sub: f.sub, prog_if: f.prog_if };
             return hotdisk::start(bar.0, bar.1, dev, w, mem, format!("est{}", k)).map(Hot::Disk);
         }
         let hc = Some(bar.0).filter(|&a| crate::blkdev::mapped(a, bar.1)).and_then(|a| xhci::Hc::hot(a, bar.1, mem));
@@ -917,6 +938,7 @@ fn remove(s: &mut State, p: &Port, asked: bool) {
         match x.hot.take() {
             Some(Hot::Disk(d)) => d.eject(asked),
             Some(Hot::Usb(id)) => usbhid::unplug(id),
+            Some(Hot::Net(k)) => drop(hotnet::take(k)), // `Drop` del driver: bus master spento
             None => {}
         }
         if let Some(m) = &mut x.driver {
@@ -983,6 +1005,17 @@ mod test {
 
     const EDU: (u16, u16) = (0x1234, 0x11E8);
     const BUF: u64 = 0x4_0000;
+    /// Switch di un dock, dal lato del computer (`x3130-upstream` di QEMU).
+    const DOCK: u32 = 0x8232_104C;
+    /// Bus del primo dock, finché il secondo in fila non deve comparire (0 = si vede tutto).
+    static FIRST: AtomicU64 = AtomicU64::new(0);
+
+    /// QEMU non sa inserire uno switch pieno: il secondo c'è dall'avvio, e non risponde finché la prova non lo «collega».
+    pub fn hidden(c: &Cfg, f: Bdf) -> bool {
+        let first = FIRST.load(Ordering::Relaxed) as u8;
+        // SAFETY: finestra ECAM verificata mappata in `find_ecam`.
+        first != 0 && f.bus > first && c.at(f, 0).is_some_and(|a| unsafe { core::ptr::read_volatile(a as *const u32) } == DOCK)
+    }
 
     fn wr(a: u64, v: u64) {
         // SAFETY: registro nella BAR 0 di edu, assegnata e mappata.
@@ -1180,16 +1213,51 @@ mod test {
     }
 
     /// Un secondo SSD si collega al dock già acceso, e se ne va: il resto del dock non se ne accorge.
-    fn second() {
+    fn second(before: usize) {
         puts("[pcie-test] dock aggiungi\n");
-        let came = until(|_| (externals() == 2).then_some(()));
+        let came = until(|_| (externals() == before + 1).then_some(()));
         let mut b = alloc::vec![0u8; 4096];
         let last = crate::kfs::disks().iter().filter(|e| e.external && !e.dead).last().map(|e| e.dev.clone());
         let read = last.is_some_and(|d| d.borrow_mut().read(0, &mut b).is_ok()) && b.starts_with(b"HAIKU-SECONDA-FILA");
         result(came.is_some() && read && iommu::take_fault().is_none(), "dock già collegato: il secondo SSD arriva e si legge");
         puts("[pcie-test] dock togli\n");
-        let gone = until(|_| (externals() == 1).then_some(()));
-        result(gone.is_some() && usbhid::inputs() == 1 && st().ports.iter().flatten().any(|p| p.inside), "secondo SSD tolto, il resto del dock resta");
+        let gone = until(|_| (externals() == before).then_some(()));
+        result(gone.is_some() && st().ports.iter().flatten().any(|p| p.inside), "secondo SSD tolto, il resto del dock resta");
+    }
+
+    /// Un dock in fila a un altro. Nel primo c'è una scheda di rete; il secondo, collegato dopo, ne ha una sua, un SSD e una
+    /// porta vuota. Con AMD il secondo va via da solo; con Intel lo porta via il primo: la VT-d di
+    /// QEMU 8.2 tiene puntatori agli switch tolti, e cade alla prima invalidazione dopo.
+    fn chain() {
+        let inside = || st().ports.iter().flatten().filter(|p| p.inside).count();
+        let works = |n: usize| {
+            let v = hotnet::cards();
+            v.len() == n && v.into_iter().all(hotnet::answers)
+        };
+        let quiet = || iommu::take_fault().is_none();
+        let (ports, root) = (inside(), st().ports.iter().flatten().find(|p| !p.inside).map(|p| (p.f.secondary, p.f.subordinate)));
+        result(works(1) && externals() == 0 && quiet(), "dock: la scheda di rete manda e riceve dalla sua finestra");
+        // Il cavo del secondo dock: lo switch ora risponde, e la sua porta lo vede arrivare.
+        FIRST.store(0, Ordering::Relaxed);
+        let s = st();
+        for i in 0..MAX_PORTS {
+            let Some(mut p) = s.ports[i].take() else { continue };
+            if p.inside && s.cfg.read32(Bdf::new(p.f.secondary, 0, 0), 0) == DOCK {
+                arm(&mut s.cfg, &mut p, false);
+            }
+            s.ports[i] = Some(p);
+        }
+        let came = until(|_| (externals() == 1 && hotnet::cards().len() == 2).then_some(()));
+        let fits = root.is_some_and(|(a, b)| st().ports.iter().flatten().all(|p| !p.inside || a < p.f.secondary && p.f.subordinate <= b));
+        result(came.is_some() && inside() > ports && fits, "secondo dock in fila: arriva, con bus dentro quelli del primo");
+        result(works(2) && quiet(), "secondo dock: le due schede di rete rispondono");
+        disk(1);
+        second(1);
+        if crate::amdvi::on() {
+            puts("[pcie-test] togli il secondo dock\n");
+            let gone = until(|_| (externals() == 0 && hotnet::cards().len() == 1 && inside() == ports).then_some(()));
+            result(gone.is_some() && works(1) && quiet(), "secondo dock tolto: il primo resta e la sua rete va");
+        }
     }
 
     /// Una nota senza fine, fatta nel giro del motore.
@@ -1240,6 +1308,7 @@ mod test {
 
     /// Due giri di inserimento e rimozione comandati dallo script via QMP.
     pub fn run() {
+        FIRST.store(st().ports.iter().flatten().next().map_or(0, |p| p.f.secondary as u64), Ordering::Relaxed);
         for round in 1..=2 {
             log(format!("[pcie-test] pronto {}\n", round));
             let Some(f) = until(|s| s.devs.iter().flatten().map(|d| d.f).next()) else {
@@ -1248,13 +1317,19 @@ mod test {
             if round == 1 {
                 log(format!("[pcie-test] interrupt hotplug ricevuti: {}\n", PCIE_IRQS.load(Ordering::Relaxed)));
             }
-            let dock = st().devs.iter().flatten().count() > 1;
+            let (dock, net) = (st().devs.iter().flatten().count() > 1, f.class == 2);
+            if net {
+                chain();
+            }
             if dock {
                 usb();
-                second();
+                second(1);
+                result(usbhid::inputs() == 1, "dock: la tastiera c'è ancora");
                 sound();
             }
-            let kept = if (f.vendor, f.device) == EDU {
+            let kept = if net {
+                None
+            } else if (f.vendor, f.device) == EDU {
                 edu(st(), f);
                 None
             } else {
@@ -1274,6 +1349,10 @@ mod test {
             if dock {
                 result(usbhid::disks().is_empty() && usbhid::inputs() == 0 && crate::snd::names().is_empty(), "dock tolto: niente più USB, né scheda audio");
                 result(!st().ports.iter().flatten().any(|p| p.inside), "dock tolto: le sue porte non ci sono più");
+                break;
+            }
+            if net {
+                result(hotnet::cards().is_empty() && externals() == 0 && !st().ports.iter().flatten().any(|p| p.inside), "dock in fila tolti: niente più rete, dischi e porte");
                 break;
             }
         }

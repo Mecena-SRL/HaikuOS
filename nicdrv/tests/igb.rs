@@ -211,3 +211,24 @@ fn igc_senza_mac_non_parte_e_corazza() {
         assert!(c.stopped(), "{off:#x}");
     }
 }
+
+#[test]
+fn frame_rotti_senza_fine_non_tengono_il_core() {
+    // La scheda rimette «fatto» con un errore appena il driver ridà il posto.
+    struct Bad(Dev);
+    impl Model for Bad {
+        fn read(&mut self, m: &mut Mem, w: W, off: u32) -> u32 {
+            self.0.read(m, w, off)
+        }
+        fn write(&mut self, m: &mut Mem, w: W, off: u32, v: u32) {
+            self.0.write(m, w, off, v);
+            if off == 0xC018 {
+                for i in 0..32 {
+                    m.w32(BASE + 16 * i + 8, 1 | 1 << 31);
+                }
+            }
+        }
+    }
+    let mut n = Igb::init(Machine::new(Bad(Dev::new(false)), DMA_LEN)).unwrap();
+    assert_eq!(n.recv(&mut [0u8; 1514]), None);
+}

@@ -51,6 +51,17 @@ impl Desk {
     pub fn dito(&mut self, e: Dito) {
         self.cambiato = Some(self.now);
         self.lone = 0;
+        // I tasti disegnati rispondono appena toccati, anche con più dita: non sono gesti.
+        match e {
+            Dito::Giu(id, x, y) => {
+                let (x, y) = self.dal_vetro(x, y);
+                if self.tasti_giu(id, x, y) {
+                    return;
+                }
+            }
+            Dito::Su(id) if self.tasti_su(id) => return,
+            _ => {}
+        }
         match e {
             Dito::Giu(id, x, y) => {
                 if self.dita.primo.is_some() {
@@ -100,6 +111,7 @@ impl Desk {
                         self.press(x, y);
                         self.release(x, y);
                         self.dita.colpo = Some((x, y, self.now));
+                        self.tasti_serve(x, y);
                     }
                     Gesto::Trascina => self.release(self.mx, self.my),
                     _ => {}
