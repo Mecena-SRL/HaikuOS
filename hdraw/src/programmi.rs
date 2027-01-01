@@ -130,11 +130,12 @@ fn tessera<'a>(g: &'a Writer, colore: impl FnOnce(U<'a>, U<'a>, U<'a>) -> U<'a>)
 }
 
 /// Il pixel (`x`, `y`) di un filmato, coi conti di `hvideo::color`. Parole del comando: 3 e 14 quanti pesi, di luma e di
-/// colore, per le colonne e per le righe (zero: a grandezza naturale), 9 il primo byte dei campioni, 10 la misura del filmato, 11 la prima parola delle pieghe, 12 il passo,
+/// colore, per le colonne e per le righe (zero: a grandezza naturale), 9 il primo byte dei campioni, 10 la misura del filmato e nell'ultimo bit chi si
+/// somma prima (le righe; acceso, le colonne), 11 la prima parola delle pieghe, 12 il passo,
 /// 13 l'angolo del rettangolo (più 32768: può essere fuori), 15 la sua misura.
 fn film<'a>(g: &'a Writer, foto: Buf<'a>, p: impl Fn(u32) -> U<'a>, x: U<'a>, y: U<'a>) -> U<'a> {
     let (x, y, pesi, luma, pieghe, passo) = (x + 32768 - (p(13) & 0xFFFF), y + 32768 - (p(13) >> 16), p(3), p(9), p(11), p(12));
-    let (w, h, meta) = (p(10) & 0xFFFF, p(10) >> 16, passo >> 1);
+    let (w, h, meta) = (p(10) & 0xFFFF, p(10) >> 16 & 0x7FFF, passo >> 1);
     let (cw, ch) = ((w + 1) >> 1, (h + 1) >> 1);
     let blu = luma + passo * h;
     let rosso = blu + meta * ch;
@@ -159,12 +160,17 @@ fn film<'a>(g: &'a Writer, foto: Buf<'a>, p: impl Fn(u32) -> U<'a>, x: U<'a>, y:
         let i = e + alta * f + y * voce(cy);
         // Il primo campione, e il peso `k`.
         let peso = |t: U<'a>, k: U<'a>| foto.at(t + 1 + (k >> 1)) >> (k << 4 & 16) & 0xFFFF;
+        let lungo = p(10) >> 31;
         let somma = |da: U<'a>, passo: U<'a>, (tx, nx): (U<'a>, U<'a>), (ty, ny): (U<'a>, U<'a>)| {
             let (primo, tutto) = (da + foto.at(ty) * passo + foto.at(tx), g.var(1u32 << 13));
-            g.each(nx, |i| {
-                let col = g.var(0u32);
-                g.each(ny, |j| col.set(col.get() + foto.byte(primo + j * passo + i) * peso(ty, j)));
-                tutto.set(tutto.get() + (col.get() >> 1) * peso(tx, i));
+            let scambia = |a: U<'a>, b: U<'a>| (lungo.ne(0).sel(b, a), lungo.ne(0).sel(a, b));
+            // Fuori chi si somma dopo, dentro chi si somma prima.
+            let ((tf, td), (nf, nd)) = (scambia(tx, ty), scambia(nx, ny));
+            let (sf, sd) = (lungo.ne(0).sel(passo, 1), lungo.ne(0).sel(1, passo));
+            g.each(nf, |i| {
+                let (col, qui) = (g.var(lungo), primo + i * sf);
+                g.each(nd, |j| col.set(col.get() + foto.byte(qui + j * sd) * peso(td, j)));
+                tutto.set(tutto.get() + (col.get() >> 1) * peso(tf, i));
             });
             (tutto.get() >> 14) << 1
         };
