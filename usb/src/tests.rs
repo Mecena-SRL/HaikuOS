@@ -89,6 +89,8 @@ struct Fake {
     // Disco.
     disk: Vec<u8>,
     attention: bool,
+    /// Perché: 0x29 è ripartito, 0x28 la scheda può essere un'altra.
+    asc: u8,
     sense: [u8; 18],
     reply: Vec<u8>,
     csw: Option<[u8; 13]>,
@@ -118,6 +120,7 @@ impl Fake {
             log: Vec::new(),
             disk: (0..64 * 512).map(|i| (i % 251) as u8).collect(),
             attention: true,
+            asc: 0x29,
             sense: [0; 18],
             reply: Vec::new(),
             csw: None,
@@ -154,7 +157,7 @@ impl Fake {
         self.reply = match cb[0] {
             msc::MODE_SENSE_6 => vec![3, 0, if self.protected { 0x80 } else { 0 }, 0],
             msc::WRITE_10 if self.attention => {
-                (self.attention, self.sense, status) = (false, sense(6, 0x28), 1);
+                (self.attention, self.sense, status) = (false, sense(6, self.asc), 1);
                 self.out = Some((0, 0));
                 vec![]
             }
@@ -186,7 +189,7 @@ impl Fake {
             }
             msc::TEST_UNIT_READY if self.attention => {
                 self.attention = false;
-                self.sense = [0x70, 0, 6, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x28, 0, 0, 0, 0, 0];
+                self.sense = [0x70, 0, 6, 0, 0, 0, 0, 10, 0, 0, 0, 0, self.asc, 0, 0, 0, 0, 0];
                 status = 1;
                 vec![]
             }
@@ -655,6 +658,7 @@ fn uas_a_gruppi_e_i_falliti_si_rifanno() {
     let mut f = Fake::new(device(0, 0x300, 1, 1), uas_config());
     f.depth = 4;
     let mut disk = msc::open_uas(&mut f).unwrap();
+    disk.info.removable = false;
     assert_eq!((disk.blocks, disk.link.command(&mut f, &[msc::WRITE_10, 0, 0, 0, 0, 0, 0, 0, 1, 0], msc::Data::None)), (64, Err(msc::Error::Refused)));
     // 11 blocchi a pezzi da 2: gruppi da 4 e 2 (l'ultimo pezzo è di uno).
     f.groups.clear();
@@ -694,4 +698,30 @@ fn oltre_due_terabyte_si_usano_sedici_byte() {
     // A cavallo del confine basta ancora il comando corto, poi serve il lungo.
     assert_eq!(msc::Rw::new(false, (1 << 32) - 1, 1).cb().len(), 10);
     assert_eq!(msc::Rw::new(false, (1 << 32) - 1, 2).cb().len(), 16);
+}
+
+#[test]
+fn scheda_cambiata_niente_scritture_su_quella_nuova() {
+    for depth in [0, 4] {
+        let mut f = Fake::new(device(0, 0x200, 1, 1), msc_config());
+        f.depth = depth;
+        let mut disk = if depth > 0 { msc::open_uas(&mut f).unwrap() } else { msc::open(&mut f, 0, 0x81, 0x02).unwrap() };
+        assert!(disk.enable_write(&mut f));
+        assert_eq!(disk.check(&mut f), Ok(true));
+        let prima = f.disk.clone();
+        // Cambiata tra un comando e l'altro: il primo comando lo scopre, e nessuno scrive più.
+        (f.attention, f.asc) = (true, 0x28);
+        let b = [0xA5u8; 4096];
+        assert_eq!(disk.transfer(&mut f, 8, msc::Data::Out(&b), 1024), Err(msc::Error::Changed), "{depth}");
+        assert_eq!(disk.write(&mut f, 0, &b), Err(msc::Error::Changed));
+        assert_eq!(disk.read(&mut f, 0, &mut [0; 512]), Err(msc::Error::Changed));
+        assert_eq!((disk.flush(&mut f), disk.check(&mut f), disk.enable_write(&mut f)), (Err(msc::Error::Changed), Ok(false), false));
+        assert_eq!(f.disk, prima);
+        // Chiesto ogni tanto, si scopre senza scrivere niente; un disco fisso è solo ripartito.
+        let mut disk = if depth > 0 { msc::open_uas(&mut f).unwrap() } else { msc::open(&mut f, 0, 0x81, 0x02).unwrap() };
+        f.attention = true;
+        assert_eq!(disk.check(&mut f), Ok(false));
+        (disk.gone, disk.info.removable, f.attention) = (false, false, true);
+        assert_eq!(disk.check(&mut f), Ok(true));
+    }
 }

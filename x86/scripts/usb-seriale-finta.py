@@ -3,7 +3,9 @@
 vere tace finché nessuno apre la porta (DTR); poi saluta e rimanda in maiuscolo ogni riga. «tanto» fa
 arrivare 20000 byte, «sordo» le fa rifiutare tutto quello che segue.
 
-    usb-seriale-finta.py presa.sock
+    usb-seriale-finta.py presa.sock [ch340]
+
+Con «ch340» è una copia economica: stessa voce, ma dietro un WCH CH340, col suo protocollo.
     qemu ... -chardev socket,id=f,path=presa.sock -device usb-redir,chardev=f
 """
 import os, socket, struct, sys
@@ -14,6 +16,12 @@ BODY = bytes([8, 11, 0, 2, 2, 2, 1, 0, 9, 4, 0, 0, 1, 2, 2, 1, 0, 5, 0x24, 0, 0x
               7, 5, 0x82, 3, 8, 0, 16, 9, 4, 1, 0, 2, 10, 0, 0, 0, 7, 5, 4, 2, 64, 0, 0, 7, 5, 0x83, 2, 64, 0, 0])
 CONFIG = bytes([9, 2]) + struct.pack("<H", len(BODY) + 9) + bytes([2, 1, 0, 0x80, 50]) + BODY
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x110, 0xEF, 2, 1, 64, 0x1209, 0x0004, 0x100, 1, 2, 0, 1)
+CH340 = sys.argv[2:] == ["ch340"]
+if CH340:
+    BODY = bytes([9, 4, 0, 0, 3, 255, 1, 2, 0, 7, 5, 0x82, 2, 32, 0, 0, 7, 5, 2, 2, 32, 0, 0, 7, 5, 0x81, 3, 8, 0, 1])
+    CONFIG = bytes([9, 2]) + struct.pack("<H", len(BODY) + 9) + bytes([1, 1, 0, 0x80, 50]) + BODY
+    DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x110, 0xFF, 0, 0, 8, 0x1A86, 0x7523, 0x254, 0, 2, 0, 1)
+CLS, VID, PID, REV = ((0xFF, 0, 0), 0x1A86, 0x7523, 0x254) if CH340 else ((0xEF, 2, 1), 0x1209, 0x0004, 0x100)
 sock = sys.argv[1]
 srv = socket.socket(socket.AF_UNIX)
 if os.path.exists(sock): os.unlink(sock)
@@ -29,11 +37,16 @@ def send(kind, id, body=b"", data=b""):
 def tables():
     iface, cls, sub, proto = [bytearray(32) for _ in range(4)]
     kind, every, owner, size = bytearray(b"\xff" * 32), bytearray(32), bytearray(32), [0] * 32
-    iface[1], cls[0], cls[1], sub[0], proto[0] = 1, 2, 10, 2, 1
     kind[0] = kind[16] = 0
-    kind[18], every[18], size[18] = 3, 16, 8
-    for x in (4, 19): kind[x], owner[x], size[x] = 2, 1, 64
-    send(4, 0, struct.pack("<I", 2) + iface + cls + sub + proto)
+    if CH340:
+        cls[0], sub[0], proto[0] = 255, 1, 2
+        kind[17], every[17], size[17] = 3, 1, 8
+        for x in (2, 18): kind[x], size[x] = 2, 32
+    else:
+        iface[1], cls[0], cls[1], sub[0], proto[0] = 1, 2, 10, 2, 1
+        kind[18], every[18], size[18] = 3, 16, 8
+        for x in (4, 19): kind[x], owner[x], size[x] = 2, 1, 64
+    send(4, 0, struct.pack("<I", 1 if CH340 else 2) + iface + cls + sub + proto)
     send(5, 0, bytes(kind + every + owner) + struct.pack("<32H", *size))
 
 def control(req, typ, val, idx, data):
@@ -46,7 +59,13 @@ def control(req, typ, val, idx, data):
             s = NAMES[i].encode("utf-16le") if i else b"\x09\x04"
             return bytes([len(s) + 2, 3]) + s
         return None
-    if (typ, req, idx) == (0x21, 0x20, 0):
+    if CH340 and typ == 0x40:
+        say(f"ch340 {req:02x} {val:04x} {idx:04x}")
+        if req == 0xA4:
+            say("DTR", int(not val & 0x20))
+            if not val & 0x20: out += b"pronta\r\n"
+        return b""
+    if (typ, req, idx) == (0x21, 0x20, 0) and not CH340:
         say("velocità", *struct.unpack("<IBBB", data)); return b""
     if (typ, req, idx) == (0x21, 0x22, 0):
         say("DTR", val & 1)
@@ -65,7 +84,7 @@ def packet(kind, id, b):
     global ready, out, line, deaf
     if kind == 0:
         send(0, 0, b"seriale-finta".ljust(64, b"\0"), struct.pack("<I", 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6)); ready = True
-        tables(); send(1, 0, struct.pack("<BBBBHHH", 1, 0xEF, 2, 1, 0x1209, 0x0004, 0x100))
+        tables(); send(1, 0, struct.pack("<BBBBHHH", 1, *CLS, VID, PID, REV))
     elif kind in (6, 7): tables(); send(8, id, bytes([0, 1]))
     elif kind in (9, 10): send(11, id, bytes([0, b[0], 0]))
     elif kind in (15, 16): send(17, id, bytes([0, b[0]]))

@@ -25,6 +25,8 @@ pub enum Error {
     Short,
     /// Comando SCSI fuori dall'elenco consentito in questa fase.
     Refused,
+    /// La scheda non è più quella di quando il disco è stato aperto: va riaperto.
+    Changed,
 }
 
 impl From<XferError> for Error {
@@ -382,18 +384,36 @@ pub struct Disk {
     pub max_lun: u8,
     /// Il disco ha rifiutato SYNCHRONIZE CACHE: non ha una cache da svuotare, non lo si chiede più.
     no_sync: bool,
+    /// Scheda tolta o cambiata: nessun comando va più a quella nuova credendola la vecchia.
+    pub gone: bool,
 }
+
+/// Nessun supporto nel lettore.
+pub const NO_MEDIUM: u8 = 0x3A;
+/// Il supporto può essere cambiato.
+const MAY_HAVE_CHANGED: u8 = 0x28;
 
 /// Apre il disco con soli comandi di lettura: GET_MAX_LUN, INQUIRY, TEST UNIT READY (con
 /// REQUEST SENSE e nuovi tentativi per "unit attention" e "in avvio"), READ CAPACITY.
 pub fn open(p: &mut impl Pipes, iface: u8, ep_in: u8, ep_out: u8) -> Result<Disk, Error> {
-    let bot = Bot::new(iface, ep_in, ep_out);
+    let last = max_lun(p, iface);
+    open_lun(p, iface, ep_in, ep_out, 0, last)
+}
+
+/// L'ultima unità del dispositivo: un lettore ne ha una per fessura.
+pub fn max_lun(p: &mut impl Pipes, iface: u8) -> u8 {
     // GET_MAX_LUN: stallo = un solo LUN (BOT 3.2).
     let mut l = [0u8; 1];
-    let max_lun = match p.control(setup::msc_get_max_lun(iface), &mut l) {
+    match p.control(setup::msc_get_max_lun(iface), &mut l) {
         Ok(1) => l[0].min(15),
         _ => 0,
-    };
+    }
+}
+
+/// Come `open`, per l'unità `lun`.
+pub fn open_lun(p: &mut impl Pipes, iface: u8, ep_in: u8, ep_out: u8, lun: u8, max_lun: u8) -> Result<Disk, Error> {
+    // Numeri dei comandi diversi per unità: una risposta in ritardo non passa per quella di un'altra.
+    let bot = Bot { lun, tag: (lun as u32) << 24 | 1, ..Bot::new(iface, ep_in, ep_out) };
     start(p, Link::Bot(bot), max_lun)
 }
 
@@ -434,10 +454,33 @@ fn start(p: &mut impl Pipes, mut link: Link, max_lun: u8) -> Result<Disk, Error>
         let n = link.command(p, &read_capacity16(), Data::In(&mut c))?;
         (last, block_size) = parse_capacity16(&c[..n])?;
     }
-    Ok(Disk { link, info, blocks: last + 1, block_size, max_lun, no_sync: false })
+    Ok(Disk { link, info, blocks: last + 1, block_size, max_lun, no_sync: false, gone: false })
 }
 
 impl Disk {
+    /// Il significato dell'ultimo errore, e se la scheda è stata tolta o cambiata. Su un disco fisso lo
+    /// stesso avviso vuol dire solo che è ripartito.
+    fn sense(&mut self, p: &mut impl Pipes) -> Option<(u8, u8, u8)> {
+        let s = self.link.sense(p);
+        self.note(s);
+        s
+    }
+
+    fn note(&mut self, s: Option<(u8, u8, u8)>) {
+        self.gone |= self.info.removable && matches!(s, Some((2, NO_MEDIUM, _) | (6, MAY_HAVE_CHANGED, _)));
+    }
+
+    /// La scheda è ancora la stessa? Si chiede ogni tanto: un lettore non avvisa.
+    pub fn check(&mut self, p: &mut impl Pipes) -> Result<bool, Error> {
+        if !self.gone {
+            match self.link.command(p, &[TEST_UNIT_READY, 0, 0, 0, 0, 0], Data::None) {
+                Err(Error::Failed(_)) => _ = self.sense(p),
+                r => _ = r?,
+            }
+        }
+        Ok(!self.gone)
+    }
+
     /// Legge `buf.len() / block_size` blocchi da `lba`. Byte letti.
     pub fn read(&mut self, p: &mut impl Pipes, lba: u64, buf: &mut [u8]) -> Result<usize, Error> {
         let blocks = buf.len() / self.block_size as usize;
@@ -445,11 +488,15 @@ impl Disk {
             return Err(Error::Short);
         }
         let len = blocks * self.block_size as usize;
+        if self.gone {
+            return Err(Error::Changed);
+        }
         for last in [false, true] {
             match self.link.command(p, Rw::new(false, lba, blocks as u16).cb(), Data::In(&mut buf[..len])) {
                 Ok(n) if n == len => return Ok(n),
                 Ok(_) => return Err(Error::Short),
-                Err(Error::Failed(_)) => match self.link.sense(p) {
+                Err(Error::Failed(_)) => match self.sense(p) {
+                    _ if self.gone => return Err(Error::Changed),
                     Some((6, _, _)) if !last => {}
                     s => return Err(Error::Failed(s)),
                 },
@@ -463,7 +510,9 @@ impl Disk {
     /// non riusciti si rifanno da soli, uno per volta, con le regole di `read` e `write`.
     pub fn transfer(&mut self, p: &mut impl Pipes, lba: u64, data: Data<'_>, max: usize) -> Result<(), Error> {
         let bs = self.block_size as usize;
-        let depth = if matches!(self.link, Link::Uas { .. }) { p.uas_depth().clamp(1, DEPTH) } else { 1 };
+        // Solo il primo comando scopre una scheda cambiata: dove può succedere, le scritture vanno una per volta.
+        let alone = self.info.removable && matches!(data, Data::Out(_));
+        let depth = if matches!(self.link, Link::Uas { .. }) && !alone { p.uas_depth().clamp(1, DEPTH) } else { 1 };
         let max = if depth > 1 { max.min(JOB_MAX) } else { max } / bs * bs;
         if max == 0 {
             return Err(Error::Short);
@@ -517,21 +566,27 @@ impl Disk {
         p.uas(&mut jobs[..n])?;
         for (k, j) in jobs[..n].iter().enumerate() {
             good[k] = j.outcome() == Outcome::Good && j.got == len[k];
+            if let Outcome::Check(s) = j.outcome() {
+                self.note(s);
+            }
         }
-        Ok(())
+        if self.gone { Err(Error::Changed) } else { Ok(()) }
     }
 
     /// Permette di scrivere, se il disco non è protetto (interruttore, sola lettura di fabbrica).
     /// Va chiesto: un disco appena aperto si può solo leggere. `false`: resta così.
     pub fn enable_write(&mut self, p: &mut impl Pipes) -> bool {
+        if self.gone {
+            return false;
+        }
         let mut b = [0u8; 192];
         match self.link.command(p, &mode_sense6(192), Data::In(&mut b)) {
             // Byte 2, bit 7: protetto dalla scrittura.
             Ok(n) if n >= 4 => *self.link.read_only() = b[2] & 0x80 != 0,
             // Molte chiavette non conoscono MODE SENSE: se è protetta lo dirà la prima scrittura.
             Ok(_) | Err(Error::Failed(_)) => {
-                let _ = self.link.sense(p);
-                *self.link.read_only() = false;
+                let _ = self.sense(p);
+                *self.link.read_only() = self.gone;
             }
             Err(_) => {}
         }
@@ -550,11 +605,15 @@ impl Disk {
         if blocks == 0 || buf.len() % bs != 0 || blocks > u16::MAX as usize || lba.checked_add(blocks as u64).is_none_or(|e| e > self.blocks) {
             return Err(Error::Short);
         }
+        if self.gone {
+            return Err(Error::Changed);
+        }
         for last in [false, true] {
             match self.link.command(p, Rw::new(true, lba, blocks as u16).cb(), Data::Out(buf)) {
                 Ok(n) if n == buf.len() => return Ok(()),
                 Ok(_) => return Err(Error::Short),
-                Err(Error::Failed(_)) => match self.link.sense(p) {
+                Err(Error::Failed(_)) => match self.sense(p) {
+                    _ if self.gone => return Err(Error::Changed),
                     Some((6, _, _)) if !last => {}
                     Some(s) => {
                         // Protetto (7): da qui in poi si legge soltanto.
@@ -571,13 +630,17 @@ impl Disk {
 
     /// Ciò che è stato scritto finisce davvero sul supporto.
     pub fn flush(&mut self, p: &mut impl Pipes) -> Result<(), Error> {
+        if self.gone {
+            return Err(Error::Changed);
+        }
         for last in [false, true] {
             if self.no_sync {
                 break;
             }
             match self.link.command(p, &synchronize_cache10(), Data::None) {
                 Ok(_) => break,
-                Err(Error::Failed(_)) => match self.link.sense(p) {
+                Err(Error::Failed(_)) => match self.sense(p) {
+                    _ if self.gone => return Err(Error::Changed),
                     // Comando sconosciuto: niente cache.
                     Some((5, _, _)) => self.no_sync = true,
                     Some((6, _, _)) if !last => {}
@@ -593,7 +656,7 @@ impl Disk {
     pub fn vpd_pages(&mut self, p: &mut impl Pipes, out: &mut [u8]) -> usize {
         let mut b = [0u8; 64];
         let Ok(n) = self.link.command(p, &inquiry_vpd(0, 64), Data::In(&mut b)) else {
-            let _ = self.link.sense(p); // azzera la condizione di errore
+            let _ = self.sense(p); // azzera la condizione di errore
             return 0;
         };
         if n < 4 || b[1] != 0 {

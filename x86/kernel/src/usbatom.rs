@@ -5,6 +5,7 @@
 //! `activate`. Un disco USB resta acceso (`Msc`, lo tiene `usbhid.rs`): si scrive solo dopo
 //! `Msc::enable_write`, e i suoi file li tiene `usbvol.rs`. Gli hub li tiene `usbhid.rs`.
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -76,6 +77,8 @@ const TRB_MAX: usize = 64 << 10;
 /// chiavetta che riordina la sua memoria può tacere per secondi.
 const WAIT_OPEN: u64 = 2_000_000;
 const WAIT_DISK: u64 = 10_000_000;
+/// Ogni quanto si guarda se una scheda è stata tolta o messa.
+const LOOK: u64 = 2_000_000;
 
 fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
@@ -417,13 +420,32 @@ pub fn record(f: &Found, plan: &Plan, caps: &[&str]) {
     }
 }
 
-/// Un disco USB acceso. `msc::Disk` nasce in sola lettura: si scrive solo dopo `enable_write`.
+/// Un'unità del dispositivo: un disco, o una fessura di un lettore di schede.
+struct Slot {
+    /// Numero mai riusato: un disco ricollegato, o una scheda nuova, ne ha uno nuovo.
+    id: u32,
+    lun: u8,
+    /// `None`: nessuna scheda. Nasce in sola lettura: si scrive solo dopo `enable_write`.
+    disk: Option<msc::Disk>,
+    /// Una scheda che non si può usare: non la si riapre finché non si stacca il lettore.
+    off: bool,
+}
+
+fn next_id() -> u32 {
+    static ID: AtomicU32 = AtomicU32::new(0);
+    ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Un dispositivo di dischi USB acceso.
 pub struct Msc {
     pub d: Dev,
-    /// Numero mai riusato: un disco staccato e ricollegato ne ha uno nuovo.
-    pub id: u32,
     link: Link,
-    disk: msc::Disk,
+    bot: Option<Ends>,
+    slots: Vec<Slot>,
+    /// L'unità scelta con `pick`.
+    cur: usize,
+    /// Quando guardare se le schede sono cambiate.
+    at: u64,
     /// 512 KB in UAS, 256 in Bulk-Only (meno se la memoria manca), allineati alla propria misura.
     buf: Dma,
     /// Produttore e prodotto.
@@ -466,24 +488,64 @@ fn avoid(id: (u16, u16)) {
 }
 
 impl Msc {
-    pub fn sector_size(&self) -> u32 {
-        self.disk.block_size
+    /// Le unità con qualcosa dentro: numero, byte per settore, settori.
+    pub fn disks(&self) -> impl Iterator<Item = (u32, u32, u64)> + '_ {
+        self.slots.iter().filter_map(|s| s.disk.as_ref().filter(|d| !d.gone).map(|d| (s.id, d.block_size, d.blocks)))
     }
-    pub fn sectors(&self) -> u64 {
-        self.disk.blocks
+
+    /// I prossimi `read` e `write` vanno all'unità `id`. Falso: qui non c'è.
+    pub fn pick(&mut self, id: u32) -> bool {
+        let k = self.slots.iter().position(|s| s.id == id && s.disk.is_some());
+        self.cur = k.unwrap_or(self.cur);
+        k.is_some()
+    }
+
+    /// Ogni due secondi: i supporti rimovibili sono ancora quelli? Un lettore di schede non avvisa.
+    pub fn look(&mut self, hc: &mut Hc) {
+        let now = crate::timer::now_us();
+        if self.dead || now < self.at {
+            return;
+        }
+        for k in 0..self.slots.len() {
+            let mut p = self.link.port(hc, &mut self.d, &self.buf, WAIT_OPEN);
+            let s = &mut self.slots[k];
+            let r = match &mut s.disk {
+                _ if s.off => continue,
+                Some(d) if !d.info.removable => continue,
+                Some(d) => d.check(&mut p).map(|same| {
+                    if !same {
+                        let _ = writeln!(Out, "[usb] fessura {}: scheda tolta", s.lun);
+                        s.disk = None;
+                    }
+                }),
+                None => open_lun(&mut p, self.bot, s.lun).map(|mut d| match greet(&mut p, &mut d, s.lun) {
+                    Some(_) => (s.id, s.disk) = (next_id(), Some(d)),
+                    None => s.off = true,
+                }),
+            };
+            // Il resto vuol dire solo che la scheda non c'è, o non è ancora pronta.
+            if matches!(r, Err(msc::Error::Xfer(XferError::Timeout))) {
+                self.dead = true;
+                let _ = writeln!(Out, "[usb] il lettore di schede non risponde più");
+                break;
+            }
+        }
+        // Dal momento in cui si è finito: un lettore lento non si prende tutto il tempo.
+        self.at = crate::timer::now_us() + LOOK;
     }
 
     /// Un lavoro sul disco, se `len` byte da `lba` ci stanno.
     fn run<R>(&mut self, hc: &mut Hc, lba: u64, len: usize, f: impl FnOnce(&mut msc::Disk, &mut Port, usize) -> Result<R, msc::Error>) -> Result<R, msc::Error> {
-        let ss = self.disk.block_size as usize;
+        let disk = self.slots[self.cur].disk.as_mut().ok_or(msc::Error::Changed)?;
+        let ss = disk.block_size as usize;
         let end = lba.checked_add((len / ss) as u64).ok_or(msc::Error::Short)?;
-        if self.dead || len % ss != 0 || end > self.disk.blocks {
+        if self.dead || len % ss != 0 || end > disk.blocks {
             return Err(msc::Error::Short);
         }
         let fast = matches!(self.link, Link::Uas(_));
         let mut p = self.link.port(hc, &mut self.d, &self.buf, WAIT_DISK);
         let max = self.buf.len() / p.uas_depth();
-        let r = f(&mut self.disk, &mut p, max);
+        let r = f(disk, &mut p, max);
         // In UAS un errore del trasporto lascia comandi a metà di cui non si sa niente.
         self.dead = match r {
             Err(msc::Error::Xfer(XferError::Timeout)) => true,
@@ -539,52 +601,77 @@ pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Msc> 
             _ => {}
         }
     }
-    let Some((link, disk, buf, n)) = open else {
+    let Some((link, bot, slots, buf, n)) = open else {
         record(f, plan, &[]);
         hc.disable(d);
         return None;
     };
     record(f, plan, &[core::str::from_utf8(&text[..n]).unwrap_or("")]);
-    static ID: AtomicU32 = AtomicU32::new(0);
-    Some(Msc { d, id: ID.fetch_add(1, Ordering::Relaxed), link, disk, buf, who: (f.dev.vendor, f.dev.product), dead: false })
+    Some(Msc { d, link, bot, slots, cur: 0, at: crate::timer::now_us() + LOOK, buf, who: (f.dev.vendor, f.dev.product), dead: false })
 }
 
-type Open = (Link, msc::Disk, Dma, usize);
+/// Interfaccia, endpoint in entrata e in uscita di un disco Bulk-Only.
+type Ends = (u8, u8, u8);
+type Open = (Link, Option<Ends>, Vec<Slot>, Dma, usize);
 
-/// Una chiavetta vera può metterci un paio di secondi a essere pronta.
-fn patient(mut open: impl FnMut() -> Result<msc::Disk, msc::Error>) -> Option<msc::Disk> {
-    for _ in 0..10 {
-        match open() {
-            Ok(k) => return Some(k),
-            Err(msc::Error::NotReady) => _ = crate::blkdev::wait_until(200_000, || false),
+/// L'unità `lun`, una volta sola e senza aspettare. In UAS si usa soltanto la prima.
+fn open_lun(p: &mut Port, bot: Option<Ends>, lun: u8) -> Result<msc::Disk, msc::Error> {
+    match bot {
+        Some((iface, i, o)) => msc::open_lun(p, iface, i, o, lun, lun),
+        None => msc::open_uas(p),
+    }
+}
+
+/// Apre le unità fino a `last`. Un lettore vuoto è buono lo stesso: la scheda può arrivare dopo. Una
+/// chiavetta vera può metterci un paio di secondi a essere pronta.
+fn slots(p: &mut Port, bot: Option<Ends>, last: u8) -> Option<Vec<Slot>> {
+    let mut v = Vec::new();
+    for lun in 0..=last {
+        let mut r = open_lun(p, bot, lun);
+        for _ in 0..if last == 0 { 9 } else { 0 } {
+            if !matches!(r, Err(msc::Error::NotReady)) {
+                break;
+            }
+            crate::blkdev::wait_until(200_000, || false);
+            r = open_lun(p, bot, lun);
+        }
+        let disk = match r {
+            Ok(d) => Some(d),
+            Err(msc::Error::NotReady | msc::Error::Failed(Some((2, msc::NO_MEDIUM, _)))) => {
+                let _ = writeln!(Out, "[usb] fessura {}: vuota", lun);
+                None
+            }
             Err(e) => {
                 let _ = writeln!(Out, "[usb] mass storage: apertura fallita ({:?})", e);
-                return None;
+                if matches!(e, msc::Error::Xfer(_)) {
+                    break; // il trasporto non va: chiedere alle altre fa solo perdere secondi
+                }
+                continue;
             }
-        }
+        };
+        v.push(Slot { id: next_id(), lun, disk, off: false });
     }
-    let _ = writeln!(Out, "[usb] mass storage: mai pronto");
-    None
+    (!v.is_empty()).then_some(v)
 }
 
-fn open_uas(hc: &mut Hc, d: &mut Dev, config: u8, t: &Tubes) -> Option<(Link, msc::Disk, Dma)> {
+fn open_uas(hc: &mut Hc, d: &mut Dev, config: u8, t: &Tubes) -> Option<(Link, Option<Ends>, Vec<Slot>, Dma)> {
     let buf = hc.pool.alloc(7).or_else(|| hc.pool.alloc(5))?;
     let (mut u, eps) = Uas::new(hc, d, t, buf.len())?;
     let ok = hc.configure(d, config, &eps) && (t.alt == 0 || hc.control(d, 0x01, 0x0B, t.alt as u16, t.iface as u16, 0).is_some());
-    let disk = if ok {
+    let v = if ok {
         let mut p = Port { hc: &mut *hc, d: &mut *d, eps: None, buf: (buf.phys, buf.len()), wait: WAIT_OPEN, uas: Some(&mut u) };
-        patient(|| msc::open_uas(&mut p))
+        slots(&mut p, None, 0)
     } else {
         None
     };
-    if disk.is_none() {
+    if v.is_none() {
         // I tubi si spengono prima di liberare la loro memoria.
         hc.endpoints(d, &[], &eps.map(|e| e.0));
     }
-    Some((Link::Uas(Box::new(u)), disk?, buf))
+    Some((Link::Uas(Box::new(u)), None, v?, buf))
 }
 
-fn open_bot(hc: &mut Hc, d: &mut Dev, config: u8, i: &haiku_usb::desc::Interface) -> Option<(Link, msc::Disk, Dma)> {
+fn open_bot(hc: &mut Hc, d: &mut Dev, config: u8, i: &haiku_usb::desc::Interface) -> Option<(Link, Option<Ends>, Vec<Slot>, Dma)> {
     use haiku_usb::desc::Transfer;
     if i.proto != 0x50 {
         return None;
@@ -602,11 +689,13 @@ fn open_bot(hc: &mut Hc, d: &mut Dev, config: u8, i: &haiku_usb::desc::Interface
         return None;
     };
     let mut p = Port { hc, d, eps: Some(&mut eps), buf: (buf.phys, buf.len()), wait: WAIT_OPEN, uas: None };
-    let disk = patient(|| msc::open(&mut p, i.number, n.addr, o.addr))?;
-    Some((Link::Bot(eps), disk, buf))
+    let last = msc::max_lun(&mut p, i.number);
+    let bot = Some((i.number, n.addr, o.addr));
+    let v = slots(&mut p, bot, last)?;
+    Some((Link::Bot(eps), bot, v, buf))
 }
 
-/// Apre il disco e ne legge il settore 0. In `text` la riga di capacità per il registro.
+/// Apre il dispositivo e si presenta a ogni disco. In `text` la riga di capacità per il registro.
 fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 96]) -> Option<Open> {
     let config = f.config().ok()?;
     let id = (f.dev.vendor, f.dev.product);
@@ -618,29 +707,48 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
         }
         open = open_bot(hc, d, config.value, config.get(u.iface, 0)?);
     }
-    let (mut link, mut disk, buf) = open?;
+    let (mut link, bot, mut v, buf) = open?;
     if let Link::Uas(u) = &link {
         let _ = writeln!(Out, "[usb] UAS: {} comandi insieme{}", u.depth, if u.streams { ", con flussi" } else { "" });
     }
     let mut p = link.port(hc, d, &buf, WAIT_OPEN);
+    let mut n = 0;
+    for x in &mut v {
+        let Some(disk) = &mut x.disk else { continue };
+        let Some(np) = greet(&mut p, disk, x.lun) else {
+            (x.disk, x.off) = (None, true);
+            continue;
+        };
+        if n == 0 {
+            let mut w = Cur { b: &mut *text, n: 0 };
+            let _ = write!(w, "blocchi {}x{} vpd {}", disk.blocks, disk.block_size, np);
+            n = w.n;
+        }
+    }
+    v.iter().any(|x| !x.off).then_some((link, bot, v, buf, n))
+}
+
+/// Nome, misura e settore 0 di un disco appena aperto, per il registro. Rende quante pagine VPD ha;
+/// `None`: non si può usare.
+fn greet(p: &mut Port, disk: &mut msc::Disk, lun: u8) -> Option<usize> {
     let _ = writeln!(
         Out,
-        "[usb] disco USB: \"{}\" \"{}\", {} blocchi da {} byte, LUN max {}",
+        "[usb] disco USB: \"{}\" \"{}\", {} blocchi da {} byte, unità {}",
         msc::ascii(&disk.info.vendor),
         msc::ascii(&disk.info.product),
         disk.blocks,
         disk.block_size,
-        disk.max_lun
+        lun
     );
     let mut pages = [0u8; 16];
-    let np = disk.vpd_pages(&mut p, &mut pages);
+    let np = disk.vpd_pages(p, &mut pages);
     let mut s = [0u8; 4096];
     let bs = disk.block_size as usize;
     if bs > s.len() {
         let _ = writeln!(Out, "[usb] disco USB: settori da {} byte, troppo grandi", bs);
         return None;
     }
-    match disk.read(&mut p, 0, &mut s[..bs]) {
+    match disk.read(p, 0, &mut s[..bs]) {
         Ok(_) if s[510] == 0x55 && s[511] == 0xAA => {
             // Etichetta OEM del settore di avvio (byte 3..11), se è testo.
             let _ = writeln!(Out, "[usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta {}", msc::ascii(&s[3..11]));
@@ -652,10 +760,7 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
             let _ = writeln!(Out, "[usb] disco USB: lettura del settore 0 fallita ({:?})", e);
         }
     }
-    let mut w = Cur { b: text, n: 0 };
-    let _ = write!(w, "blocchi {}x{} vpd {}", disk.blocks, disk.block_size, np);
-    let n = w.n;
-    Some((link, disk, buf, n))
+    Some(np)
 }
 
 struct Cur<'a> {
