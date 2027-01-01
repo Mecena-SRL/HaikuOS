@@ -129,16 +129,17 @@ parentesi quante leggono o scrivono la memoria. Prima e dopo che ciò che è ugu
 | Finestra trascinata, con altre due | 433 (46) | 200 (28) |
 | Indice | 244 (27) | 72 (10) |
 
-Un fotogramma di un filmato, dai campioni allo schermo, con **un** processore a 2,1 GHz, in millisecondi. Prima l'app faceva i pixel e la
+Un fotogramma di un filmato, dai campioni allo schermo, con **un** processore a 2,3 GHz, in millisecondi. Prima l'app faceva i pixel e la
 scrivania li stendeva; adesso si fa tutto in una volta, da chi conviene:
 
 | | Prima | Adesso, processore | Scheda, operazioni per pixel |
 |---|---|---|---|
-| 1920×1080 a grandezza naturale | 8,0 | 4,5 | 201 |
-| 1920×1080 in 1280×720 | 9,8 | 8,4 | |
-| 1280×720 in 1920×1080 | 8,5 | 13,0 | 592 (ingrandito di un terzo) |
+| 1920×1080 a grandezza naturale | 3,8 | 2,4 | 202 |
+| 1920×1080 in 1280×720 | 3,4 | 3,0 | |
+| 1280×720 in 1920×1080 | 4,4 | 4,0 | 607 (ingrandito di un terzo) |
 
-Ingrandire costa di più al processore, perché ogni pixel nasce dai campioni e non da un'immagine già fatta.
+Quando le righe crescono si allarga prima ogni riga del filmato, una volta sola, e poi se ne mescolano due per ogni riga dello schermo
+(`Pieghe::lungo`): facendo il contrario ingrandire costava più di prima.
 
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
