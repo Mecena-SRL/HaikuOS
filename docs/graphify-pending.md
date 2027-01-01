@@ -895,3 +895,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - 2026-12-30 Recupero d'emergenza: `kintsugi/src/rescue.rs` (`Rescue::{open, mend, read}`, `Mended`), `btree::{gather, Span}`, `Tree::mend`, `Pool::{wreck, mend_volume, plant}`, esempio `recupera`, prova `tests/recupero.rs`.
 - 2026-12-31 Pacco di sistema compresso: `sistema/build.rs` (`stringi`, xz), `haiku_sistema::{dato, monta, Scioglie}`, prova `scarta/tests/pacco.rs`; controllo della misura dell'aggiornamento in `x86/scripts/mkiso.sh`. `Pool::read` regge file falsi lunghi quasi 2^64.
 - 31/12: protezione DMA accesa di serie: `protetto` in `x86/scripts/grub.cfg`, `haiku_dma` in `grubenv` (`slots::{Env::dma, started}`), `update::started`; senza IOMMU gli esterni già attaccati valgono come interni (`pcie::early`).
+- 2027-01-01 Reti USB: `usb/src/eth.rs` (`Notices`, `Cable`, `Session::rx_size`), `usbnet::watch` e `nic::dark` in `x86/kernel/src`.

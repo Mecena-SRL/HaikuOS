@@ -9,14 +9,17 @@ use alloc::vec::Vec;
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
-use haiku_usb::eth::{self, Cursor, Eth, Session, RX_MAX, TX_MAX};
+use haiku_usb::eth::{self, Cable, Cursor, Eth, Notices, Session, RX_MAX, TX_MAX};
 
 use crate::blkdev::Dma;
 use crate::nic::{self, Port};
 use crate::xhci::{Dev, Events, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
 
-/// Buffer di ricezione (`RX_MAX`) e d'invio (`TX_MAX`).
-const N_RX: usize = 8;
+/// Memoria di ricezione, in pagine (potenza di due): 8 buffer da `RX_MAX`, o 64 da un frame con l'ECM, che a
+/// 1 Gbit/s ne riempie 80 al millisecondo.
+const RX_PAGES: usize = 5;
+const RX_MEM: usize = 4096 << RX_PAGES;
+/// Buffer d'invio (`TX_MAX`).
 const N_TX: usize = 16;
 
 pub struct UsbNet {
@@ -28,6 +31,16 @@ pub struct UsbNet {
     _ev: Dma,
     rx_mem: Dma,
     tx_mem: Dma,
+    /// Misura di un buffer di ricezione.
+    rx_size: usize,
+    /// Avvisi del cavo: endpoint, anello (la prima pagina), byte per volta, e ciò che si è capito.
+    notes: Option<(u32, Ring, Dma, u32)>,
+    notices: Notices,
+    cable: bool,
+    /// Quando (µs) un avviso l'ha dato per staccato.
+    off: u64,
+    /// È tornato, e `watch` non l'ha ancora visto: può succedere tutto durante l'avvio.
+    back: bool,
     rx: Ring,
     tx: Ring,
     dci_in: u32,
@@ -53,6 +66,8 @@ struct Slot {
     /// Posizione nel registro (`nic.rs`), dopo l'avvio della rete.
     iface: Option<usize>,
     net: Option<UsbNet>,
+    /// Da quando (µs) il cavo è staccato, per quel che ne sa il resto della rete.
+    out: Option<u64>,
 }
 
 /// Solo sotto il lock della rete (`nic::locked` e il giro delle schede).
@@ -93,7 +108,15 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
         if mem.1.phys as usize % RX_MAX != 0 {
             return Err("memoria");
         }
-        let eps = [(e.ep_out, 2, e.mps_out as u32, 0, tx.base() as u64), (e.ep_in, 6, e.mps_in as u32, 0, rx.base() as u64)];
+        let notes = match e.notify {
+            (0, ..) => None,
+            (ep, mps, every) => {
+                let mem = hc.pool.alloc(1).ok_or("memoria")?;
+                Some((ep, crate::xhci::interval(d.high(), every), Ring::new(mem.phys as usize), mem, (mps as u32).clamp(8, 64)))
+            }
+        };
+        let mut eps = alloc::vec![(e.ep_out, 2, e.mps_out as u32, 0, tx.base() as u64), (e.ep_in, 6, e.mps_in as u32, 0, rx.base() as u64)];
+        eps.extend(notes.as_ref().map(|n| (n.0, 7, e.notify.1 as u32, n.1, n.2.base() as u64)));
         if !hc.configure(&mut d, e.config, &eps) {
             return Err("configurazione");
         }
@@ -102,9 +125,9 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
         })
         .map_err(|_| "apertura")?;
         let lane = hc.lane(&mem.0).ok_or("anello di eventi")?;
-        Ok((mem, s, lane))
+        Ok((mem, s, lane, notes.map(|n| (2 * (n.0 & 0xF) as u32 + 1, n.2, n.3, n.4))))
     })();
-    let ((ev, rx_mem, tx_mem), s, (ir, events)) = match r {
+    let ((ev, rx_mem, tx_mem), s, (ir, events), notes) = match r {
         Ok(r) => r,
         Err(why) => {
             let (v, p, how) = (id.0, id.1, e.proto.name());
@@ -123,18 +146,25 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
         _ev: ev,
         rx_mem,
         tx_mem,
+        rx_size: s.rx_size(),
+        notes,
+        notices: Notices::default(),
+        cable: true,
+        off: 0,
+        back: false,
         rx,
         tx,
         dci_in: 2 * (e.ep_in & 0xF) as u32 + 1,
         dci_out: 2 * (e.ep_out & 0xF) as u32,
         tags: [0; RING],
         cur: None,
-        ready: VecDeque::with_capacity(N_RX),
+        ready: VecDeque::with_capacity(RX_MEM / TX_MAX),
         flying: 0,
         next_tx: 0,
         broken: broken.clone(),
     };
-    (0..N_RX).for_each(|k| n.give(k));
+    (0..RX_MEM / n.rx_size).for_each(|k| n.give(k));
+    n.listen();
     let (name, mac) = (if adapter(id.0, id.1) { "usb-lan" } else { "usb-net" }, s.mac);
     let (v, p, how) = (id.0, id.1, e.proto.name());
     crate::kprintln!(&alloc::format!("[ok] rete USB {v:04x}:{p:04x}: {how}, {name}"));
@@ -142,10 +172,10 @@ pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, 
         let v = slots();
         let free = |x: &Slot| x.net.is_none() && x.name == name;
         let k = v.iter().position(|x| free(x) && x.mac == mac).or_else(|| v.iter().position(free)).unwrap_or_else(|| {
-            v.push(Slot { name, mac, iface: None, net: None });
+            v.push(Slot { name, mac, iface: None, net: None, out: None });
             v.len() - 1
         });
-        (v[k].mac, v[k].net) = (mac, Some(n));
+        (v[k].mac, v[k].net, v[k].out) = (mac, Some(n), None);
         k
     });
     // Prima di `nic::init` il posto aspetta: lo prende lei.
@@ -173,6 +203,34 @@ pub fn plug_all() {
     (0..nic::locked(|| slots().len())).filter(|&k| nic::locked(|| slots()[k].net.is_some())).for_each(plug);
 }
 
+/// Dal ciclo della scrivania: un cavo staccato toglie subito la scheda dalla scelta della rete; riattaccato dopo
+/// un po' (può essere un'altra rete), o se manca l'indirizzo, lo si chiede da capo.
+pub fn watch() {
+    const SHORT_US: u64 = 3_000_000;
+    let now = crate::timer::now_us();
+    for k in 0..nic::locked(|| slots().len()) {
+        let change = nic::locked(|| {
+            let s = &mut slots()[k];
+            let (i, n) = (s.iface?, s.net.as_mut()?);
+            let on = n.cable;
+            let back = on && core::mem::take(&mut n.back);
+            match s.out {
+                None if !on => (s.out = Some(now), Some((i, s.name, None))).1,
+                Some(t) if on => (s.out = None, Some((i, s.name, Some(now - t)))).1,
+                None if back => Some((i, s.name, Some(0))),
+                _ => None,
+            }
+        });
+        let Some((i, name, back)) = change else { continue };
+        crate::kprintln!(&alloc::format!("[rete] {name}: cavo {}", if back.is_some() { "collegato" } else { "staccato" }));
+        match back {
+            None => nic::dark(i),
+            Some(t) if t > SHORT_US || nic::with(i, |x| x.link.lease.is_none()) == Some(true) => nic::gone(i),
+            Some(_) => {}
+        }
+    }
+}
+
 /// La scheda del posto `k` non c'è più: il controller smette di usare la sua memoria, le connessioni cadono.
 pub fn stop(hc: &mut Hc, k: usize) {
     let (n, i) = nic::locked(|| (slots()[k].net.take(), slots()[k].iface));
@@ -192,9 +250,32 @@ impl UsbNet {
         unsafe { (self.door as *mut u32).write_volatile(target) };
     }
 
+    /// Aspetta il prossimo avviso del cavo.
+    fn listen(&mut self) {
+        let ir = self.ir << 22;
+        if let Some((dci, ring, mem, len)) = &mut self.notes {
+            ring.push(mem.phys + 4096, *len | ir, TRB_NORMAL << 10 | ISP | IOC);
+            let dci = *dci;
+            self.ring(dci);
+        }
+    }
+
+    fn notice(&mut self, left: usize) {
+        let Some((_, _, mem, len)) = &self.notes else { return };
+        // SAFETY: buffer degli avvisi (seconda pagina), finito di scrivere dal controller; `listen` lo ridà dopo.
+        let b = unsafe { core::slice::from_raw_parts((mem.phys as usize + 4096) as *const u8, (*len as usize).saturating_sub(left)) };
+        let (cable, off, back) = (&mut self.cable, &mut self.off, &mut self.back);
+        self.notices.feed(b, &mut |c| match c {
+            Cable::On => (*back, *cable) = (*back || !*cable, true),
+            Cable::Off => (*cable, *off) = (false, crate::timer::now_us()),
+            Cable::Speed(_) => {}
+        });
+        self.listen();
+    }
+
     /// Il buffer `k` torna al controller.
     fn give(&mut self, k: usize) {
-        let trb = self.rx.push(self.rx_mem.phys + (k * RX_MAX) as u64, RX_MAX as u32 | self.ir << 22, TRB_NORMAL << 10 | ISP | IOC);
+        let trb = self.rx.push(self.rx_mem.phys + (k * self.rx_size) as u64, self.rx_size as u32 | self.ir << 22, TRB_NORMAL << 10 | ISP | IOC);
         if let Some(i) = self.rx.index(trb) {
             self.tags[i] = k as u8;
         }
@@ -208,6 +289,14 @@ impl UsbNet {
             if e.kind() != EVT_TRANSFER || matches!(e.code(), 14 | 15 | 26..=28) {
                 continue;
             }
+            if self.notes.as_ref().is_some_and(|n| n.0 == e.ep()) {
+                // Un endpoint degli avvisi che si ferma non toglie la rete: del cavo non si saprà più niente.
+                match e.code() {
+                    1 | 13 => self.notice((e.status & 0xFF_FFFF) as usize),
+                    _ => self.cable = true,
+                }
+                continue;
+            }
             if !matches!(e.code(), 1 | 13) {
                 self.broken.store(true, Ordering::Relaxed);
                 continue;
@@ -215,13 +304,19 @@ impl UsbNet {
             if e.ep() == self.dci_out {
                 self.flying = self.flying.saturating_sub(1);
             } else if let (true, Some(i)) = (e.ep() == self.dci_in, self.rx.index(e.param)) {
-                self.ready.push_back((self.tags[i] as usize % N_RX, RX_MAX.saturating_sub((e.status & 0xFF_FFFF) as usize)));
+                // Se continuano ad arrivare frame il cavo c'è, qualunque cosa dica l'avviso.
+                self.cable |= crate::timer::now_us() > self.off + 1_000_000;
+                self.ready.push_back((self.tags[i] as usize % (RX_MEM / self.rx_size), self.rx_size.saturating_sub((e.status & 0xFF_FFFF) as usize)));
             }
         }
     }
 
     fn send(&mut self, frame: &[u8]) -> bool {
         self.pump();
+        // Senza cavo la scheda può non prendere più niente: inutile aspettarla.
+        if !self.cable {
+            return false;
+        }
         // Tutti i buffer in volo: si aspetta il primo che torna.
         let end = crate::timer::now_us() + 5000;
         while self.flying == N_TX {
@@ -254,7 +349,7 @@ impl UsbNet {
             }
             let (k, n, mut c) = self.cur?;
             // SAFETY: buffer `k`, finito di scrivere dal controller e non ancora ridato.
-            let b = unsafe { core::slice::from_raw_parts((self.rx_mem.phys as usize + k * RX_MAX) as *const u8, n) };
+            let b = unsafe { core::slice::from_raw_parts((self.rx_mem.phys as usize + k * self.rx_size) as *const u8, n) };
             if let Some((at, len)) = self.s.next(b, &mut c) {
                 out[..len].copy_from_slice(&b[at..at + len]);
                 self.cur = Some((k, n, c));

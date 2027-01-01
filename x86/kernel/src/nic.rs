@@ -274,6 +274,11 @@ pub fn replace(n: usize, p: Box<dyn Port>) {
     });
 }
 
+/// Il cavo della scheda `n` è staccato: le connessioni nuove vanno altrove. Quelle aperte aspettano: può tornare.
+pub fn dark(n: usize) {
+    with(n, |i| i.link.nic.gw_seen_ms = now_ms() - HEALTHY_MS);
+}
+
 /// La scheda `n` è stata staccata: il posto resta, senza indirizzo.
 pub fn gone(n: usize) {
     with(n, |i| {

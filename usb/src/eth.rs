@@ -47,6 +47,8 @@ pub struct Eth {
     pub ep_out: u8,
     pub mps_in: u16,
     pub mps_out: u16,
+    /// Endpoint che avvisa del cavo (ECM e NCM): indirizzo, pacchetto, intervallo. Indirizzo 0 = non c'è.
+    pub notify: (u8, u16, u8),
 }
 
 /// La prima funzione di rete completa di una configurazione.
@@ -69,7 +71,7 @@ pub fn parse(cfg: &[u8]) -> Option<Eth> {
                 open = proto.is_some() && x[3] == 0 && n < found.len();
                 if let (true, Some(proto)) = (open, proto) {
                     let data_iface = x[2].wrapping_add(1);
-                    found[n] = Some(Eth { proto, config, ctrl_iface: x[2], data_iface, data_alt: 0, mac_string: 0, ep_in: 0, ep_out: 0, mps_in: 0, mps_out: 0 });
+                    found[n] = Some(Eth { proto, config, ctrl_iface: x[2], data_iface, data_alt: 0, mac_string: 0, ep_in: 0, ep_out: 0, mps_in: 0, mps_out: 0, notify: (0, 0, 0) });
                     n += 1;
                 }
             }
@@ -81,6 +83,11 @@ pub fn parse(cfg: &[u8]) -> Option<Eth> {
                         0x0F => e.mac_string = x[3],
                         _ => {}
                     }
+                }
+            }
+            desc::ENDPOINT if open && x.len() >= 7 && x[3] & 3 == 3 && x[2] & 0x80 != 0 && x[2] & 0xF != 0 => {
+                if let Some(e) = found[n - 1].as_mut().filter(|e| e.proto != Proto::Rndis) {
+                    e.notify = (x[2], u16::from_le_bytes([x[4], x[5]]) & 0x7FF, x[6]);
                 }
             }
             _ => {}
@@ -293,6 +300,48 @@ fn ask<P: Pipes>(p: &mut P, ctrl: u16, kind: u32, body: &[u32], b: &mut [u8; 256
     Err(XferError::Timeout)
 }
 
+/// Che cosa dice una scheda del suo cavo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cable {
+    On,
+    Off,
+    /// Bit al secondo verso di noi.
+    Speed(u32),
+}
+
+/// Gli avvisi CDC: otto byte, e quello della velocità altri otto, che possono arrivare in un trasferimento a parte.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Notices {
+    buf: [u8; 16],
+    n: usize,
+}
+
+impl Notices {
+    /// Aggiunge i byte di un trasferimento e dice a `out` gli avvisi completi.
+    pub fn feed(&mut self, b: &[u8], out: &mut dyn FnMut(Cable)) {
+        for &x in b {
+            self.buf[self.n] = x;
+            self.n += 1;
+            let (full, kind) = (&self.buf[..self.n], self.buf[1]);
+            // Un trasferimento che non comincia da un avviso si butta intero.
+            if full[0] != IN_IF {
+                self.n = 0;
+                return;
+            }
+            let more = kind == 0x2A && self.n >= 8 && le16(full, 6) == Some(8);
+            if self.n < if more { 16 } else { 8 } {
+                continue;
+            }
+            match kind {
+                0 => out(if le16(full, 2) == Some(0) { Cable::Off } else { Cable::On }),
+                0x2A if more => out(Cable::Speed(le32(full, 8).unwrap_or(0) as u32)),
+                _ => {}
+            }
+            self.n = 0;
+        }
+    }
+}
+
 /// Dove si è arrivati a leggere in un trasferimento ricevuto.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cursor {
@@ -309,6 +358,11 @@ const fn up(v: usize, to: usize) -> usize {
 }
 
 impl Session {
+    /// Quanto è grande un buffer di ricezione. L'ECM manda un frame per trasferimento: buffer piccoli, e tanti.
+    pub fn rx_size(&self) -> usize {
+        if matches!(self.wrap, Wrap::Bare) { TX_MAX } else { RX_MAX }
+    }
+
     /// Mette `frame` in `out`. Byte da mandare, e se dopo ci vuole un pacchetto vuoto.
     pub fn encode(&mut self, frame: &[u8], out: &mut [u8; TX_MAX]) -> Option<(usize, bool)> {
         if frame.is_empty() || frame.len() > FRAME {
