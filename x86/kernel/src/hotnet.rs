@@ -41,6 +41,8 @@ struct Slot {
     card: Option<Card>,
     /// Il millisecondo in corso e i frame già consegnati.
     pace: (i64, u32),
+    /// Da quando (µs) il cavo è staccato, per quel che ne sa il resto della rete.
+    out: Option<u64>,
 }
 
 /// Solo sotto il lock della rete (`nic::locked` e il giro delle schede).
@@ -57,10 +59,10 @@ pub fn put(name: &'static str, mac: [u8; 6], card: Card) -> usize {
         let v = slots();
         let free = |x: &Slot| x.card.is_none() && x.name == name;
         let k = v.iter().position(|x| free(x) && x.mac == mac).or_else(|| v.iter().position(free)).unwrap_or_else(|| {
-            v.push(Slot { name, mac, iface: None, card: None, pace: (0, 0) });
+            v.push(Slot { name, mac, iface: None, card: None, pace: (0, 0), out: None });
             v.len() - 1
         });
-        (v[k].mac, v[k].card) = (mac, Some(card));
+        (v[k].mac, v[k].card, v[k].out) = (mac, Some(card), None);
         k
     });
     // Prima di `nic::init` il posto aspetta: lo prende lei.
@@ -95,6 +97,33 @@ pub fn take(k: usize) -> Option<Card> {
         nic::gone(i);
     }
     c
+}
+
+/// Dal ciclo della scrivania: un cavo staccato toglie subito la scheda dalla scelta della rete; riattaccato dopo
+/// un po' (può essere un'altra rete), o se manca l'indirizzo, lo si chiede da capo.
+pub fn watch() {
+    const SHORT_US: u64 = 3_000_000;
+    let now = crate::timer::now_us();
+    for k in 0..nic::locked(|| slots().len()) {
+        let change = nic::locked(|| {
+            let s = &mut slots()[k];
+            let (i, Card::Usb(n)) = (s.iface?, s.card.as_mut()?) else { return None };
+            let (on, back) = n.cable();
+            match s.out {
+                None if !on => (s.out = Some(now), Some((i, s.name, None))).1,
+                Some(t) if on => (s.out = None, Some((i, s.name, Some(now - t)))).1,
+                None if back => Some((i, s.name, Some(0))),
+                _ => None,
+            }
+        });
+        let Some((i, name, back)) = change else { continue };
+        crate::kprintln!(&alloc::format!("[rete] {name}: cavo {}", if back.is_some() { "collegato" } else { "staccato" }));
+        match back {
+            None => nic::dark(i),
+            Some(t) if t > SHORT_US || nic::with(i, |x| x.link.lease.is_none()) == Some(true) => nic::gone(i),
+            Some(_) => {}
+        }
+    }
 }
 
 /// La scheda come la vede il registro: passa dal posto, che può essere vuoto.

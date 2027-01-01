@@ -40,6 +40,7 @@ fn sceglie_la_configurazione() {
     assert_eq!(parse(&vendor), None);
     let n = parse(&ncm()).unwrap();
     assert_eq!((n.proto, n.config, n.data_iface, n.data_alt, n.mac_string, n.ep_in, n.ep_out, n.mps_out), (Proto::Ncm, 2, 1, 1, 5, 0x82, 3, 512));
+    assert_eq!((n.notify, parse(&rndis()).unwrap().notify), ((0x81, 16, 9), (0, 0, 0)));
     let r = parse(&rndis()).unwrap();
     assert_eq!((r.proto, r.data_alt, r.ep_in, r.ep_out), (Proto::Rndis, 0, 0x82, 1));
     let e = parse(&ecm);
@@ -183,6 +184,51 @@ fn ncm_legge_blocchi_pieni_e_storti() {
     put(&mut b, 20, &[390, 60]);
     assert_eq!(frames(&s, &b)[0].len(), 60);
     rovina(&s, &b);
+}
+
+/// Come un RTL8152 o RTL8153: privata la prima configurazione, ECM la seconda.
+fn ecm() -> Vec<u8> {
+    config(2, &[&[9, 4, 0, 0, 1, 2, 6, 0, 0], UNION, ETHER, &[7, 5, 0x83, 3, 16, 0, 8], DATA1])
+}
+
+#[test]
+fn ecm_apre_e_manda_frame_nudi() {
+    let mut f = finto();
+    let mut s = apri(&ecm(), &mut f).unwrap();
+    assert_eq!((s.mac, s.rx_size(), parse(&ecm()).unwrap().notify), (f.mac, TX_MAX, (0x83, 16, 8)));
+    assert_eq!(apri(&ncm(), &mut finto()).unwrap().rx_size(), eth::RX_MAX);
+    for n in [14usize, 60, 512, 1024, 1514] {
+        let (frame, mut out) = (vec![n as u8; n], [0xEE; TX_MAX]);
+        // Un frame lungo un multiplo del pacchetto vuole quello vuoto dopo.
+        assert_eq!(s.encode(&frame, &mut out), Some((n, n % 512 == 0)));
+        assert_eq!(frames(&s, &out[..n]), [frame]);
+    }
+    assert!(frames(&s, &[0; 13]).is_empty() && frames(&s, &[0; 1515]).is_empty());
+}
+
+#[test]
+fn avvisi_del_cavo() {
+    use eth::{Cable::*, Notices};
+    let (on, off) = ([0xA1, 0, 1, 0, 0, 0, 0, 0], [0xA1, 0, 0, 0, 0, 0, 0, 0]);
+    let speed = [&[0xA1, 0x2A, 0, 0, 0, 0, 8, 0][..], &1_000_000_000u32.to_le_bytes(), &[0; 4]].concat();
+    let all = [&off[..], &on, &speed, &off].concat();
+    // Tutti insieme, o spezzati in pacchetti di qualunque misura.
+    for k in 1..=all.len() {
+        let (mut x, mut v) = (Notices::default(), vec![]);
+        all.chunks(k).for_each(|c| x.feed(c, &mut |e| v.push(e)));
+        assert_eq!(v, [Off, On, Speed(1_000_000_000), Off], "{k}");
+    }
+    // Avvisi d'altro e byte a caso: niente panico, e dopo la spazzatura si riprende.
+    let (mut x, mut v, mut r) = (Notices::default(), vec![], 7u32);
+    x.feed(&[0xA1, 1, 0, 0, 0, 0, 0, 0], &mut |e| v.push(e));
+    x.feed(&[9; 11], &mut |e| v.push(e));
+    x.feed(&on, &mut |e| v.push(e));
+    assert_eq!(v, [On]);
+    for _ in 0..50_000 {
+        r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        x.feed(&r.to_be_bytes()[..1 + (r >> 30) as usize], &mut |_| {});
+        x.feed(&[0xA1, (r >> 9) as u8], &mut |_| {});
+    }
 }
 
 #[test]

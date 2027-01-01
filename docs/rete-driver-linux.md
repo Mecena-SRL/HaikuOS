@@ -83,7 +83,7 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | virtio-net | QEMU, KVM, cloud | `x86/kernel/src/vnet.rs` | QEMU (`test-virtio-net.sh`) |
 | e1000 | 82540EM, 82545EM (VirtualBox, QEMU) | `x86/kernel/src/e1000.rs` | QEMU |
 | **usb-net** | telefoni in tethering (RNDIS, NCM) e ogni scheda USB standard (ECM, NCM) | `usb/src/eth.rs`, `x86/kernel/src/usbnet.rs` | 4 test host; QEMU (`test-usb-rete.sh`): RNDIS ed ECM della `usb-net`, NCM con un telefono finto; telefoni veri **da verificare** |
-| **usb-lan** | adattatori e dock col chip riconosciuto (Realtek RTL8152/8153/8156, ASIX) **che offrono anche una configurazione standard** | come sopra | QEMU con un RTL8156 finto; adattatori veri **da verificare** |
+| **usb-lan** | adattatori e dock col chip riconosciuto (Realtek RTL8152/8153/8156, ASIX) **che offrono anche una configurazione standard** | come sopra | QEMU con un RTL8156 (NCM) e un RTL8153 (ECM) finti, a cui si stacca il cavo; adattatori veri **da verificare** |
 | **rtl8139** | RTL8139/8139C/C+ e 20 cloni | `nicdrv/src/rtl8139.rs` | QEMU (`test-nic-compat.sh`), 7 test host |
 | **pcnet** | Am79C970A/Am79C973 (VirtualBox "PCnet-FAST III", QEMU) | `nicdrv/src/pcnet.rs` | QEMU, 6 test host; VirtualBox **da verificare** |
 | **igb** | 82576 (QEMU), I350, I210, I211 | `nicdrv/src/igb.rs` | QEMU 82576, 5 test host; I210/I211/I350 **da verificare** |
@@ -107,7 +107,7 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 | 1 | `ethernet/realtek/r8169`: **scritto** (RTL8168g/gu/h con l'avvio completo in `rtl8169/`, le altre revisioni e RTL8125/8126 in `nicdrv/`), da provare; resta RTL8127 (10 GbE) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
 | 2 | `ethernet/intel/e1000e`: **scritto**, I217/I218/I219 da provare | portatili e desktop Intel 2013-oggi | GPL → datasheet (Intel pubblica i datasheet) | no | QEMU 82574L già, I219 hardware |
 | 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE): **scritto**, da provare | schede madri 2019-oggi | GPL → datasheet | no | hardware |
-| 4 | `usb/r8152` (RTL8152/8153/8156): **coperti dalla configurazione standard**, da provare; il protocollo privato (più veloce, con stato del cavo) resta | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
+| 4 | `usb/r8152` (RTL8152/8153/8156): **coperti dalla configurazione standard** (ECM o NCM, la seconda), da provare su quelli veri; cavo staccato e riattaccato con gli avvisi CDC (01/01/2027). Il protocollo privato (più frame per trasferimento, risparmio energetico) resta | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
 | 5 | `usb/cdc_ncm`, `usb/rndis_host`: **scritti**; resta `ipheth` (iPhone, protocollo di Apple) | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
 | 6 | `wireless/intel/iwlwifi` (AX200, AX201, AX210, AX211, BE200 e BE201 scritte; restano BE211 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
 | 7 | `wireless/mediatek/mt76` (MT7921, MT7922, MT7920, MT7902 e MT7925 scritte; restano MT7927 e le USB) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
