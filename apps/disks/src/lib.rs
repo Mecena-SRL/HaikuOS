@@ -38,6 +38,7 @@ pub mod ntfs;
 pub mod ops;
 pub mod pool;
 pub mod probe;
+pub mod relitto;
 mod vols;
 pub mod sector;
 pub mod smart;

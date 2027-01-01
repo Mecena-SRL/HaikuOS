@@ -24,6 +24,7 @@ pub mod dev;
 pub mod enc;
 pub mod fs;
 pub mod cache;
+pub mod scia;
 pub mod io;
 pub mod log;
 pub mod mappa;
@@ -52,6 +53,7 @@ pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use defrag::Defrag;
 pub use fs::*;
 pub use io::{Red, Tier};
+pub use scia::Scie;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {

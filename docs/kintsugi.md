@@ -163,7 +163,21 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **Anche cifrato.** Dischi, volumi e cassaforti, con le loro password.
 - **Da un altro computer:** `cargo run --release -p kintsugi --example recupera -- <cartella> <disco>...` (dischi interi, partizioni o immagini).
 - **Misura:** 24 pool con dal 5 al 40% dei blocchi distrutti, senza copie dei dati: 2.522 file interi su 3.600, nessuno falso.
-- **Limiti.** Serve almeno un'etichetta, in testa o in coda a un disco; con i dischi cifrati, anche una copia della loro intestazione. **Manca** il comando dentro HaikuOS.
+- **Dentro HaikuOS** (`apps/disks/src/relitto.rs`, `kfs::recupera`, `usbvol`). Se il pool di sistema non si monta, i suoi file compaiono in File come il volume «Da recuperare», in sola lettura: si copiano su un altro disco come da una chiavetta. All'avvio si chiede la password di ogni casa chiusa (quella dei dischi si prova da sola). Alla fine della copia si dice quali file hanno perso dei pezzi. Prova: `x86/scripts/test-recupero.sh`.
+- **Limiti.** Serve almeno un'etichetta, in testa o in coda a un disco; con i dischi cifrati, anche una copia della loro intestazione. L'albero si legge tutto all'avvio: con milioni di file ci vuole tempo. In File al massimo 100.000 voci (2.000 con poca RAM), e solo se il sistema parte: dalla chiavetta live e col sistema a 32 bit **manca**.
+
+### Memoria veloce su SSD (`src/scia.rs`)
+
+Per un pool di dischi rotanti: un SSD tiene una **copia in più** di ciò che si legge spesso. Nel tiering l'SSD ha l'unica copia dei dati che ci stanno sopra; qui il pool non ci conta mai, quindi se l'SSD si rompe o si stacca non si perde niente.
+
+- **Dove sta.** È un disco di scorta con un segno in più nel superblocco: etichette, cifratura dei dischi e assenza funzionano già. Un sistema più vecchio lo vede come una scorta vuota.
+- **Sul disco.** Un anello di tratti da 1 MB scritti in fila, che consuma poco l'SSD: una testa con le impronte, poi i blocchi compressi e cifrati come nel pool.
+- **Niente di vecchio o rovinato.** La chiave è l'impronta del blocco, ricontrollata a ogni lettura: riscrivere un file ne fa un'altra. Nessuna barriera, niente da chiudere bene: dopo un riavvio si rileggono le teste, un po' per volta.
+- **Che cosa entra.** Ciò che si chiede due volte; i nodi degli alberi alla prima. Un file lungo letto in fila no: un disco rotante lo dà già in fretta. Quando l'anello ripassa su un tratto, ciò che è servito resta.
+- **Se il disco lento perde un blocco** e la memoria veloce ne ha ancora la copia, la verifica lo ripara da lì.
+- **Memoria:** 8 byte per blocco, al massimo 64 MB; con poca RAM è spenta.
+- **Misura** con dischi simulati, 60 file da 100 KB: 1.500 blocchi letti dal disco lento le prime due volte, 0 dalla terza. Con 4 MB usati sempre, un film da 60 MB e altri 70 MB di file letti in mezzo: ancora 0.
+- **Limiti.** Solo in lettura, un SSD per pool, un indice fino a circa 400 GB di SSD (oltre, i posti si dividono). Non ancora provata su un SSD vero.
 
 ### Memoria dei dati letti (`src/cache.rs`)
 
@@ -220,6 +234,7 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 | Con tre SSD o più uno si consuma prima degli altri, apposta: sta un quarto più pieno (`Io::worn`); lo spazio utile non cambia | Fatto | `ssds_do_not_wear_out_together` |
 | Compattazione dello spazio libero a passi, con il pool in uso: le zone da 1 MB che costano meno si vuotano, e i loro blocchi vanno nei buchi più stretti che bastano; snapshot e copie istantanee restano condivisi | Fatto | `kintsugi/tests/compact.rs` |
 | Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
+| Memoria veloce su SSD: una copia in più di ciò che si legge spesso, che si può perdere (`add_scia`) | Fatto | `tests/scia.rs` |
 | Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
 | TRIM automatico (dopo la quarantena) e manuale | Fatto | `trim_frees_blocks_on_ssd` |
 | Passphrase con Argon2id (parametri salvati per dataset) | Fatto | `encryption` |
@@ -300,7 +315,7 @@ Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs),
 | Snapshot programmati e diradati | sì, ogni 5 minuti al minimo | sì, ogni ora al minimo |
 | Snapshot bloccati a tempo | ? | sì |
 | Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
-| Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
+| Cache SSD | sì, circa 400 KB di RAM per GB di cache; in scrittura vuole due SSD | in lettura: circa 170 KB di RAM per GB, dura fra un riavvio e l'altro, con un SSD solo che si può perdere; oppure tiering, con metadati, file piccoli e scritture sull'SSD |
 | Cifratura | per volume e per cartella | di tutti i dischi, sul posto e reversibile; per volume, cartella e file |
 | Limiti | per cartella condivisa | per volume (con spazio garantito), per cartella, anche annidate, e per utente |
 | Usura diversa fra SSD (RAID F1) | sì | sì, da tre SSD in su: il più consumato (lo dice lui, SMART) riceve più scritture; con parità larga quanto il pool la differenza è solo sui record piccoli |

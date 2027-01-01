@@ -10,6 +10,7 @@ use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
 use crate::lz;
 use crate::ptr::*;
+use crate::scia::Found;
 use crate::rs;
 use crate::Error;
 use alloc::boxed::Box;
@@ -147,6 +148,8 @@ pub struct DevSlot {
     just_failed: bool,
     /// Disco di scorta: collegato e controllato, ma vuoto finché non prende il posto di uno rotto.
     pub spare: bool,
+    /// Scorta che fa da memoria veloce ([`crate::scia`]): non prende il posto di nessuno.
+    pub scia: bool,
     /// Gli mancano ancora blocchi (appena sostituito, o tornato dopo un'assenza). Scritto nel
     /// superblocco: dopo un riavvio la ricostruzione ricomincia.
     pub rebuilding: bool,
@@ -192,6 +195,7 @@ impl DevSlot {
             sole: false,
             just_failed: false,
             spare: false,
+            scia: false,
             rebuilding: false,
             partial: false,
             mapping: false,
@@ -232,6 +236,11 @@ impl DevSlot {
                 self.free -= 1;
             }
         }
+    }
+    /// Il disco fa da memoria veloce: al resto del pool ne resta solo un pezzo in testa.
+    pub(crate) fn lend(&mut self) {
+        (self.spare, self.scia) = (true, true);
+        self.limit = crate::scia::limit(self.blocks);
     }
     /// Ci si può allocare.
     pub fn usable(&self) -> bool {
@@ -416,6 +425,7 @@ pub struct Io {
     /// L'ultimo disco non scrive: ciò che resta nella pila non è al sicuro.
     stuck: bool,
     pub cache: crate::cache::Cache,
+    pub(crate) scia: Option<crate::scia::Scia>,
     /// Nodi degli alberi in memoria (circa) e quanti se ne vogliono al massimo.
     pub(crate) nodes: usize,
     pub(crate) nodes_max: usize,
@@ -435,6 +445,7 @@ pub struct SbDev {
     pub tier: Tier,
     pub removed: bool,
     pub spare: bool,
+    pub scia: bool,
     pub rebuilding: bool,
     pub partial: bool,
     pub leaving: bool,
@@ -594,6 +605,7 @@ impl Io {
             pile_max: 4 << 20,
             stuck: false,
             cache: Default::default(),
+            scia: None,
             nodes: 0,
             nodes_max: usize::MAX,
             visit: None,
@@ -1144,7 +1156,10 @@ impl Io {
                 return Some(b);
             }
         }
-        None
+        // Sui dischi non c'è più, ma una copia di passaggio può averla la memoria veloce.
+        let b = self.scia_read(p, true)?;
+        self.stats.salvaged += 1;
+        Some(b)
     }
 
     /// Riscrive una copia o colonna. Falso se il suo disco non c'è o non scrive.
@@ -1227,6 +1242,9 @@ impl Io {
         self.stats.reads += 1;
         self.touch_heat(p);
         let p = &self.eff(p);
+        if let Some(b) = self.scia_read(p, true) {
+            return Ok(b);
+        }
         if p.parity > 0 {
             let Some((cols, bad)) = self.stripe(p, false) else {
                 self.stats.lost += 1;
@@ -1237,6 +1255,7 @@ impl Io {
             }
             let mut out: Vec<u8> = cols[..p.data_cols()].concat();
             out.truncate(p.psize as usize * BS);
+            self.scia_put(p, &out);
             return Ok(out);
         }
         let mut good: Option<Vec<u8>> = None;
@@ -1260,7 +1279,21 @@ impl Io {
         for d in bad {
             self.heal(d, &buf);
         }
+        self.scia_put(p, &buf);
         Ok(buf)
+    }
+
+    /// Il blocco (puntatore effettivo) dalla memoria veloce; con `check` solo se è quello giusto.
+    fn scia_read(&mut self, p: &BlockPtr, check: bool) -> Option<Vec<u8>> {
+        let b = match self.scia_find(p)? {
+            Found::Here(b) => Some(b),
+            Found::At(d) => self.read_at(d, p.psize as u64),
+        };
+        if b.as_ref().is_none_or(|b| check && !verify(p, b)) {
+            self.scia_wrong(p, b.is_some());
+            return None;
+        }
+        b
     }
 
     /// Contenuto corretto di ogni DVA (copie o colonne), per spostarlo o ricostruirlo.
@@ -1337,19 +1370,25 @@ impl Io {
         self.stats.reads += 1;
         self.touch_heat(p);
         let p = &self.eff(p);
+        if let Some(b) = self.scia_read(p, false) {
+            return Some(b);
+        }
         if p.parity > 0 {
             let n = p.dva_blocks();
             let mut out = Vec::new();
             for i in 0..p.data_cols() {
                 out.extend_from_slice(&self.read_at(p.dvas[i], n)?);
             }
+            self.scia_put(p, &out);
             return Some(out);
         }
         let d = self.read_order(p)[0];
         if self.has_tiers() && self.tier_of(d.dev) == Tier::Fast {
             self.stats.fast_reads += 1;
         }
-        self.read_at(d, p.psize as u64)
+        let b = self.read_at(d, p.psize as u64)?;
+        self.scia_put(p, &b);
+        Some(b)
     }
 
     /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco in un comando solo, e tutti i
@@ -1362,18 +1401,36 @@ impl Io {
         let mut runs: Vec<(Dva, u64)> = Vec::new();
         let mut at: Vec<(usize, usize, u64, u64)> = Vec::new();
         let mut open = false;
+        // Ciò che è già in memoria, e per gli altri il puntatore se si legge da un disco lento.
+        let mut here: Vec<Option<Vec<u8>>> = Vec::new();
+        let mut slow: Vec<Option<BlockPtr>> = Vec::new();
         for p in ps {
             self.stats.reads += 1;
             self.touch_heat(p);
             let e = self.eff(p);
             let n = e.dva_blocks();
-            if e.parity > 0 {
+            here.push(None);
+            slow.push(None);
+            let fast = match self.scia_find(&e) {
+                Some(Found::Here(b)) => {
+                    at.push((0, 0, 0, 0));
+                    *here.last_mut().unwrap() = Some(b);
+                    continue;
+                }
+                Some(Found::At(d)) => Some(d),
+                None => {
+                    *slow.last_mut().unwrap() = self.scia.is_some().then_some(e);
+                    None
+                }
+            };
+            let n = if fast.is_some() { e.psize as u64 } else { n };
+            if fast.is_none() && e.parity > 0 {
                 at.push((runs.len(), e.data_cols(), 0, n));
                 runs.extend(e.dvas[..e.data_cols()].iter().map(|d| (*d, n)));
                 open = false;
                 continue;
             }
-            let d = self.read_order(&e)[0];
+            let d = fast.unwrap_or_else(|| self.read_order(&e)[0]);
             if self.has_tiers() && self.tier_of(d.dev) == Tier::Fast {
                 self.stats.fast_reads += 1;
             }
@@ -1388,10 +1445,14 @@ impl Io {
         let mut got = self.read_runs(&runs);
         let mut out = Vec::with_capacity(ps.len());
         for (i, &(r, cols, from, n)) in at.iter().enumerate() {
+            if let Some(b) = here[i].take() {
+                out.push(Some(b));
+                continue;
+            }
             let whole = cols == 1 && n == runs[r].1;
             out.push(if whole {
                 got[r].take()
-            } else if cols > 1 || ps[i].parity > 0 {
+            } else if cols > 1 {
                 got[r..r + cols].iter_mut().map(Option::take).collect::<Option<Vec<_>>>().map(|v| v.concat())
             } else if let Some(b) = &got[r] {
                 Some(b[from as usize * BS..][..n as usize * BS].to_vec())
@@ -1399,6 +1460,11 @@ impl Io {
                 // Un settore rovinato nel mezzo non deve far perdere i vicini.
                 self.read_unverified(&ps[i])
             });
+            if let (Some(e), Some(Some(b))) = (&slow[i], out.last()) {
+                if runs[r].1 * (cols as u64) < crate::scia::LONG {
+                    self.scia_put(e, b);
+                }
+            }
         }
         out
     }
@@ -1714,7 +1780,7 @@ impl Io {
         let s = &mut self.devs[d];
         let guid = s.guid;
         let (tier, wear, failed, sole, just) = (s.tier, s.wear, s.failed, s.sole, s.just_failed);
-        let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
+        let (leaving, spare, rebuilding, partial, scia) = (s.leaving, s.spare, s.rebuilding, s.partial, s.scia);
         let (dev, old, errs) = (s.dev.take(), core::mem::take(&mut s.old), s.read_errs);
         *s = DevSlot::new(dev, blocks, guid);
         (s.old, s.read_errs) = (old, errs);
@@ -1726,6 +1792,9 @@ impl Io {
         s.spare = spare;
         s.rebuilding = rebuilding;
         s.partial = partial;
+        if scia {
+            s.lend();
+        }
         let lim = used.bits().min(blocks - LABEL);
         for i in LABEL..lim {
             if used.get(i) {
@@ -1750,7 +1819,7 @@ impl Io {
         for s in &self.devs {
             w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8);
             // Un disco tolto vale sempre 1: così lo leggono anche le versioni senza gli altri segni.
-            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
+            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 | (s.scia as u8) << 5 });
         }
         // Chi non conosce il registro lo ignora: perde solo i salvataggi dopo l'ultima transazione.
         if let Some(l) = &self.log {
@@ -1785,7 +1854,7 @@ impl Io {
             }
             let tier = if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast };
             let f = r.u8().ok()?;
-            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
+            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, scia: f & 34 == 34, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
         }
         let log = crate::log::Log::dec(&mut r);
         Some((SuperBlock { txg, guid, meta, devs, log }, me))
