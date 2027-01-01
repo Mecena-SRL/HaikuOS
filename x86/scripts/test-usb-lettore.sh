@@ -46,7 +46,7 @@ try:
     ordina(f"scambia 1 {D}/QUATTRO 20"); ordina(f"metti 1 {D}/VELOCE")
     ok("cambiata a metà di una scrittura: la scrittura fallisce", aspetta("[usb] velocita' 1: ERRORE", 60) and "scambiata a metà" in open(f"{D}/lettore.txt").read())
     ok("e la scheda nuova compare", aspetta("[usb] chiavetta QUATTRO:"))
-    ordina(f"metti 0 {D}/SCRITTA"); ok("tre file da 8 MB scritti e riletti uguali", aspetta("[usb] velocita' 3: uguale", 90) and leggi().count(": uguale") == 3)
+    ordina(f"metti 0 {D}/SCRITTA"); ok("tre file da 8 MB scritti e riletti uguali", aspetta("[usb] velocita' 3: uguale", 90) and all(f"velocita' {k}: uguale" in leggi() for k in (1, 2, 3)))
     time.sleep(1)
     ok("niente panico", not any(x in leggi() for x in ("PANIC", "ECCEZIONE")))
 finally:
